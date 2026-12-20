@@ -10,7 +10,7 @@ import time
 import uuid
 
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK
-from vqro_ext import VqroError, views_in
+from vqro_ext import VqroError
 from vqro_display import label
 
 LIMIT = 128
@@ -67,6 +67,30 @@ class AgentRestarts:
             raise VqroError('Choose the agent pane to restart.', 'invalid')
         return self.prepare(dict(args, resource=rid, **({'view': view} if view else {})))
 
+    def choose_pane(self, rid, requested=None):
+        from agent_restore import elsewhere_locations
+        locations = elsewhere_locations(self.ext.entries, rid)
+        placed = list(dict.fromkeys(location['view'] for location in locations
+            if (self.ext.value('view/' + location['view']) or {}).get('owner') == 'agents'
+            and (self.ext.value('view/' + location['view']) or {}).get('kind') == 'panel'))
+        if not placed:
+            if locations:
+                raise VqroError('Not restarted: placed pane(s) ' + ', '.join(dict.fromkeys(item['view'] for item in locations))
+                                + ' are not agent-owned saved agent panels.', 'unsupported')
+            raise VqroError('Not restarted: no placed agent pane for ' + rid + '.', 'unsupported')
+        views = [view for view in placed if self.ext.value('doc/agent-restore/views/' + view)]
+        if requested and requested not in views:
+            raise VqroError('Not restarted: selected pane ' + requested + ' is no longer an eligible saved agent pane.', 'conflict')
+        if not views:
+            raise VqroError('Not restarted: placed pane(s) ' + ', '.join(placed) + ' have no saved resume record.', 'unsupported')
+        view = requested or views[0]
+        location = next(item for item in locations if item['view'] == view)
+        choice = 'Pane ' + view + ' in ' + location['context']['layout']
+        if location['tab']: choice += ' / ' + location['tab']
+        if len(placed) > 1:
+            choice += '; ' + str(len(placed)) + ' placed panes: only ' + view + ' will be rebound; unchanged: ' + ', '.join(item for item in placed if item != view)
+        return view, choice
+
     def prepare(self, args):
         owner = self.owner()
         self.ext.fresh()
@@ -74,22 +98,15 @@ class AgentRestarts:
                      and (not args.get('resource') or row['id'] == args['resource'])]
         if len(resources) > LIMIT:
             raise VqroError('More than 128 agents; select an agent individually. Nothing restarted.', 'too_large')
-        placed = {view for key, entry in self.ext.entries.items() if key.startswith('layout/')
-                  for view in views_in(entry.get('value') or {})}
         rows = []
         for resource in sorted(resources, key=lambda row: row['id']):
             rid = resource['id']
             row = {'resource': rid, 'label': label(resource.get('name') or rid), 'state': 'skipped', 'reservation': uuid.uuid4().hex}
             try:
                 self.reserve(rid, row['reservation'])
-                views = [key[5:] for key, entry in self.ext.entries.items() if key.startswith('view/') and key[5:] in placed
-                         and isinstance(entry.get('value'), dict) and entry['value'].get('owner') == 'agents'
-                         and entry['value'].get('resource') == rid
-                         and self.ext.value('doc/agent-restore/views/' + key[5:])]
-                requested = args.get('view')
-                view = requested if requested in views else views[0] if len(views) == 1 else None
-                if view is None:
-                    raise VqroError('Original pane is absent or ambiguous; not supported yet.', 'unsupported')
+                requested = args.get('view') if args.get('resource') else None
+                view, choice = self.choose_pane(rid, requested)
+                row.update(view=view, pane_choice=choice)
                 record = self.ext.value('doc/agent-restore/views/' + view) or {}
                 if record.get('runtime') != 'pi':
                     raise VqroError('Native restart for this runtime is not supported yet.', 'unsupported')
@@ -120,6 +137,8 @@ class AgentRestarts:
             items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ' · ' + row.get('view', 'no pane')
                           + ' · ' + (row.get('path', 'native guarded') + ' · ' + row.get('readiness', 'waiting')
                                      if row['state'] != 'skipped' else 'skipped: ' + row['reason'])})
+            if row.get('pane_choice'):
+                items.append({'type':'text','text':row['pane_choice']})
             if row.get('launcher_notice'):
                 items.append({'type': 'text', 'style': 'warn', 'text': row['label'] + ': ' + row['launcher_notice']})
         external = [row['resource'] for row in rows if row.get('path') == EXTERNAL_PATH]
@@ -127,9 +146,12 @@ class AgentRestarts:
             items += [{'type': 'text', 'style': 'warn', 'text': 'Missing safe restart check: ' + ', '.join(external)},
                       {'type': 'text', 'style': 'warn', 'text': EXTERNAL_RISK}]
         confirmation = 'Restart (missing safe restart check)' if external and args.get('resource') else 'Confirm restart' + (' including the listed external-check agents' if external else '')
-        items += [{'text': confirmation,
-                   'command': 'agents.restart.confirm', 'args': {'job': job_id, 'older_confirmed': bool(external)}},
-                  {'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}}]
+        if any(row['state'] == 'waiting' for row in rows):
+            items.append({'text': confirmation, 'command': 'agents.restart.confirm',
+                          'args': {'job': job_id, 'older_confirmed': bool(external)}})
+        else:
+            items.append({'type':'text','style':'warn','text':'Nothing can be restarted from this selection; see the reasons above. No agent is waiting.'})
+        items.append({'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
         self.ext.publish('agents-restart-confirm', {'title': 'Restart agent' if args.get('resource') else 'Restart all agents', 'items': items})
         return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100}}}
 
@@ -435,11 +457,15 @@ class AgentRestarts:
     def publish(self, job_id):
         with self.lock:
             job = copy.deepcopy(self.jobs[job_id])
-        items = [{'type': 'text', 'style': 'warn', 'text': NOTICE}]
+        waiting = sum(row['state'] == 'waiting' for row in job['agents'])
+        items = [{'type': 'text', 'style': 'warn', 'text': NOTICE},
+                 {'type':'text','text':str(waiting) + ' waiting; ' + str(sum(row['state'] == 'skipped' for row in job['agents'])) + ' skipped.'}]
         for row in job['agents']:
             items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ': ' + row['state']
                           + (' (' + row['path'] + ')' if row.get('path') else '')
                           + (' — ' + row['reason'] if row.get('reason') else '')})
+            if row.get('pane_choice'):
+                items.append({'type':'text','text':row['pane_choice']})
             if 'stop_requested' in row or row.get('stopped'):
                 items.append({'type': 'text', 'text': 'Stop reply: ' + row.get('stop_reply', 'not observed')
                     + '; old native exit: ' + ('observed ' + str(row.get('old_exit', {})) if row.get('stopped') else 'not confirmed')
@@ -464,7 +490,8 @@ class AgentRestarts:
                               'args': {'job': job_id, 'resource': row['resource']}})
             elif row['state'] == 'restarting':
                 items.append({'type': 'text', 'text': 'Native stop/resume may already be dispatched; cancellation cannot recall it.'})
-        items.append({'text': 'Cancel all waiting restarts', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
+        if waiting:
+            items.append({'text': 'Cancel all waiting restarts', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
         with self.lock:
             others = [(key, other['state']) for key, other in self.jobs.items() if key != job_id]
         for key, state in others:

@@ -49,6 +49,62 @@ class Bulk(unittest.TestCase):
         self.assertEqual(row['state'], 'waiting')
         self.assertEqual(row['view'], 'pane-r1')
 
+    def test_multiple_placed_panes_choose_and_disclose_one_instead_of_skipping(self):
+        self.ext.entries['view/other-r1']={'version':1,'value':{'kind':'panel','owner':'agents','resource':'r1'}}
+        self.ext.entries['doc/agent-restore/views/other-r1']={'version':1,'value':{'runtime':'pi','resource':'r1'}}
+        self.ext.entries['layout/main']['value']['tabs'].append({'title':'Other','node':{'view':'other-r1'}})
+        plan=self.flow.prepare({'resource':'r1'})
+        row=self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'],'waiting')
+        self.assertEqual(row['view'],'pane-r1')
+        text=str(self.ext.live['agents-restart-confirm'])
+        self.assertIn('2 placed panes',text)
+        self.assertIn('only pane-r1',text)
+        self.assertIn('other-r1',text)
+
+    def test_explicit_visible_pane_wins_over_another_placed_pane(self):
+        self.ext.entries['view/other-r1']={'version':1,'value':{'kind':'panel','owner':'agents','resource':'r1'}}
+        self.ext.entries['doc/agent-restore/views/other-r1']={'version':1,'value':{'runtime':'pi','resource':'r1'}}
+        self.ext.entries['layout/main']['value']['tabs'].append({'node':{'view':'other-r1'}})
+        plan=self.flow.prepare({'resource':'r1','view':'other-r1'})
+        self.assertEqual(self.flow.report({'job':plan['job']})['agents'][0]['view'],'other-r1')
+
+    def test_absent_placement_and_missing_resume_record_have_distinct_reasons(self):
+        self.ext.entries['layout/main']['value']['tabs']=[{'node':{'view':'pane-r2'}}]
+        absent=self.flow.prepare({'resource':'r1'})
+        self.assertIn('no placed agent pane',self.flow.report({'job':absent['job']})['agents'][0]['reason'])
+        del self.ext.entries['doc/agent-restore/views/pane-r2']
+        missing=self.flow.prepare({'resource':'r2'})
+        reason=self.flow.report({'job':missing['job']})['agents'][0]['reason']
+        self.assertIn('saved resume record',reason)
+        self.assertIn('pane-r2',reason)
+
+    def test_requested_pane_change_does_not_silently_restart_a_different_pane(self):
+        plan=self.flow.prepare({'resource':'r1','view':'no-longer-bound'})
+        row=self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'],'skipped')
+        self.assertIn('selected pane',row['reason'])
+
+    def test_report_does_not_offer_cancel_waiting_when_every_agent_was_skipped(self):
+        plan=self.flow.prepare({'resource':'r3'})
+        self.flow.report({'job':plan['job']})
+        text=str(self.ext.live['agents-restart-report'])
+        self.assertNotIn('Cancel all waiting restarts',text)
+        self.assertIn('0 waiting',text)
+
+    def test_other_owned_visible_panel_is_named_instead_of_claiming_no_pane(self):
+        self.ext.entries['view/pane-r1']['value']['owner']='native-provider'
+        plan=self.flow.prepare({'resource':'r1'})
+        reason=self.flow.report({'job':plan['job']})['agents'][0]['reason']
+        self.assertIn('pane-r1',reason)
+        self.assertIn('not agent-owned',reason)
+
+    def test_all_skipped_confirmation_has_no_misleading_restart_action(self):
+        self.flow.prepare({'resource':'r3'})
+        popup=self.ext.live['agents-restart-confirm']
+        self.assertFalse(any(item.get('command')=='agents.restart.confirm' for item in popup['items']))
+        self.assertIn('Nothing can be restarted',str(popup))
+
     def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
         plan = self.flow.prepare({})
         self.assertEqual(self.executed, [])

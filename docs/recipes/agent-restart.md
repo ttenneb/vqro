@@ -38,6 +38,12 @@ and original-pane binding. A typed no-effect refusal says **Not restarted** and 
 admission. A missing/uncertain stop reply is not the same thing; it stays fenced and is never retried automatically.
 One source cannot be reserved by overlapping single/bulk jobs: the other job says **already restarting**.
 
+A single-pane action pins the selected visible pane; if it changes, restart refuses rather than choosing another.
+For several placed agent panes, bulk deterministically selects the first eligible saved pane in layout/tab order
+and names it in confirmation/report, including which other panes remain unchanged. Unplaced adopted panels are
+ignored. No placed pane, a differently owned visible panel and a missing saved resume record have distinct
+messages. An all-skipped selection has no restart action or misleading waiting-cancellation footer.
+
 **Launch-notice relations to and from a restarted agent do not carry over yet.** This stage never rewrites a
 protected launch receipt or fabricates the old launcher relationship.
 
