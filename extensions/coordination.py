@@ -346,6 +346,15 @@ class CoordinationService:
         self.event.set()
 
     def on_event(self, event_type, data):
+        gate_returned = (event_type == 'command' and isinstance(data, dict)
+                         and data.get('name') == 'agents.restart.admission' and data.get('available') is True)
+        agents_reconnected = (event_type == 'extension' and isinstance(data, dict)
+                              and data.get('name') == 'agents' and (data.get('state') or {}).get('status') == 'running')
+        if gate_returned or agents_reconnected or event_type == 'missed':
+            if self.engine is not None:
+                self.engine.dispatch_dependency_changed()
+            self.dispatch_dirty = True
+            self.event.set()
         if event_type == 'resource.removed':
             reason = data.get('reason') or {}
             reason = reason.get('reason') if isinstance(reason, dict) else None
@@ -365,6 +374,8 @@ class CoordinationService:
         if event_type == "missed":
             self.items.gap()
         if event_type in ("resource", "resource.removed", "entries", "provider", "missed"):
+            if self.engine is not None:
+                self.engine.dispatch_dependency_changed(gate=False)
             self.inventory_dirty = True
             self.dispatch_dirty = True
             self.event.set()
@@ -759,7 +770,7 @@ class CoordinationService:
 
 
 def main():
-    ext = Extension("coord", event_types=["entries", "resource", "resource.removed", "provider", "missed", "operational"])
+    ext = Extension("coord", event_types=["entries", "resource", "resource.removed", "provider", "missed", "operational", "command", "extension"])
     CoordinationService(ext, defer_bootstrap=True).run()
 
 

@@ -1085,8 +1085,80 @@ def case_archive_abort():
     return {'owner_only': True, 'handover_frozen_refused': True, 'released_slot_reused': True, 'replanned_freed': 6}
 
 
+def case_admission_recovery():
+    """An absent/unreachable gate holds durable input; restoration alone delivers once."""
+    original = owner.call('workspace.get', {'key': 'extension/agents'})['value']
+    stub = ROOT / 'gate_unavailable.py'
+    unavailable_calls = ROOT / 'gate_unavailable.calls'
+    stub.write_text('import sys\nsys.path.insert(0, ' + repr(str(EXT)) + ')\n'
+                    'from vqro_ext import Extension, VqroError\n'
+                    'ext = Extension("agents")\n'
+                    'def unavailable(args):\n'
+                    '    with open(' + repr(str(unavailable_calls)) + ', "a") as log: log.write("call\\n")\n'
+                    '    raise VqroError("fixture gate unavailable", "unavailable")\n'
+                    'ext.command("agents.restart.admission", "Unavailable fixture gate")(unavailable)\next.run()\n')
+    def registered():
+        return any(row['name'] == 'agents.restart.admission' for row in owner.call(
+            'command.list', {'paged': True, 'prefix': 'agents.restart.admission', 'limit': 4})['commands'])
+    results = {}
+    for kind in ('missing', 'unreachable'):
+        scope('pause')
+        raw_set('extension/agents', dict(original, enabled=False))
+        wait(lambda: not registered(), label=kind + ': gate withdrawn')
+        if kind == 'unreachable':
+            raw_set('extension/agents', dict(original, argv=[python(), str(stub)]))
+            wait(registered, label=kind + ': unavailable gate registered')
+        calls = []
+        def receive(method, params):
+            calls.append(params)
+            return {'outcome': 'accepted', 'data': {'receipt': {'stage': 'admitted'}}}
+        facts = native()
+        facts['caps']['agent.send'] = {'modes': {'admit': {}},
+            'origin': [{'as': 'attributed_user', 'role': 'user', 'frame': 'sender_header'}]}
+        rid = agent('admission-' + kind, facts, handler=receive)
+        operation = op('admission-' + kind)
+        sent = cmd('inbox.send', {'op': operation, 'submission': operation, 'to': rid, 'mode': 'admit',
+                                'content': [{'type': 'text', 'text': 'durable gate fixture ' + kind}]})
+        scope('resume')
+        def completed_local_attempt():
+            row = cmd('inbox.get', {'delivery': sent['delivery']})
+            return row if row.get('result') else None
+        held = wait(completed_local_attempt, label=kind + ': local attempt held')
+        assert held['state'] in ('recorded', 'held') and held['attempt'] is None, held
+        assert held['reason'] == 'waiting_for_agents_extension' and held['failures'] == 0, held
+        assert held['result']['status'] == 'waiting for the agents extension', held
+        assert calls == [], calls
+        time.sleep(1.2)  # observe quietness; implementation has no timer/polling retry
+        quiet = cmd('inbox.get', {'delivery': sent['delivery']})
+        assert quiet['state'] == 'held' and quiet['attempt'] is None and calls == [], quiet
+        if kind == 'unreachable':
+            assert len(unavailable_calls.read_text().splitlines()) == 1, 'missing gate caused a hot retry loop'
+        # A normal extension restart retains this original durable delivery.
+        coord = owner.call('workspace.get', {'key': 'extension/coord'})['value']
+        raw_set('extension/coord', dict(coord, enabled=False))
+        wait(lambda: not any(row['name'] == 'coord.status' for row in owner.call('command.list')['commands']),
+             label=kind + ': coordination withdrawn')
+        raw_set('extension/coord', coord)
+        wait(lambda: cmd('status')['state'] == 'ready', 30, label=kind + ': coordination restarted')
+        persisted = cmd('inbox.get', {'delivery': sent['delivery']})
+        assert persisted['state'] in ('recorded', 'held') and persisted['attempt'] is None, persisted
+        scope('resume')  # ordinary restart recovery is paused; no input is recreated
+        raw_set('extension/agents', original)
+        wait(registered, label=kind + ': real gate restored')
+        wait(lambda: cmd('inbox.get', {'delivery': sent['delivery']})['state'] == 'accepted',
+             label=kind + ': exactly one native delivery after restore')
+        assert [row['args']['delivery'] for row in calls] == [sent['delivery']], calls
+        # Queries and the next existing maintenance pass cannot redeliver an ACK.
+        for _ in range(3):
+            assert cmd('inbox.get', {'delivery': sent['delivery']})['state'] == 'accepted'
+        assert len(calls) == 1, calls
+        results[kind] = {'pending_before_restore': True, 'durable_after_coord_restart': True,
+                         'native_before_restore': 0, 'native_after_restore': 1, 'same_delivery': True}
+    return results
+
+
 # Witness the bounded attention view before bulk uncertain-history fixtures fill it.
-CASES = {'request_fence_reset': case_request_fence_reset, 'membership_repair': case_membership_repair, 'request_routing': case_request_routing, 'ordering_visibility': case_ordering_visibility, 'brick': case_brick, 'idle': case_idle, 'membership': case_membership, 'identity': case_identity, 'reconcile': case_reconcile, 'names': case_names,
+CASES = {'admission_recovery': case_admission_recovery, 'request_fence_reset': case_request_fence_reset, 'membership_repair': case_membership_repair, 'request_routing': case_request_routing, 'ordering_visibility': case_ordering_visibility, 'brick': case_brick, 'idle': case_idle, 'membership': case_membership, 'identity': case_identity, 'reconcile': case_reconcile, 'names': case_names,
          'rawcycle': case_rawcycle, 'invalid_declaration': case_invalid_declaration,
          'window': case_window, 'handover': case_handover, 'archive': case_archive, 'queue_epoch': case_queue_epoch, 'handover_withdrawn': case_handover_withdrawn, 'archive_abort': case_archive_abort, 'handover_archive': case_handover_archive, 'pause_reporting': case_pause_reporting, 'recipe_history': case_recipe_history, 'compaction_identities': case_compaction_identities, 'declarations': case_declarations}
 core = None
@@ -1108,7 +1180,13 @@ try:
     if ops: owner.call('workspace.apply', {'ops': ops})
     decl = {'enabled': True, 'argv': [python(), str(EXT / 'coordination.py')], 'cwd': str(EXT),
             'manifest': json.loads((EXT / 'manifests/coord.json').read_text())}
-    owner.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'extension/coord', 'expect': 0, 'value': decl}]})
+    agents_decl = {'enabled': True, 'argv': [python(), str(EXT / 'agents.py')], 'cwd': str(EXT),
+                   'manifest': json.loads((EXT / 'manifests/agents.json').read_text())}
+    owner.call('workspace.apply', {'ops': [
+        {'op': 'set', 'key': 'extension/agents', 'expect': 0, 'value': agents_decl},
+        {'op': 'set', 'key': 'extension/coord', 'expect': 0, 'value': decl}]})
+    wait(lambda: any(row['name'] == 'agents.restart.admission' for row in owner.call(
+        'command.list', {'paged': True, 'prefix': 'agents.restart.admission', 'limit': 4})['commands']), 30)
     wait(lambda: cmd('status')['state'] == 'ready', 30)
     scope('resume')
     for name in (ARGS.cases or list(CASES)):

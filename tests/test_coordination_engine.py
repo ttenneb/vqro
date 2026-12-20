@@ -100,12 +100,29 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(pending['failures'], 0)
                 self.assertEqual(self.ledger, [])
                 self.assertIsNone(self.engine.dispatch_one(), 'local deferral must prevent a hot dispatch loop')
-                self.now += 1100
+                self.now += 100000
+                self.assertIsNone(self.engine.dispatch_one(), 'time alone cannot reoffer a missing gate')
                 self.engine = self.make_engine()  # durable intent survives extension restart
                 self.resume()
                 self.assertEqual(self.engine.dispatch_one()['state'], 'accepted')
                 self.assertEqual([row[2]['delivery'] for row in self.ledger], [sent['delivery']])
                 self.assertIsNone(self.engine.dispatch_one())
+
+    def test_gate_return_event_during_unstarted_failure_is_not_lost(self):
+        from coordination_engine import NativeNotInvoked
+        from vqro_ext import VqroError
+        sent = self.send()
+        self.resume()
+        def absent(*_args):
+            self.engine.dispatch_dependency_changed()
+            raise NativeNotInvoked(VqroError('old gate disappeared', 'unavailable'))
+        self.engine.invoke = absent
+        self.engine.dispatch_one()
+        self.assertEqual(self.ledger, [])
+        self.engine.invoke = self.invoke
+        self.assertEqual(self.engine.dispatch_one()['state'], 'accepted')
+        self.assertEqual([row[2]['delivery'] for row in self.ledger], [sent['delivery']])
+        self.assertIsNone(self.engine.dispatch_one())
 
     def test_unstarted_recipe_tail_after_prior_native_effect_stays_partial_and_never_replays(self):
         from coordination_engine import NativeNotInvoked

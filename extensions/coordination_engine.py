@@ -110,6 +110,8 @@ class Coordinator:
         self.permits = set()
         self.attention = {}
         self.native_inflight = {}
+        self.dispatch_generation = nonce("dispatch:")
+        self.native_dispatch_generation = nonce("dispatch:")
         self.refused_ops = set()
         self.refusal_epoch = None
         self.expire_ops = False
@@ -1087,6 +1089,11 @@ class Coordinator:
                 policy.allowed(record["from"]["principal"], step_right, agent)
                 for step_right in ("queue", "interrupt", "send:start")):
             return "no_grant"
+        waiting = record.get("dispatch_wait")
+        if at is None and isinstance(waiting, dict):
+            generation = self.dispatch_generation if waiting.get('kind') == 'gate' else self.native_dispatch_generation
+            if waiting.get('generation') == generation:
+                return "waiting_for_agents_extension"
         if record.get("retry_wait"):
             # Busy retry needs a later actual idle transition, never a polling loop.
             marker = [native.get("epoch"), native.get("completion"), native.get("state")]
@@ -1142,11 +1149,14 @@ class Coordinator:
         attempt = {"id": nonce("a:"), "strategy": record.get("strategy") or record["mode"],
                    "session": effective_session, "control_epoch": self.control_epoch,
                    "claimant": consumer or "dispatcher", "consumer": consumer, "at": at,
-                   "claim": nonce("claim:"), "steps": [], "started_ms": self.clock()}
+                   "claim": nonce("claim:"), "steps": [], "started_ms": self.clock(),
+                   "dispatch_generation": self.dispatch_generation,
+                   "native_dispatch_generation": self.native_dispatch_generation}
         if record.get("result"):
             record["previous"] = {"attempt": (record.get("attempt") or {}).get("id"), "sha256": digest(record["result"])}
         record.update(state="claimed", reason=None, attempt=attempt, result=None)
         record.pop("retry_wait", None)
+        record.pop("dispatch_wait", None)
         record.pop("reason_consumer", None)
         work.put("message/" + record["delivery"], record)
         return record
@@ -1288,6 +1298,8 @@ class Coordinator:
                 if not isinstance(result, dict) or result.get("outcome") not in ("accepted", "observed", "dispatched", "rejected", "indeterminate"):
                     result = {"outcome": "indeterminate", "error": {"kind": "invalid_native_result"}, "raw_native": result}
             except Exception as error:
+                if isinstance(error, NativeNotInvoked) and not outcomes:
+                    return self._defer_uninvoked(record, error)
                 result, reported = self._rpc_outcome(error)
             coordinated = reported is None
             outcomes.append({"op": op, "outcome": result.get("outcome"),
@@ -1299,6 +1311,40 @@ class Coordinator:
                 # No acknowledgement that a prerequisite completed: do not run its tail.
                 return self._finish_attempt(record, outcomes, result, partial=True)
         return self._finish_attempt(record, outcomes, outcomes[-1]["native"], partial=False)
+
+    def dispatch_dependency_changed(self, *, gate=True):
+        """A real dependency event reoffers known-unstarted input; never a timer."""
+        with self.lock:
+            if gate:
+                self.dispatch_generation = nonce("dispatch:")
+            self.native_dispatch_generation = nonce("dispatch:")
+
+    def _defer_uninvoked(self, original, error):
+        """Restore only a positively unstarted claim, using normal durable dispatch.
+
+        No native receipt is fabricated. Any completed/uncertain recipe prefix
+        takes the existing partial path instead and can never be replayed here.
+        """
+        with self.lock:
+            if not self.current:
+                return {"state": "unknown", "reason": "owner_replaced"}
+            work = Working(self)
+            record = self._record(work, original["delivery"])
+            if (record.get("state") != "claimed" or
+                    (record.get("attempt") or {}).get("id") != original["attempt"]["id"]):
+                return {"state": record["state"], "reason": "attempt_changed"}
+            result = {"state": "held", "reason": "waiting_for_agents_extension", "native": None,
+                      "status": "waiting for the agents extension",
+                      "coordination": {"source": "managed_producer_pre_dispatch", "sent": False,
+                                       "kind": getattr(error, "kind", None) or "unavailable",
+                                       "message": str(error)[:512]}}
+            kind = 'native' if getattr(error, 'kind', None) == 'busy' else 'gate'
+            generation = original['attempt']["native_dispatch_generation" if kind == 'native' else "dispatch_generation"]
+            record.update(state="held", reason="waiting_for_agents_extension", attempt=None, result=result,
+                          dispatch_wait={'kind': kind, 'generation': generation})
+            work.put("message/" + record["delivery"], record)
+            work.commit(control=True)
+            return copy.deepcopy(result)
 
     def _send_args(self, record, mode):
         args = {"v": 0, "mode": mode, "content": record["content"], "delivery": record["delivery"],
