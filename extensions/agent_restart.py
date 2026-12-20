@@ -679,7 +679,9 @@ class AgentRestarts:
         items = []
         for row in job['agents']:
             state = row['state']
-            if row.get('finish_host'):
+            if row.get('startup_terminal'):
+                text = row['final_message'] + ' ' + row['next_step']
+            elif row.get('finish_host'):
                 text = 'Restart not finished. Finish to reconnect this pane.'
             elif state == 'restarted':
                 text = 'Reconnected. Check startup details.' if row.get('setup_confirmed') is False else 'Restarted.'
@@ -700,6 +702,9 @@ class AgentRestarts:
                 entry = self.ext.entries.get('view/' + row['view'], {}).get('value', {})
                 if entry.get('owner') == 'agents' and entry.get('resource') == row['resource'] and not entry.get('publication_paused'):
                     self.ext.publish(row['view'], self.pending_panel(row['resource']))
+            if row.get('running_agent'):
+                items.append({'text': 'Open running agent', 'command': 'agents.show',
+                              'args': {'resource': row['running_agent']}})
             if row.get('path') == LEGACY_PATH:
                 items.append({'type': 'text', 'style': 'warn', 'text': LEGACY_NOTICE})
                 if state == 'waiting' and row.get('human_available') and job['state'] == 'confirmed':
@@ -749,6 +754,9 @@ class AgentRestarts:
                 items.append({'type':'text','text':text})
             if row.get('stop_actor'):
                 items.append({'type':'text','text':'Legacy stop dispatch service: '+row['stop_actor']+'; live principal/initiator forwarded.'})
+            for key, label in (('startup', 'Original startup observation'), ('finish_observation', 'Latest finish observation')):
+                if row.get(key):
+                    items.append({'type': 'text', 'text': label + ': ' + str(row[key])})
             if row.get('setup_notice'):
                 items.append({'type': 'text', 'style': 'warn', 'text': 'Startup setup: ' + row['setup_notice']})
             if row.get('pane_placement'):

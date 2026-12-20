@@ -20,6 +20,7 @@ PREFIX = 'doc/agent-restore/views/'
 COMMAND = 'vqro-restart-quiesce'
 LIMIT = 128
 EXIT_WAIT = 8
+TERMINAL_STARTUP = frozenset(('ended', 'replaced', 'lost', 'ambiguous', 'retired'))
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
 
 
@@ -338,6 +339,32 @@ class PiRestarts:
                     raise VqroError('Placement was not confirmed; inspect the existing bound agent, never replay.','indeterminate')
                 result['pane_placement'] = shown['placement']
 
+    @staticmethod
+    def startup_observation(answer):
+        return {key: copy.deepcopy(answer[key]) for key in
+                ('state', 'notice', 'host', 'agent', 'host_state', 'launch_error', 'setup_confirmed') if key in answer}
+
+    def startup_final(self, source, answer, result):
+        """A terminal observation cannot authorize another finish or spawn."""
+        state = answer.get('state')
+        message, next_step = {
+            'ended': ('The replacement stopped.', 'Use Restore to reopen the saved conversation.'),
+            'retired': ('The replacement stopped.', 'Use Restore to reopen the saved conversation.'),
+            'replaced': ('The replacement host changed.', 'Inspect the existing host and saved conversation before starting anything.'),
+            'lost': ('The launch recovery record is unavailable.', 'Use the existing agent if it is running; otherwise restore the saved conversation.'),
+            'ambiguous': ('More than one agent registered.', 'Choose the existing agent to keep; do not restart again.'),
+        }.get(state, ('Startup cannot be finished here.', 'Inspect the existing host and saved conversation.'))
+        observed = self.ext.resources.get(answer.get('agent'), {})
+        if (observed.get('available') is True and observed.get('state') == 'live'
+                and facts(observed).get('lifecycle') == 'live'
+                and (facts(observed).get('session') or {}).get('id') == (facts(source).get('session') or {}).get('id')):
+            result['running_agent'] = observed['id']
+            next_step = 'Agent ' + observed['id'] + ' is reported running. Use its existing pane; do not start another.'
+        result.update(state='failed', startup_terminal=True, final_message=message, next_step=next_step,
+                      reason=message + ' ' + next_step)
+        result.pop('finish_host', None)
+        return result
+
     def finish(self, args):
         owner = self.owner()
         host = args.get('host')
@@ -347,6 +374,11 @@ class PiRestarts:
             plan, source, result = copy.deepcopy(saved)
         if owner != plan['owner']: raise VqroError('Workspace owner changed; inspect the restart explicitly.', 'conflict')
         answer = self.ext._agent_launches.finish({'host': host})
+        result['finish_observation'] = self.startup_observation(answer)
+        if answer.get('state') in TERMINAL_STARTUP:
+            with self.lock:
+                self.pending.pop(host, None)
+            return self.startup_final(source, answer, result)
         partial_setup = answer.get('state') == 'partial' and answer.get('setup_confirmed') is False and answer.get('agent')
         if answer.get('ready') is False and not partial_setup:
             return dict(result, state='pending', reason=answer.get('notice', 'Restart is not finished yet.'))
@@ -477,11 +509,13 @@ class PiRestarts:
                             show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1)
             result.update({key: answer[key] for key in ('host', 'agent') if key in answer})
             if answer.get('outcome') == 'observed' and answer.get('host') and (not answer.get('agent') or answer.get('ready') is False):
+                result['startup'] = self.startup_observation(answer)
+                if answer.get('state') in TERMINAL_STARTUP:
+                    return self.startup_final(source, answer, result)
                 result['finish_host'] = answer['host']
                 with self.lock:
                     self.pending[answer['host']] = (copy.deepcopy(plan), copy.deepcopy(source), copy.deepcopy(result))
-                result.update(state='pending', startup={'state': answer.get('state'), 'notice': answer.get('notice')},
-                              reason='Restart is not finished yet. Finish restart to reconnect this pane.')
+                result.update(state='pending', reason='Restart is not finished yet. Finish restart to reconnect this pane.')
                 return result
             self.complete(plan, source, answer, result)
         except Exception as error:
