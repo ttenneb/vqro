@@ -200,6 +200,12 @@ class HeadlessParentPlacementTests(unittest.TestCase):
     def core(self, *, unplaced_view=False, other_layout=False):
         from agent_fixture import FakeCore
         core = FakeCore('pi')
+        original_call = core.call
+        def call(method, params):
+            if method == 'command.list' and params.get('name') == 'collections.observe':
+                return {'commands': [{'name': 'collections.observe', 'available': True}]}
+            return original_call(method, params)
+        core.call = call  # These headless-parent cases run with the Helpers service available.
         core.caller_record = dict.fromkeys(('actor','principal','initiator'), 'p:parent')
         core.caller_record['author'] = 'client:parent'
         core.resources['parent'] = {'id':'parent','kind':'agent','principal':'p:parent',

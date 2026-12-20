@@ -167,6 +167,13 @@ def prepare_launch(ext, args):
     args.pop('_helpers_note', None)
     if 'placement' in args or not hasattr(ext, 'caller'):
         return args
+    # Automatic organization belongs to the running service, not merely to an
+    # installed helper module. Decide before spawn: absent/disabled Collections
+    # keeps ordinary placement; a later Helpers failure must never place twice.
+    commands = ext.vqro.call('command.list', {
+        'paged': True, 'name': 'collections.observe', 'limit': 1, 'summary': True}).get('commands', [])
+    if not any(row.get('name') == 'collections.observe' and row.get('available') is True for row in commands):
+        return args
     owner = parent_identity(ext)
     if owner is None:
         return args

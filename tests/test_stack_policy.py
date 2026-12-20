@@ -266,6 +266,26 @@ class StackPolicyTests(unittest.TestCase):
         with self.assertRaises(VqroError):
             prepare_launch(self.core, {'context':{'layout':'main','layout_version':0,'path':[0]}})
 
+    def test_absent_helpers_service_keeps_ordinary_launch_placement(self):
+        self.core.who = 'p:parent'
+        self.core.handlers.pop('collections.observe')
+        args = {'context': {'layout': 'main'}, '_helpers': {'claimed': True}, '_helpers_note': 'claimed'}
+        original = copy.deepcopy(args)
+        self.assertEqual(prepare_launch(self.core, args), {'context': {'layout': 'main'}})
+        self.assertEqual(args, original, 'preparation must not mutate caller arguments')
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in self.core.calls))
+
+    def test_unavailable_helpers_service_keeps_ordinary_launch_placement(self):
+        self.core.who = 'p:parent'
+        original_call = self.core.call
+        def call(method, params=None):
+            if method == 'command.list':
+                self.assertEqual(params, {'paged': True, 'name': 'collections.observe', 'limit': 1, 'summary': True})
+                return {'commands': [{'name': 'collections.observe', 'available': False}]}
+            return original_call(method, params)
+        with mock.patch.object(self.core, 'call', side_effect=call):
+            self.assertEqual(prepare_launch(self.core, {}), {})
+
     def test_explicit_placement_is_not_overridden(self):
         self.core.who = 'p:parent'
         args = {'placement': {'where': 'right'}, 'context': {'layout': 'main', 'path': [0]}}
