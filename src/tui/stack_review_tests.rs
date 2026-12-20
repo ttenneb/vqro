@@ -52,11 +52,11 @@ async fn a_late_attach_at_an_old_size_dispatches_current_resize_and_waits_for_pa
         .unwrap()
         .unwrap();
     app.on_msg(reply);
-    let events = barrier(&app, &mut incoming).await;
-    assert_eq!(events.len(), 1, "the attach request was for the old size");
-    assert_eq!(events[0].0, "stream.resize");
-    assert_eq!(events[0].1["stream"], 23);
-    assert_eq!(events[0].1["cols"], 41);
+    let resize = super::round2::resize_request(&mut incoming).await;
+    assert_eq!(resize["params"]["stream"], 23);
+    assert_eq!(resize["params"]["cols"], 41);
+    server.respond(resize["id"].clone(), Ok(json!({"outcome":"dispatched"})));
+    super::round2::message(&mut app, &mut messages).await;
     app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
     assert!(barrier(&app, &mut incoming).await.is_empty());
     paint(&mut app, 42, 12);
@@ -73,7 +73,7 @@ async fn a_late_attach_at_an_old_size_dispatches_current_resize_and_waits_for_pa
 #[tokio::test]
 async fn refused_resize_pauses_keys_paste_and_program_mouse_until_a_new_assignment_is_painted() {
     for kind in ["unsupported", "not_owner", "unavailable"] {
-        let (mut app, _server, mut incoming) = terminal_app();
+        let (mut app, server, mut incoming, mut messages) = terminal_app_full();
         barrier(&app, &mut incoming).await;
         let key = app.leaves[0].clone();
         app.terms
@@ -81,9 +81,9 @@ async fn refused_resize_pauses_keys_paste_and_program_mouse_until_a_new_assignme
             .unwrap()
             .feed(b"\x1b[?1003h\x1b[?1006h");
         paint(&mut app, 42, 12);
-        let resize = barrier(&app, &mut incoming).await;
-        assert_eq!(resize.len(), 1);
-        assert_eq!(resize[0].0, "stream.resize");
+        let resize = super::round2::resize_request(&mut incoming).await;
+        server.respond(resize["id"].clone(), Ok(json!({"outcome":"dispatched"})));
+        super::round2::message(&mut app, &mut messages).await;
         app.on_incoming(Incoming::Notification{method:"stream.error".into(),params:json!({"stream":17,"error":{"code":kind,"message":"resize refused"},"outcome":"rejected"})});
         app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         app.paste("old paste");
@@ -104,7 +104,9 @@ async fn refused_resize_pauses_keys_paste_and_program_mouse_until_a_new_assignme
             "pending paint"
         );
         paint(&mut app, 44, 12);
-        assert_eq!(barrier(&app, &mut incoming).await[0].0, "stream.resize");
+        let resize = super::round2::resize_request(&mut incoming).await;
+        server.respond(resize["id"].clone(), Ok(json!({"outcome":"dispatched"})));
+        super::round2::message(&mut app, &mut messages).await;
         app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
         let sent = barrier(&app, &mut incoming).await;
         assert_eq!(sent.len(), 1);

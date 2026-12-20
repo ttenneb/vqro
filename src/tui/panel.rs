@@ -247,19 +247,17 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     } else { r };
     if kind(&r.item) == "composer" {return composer_surface_height(&r.item,st.composers.get(&r.id),width);}
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
-        let total = body_len(r, block_width(r, width));
-        let open = unfolded(r, st);
-        let shown = match (fold(&r.item), open) { (Some(n), false) => n.min(total), _ => total };
-        let (card, frame) = message_look(&r.item, SUPPORTED);
-        let message = kind(&r.item) == "message";
-        let height = shown + 2 * usize::from(card) + usize::from(message)
-            + usize::from(message && frame) + usize::from(!inline_fold(&r.item) && fold_label(&r.item, total, open).is_some());
-        return height.clamp(1, u16::MAX as usize) as u16;
+        return block_height(r,width,unfolded(r,st));
     }
     if kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) {
         return body_len(r, text_layout(r, width).width).clamp(1, u16::MAX as usize) as u16;
     }
     lines(&r.item, width, icons)
+}
+
+fn block_height(r:&Flat,width:u16,open:bool)->u16{
+    let total=body_len(r,block_width(r,width));let shown=match(fold(&r.item),open){(Some(n),false)=>n.min(total),_=>total};let(card,frame)=message_look(&r.item,SUPPORTED);let message=kind(&r.item)=="message";
+    (shown+2*usize::from(card)+usize::from(message)+usize::from(message&&frame)+usize::from(!inline_fold(&r.item)&&fold_label(&r.item,total,open).is_some())).clamp(1,u16::MAX as usize) as u16
 }
 
 #[cfg(test)]
@@ -1239,8 +1237,8 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     let text = text_layout(r, row.width);
     let necessary=r.item["essential"]==true||matches!(r.item["style"].as_str(),Some("warn"|"error"))||kind(&r.item)=="composer";
     if necessary {
-        let expected=if kind(&r.item)=="composer" {composer_surface_height(&r.item,comp.map(|(c,_)|c),row.width)}else{lines(&r.item,row.width,icons)};
-        hits.surfaces.push((row,i,skip==0&&row.height>=expected&&r.item["_tui_tiny"]!=true));
+        let expected=if kind(&r.item)=="composer" {composer_surface_height(&r.item,comp.map(|(c,_)|c),row.width)}else if kind(&r.item)=="message"||fold(&r.item).is_some(){block_height(r,row.width,open)}else{lines(&r.item,row.width,icons)};
+        hits.surfaces.push((Rect{height:expected,..row},i,skip==0&&row.height>=expected&&r.item["_tui_tiny"]!=true));
     }
     // Multi-line text selection is a full-width card, including blank lines, indent and marker columns.
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.

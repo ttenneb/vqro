@@ -7,7 +7,13 @@ use std::sync::{
 };
 
 pub(super) enum SizeQualification {
-    Pending { size: (u16, u16), dispatched: bool },
+    Pending {
+        size: (u16, u16),
+        stream: u64,
+        request: u64,
+        dispatched: bool,
+        painted: bool,
+    },
     Refused(String),
 }
 
@@ -74,6 +80,117 @@ impl<T> std::ops::Deref for Cache<T> {
 }
 
 impl super::App {
+    pub(super) fn request_terminal_resize(&mut self, view: &str, stream: u64, size: (u16, u16)) {
+        self.invalidate_inputs(vec![view.into()], "terminal resize pending", true);
+        self.next_terminal_resize = self.next_terminal_resize.saturating_add(1);
+        let request = self.next_terminal_resize;
+        let connection = self.connection;
+        self.terminal_sizes.insert(
+            view.into(),
+            SizeQualification::Pending {
+                size,
+                stream,
+                request,
+                dispatched: false,
+                painted: false,
+            },
+        );
+        let deadline = std::time::Duration::from_secs(10);
+        match self.peer.submit_call(
+            "stream.resize",
+            serde_json::json!({"stream":stream,"cols":size.0,"rows":size.1}),
+            tokio::time::Instant::now() + deadline,
+        ) {
+            Ok(mut ticket) => {
+                let (msgs, view) = (self.tx.clone(), view.to_string());
+                tokio::spawn(async move {
+                    let result = ticket.reply(deadline).await;
+                    let _ = msgs.send(super::Msg::Resized {
+                        connection,
+                        view,
+                        stream,
+                        size,
+                        request,
+                        result,
+                    });
+                });
+            }
+            Err(error) => {
+                self.terminal_sizes
+                    .insert(view.into(), SizeQualification::Refused(error.to_string()));
+                self.message =
+                    format!("Input paused — resize not dispatched: {error}; nothing replayed");
+            }
+        }
+    }
+    pub(super) fn resize_reply(
+        &mut self,
+        connection: u64,
+        view: String,
+        stream: u64,
+        size: (u16, u16),
+        request: u64,
+        result: crate::rpc::RpcResult,
+    ) {
+        if connection != self.connection
+            || !self.connected
+            || !self.terms.get(&view).is_some_and(|t| {
+                t.stream == Some(stream)
+                    && t.size == size
+                    && self.is_current_terminal(&view, &t.resource)
+            })
+        {
+            return;
+        }
+        let Some(SizeQualification::Pending {
+            size: current,
+            stream: current_stream,
+            request: current_request,
+            dispatched,
+            painted,
+        }) = self.terminal_sizes.get_mut(&view)
+        else {
+            return;
+        };
+        if *current != size || *current_stream != stream || *current_request != request {
+            return;
+        }
+        match result {
+            Ok(reply) if reply["outcome"] == "dispatched" => {
+                *dispatched = true;
+                if *painted {
+                    self.terminal_sizes.remove(&view);
+                }
+            }
+            other => {
+                let why = match other {
+                    Err(error) => error.to_string(),
+                    Ok(reply) => format!("resize outcome not dispatched: {}", reply["outcome"]),
+                };
+                self.invalidate_inputs(vec![view.clone()], "resize refused or unknown", true);
+                self.terminal_sizes
+                    .insert(view, SizeQualification::Refused(why.clone()));
+                self.message = format!("Input paused — {why}; Zoom / enlarge; nothing replayed");
+            }
+        }
+    }
+    fn overlay_transition(&mut self) {
+        self.cancel_child_capture("client overlay changed");
+        self.invalidate_all_inputs("client overlay changed", false);
+    }
+    pub(super) fn set_overlay(&mut self, overlay: Option<super::Overlay>) {
+        if self.overlay.is_none() && overlay.is_none() {
+            return;
+        }
+        self.overlay_transition();
+        self.overlay = overlay;
+    }
+    pub(super) fn take_overlay(&mut self) -> Option<super::Overlay> {
+        if self.overlay.is_some() {
+            self.overlay_transition();
+        }
+        self.overlay.take()
+    }
     pub(super) fn input_epoch(&self, key: &str) -> u64 {
         self.input_fences
             .get(key)
@@ -211,6 +328,14 @@ pub(super) fn signature(value: &Value) -> Value {
                     "kind",
                     "title",
                     "text",
+                    "body",
+                    "frame",
+                    "card",
+                    "spinner",
+                    "checked",
+                    "options",
+                    "value",
+                    "columns",
                     "description",
                     "placeholder",
                     "style",

@@ -216,6 +216,7 @@ const COMPOSER_UNKNOWN: &str = "Outcome unknown — not resent";
 
 enum Msg {
     Attached { connection: u64, attachment: u64, view: String, resource: String, size:(u16,u16), result: Result<u64, String> },
+    Resized {connection:u64,view:String,stream:u64,size:(u16,u16),request:u64,result:crate::rpc::RpcResult},
     Info(String),
     /// A command finished: say so unless something newer took the status line.
     Done(String),
@@ -369,6 +370,7 @@ struct App {
     input_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
     input_fences: HashMap<String,Arc<std::sync::atomic::AtomicU64>>,
     terminal_sizes: HashMap<String,stack_input::SizeQualification>,
+    next_terminal_resize:u64,
     next_attachment: u64,
     next_composer_send: u64,
     composer_closed: Option<String>,
@@ -770,7 +772,7 @@ impl App {
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
-            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), input_fences: HashMap::new(), terminal_sizes: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, pending_view_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
+            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), input_fences: HashMap::new(), terminal_sizes: HashMap::new(), next_terminal_resize:0, next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, pending_view_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
             quit: false, connected: true, connection: 0,
             generation: 0, resyncing: false, buffered: Vec::new(), buffered_bytes: 0, recovery_only: false, retry_snapshot: None, snapshot_retries: 0,
@@ -845,7 +847,7 @@ impl App {
                     self.pstate.insert("@popup".into(), panel::State::default());
                     self.panel_selections.remove("@popup");
                 }
-                self.overlay = Some(Overlay::Popup { view: view.clone(), width, ctx });
+                self.set_overlay(Some(Overlay::Popup { view: view.clone(), width, ctx }));
                 if self.message.starts_with("opening ") { self.message.clear(); }
                 if let Some(row) = reveal {
                     self.pending_popup_reveal = Some((view, json!({"action":"reveal","row":row})));
@@ -915,7 +917,7 @@ impl App {
     /// Entering safe mode opens the built-in chooser; leaving it closes the chooser.
     fn safe_mode_changed(&mut self, on: bool, was: bool) {
         if on && !was { self.open_safe_chooser(); }
-        if !on && matches!(&self.overlay,Some(Overlay::Popup{view,..}) if view==SAFE_MODE_VIEW) { self.overlay=None; }
+        if !on && matches!(&self.overlay,Some(Overlay::Popup{view,..}) if view==SAFE_MODE_VIEW) { self.set_overlay(None); }
     }
 
     /// Output of the stream just typed into, shortly after the input: the program's echo or answer to a
@@ -1237,9 +1239,10 @@ impl App {
                 self.pending_popup = None;
                 self.drop_popup_reveal(false);
                 if matches!(self.overlay, Some(Overlay::Popup { .. })) {
-                    self.overlay = None;
+                    self.set_overlay(None);
                 }
             }
+            Msg::Resized{connection,view,stream,size,request,result}=>self.resize_reply(connection,view,stream,size,request,result),
             Msg::Attached { connection, attachment, view, resource, size, result } => {
                 // Stream ids are scoped to a connection. Never close or adopt a stale id on the new peer.
                 if connection != self.connection || !self.connected {
@@ -1255,6 +1258,7 @@ impl App {
                     return;
                 }
                 self.invalidate_inputs(vec![view.clone()],"terminal attachment changed",true);
+                let mut corrective=None;
                 let t = self.terms.get_mut(&view).unwrap();
                 t.attaching = false;
                 match result {
@@ -1264,12 +1268,12 @@ impl App {
                             t.close(reason);
                         } else {
                             t.stream = Some(sid);
-                            if size!=t.size{self.peer.notify("stream.resize",json!({"stream":sid,"cols":t.size.0,"rows":t.size.1}));}
+                            if size!=t.size{corrective=Some((sid,t.size));}
                             t.retry_at = None;
                             t.closed = None;
                             self.view_streams.lock().unwrap().insert(view.clone(), sid);
-                            self.terminal_sizes.insert(view.clone(),stack_input::SizeQualification::Pending{size:t.size,dispatched:true});
-                            self.stream_view.insert(sid, view);
+                            self.terminal_sizes.insert(view.clone(),stack_input::SizeQualification::Pending{size:t.size,stream:sid,request:0,dispatched:size==t.size,painted:false});
+                            self.stream_view.insert(sid, view.clone());
                             for bytes in self.early.remove(&sid).unwrap_or_default() {
                                 t.feed(&bytes);
                             }
@@ -1280,6 +1284,7 @@ impl App {
                     }
                     Err(e) => t.close(e),
                 }
+                if let Some((stream,size))=corrective{self.request_terminal_resize(&view,stream,size);}
             }
         }
     }
@@ -1452,7 +1457,7 @@ impl App {
         if is_prefix{self.cancel_child_capture("recovery opened");}
         // The prefix reaches recovery from popups, filters and anything opened over them (a drop-down,
         // prompt or picker is cancelled; a popup waiting underneath returns when the prefix menu closes).
-        if is_prefix && (self.filtering.is_some() || matches!(self.overlay,Some(Overlay::Popup{..}|Overlay::Menu{..}|Overlay::Input{..}|Overlay::Pick{..}))) {self.filtering=None;self.overlay=Some(Overlay::Prefix{sel:0});return;}
+        if is_prefix && (self.filtering.is_some() || matches!(self.overlay,Some(Overlay::Popup{..}|Overlay::Menu{..}|Overlay::Input{..}|Overlay::Pick{..}))) {self.filtering=None;self.set_overlay(Some(Overlay::Prefix{sel:0}));return;}
         if self.filtering.is_some() {
             return self.on_filter_key(k);
         }
@@ -1480,7 +1485,7 @@ impl App {
         }
         if is_prefix {
             self.invalidate_all_inputs("recovery opened",false);
-            self.overlay = Some(Overlay::Prefix { sel: 0 });
+            self.set_overlay(Some(Overlay::Prefix { sel: 0 }));
             return;
         }
         if let Some((stack,entry))=self.stack_title.clone() {
@@ -1609,7 +1614,7 @@ impl App {
         self.drop_popup_reveal(false);
         self.safe_selected=self.ws.safe_mode_allow.clone();
         self.pstate.remove("@popup");
-        self.overlay=Some(Overlay::Popup { view:SAFE_MODE_VIEW.into(),width:76,ctx:json!({}) });
+        self.set_overlay(Some(Overlay::Popup { view:SAFE_MODE_VIEW.into(),width:76,ctx:json!({}) }));
     }
 
     /// Recovery UI is the shared model's content (`ui_model::recovery`), never published or supplied by an extension.
@@ -2061,9 +2066,9 @@ impl App {
         }
         if focus_target {
             self.pending_popup = None; self.drop_popup_reveal(false); self.under = None;
-            if key == "@popup" { self.overlay = popup; self.pending_focus = None; }
+            if key == "@popup" { self.set_overlay(popup); self.pending_focus = None; }
             else {
-                self.overlay = None; self.unzoom();
+                self.set_overlay(None); self.unzoom();
                 if let Some(at) = self.leaves.iter().position(|view| view == &key) { self.focus = at; }
                 self.pending_focus = Some(key.clone());
             }
@@ -2505,7 +2510,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => {
                 let st = self.pstate.entry("@popup".into()).or_default();
                 if st.filter.is_empty() {
-                    self.overlay = None;
+                    self.set_overlay(None);
                 } else {
                     st.filter.clear();
                 }
@@ -2558,7 +2563,7 @@ impl App {
     fn on_prefix_key(&mut self, k: KeyEvent, is_prefix: bool) {
         if is_prefix {
             // The prefix twice sends it to the program.
-            self.overlay = None;
+            self.set_overlay(None);
             let (app_cursor, ext) = self.leaves.get(self.focus).and_then(|v| self.terms.get(v)).map(|t| (t.emu.application_cursor(), t.modes.extended())).unwrap_or_default();
             if let Some(bytes) = keys::encode(&k, app_cursor, ext) {
                 self.send_to_focused(bytes);
@@ -2569,7 +2574,7 @@ impl App {
         let ctx = self.ctx_leaf(self.focus);
         // A bound key runs; otherwise arrows and Enter work the menu.
         if let Some((n, b)) = name.as_deref().and_then(|n| Some((n, self.binding_for(n, &ctx)?))) {
-            self.overlay = None;
+            self.set_overlay(None);
             self.run_binding(&b);
             self.arm_repeat(&b);
             // Echo what ran, unless the binding opened a prompt that owns the status line.
@@ -2587,7 +2592,7 @@ impl App {
                 _ => {}
             }
         }
-        self.overlay = None;
+        self.set_overlay(None);
         if let Some(name) = name.filter(|n| n != "Esc") {
             // Say so before anything prompts: a pane-specific key does nothing here, harmlessly.
             match self.bound_elsewhere(&name, &ctx) {
@@ -2667,7 +2672,7 @@ impl App {
         let prefix = self.prefix_items();
         // `sel` of a menu or picker counts the rows its query keeps.
         let matches = self.pick_matches();
-        match self.overlay.take() {
+        match self.take_overlay() {
             Some(Overlay::Prefix { sel }) => {
                 if let Some(row) = prefix.get(sel) {
                     self.run_binding(&row.binding);
@@ -2694,7 +2699,7 @@ impl App {
                     return self.run_command(&name, args, ctx, None);
                 }
                 if self.ws.commands.get(&name).and_then(|c| c["input"].as_str()).is_some_and(|s| !s.trim().is_empty()) {
-                    self.overlay = Some(Overlay::Palette { query: format!("{name} "), sel: 0 });
+                    self.set_overlay(Some(Overlay::Palette { query: format!("{name} "), sel: 0 }));
                     return;
                 }
                 // A command with a menu entry asks for what it needs (prompt, pick) like the menu does.
@@ -2731,11 +2736,11 @@ impl App {
             match ed.key(&name) {
                 Outcome::Submit => {
                     let (args, ctx, command) = (with_arg(&item.args, "text", json!(ed.string())), ctx.clone(), item.command.clone());
-                    self.overlay = None;
+                    self.set_overlay(None);
                     self.restore_under();
                     self.run_command(&command, args, ctx, None);
                 }
-                Outcome::Leave => { self.overlay = None; self.restore_under(); }
+                Outcome::Leave => { self.set_overlay(None); self.restore_under(); }
                 Outcome::Refused => self.message = "too long: the prompt's size limit".into(),
                 _ => {}
             }
@@ -2766,7 +2771,7 @@ impl App {
         }
         let n = self.overlay_len();
         match k.code {
-            KeyCode::Esc => self.overlay = None,
+            KeyCode::Esc => self.set_overlay(None),
             KeyCode::Up => {
                 if let Some(sel) = self.overlay_sel() {
                     *sel = sel.saturating_sub(1);
@@ -3043,7 +3048,7 @@ impl App {
                 let at = at.or_else(|| self.hit.leaves.get(self.focus).map(|(_, o, _)| Position { x: o.x + 1, y: o.y + 1 })).unwrap_or_default();
                 self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse });
             }
-            "client.prefix" => {self.invalidate_all_inputs("recovery opened",false);self.overlay = Some(Overlay::Prefix { sel: 0 });},
+            "client.prefix" => self.set_overlay(Some(Overlay::Prefix { sel: 0 })),
             "client.zoom" => {
                 if self.child_capture(){self.message="Finish the current mouse gesture before zooming".into();return;}
                 let explicit=args["occurrence"].is_object()||args["view"].is_string();
@@ -3183,7 +3188,7 @@ impl App {
                 self.scroll_mode = Some(ScrollMode { view, query: String::new(), typing: args["action"] == "search", hits: Vec::new(), at: 0 });
                 self.scroll_status();
             }
-            "client.palette" => self.overlay = Some(Overlay::Palette { query: String::new(), sel: 0 }),
+            "client.palette" => self.set_overlay(Some(Overlay::Palette { query: String::new(), sel: 0 })),
             "client.focus" => {
                 if self.hit.source.0.is_none()&&self.hit.leaves.is_empty(){self.pending_view_focus=Some((args,ctx));return;}
                 if args["view"].is_string()||args["occurrence"].is_object(){
@@ -3287,17 +3292,14 @@ impl App {
 
     /// Open a menu, prompt or picker. From inside a popup, the popup waits underneath and returns.
     fn open_over(&mut self, ov: Overlay) {
-        self.invalidate_all_inputs("client overlay opened",false);
-        if matches!(self.overlay, Some(Overlay::Popup { .. })) {
-            self.under = self.overlay.take();
-        }
-        self.overlay = Some(ov);
+        if matches!(self.overlay, Some(Overlay::Popup { .. })) {let under=self.take_overlay();self.under=under;}
+        self.set_overlay(Some(ov));
     }
 
     /// Bring back a popup once whatever was opened over it has closed.
     fn restore_under(&mut self) -> bool {
         if self.overlay.is_none() && self.under.is_some() {
-            self.overlay = self.under.take();
+            let under=self.under.take();self.set_overlay(under);
             return true;
         }
         false
@@ -3397,7 +3399,7 @@ impl App {
             match m.kind {
                 MouseEventKind::Down(button) => {
                     if !outer.contains(pos) {
-                        self.overlay = None;
+                        self.set_overlay(None);
                         return true;
                     }
                     if let Some(Overlay::Popup { view, ctx, .. }) = self.overlay.clone_popup() {
@@ -3428,7 +3430,7 @@ impl App {
                             self.activate_overlay();
                         }
                     } else if !outer.contains(pos) {
-                        self.overlay = None;
+                        self.set_overlay(None);
                     }
                     return true;
                 }
@@ -3488,7 +3490,7 @@ impl App {
                 if self.hit.badge.contains(pos) {
                     self.invalidate_all_inputs("recovery opened",false);
                     self.cancel_child_capture("recovery opened");
-                    self.overlay = Some(Overlay::Prefix { sel: 0 });
+                    self.set_overlay(Some(Overlay::Prefix { sel: 0 }));
                     return true;
                 }
                 if button == MouseButton::Left {
@@ -4326,7 +4328,7 @@ impl App {
                 let lines = self.scrollback_lines();
                 let engine = self.terminal_engine();
                 let cols=inner.width.min(9999);let rows=inner.height.min(9999);
-                if !dragging&&self.terms.get(view).is_some_and(|t|t.size!=(cols,rows)){self.invalidate_inputs(vec![view.into()],"terminal assignment changed",true);}
+                if !dragging&&self.terms.get(view).is_some_and(|t|t.size!=(cols,rows)){if let Some(stream)=self.terms.get(view).and_then(|t|t.stream){self.request_terminal_resize(view,stream,(cols,rows));}else{self.invalidate_inputs(vec![view.into()],"terminal assignment changed",true);self.terminal_sizes.insert(view.into(),stack_input::SizeQualification::Pending{size:(cols,rows),stream:0,request:0,dispatched:false,painted:false});}}
                 let t = self.terms.entry(view.to_string()).or_insert_with(|| Term {
                     resource: rid.clone(),
                     stream: None,
@@ -4360,7 +4362,6 @@ impl App {
                 }
                 // While a border is being dragged, programs keep their size; they resize once on release.
                 if t.size != (cols, rows) && !dragging {
-                    self.terminal_sizes.insert(view.into(),stack_input::SizeQualification::Pending{size:(cols,rows),dispatched:self.connected&&t.stream.is_some()});
                     t.size = (cols, rows);
                     t.emu.resize(cols, rows);
                     // Row numbers hold only between resizes (an engine may reflow its history): a selection is
@@ -4370,9 +4371,6 @@ impl App {
                         let scrolled = t.emu.scrolled();
                         m.hits = scrollback::search(&mut t.emu, scrolled, &m.query);
                         m.at = m.at.min(m.hits.len().saturating_sub(1));
-                    }
-                    if let Some(sid) = t.stream {
-                        self.peer.notify("stream.resize", json!({"stream": sid, "cols": cols, "rows": rows}));
                     }
                 }
                 if self.connected && !dragging && t.can_attach(live, std::time::Instant::now()) {
@@ -4393,7 +4391,7 @@ impl App {
                     });
                 }
                 t.emu.draw(f.buffer_mut(), inner);
-                if self.terminal_sizes.get(view).is_some_and(|q|matches!(q,stack_input::SizeQualification::Pending{size,dispatched:true} if *size==t.size)){self.terminal_sizes.remove(view);}
+                let qualified=match self.terminal_sizes.get_mut(view){Some(stack_input::SizeQualification::Pending{size,dispatched,painted,..})if *size==t.size=>{*painted=true;*dispatched},_=>false};if qualified{self.terminal_sizes.remove(view);}
                 if !self.hit.viewports.contains_key(view)&&rect.width>2&&rect.height>2&&rect.intersection(f.buffer_mut().area)==rect{self.hit.terminals_ready.insert(view.into());}
                 // The selection and search matches, by row so they stay on their text while output scrolls.
                 let scrolled = t.emu.scrolled();

@@ -41,8 +41,9 @@ workspace through reliable public primitives, without changing the host or endan
 The Rust client renders real clipped ordinary child views using shared Stack allocation, with local outer scroll,
 whole-row resize previews, qualified occurrence navigation and window-local adaptive presentation. Draft/unknown
 input ownership is separate from disposable painting; removed identities are copy-only. Per-occurrence monotonic
-presentation fences stop queued native input before controlled hiding, and terminal size qualification is dispatch
-plus paint with explicit refusal pausing, not a new wire acknowledgement. Independent source-review corrections
+presentation fences stop queued native input before controlled hiding, and terminal size qualification requires
+an explicit dispatched resize-request result plus paint. Refused/unknown outcomes pause input; no new native-size
+acknowledgement is introduced. Independent source-review corrections
 and deterministic renderer/input regressions are recorded in `docs/research/stack-tui.md`. Clean-pin quick and
 re-review remain pending; joined two-window/stress/restore/visual qualification is separate. Not installed.
 

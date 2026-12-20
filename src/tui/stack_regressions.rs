@@ -2,6 +2,8 @@
 use super::*;
 #[path = "stack_review_tests.rs"]
 mod review;
+#[path = "stack_round2_tests.rs"]
+mod round2;
 
 fn setup(root: Value) -> App {
     let (mut app, _) = tests::app();
