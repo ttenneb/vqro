@@ -54,7 +54,7 @@ pub fn bound_sender_name(resources: &Value, principal: &str) -> Option<String> {
         resource["kind"] == "agent" && bound_principal(resource) == Some(principal)
     });
     let resource = matches.next()?;
-    if matches.next().is_some() { return None; }
+    if matches.next().is_some() || resource["available"] == false || resource["stale"] == true { return None; }
     let name = resource["name"].as_str().filter(|name| !name.trim().is_empty() && name.len() <= 256)?;
     let id = text(&resource["id"], 128).ok()?;
     Some(format!("{} [{id}]", escape_sender_text(name)))

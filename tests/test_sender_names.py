@@ -49,6 +49,14 @@ class SenderNames(unittest.TestCase):
         self.assertEqual(agent_transcript.Names(resources, 'r1').sender({'role': 'user', 'origin': origin})[0],
                          'Message from unknown sender')
 
+    def test_explicitly_unavailable_or_stale_binding_cannot_supply_a_known_name(self):
+        for flags in ({'available': False}, {'stale': True}):
+            resource = {'id': 'r2', 'kind': 'agent', 'name': 'Cached peer', 'principal': 'p:peer', **flags}
+            names = agent_transcript.Names({'r2': resource}, 'r1')
+            self.assertEqual(names.sender({'role': 'user', 'origin': {'principal': 'p:peer'}})[0],
+                             'Message from unknown sender')
+            self.assertEqual(names.sender_name('principal:p:peer'), 'Unknown sender')
+
     def test_pinned_sender_text_vectors_match_native_spelling_and_safe_details(self):
         vectors = json.loads((Path(__file__).parent / 'fixtures/sender_text.json').read_text())
         for vector in vectors:

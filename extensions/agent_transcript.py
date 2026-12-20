@@ -321,6 +321,8 @@ def bound_principal(resource):
 
 
 def sender_label(resource, rid):
+    if resource.get('available') is False or resource.get('stale') is True:
+        return None
     name = resource.get('name')
     if (not isinstance(name, str) or not name.strip() or len(name.encode()) > 256
             or not isinstance(rid, str) or not rid or len(rid.encode()) > 128 or sender_text(rid) != rid):

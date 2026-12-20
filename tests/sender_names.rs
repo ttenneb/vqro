@@ -22,6 +22,15 @@ fn launcher_bindings_are_unique_bounded_and_not_hello_labels() {
 }
 
 #[test]
+fn unavailable_or_stale_cached_binding_cannot_supply_a_known_name() {
+    for (flag,value) in [("available",false),("stale",true)] {
+        let mut resource = json!({"id":"r2","kind":"agent","principal":"p:peer","name":"Cached peer"});
+        resource[flag] = json!(value);
+        assert_eq!(agent::bound_sender_name(&json!({"resources":[resource]}),"p:peer"),None);
+    }
+}
+
+#[test]
 fn sender_text_matches_shared_python_vectors_and_bound_labels() {
     let vectors: Value = serde_json::from_str(include_str!("fixtures/sender_text.json")).unwrap();
     for vector in vectors.as_array().unwrap() {
