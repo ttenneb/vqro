@@ -38,6 +38,9 @@ THOUGHT_LINES = 2  # thinking shows its first lines, then "▸ more" (the human'
 THOUGHT_BLOCKS = ("thought", "thinking")
 TOOL_CALL_BLOCKS = ("toolCall", "tool_call", "tool_use")
 PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed several to a row up to this width
+# Preserve coverage when publishing without making it mandatory pre-submit context.
+# A normal group keeps these notices outside the locally fitted output tail.
+COVERAGE_GROUP = "agent-coverage"
 BUDGET = 960 * 1024  # encoded conversation bytes; +32 KiB panel wrapper stays below the core's 1 MiB live cap
 FOLD_LINES = 40  # long messages always fold after this many lines
 
@@ -1866,7 +1869,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             group = pager.group("activity:" + boundary, "g:" + tools[0][0], source_tools)
             window = pager.window(group, source_tools, ACTIVITY_BYTES, "tools")
             tool_window = {row["id"]: row for row in window if row.get("id", "").startswith("t:")}
-            tool_notices = [dict(row, essential=True) for row in window if row.get("id", "") not in tool_window]
+            tool_notices = [dict(row, group=COVERAGE_GROUP) for row in window if row.get("id", "") not in tool_window]
         replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
                    and content_rows(value.get("content"))]
         first_reply = replies[0] if replies else {}
@@ -2059,17 +2062,17 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         dropped = dropped or 1
     if dropped:
         shown.insert(0, {"type": "text", "style": "dim", "text": "… earlier conversation not shown here (pane limit)",
-                         **({"essential": True} if presentation else {})})
+                         **({"group": COVERAGE_GROUP} if presentation else {})})
     # Coverage is decided from what the agent DECLARED (agent-v0 §4): a tail or state-only snapshot is never shown as
     # complete, in neutral words. Nothing here claims history was cut: positions are not evidence of that.
     timeline = any(isinstance(v, dict) and type(v.get("position")) is int for (_, _), (_, v) in entities.items())
     if coverage == "state_only":
         shown.insert(0, {"type": "text", "style": "dim", "text": "The agent sent only its current state, not its conversation.",
-                         **({"essential": True} if presentation else {})})
+                         **({"group": COVERAGE_GROUP} if presentation else {})})
     elif coverage == "tail":
         shown.insert(0, {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported." if timeline
                          else "No messages in the recent history this agent reported.",
-                         **({"essential": True} if presentation else {})})
+                         **({"group": COVERAGE_GROUP} if presentation else {})})
     if pager is not None:
         pager.finish()
     result = startup + shown + ([working] if working else [])
@@ -2077,7 +2080,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         for row in shown + ([working] if working else []):
             # Authored coverage/budget notices stay outside the fitted tail. Clients
             # never have to infer a disclosure's importance from its words.
-            if not row.get("essential"):
+            if not row.get("essential") and row.get("group") != COVERAGE_GROUP:
                 row["group"] = "agent-output"
             if not row.get("text") and not row.get("children"):
                 row["compact"] = "omit"

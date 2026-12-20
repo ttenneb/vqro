@@ -14,7 +14,7 @@ DISPLAY_BYTES = 6 * 1024 * 1024  # leave at least 2 MiB for other publishers
 RACE_HEADROOM = 512 * 1024
 PANEL_RESERVE = 4096
 VALUE_BYTES = 1024 * 1024
-GAP = {'id': 'display-window-gap', 'type': 'text', 'style': 'dim', 'essential': True,
+GAP = {'id': 'display-window-gap', 'type': 'text', 'style': 'dim', 'group': agent_transcript.COVERAGE_GROUP,
        'text': 'Some retained output is not published (display budget); retained history is unchanged.'}
 
 
@@ -24,7 +24,9 @@ def charge(view, content):
 
 
 def necessary(row):
+    """Retain in publication; this is not the client's pre-submit visibility set."""
     return (row.get('essential') is True or row.get('style') in ('warn', 'error')
+            or row.get('group') == agent_transcript.COVERAGE_GROUP
             or row.get('type') == 'composer' or row.get('pin') == 'bottom'
             or any(necessary(child) for child in row.get('children', [])))
 

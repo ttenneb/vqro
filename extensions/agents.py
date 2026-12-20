@@ -1640,7 +1640,8 @@ class Agents:
                 notes.append({'type': 'text', 'style': 'dim', 'text':
                               f"{c.view.window['unshown']} items not shown: their scope/attribution envelopes cannot fit the view limit"})
             if c.view.epoch is None:
-                return [dict(row, **({"essential": True} if presentation else {})) for row in notes] + [
+                return [dict(row, **({"essential": True} if row.get('style') in ('warn', 'error') else
+                                     {"group": agent_transcript.COVERAGE_GROUP})) if presentation else row for row in notes] + [
                     {"type": "text", "style": "dim", "text": "Loading the conversation…"}]
             refresh = {'command': 'agents.refresh_history', 'args': {'resource': r['id']},
                        'actions': [{'text': 'Refresh history', 'command': 'agents.refresh_history', 'args': {'resource': r['id']}}]}
@@ -1653,7 +1654,7 @@ class Agents:
                               **refresh})
             if c.view.coverage != 'all_retained' and not any(kind in ('message', 'tool') and isinstance(value, dict)
                     and value.get('child') is None for (kind, _), (_, value) in c.view.entities.items()):
-                notes.append({'type': 'text', 'style': 'warn', 'text':
+                notes.append({'type': 'text', 'style': 'dim', 'text':
                               'No conversation messages are available from this agent. Refresh history; if it stays empty, restore its saved session.',
                               **refresh})
             session = agent_facts(r).get("session") if isinstance(agent_facts(r).get("session"), dict) else {}
@@ -1663,7 +1664,8 @@ class Agents:
                 saved = (c.view.epoch, agent_transcript.TablePager(r["id"]))
                 self.table_pages[r["id"]] = saved
             if presentation:
-                notes = [dict(row, essential=True) for row in notes]
+                notes = [dict(row, **({'essential': True} if row.get('style') in ('warn', 'error') else
+                                     {'group': agent_transcript.COVERAGE_GROUP})) for row in notes]
             out = notes + agent_transcript.rows(agent_work.transcript_entities(c.view.entities), names, c.view.coverage, self.view_of(r["id"]),
                                                 session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1],
                                                 presentation=presentation) + live
@@ -3119,6 +3121,7 @@ class Agents:
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
         history_gap = {'id': 'send-history-gap', 'type': 'text', 'style': 'dim',
+                       'group': agent_transcript.COVERAGE_GROUP,
                        'text': 'earlier sends before the restart are not shown'}
         content['items'].insert(0, history_gap)
         settled = self.send_queue.rows(r['id'], self.modes(r), section='settled')
@@ -3178,21 +3181,23 @@ class Agents:
             for row in content["items"]:
                 if row.get("type") == "composer":
                     row["controls"] = [control for control in row.get("controls", []) if control.get("command") != "agents.pane"]
-                if row.get("type") == "composer" or row.get("style") in ("warn", "error") or row is history_gap:
+                if row.get("type") == "composer" or row.get("style") in ("warn", "error"):
                     row["essential"] = True
                 if row.get("essential"):
                     row.pop("group", None)
         working_at_end(content["items"])
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
-        if size > bound:  # reserve the warning before dropping oldest rows; keep disclosures/input in place
-            warning = {"type": "text", "style": "warn", "essential": True, "text": "Bounded agent panel: some provider output omitted."}
+        if size > bound:  # reserve the disclosure before dropping oldest rows; keep input context intact
+            disclosure = {"type": "text", "style": "dim", "group": agent_transcript.COVERAGE_GROUP,
+                       "text": "Bounded agent panel: some provider output omitted."}
             protected = {id(content['items'][0]), id(history_gap)}
             if conversation:
                 protected.add(id(conversation[0]))  # the transcript's own history-scope disclosure
-            protected.update(id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('essential'))
-            size += len(json.dumps(warning, ensure_ascii=False).encode()) + 2
-            kept = [warning]
+            protected.update(id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('essential')
+                             or row.get('group') == agent_transcript.COVERAGE_GROUP)
+            size += len(json.dumps(disclosure, ensure_ascii=False).encode()) + 2
+            kept = [disclosure]
             for row in content['items']:
                 if size > bound and id(row) not in protected:
                     size -= len(json.dumps(row, ensure_ascii=False).encode()) + 2  # default JSON list separator

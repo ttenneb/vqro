@@ -87,7 +87,7 @@ class AdaptiveAgent(unittest.TestCase):
         self.assertIn('verbatim output line 599', tool['text'])
         self.assertIn('verbatim output line 0', tool['text'])
 
-    def test_safety_disclosures_and_fences_are_not_optional(self):
+    def test_safety_context_is_required_but_history_is_not(self):
         original = next(row for row in self.app.bottom_rows(self.resource) if row.get('type') == 'composer')
         panel = self.panel()
         composer = next(row for row in panel['items'] if row.get('type') == 'composer')
@@ -95,9 +95,12 @@ class AdaptiveAgent(unittest.TestCase):
             self.assertEqual(composer[key], original[key], key)
         self.assertTrue(composer['essential'])
         for row in panel['items']:
-            if row.get('style') in ('warn', 'error') or row.get('id') == 'send-history-gap' or 'recent history' in row.get('text', ''):
+            if row.get('style') in ('warn', 'error'):
                 self.assertTrue(row.get('essential'), row)
                 self.assertNotEqual(row.get('compact'), 'omit')
+            elif row.get('id') == 'send-history-gap' or 'recent history' in row.get('text', ''):
+                self.assertFalse(row.get('essential'), row)
+                self.assertEqual(row.get('group'), 'agent-coverage')
         self.assertFalse(any(control.get('command') == 'agents.pane' for control in composer.get('controls', [])))
         self.assertFalse(any(row.get('id') == 'gear' for row in panel['items']), 'shared menu, not one gear per child')
 

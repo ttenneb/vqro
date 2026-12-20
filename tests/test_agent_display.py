@@ -38,7 +38,7 @@ class Core:
 
 def panel(body):
     return {'title': 'Agent', 'items': [
-        {'id': 'coverage', 'type': 'text', 'essential': True, 'text': 'Reported recent history only.'},
+        {'id': 'coverage', 'type': 'text', 'group': display.agent_transcript.COVERAGE_GROUP, 'text': 'Reported recent history only.'},
         {'id': 'output', 'type': 'text', 'text': body, 'copy': body, 'group': 'output',
          'menu': [{'label': 'Copy source', 'command': 'client.copy'}]},
         {'id': 'warning', 'style': 'warn', 'essential': True, 'text': 'Unresolved warning'},

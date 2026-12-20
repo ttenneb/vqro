@@ -37,8 +37,11 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 - `adaptive` selects below 18 body rows or 72 columns, with the `agent-output` group
   and the collections preference `expanded_tail_lines` (default 10, valid 1–100).
   The client budgets **rendered lines**, preserves manual scrolling and supplies
-  truthful local earlier-output disclosure. Source coverage/budget disclosures,
-  unresolved warnings and the one original fenced composer are essential context.
+  truthful local earlier-output disclosure. Only unresolved send/target warnings
+  and the original fenced composer are essential pre-submit context. History,
+  coverage, paging and budget disclosures use the ordinary `agent-coverage` group:
+  publication preserves them outside the fitted output tail, but scrolling past
+  them must not block typing (relay-102).
 - The pane menu, not a per-child gear, owns options. The selected native input choice
   and original arguments, capability/inventory/epoch fences and admission behavior
   stay unchanged. The composer row ID is stable across ordinary status, inventory,

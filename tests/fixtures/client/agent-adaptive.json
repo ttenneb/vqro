@@ -7,14 +7,14 @@
       "id": "send-history-gap",
       "type": "text",
       "style": "dim",
-      "text": "earlier sends before the restart are not shown",
-      "essential": true
+      "group": "agent-coverage",
+      "text": "earlier sends before the restart are not shown"
     },
     {
       "type": "text",
       "style": "dim",
       "text": "Showing the recent history this agent reported.",
-      "essential": true
+      "group": "agent-coverage"
     },
     {
       "type": "text",
