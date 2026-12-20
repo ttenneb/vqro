@@ -222,6 +222,7 @@ class StackGroups(unittest.TestCase):
         self.assertEqual(result["client"]["focus"], {"view": "one", "occurrence": {"view": "one", "entries": [
             {"stack_id": "source", "stack_entry_id": "entry-1"},
             {"stack_id": "destination", "stack_entry_id": moved["id"]}]}})
+        self.assertEqual(result["client"]["reveal"], {"occurrence": result["client"]["focus"]["occurrence"]})
         self.no_effects()
 
     def test_structural_stack_title_does_not_invent_a_first_descendant_focus(self):
@@ -229,6 +230,13 @@ class StackGroups(unittest.TestCase):
         result = self.invoke("tabs.move_stack_child", self.context(stack_path=[], stack_id="s", stack_entry_id="entry-0"),
                              destination="main", destination_path=[1], destination_version=self.core.version("layout/main"))
         self.assertNotIn("focus", result.get("client", {}))
+        self.no_effects()
+
+    def test_stack_actions_use_frozen_generic_menu_surfaces(self):
+        self.assertEqual(self.core.value("menu/tabs.stack-to-tabs")["where"], "stack")
+        self.assertEqual(self.core.value("menu/tabs.stack-to-tabs")["command"], "tabs.convert_to_tabs")
+        self.assertEqual(self.core.value("menu/tabs.move-stack-child")["where"], "stack_child")
+        self.assertEqual(self.core.value("menu/tabs.move-stack-child")["command"], "tabs.move_stack_child")
         self.no_effects()
 
     def test_conversion_preserves_existing_ids_and_rekeys_only_duplicates(self):

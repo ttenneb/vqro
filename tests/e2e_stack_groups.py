@@ -147,6 +147,7 @@ def main():
                        destination="source", destination_path=[1], destination_version=entry("source")["version"])
             assert moved["client"]["focus"] == {"view": "a", "occurrence": {"view": "a", "entries": [
                 {"stack_id": converted["id"], "stack_entry_id": converted["tabs"][1]["id"]}]}}
+            assert moved["client"]["reveal"] == {"occurrence": moved["client"]["focus"]["occurrence"]}
             shifted = value("source")
             assert shifted["tabs"][0]["node"]["tabs"][-1] == converted["tabs"][0]
             undo_exact({"source": converted}, ["layout/source"])

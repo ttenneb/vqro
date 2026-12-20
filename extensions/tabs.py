@@ -647,6 +647,7 @@ def move_between(args, *, strict=False, stack_source=False):
         raise  # Unknown/durability outcomes are NOT proof of no move and must never be replayed.
     client = {"close": True} if args.get("close") else {}
     if focus_reply:
+        client["reveal"] = {"occurrence": focus_reply["occurrence"]}
         client["focus"] = focus_reply
     return dict(result or {}, client=client) if client else result
 
@@ -843,6 +844,8 @@ ext.contribute({
     "menu/tabs.move-group": {"where": "tab", "label": "Move tab to group…", "command": "tabs.move_to_group", "order": 18},
     "menu/tabs.new-in-group": {"where": "tab", "label": "New tab in this group", "command": "tabs.new_in_group", "order": 19},
     "menu/tabs.to-stack": {"where": "tab", "label": "Convert this group to Stack", "command": "tabs.convert_to_stack", "order": 21},
+    "menu/tabs.stack-to-tabs": {"where": "stack", "label": "Convert this Stack to tabs", "command": "tabs.convert_to_tabs", "order": 21},
+    "menu/tabs.move-stack-child": {"where": "stack_child", "label": "Move child to Stack or tab group…", "command": "tabs.move_stack_child", "order": 18},
     "binding/tabs.new": {"key": "n", "command": "tabs.open", "label": "new shell in a tab"},
     "binding/tabs.rename": {"key": "r", "command": "tabs.rename", "label": "rename tab", "input": "Tab name", "prefill": {"context": "tab_title"}},
     "binding/tabs.move-left": {"key": "<", "command": "tabs.move", "args": {"to": "left"}, "label": "move tab left"},

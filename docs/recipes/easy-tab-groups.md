@@ -79,7 +79,8 @@ available separately.
 Tab menu → **Convert this group to Stack** (`tabs.convert_to_stack`) converts just that group.
 Commands → **Convert one existing tab group to Stack…** (`tabs.migrate_to_stack`) offers the same
 operation through a layout/group breadcrumb picker. Opening the picker writes nothing; select one
-group deliberately. Existing tabs are **never automatically converted**, including after an upgrade.
+group deliberately. The Stack heading menu offers **Convert this Stack to tabs** for the reverse
+operation. Existing tabs are **never automatically converted**, including after an upgrade.
 
 ```sh
 vqro run tabs.convert_to_stack '{"context":{"layout":"main","layout_version":1,"tab_path":[]}}'
@@ -97,7 +98,8 @@ not promise local draft transfer. Older clients see this same list as ordinary t
 
 ## Move a Stack child to Stack or tab group
 
-`tabs.move_stack_child` uses the **same shipped group picker and transaction engine**, not another
+Stack child menu → **Move child to Stack or tab group…** (`tabs.move_stack_child`) uses the
+**same shipped group picker and transaction engine**, not another
 membership list. Its source context is `layout`, `layout_version`, `stack_path`, `stack_id` and
 `stack_entry_id`; the entry ID identifies the complete child subtree, not a view/resource name.
 
@@ -111,8 +113,8 @@ An explicit move accepts `destination`, `destination_version`, `destination_path
 `tabs.move_to_group`. Both source and destination are fenced; stale selections, self/descendant moves
 and CAS conflicts refuse without retry. A moved entry keeps all metadata; only a missing/colliding
 entry ID at a Stack destination is assigned a new container-local ID. Empty sources use the existing
-recovery view, never a new shell. One Undo restores both exact trees/IDs. Same-layout focus replies
-carry the resulting `occurrence:{entries:[{stack_id,stack_entry_id},…],view}` selector, not just a
+recovery view, never a new shell. One Undo restores both exact trees/IDs. Same-layout moves return
+Reveal before Focus for the resulting `occurrence:{entries:[{stack_id,stack_entry_id},…],view}` selector, not just a
 view ID. A structural Stack title with no focused leaf never invents a first descendant. If a selector
 still matches several leaves within the moved subtree, no focus request is emitted. Legacy tab
 close/cleanup does not delete Stack children; use explicitly named Stack removal/stop actions instead.
