@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__fi
 from coordination import CoordinationService, callback_context, COMMANDS
 from coordination_store import MemoryStore, StoreError
 from coordination_policy import PolicyError
-from vqro_ext import VqroError
+from vqro_ext import Vqro, VqroError
 
 
 class FakeRPC:
@@ -23,7 +23,12 @@ class FakeRPC:
         self.handler = lambda method, params: {"forwarded": method}
         self._command_context = threading.local()
 
+    budget=Vqro.budget
+    _budget_deadline=Vqro._budget_deadline
+    _budget_remaining=Vqro._budget_remaining
+
     def call(self, method, params=None):
+        self._budget_remaining()  # fake physical dispatch uses the real local budget rule
         params = params or {}
         self.calls.append((method, copy.deepcopy(params)))
         if method.startswith("operational.") and not self.available:

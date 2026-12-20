@@ -33,7 +33,8 @@ say why they are skipped. No previous input is resent.
   Snapshots never qualify. At that callback vqro holds its owned sends. If an earlier send overlaps, its reported
   reply reopens sends and the watch stays armed for a later publication; repeated old sequence values cannot
   qualify. A sequence/SDK snapshot gap, reconnect, identity change or new activity disarms plainly. A missing
-  declared settled capability cannot be invented from matching-looking fields.
+  declared settled capability cannot be invented from matching-looking fields. Arming refuses while SDK cache
+  replacement is pending, then baselines only from the fully replaced cache (cache → admission lock order).
 - **Per-agent human confirmation:** an already-idle older agent says it has **no native idle guard**. Its report offers **Restart now (I can see it is idle)**. Only the live workspace owner can press it
   for that exact agent; the protected Pi attempt records who, when and which agent as **human authority**,
   not vqro/native idle proof. vqro blocks/drains its sends and stops once. Bulk confirmation never presses these
@@ -54,8 +55,13 @@ and is never retried; a pre-write revocation reports no stop and reopens sends.
 
 Composer, supported agents CLI and coordination delivery use one public bounded admission lease, preserving
 each producer's native effect identity. The cap is 30 seconds, not a quiet-time test. Disconnect/expiry releases
-that counter so other sends are not held forever, but disarms the restart: **a send to this agent did not report
-back**. Even a restart already waiting to drain cannot treat expiry as a reply. **sends made directly through
+that counter so other sends are not held forever, but retains **send outcome unknown** for restart purposes:
+**a send to this agent did not report back**. A later watch cannot arm until the sender actually reports or a new
+matching live idle/empty bridge settlement resolves that uncertainty. Snapshots only raise the future baseline;
+they never resolve it. An expired leave is checked against its absolute deadline even before cleanup runs: its
+late report may clear future uncertainty, but never counts as the old close's drained reply. Each owned producer
+also has an absolute SDK write budget, so a suspended sender cannot dispatch after its deadline. A human close
+already holding admission is not reopened by ordinary overlap-drain handling. **sends made directly through
 resource.invoke are not held**: that raw core operation remains the explicit recovery bypass.
 
 An explicitly configured **custom `bridge_argv` must load the restart guard itself to get the safe path**. When

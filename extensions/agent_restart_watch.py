@@ -29,6 +29,7 @@ class LegacyWatches:
     def arm(self,args):
         rid,reservation=args['resource'],args['reservation']
         row=self.ext.resources.get(rid,{})
+        self.parent.leases.assert_restart_known(rid)
         if getattr(self.ext,'degraded',None):
             raise VqroError('Observation continuity is degraded; bridge-publication wait cannot be armed.','unavailable')
         if identity(row)!=args.get('identity'):
@@ -65,7 +66,8 @@ class LegacyWatches:
                             data={'outcome':'indeterminate','sent':True})
         if watch['state'] not in ('observed','consumed'):
             raise VqroError(watch.get('reason','No live restart authorization remains.'),'conflict',data={'outcome':'rejected','sent':False})
-        rid=watch['resource']; row=self.ext.resources.get(rid,{})
+        rid=watch['resource']; self.parent.leases.assert_restart_known(rid)
+        row=self.ext.resources.get(rid,{})
         provider=self.ext.providers.get(watch['identity']['provider']) or {}
         seq=(facts(row).get('settled') or {}).get('seq')
         expected=watch.get('confirmed_seq') if watch.get('kind')=='human_confirmation' else (watch.get('settlement') or {}).get('seq')

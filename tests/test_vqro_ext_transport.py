@@ -68,6 +68,23 @@ class InputBufferTests(unittest.TestCase):
 
 
 class GuardedDispatchTests(unittest.TestCase):
+    def test_absolute_producer_budget_is_rechecked_after_suspension_before_sendall(self):
+        from vqro_ext import VqroError
+        writes=[]
+        class Socket:
+            def makefile(self,*args,**kwargs):return io.BytesIO()
+            def sendall(self,wire):writes.append(wire)
+        with patch('vqro_ext.connect_endpoint',return_value=Socket()),patch('vqro_ext.threading.Thread.start'):
+            client=Vqro('private-unused-endpoint',None)
+        send=client._send
+        def delayed(message):
+            with patch('time.monotonic',return_value=12):return send(message)
+        with patch('time.monotonic',return_value=10),client.budget(11),patch.object(client,'_send',side_effect=delayed):
+            with self.assertRaises(VqroError) as error:
+                client.call('resource.invoke',{'resource':'fixture','op':'agent.send','deadline_ms':1000})
+        self.assertEqual(error.exception.data['outcome'],'rejected'); self.assertIs(error.exception.data['sent'],False)
+        self.assertFalse(writes); self.assertFalse(client.waiting)
+
     def test_refusal_never_writes_and_partial_write_failure_is_not_retried(self):
         import contextlib
         from vqro_ext import VqroError

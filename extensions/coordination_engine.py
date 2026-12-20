@@ -37,7 +37,7 @@ class NativeNotInvoked(RuntimeError):
     def __init__(self,error):
         super().__init__(str(error))
         self.kind=getattr(error,'kind',None) or 'unavailable'
-        self.data={'outcome':'rejected','sent':False,'source':'restart_admission'}
+        self.data={'outcome':'rejected','sent':False,'source':'managed_producer_pre_dispatch'}
 
 
 def digest(value):

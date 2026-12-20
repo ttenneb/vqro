@@ -101,6 +101,9 @@ owned in-flight send, can become `bridge_publication` authority. It means **the 
 finished with nothing queued**. The producer coalesces native changes; queue and settlement are NOT bound to one
 native edge. Managed Pi reads this owned observation; callers cannot submit a replacement. Snapshots, gaps,
 reconnect, identity changes or new activity disarm; missing declared capability is never inferred from fields.
+Arming refuses during the entire SDK cache replacement (including reentrant callbacks), then uses its replaced
+baseline. Unreported expired sends block arming until an actual holder report or a new matching live settlement;
+snapshot baselines alone never resolve their uncertainty.
 
 `pi.restart.confirm_idle {ticket}` is a separate live-owner action for one reported-idle older agent. It records
 `human_confirmation` principal/time/resource/core epoch/exact identity, blocks and drains owned sends, and never
@@ -116,7 +119,9 @@ stop actor before dispatch and keeps exit observation, spawn, readback and bindi
 uncertainty retains admission; no duplicate stop is permitted. Positive old exit and no replay remain required. No
 quiet interval or artificial model turn is introduced. Guard/read paths remain preferred where actually advertised.
 Coordination, composer and agents CLI share actual-caller-bound admission leases (at most 30 seconds). Expiry is
-not a drained reply: the restart disarms and reports the unreturned send. Each producer retains its own effect
+not a drained reply: the restart disarms and retains the unreturned-send fact for future arm attempts. Absolute
+expiry is checked on leave as well as by cleanup. Both owned producer paths apply an absolute physical-write
+budget, and a human close holding admission cannot be reopened by overlap draining. Each producer retains its own effect
 identity. **sends made directly through resource.invoke are not held**; it remains the raw recovery bypass.
 
 ## Reboot restore

@@ -2349,10 +2349,17 @@ Bulk cannot supply that confirmation. No quiet timer, synthetic model input or c
 `{action:"leave",resource,lease}` releases only that caller's lease. Lifetime is bounded by the holder deadline
 and 30 seconds, at most 256 total/32 per holder. Coordination, agents CLI and composer join this one counter,
 then invoke native effects under their own original connection/actor. Expiry/disconnect releases the counter
-but DISARMS the restart, never reporting a drained reply. Raw recovery **sends made directly through
+but DISARMS the restart, retaining per-sender unreported uncertainty that blocks later arming until its holder
+reports or a new matching consecutive live idle/empty bridge settlement resolves it. Snapshot observations may
+only raise that future baseline, never resolve uncertainty. A late leave checks absolute expiry even if cleanup
+has not run; it cannot validate the old drain. Each producer uses an absolute local SDK dispatch budget, checked
+again before its physical write, not only a relative deadline computed earlier. Raw recovery **sends made directly through
 resource.invoke are not held**. A reply overlapping the publication reopens sends while the watch awaits a new
 publication; no quiet timer supplies evidence. SDK `on_snapshot(fn)` invalidates local observations before cache
-or cursor replacement; callbacks must be local-only, no I/O, and failure aborts replacement.
+or cursor replacement; callbacks receive replacement resource facts for future baselines ONLY, must be local-only,
+no I/O, and failure aborts replacement. Arming takes cache → admission locks and refuses a pending replacement,
+including reentrant snapshot callbacks. A human close holding the cut suppresses ordinary overlap reopening;
+closed replies require the exact block owner and blocked state at return as well as physical stop dispatch.
 For legacy routes, only managed Pi may call `agents.restart.admission {action:"stop",resource,reservation}`.
 No arbitrary native payload is accepted. Current exact identity/generation, closed admission, and revocable
 human/publication watch are validated together at the physical write under a local lock. Generic SDK

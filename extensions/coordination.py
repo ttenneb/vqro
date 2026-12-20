@@ -316,7 +316,14 @@ class CoordinationService:
             remaining=int((deadline-time.monotonic())*1000)
             if remaining<=0:raise NativeNotInvoked(VqroError('Sender deadline expired before native dispatch.','timeout'))
             params['deadline_ms']=remaining
-            return self.rpc('resource.invoke',params)  # keep this producer's actual effect identity
+            try:
+                # Absolute producer budget survives suspension before the physical SDK write.
+                # No borrowed callback proof; this only shortens this producer's own scope.
+                with self.ext.vqro.budget(deadline):return self.rpc('resource.invoke',params)
+            except VqroError as error:
+                if error.wire_error is None and isinstance(error.data,dict) and error.data.get('sent') is False and error.data.get('outcome')=='rejected':
+                    raise NativeNotInvoked(error) from error
+                raise
         finally:
             try:
                 self.rpc('command.invoke',{'name':'agents.restart.admission','args':{

@@ -229,6 +229,7 @@ class AgentRestarts:
 
     def event(self, kind, _data=None):
         with self.lock:
+            self.leases.observe(kind,_data)
             self.legacy.observe(kind,_data)
         if kind in ('resource', 'resource.removed', 'entries', 'provider', 'missed','snapshot'):
             self.wake.set()
@@ -392,6 +393,7 @@ class AgentRestarts:
         deadline = deadline or time.monotonic() + 30
         reservation = args.get('reservation') or uuid.uuid4().hex
         with self.admissions:
+            self.leases.assert_restart_known(rid)
             if args.get('event') is True or args.get('human_confirmed') is True:
                 watch=self.legacy.inspect(args)
                 valid=watch['state']=='observed' if args.get('event') is True else watch['state'] in ('armed','observed','consumed')
@@ -467,9 +469,10 @@ class AgentRestarts:
         holder=caller.get('author') or (getattr(self.ext,'info',{}) or {}).get('author') or 'local:'+self.ext.name
         budget=params.get('deadline_ms',30000)
         budget=max(1,min(30000,budget)) if type(budget) is int else 30000
+        deadline=time.monotonic()+budget/1000
         lease=self.leases.enter(rid,holder,budget)
         try:
-            return self.ext.vqro.call('resource.invoke', params)
+            with self.ext.vqro.budget(deadline):return self.ext.vqro.call('resource.invoke', params)
         finally:
             self.leases.leave(lease['lease'],holder)
 

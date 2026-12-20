@@ -1,4 +1,5 @@
 """One bounded owned-send lease; no core/native effects or real clients."""
+import copy
 import unittest
 import test_restart_legacy as fixture
 from vqro_ext import VqroError
@@ -49,6 +50,33 @@ class Admission(unittest.TestCase):
                 self.publication(2); self.assertEqual(self.inspect()['state'],'disarmed')
                 self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
 
+    def test_expired_unreported_sender_blocks_later_arm_but_not_other_sends(self):
+        lease=self.enter(); self.flow.leases.reap(now=float('inf'))
+        self.assertFalse(self.flow.in_flight)
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        with self.assertRaisesRegex(VqroError,'did not report back'):self.arm()
+        another=self.enter()
+        self.flow.admission({'action':'leave','resource':'old','lease':another['lease']})
+        self.assertTrue(self.flow.leases.leave(lease['lease'],'client:coord')['released'])
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        self.arm(); self.publication(1); self.assertEqual(self.inspect()['state'],'observed')
+
+    def test_only_new_live_idle_settlement_resolves_an_unreported_sender_not_snapshot_or_old_seq(self):
+        from vqro_ext import Extension
+        self.enter(); self.flow.leases.reap(now=float('inf'))
+        row=copy.deepcopy(self.source)
+        row['data']['agent'].update(settled={'seq':1,'run':'run1','session':'session','state':'idle','native':'agent_settled'})
+        with self.ext.cache_lock:Extension._load(self.ext,{'epoch':'core','seq':2,'entries':self.ext.entries,
+            'resources':[row],'providers':self.ext.providers})
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        with self.assertRaisesRegex(VqroError,'did not report back'):self.arm()
+        self.publication(1)
+        with self.assertRaisesRegex(VqroError,'did not report back'):self.arm()
+        self.publication(2)
+        self.arm(); self.assertEqual(self.inspect()['last_seq'],2)
+        self.publication(2); self.assertEqual(self.inspect()['state'],'armed')
+        self.publication(3); self.assertEqual(self.inspect()['state'],'observed')
+
     def test_overlap_reply_during_human_close_never_reopens_its_owned_cut(self):
         from unittest.mock import patch
         self.arm(); lease=self.enter(); self.publication(1)
@@ -89,6 +117,44 @@ class Admission(unittest.TestCase):
         self.assertFalse(self.flow.in_flight)
         self.assertNotIn('old',self.flow.blocked)
         self.assertEqual(self.inspect()['state'],'disarmed')
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
+    def test_actual_coordination_producer_cannot_write_after_absolute_deadline_even_after_new_settlement(self):
+        from unittest.mock import patch
+        import test_coordination_service as coord_fixture
+        from coordination_engine import NativeNotInvoked
+        ext=coord_fixture.FakeExtension(); service=coord_fixture.CoordinationService(ext); rpc=ext.vqro.call
+        def route(method,args=None):
+            if method=='command.invoke' and (args or {}).get('name')=='agents.restart.admission':
+                self.caller('client:coord'); return self.flow.admission(args['args'])
+            if method=='resource.invoke':
+                with patch('time.monotonic',return_value=12):
+                    self.flow.leases.reap(now=12)
+                    self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+                    with self.assertRaises(VqroError):self.arm()
+                    self.publication(1)  # a later settlement resolves unknown, never authorizes old consent
+                    self.arm(); self.publication(2)
+                    self.assertEqual(self.inspect()['state'],'observed')
+                    self.assertIn('old',self.flow.blocked)
+                    return rpc(method,args)  # model the physical transport write after suspension
+            return rpc(method,args)
+        ext.vqro.call=route
+        with patch('time.monotonic',return_value=10):
+            with self.assertRaises(NativeNotInvoked):service.invoke('old','agent.send',{},1000)
+        self.assertFalse(any(method=='resource.invoke' for method,_ in ext.vqro.calls))
+
+    def test_local_dispatch_absolute_budget_also_rejects_a_delayed_physical_write(self):
+        from unittest.mock import patch
+        call=self.ext.call
+        def delayed(method,args):
+            if method=='resource.invoke':
+                with patch('time.monotonic',return_value=12):return call(method,args)
+            return call(method,args)
+        self.ext.call=delayed
+        with patch('time.monotonic',return_value=10):
+            with self.assertRaises(VqroError) as error:
+                self.flow.dispatch({'resource':'old','op':'agent.send','args':{},'deadline_ms':1000})
+        self.assertEqual(error.exception.data['outcome'],'rejected')
         self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
 
     def test_actual_coordination_producer_joins_gate_without_proxying_its_effect_identity(self):

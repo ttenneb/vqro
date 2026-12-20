@@ -777,7 +777,9 @@ class Extension:
 
         fn(metadata) must only invalidate local observations: it runs under the
         cache lock, must not perform I/O, and must not interpret snapshots as live
-        transitions. An exception aborts replacement rather than hiding a lost cut.
+        transitions. metadata.resources is read-only replacement data for future
+        baselines only, never evidence of a live publication. An exception aborts
+        replacement rather than hiding a lost cut.
         """
         self.__dict__.setdefault('snapshot_listeners', []).append(fn)
         return fn
@@ -1074,7 +1076,8 @@ class Extension:
 
     def _replace_snapshot(self, snap):
         for fn in tuple(self.__dict__.get('snapshot_listeners', ())):
-            fn({'epoch':snap.get('epoch'),'seq':snap.get('seq'),'reason':'SDK snapshot replacement'})
+            fn({'epoch':snap.get('epoch'),'seq':snap.get('seq'),'reason':'SDK snapshot replacement',
+                'resources':snap.get('resources',[])})
         # Generic snapshot facts, not live counters. Preserve unknown headers
         # without duplicating the large independently cached collections.
         self.snapshot_header = copy.deepcopy({key: value for key, value in snap.items()

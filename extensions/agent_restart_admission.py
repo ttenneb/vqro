@@ -3,12 +3,13 @@ import threading
 import time
 import uuid
 from vqro_ext import VqroError
+from agent_restart_watch import facts,identity,idle
 
 
 class AdmissionLeases:
     def __init__(self,parent):
         self.parent,self.ext=parent,parent.ext
-        self.rows={}; self.monitor_started=False
+        self.rows={}; self.unknown={}; self.monitor_started=False
 
     def enter(self,resource,holder,lease_ms=30000):
         if not isinstance(holder,str) or not holder or len(holder)>256:
@@ -41,11 +42,16 @@ class AdmissionLeases:
         row=self.rows.pop(token,None)
         if row is None:return False
         row['completion']='unreported' if uncertain else 'reported'
-        if row['timer'] is not None:row['timer'].cancel()
+        if row['timer'] is not None:row['timer'].cancel(); row['timer']=None
         rid=row['resource']; count=self.parent.in_flight.get(rid,0)
         if count<=1:self.parent.in_flight.pop(rid,None)
         else:self.parent.in_flight[rid]=count-1
         if uncertain:
+            source=self.ext.resources.get(rid,{})
+            seq=(facts(source).get('settled') or {}).get('seq',0)
+            row.update(identity=identity(source),core_epoch=getattr(self.ext,'epoch',None),
+                       generation=self.parent.legacy.generation(source),after_seq=seq if type(seq) is int else 0)
+            self.unknown[token]=row  # releases SEND count, never forgets unreported restart uncertainty
             watch=self.parent.legacy.rows.get(rid)
             if watch and watch['state'] not in ('stop_issued','disarmed','cancelled'):
                 self.parent.legacy.disarm(watch,reason or 'Owned sender lifetime ended with unknown effect')
@@ -55,12 +61,41 @@ class AdmissionLeases:
 
     def leave(self,token,holder):
         with self.parent.admissions:
-            row=self.rows.get(token)
+            row=self.rows.get(token) or self.unknown.get(token)
             if row is None:return {'released':False}
             if row['holder']!=holder:raise VqroError('Admission lease belongs to another actual caller.','forbidden')
             expired=time.monotonic()>=row['expires']
-            return {'released':self._remove(token,expired,
-                'A send to this agent did not report back before its lease expired; restart disarmed.')}
+            released=self._remove(token,expired,
+                'A send to this agent did not report back before its lease expired; restart disarmed.')
+            reported=self.unknown.pop(token,None) is not None
+            # An actual late report resolves FUTURE uncertainty, not the old captured drain.
+            return {'released':released or reported,'expired':expired,'reported':True}
+
+    def assert_restart_known(self,rid):
+        if any(row['resource']==rid for row in self.unknown.values()):
+            raise VqroError('A send to this agent did not report back; restart waits for its report or a new live bridge settlement.',
+                            'busy',data={'outcome':'rejected','sent':False})
+
+    def observe(self,kind,data):
+        if kind=='snapshot':
+            # Snapshot facts may raise a future baseline, never resolve uncertainty.
+            for resource in (data or {}).get('resources',[]):
+                seq=(facts(resource).get('settled') or {}).get('seq')
+                for row in self.unknown.values():
+                    if row['resource']==resource.get('id') and identity(resource)==row['identity'] and type(seq) is int:
+                        row['after_seq']=max(row['after_seq'],seq)
+            return
+        if kind!='resource' or not isinstance(data,dict):return
+        native=facts(data); event=native.get('settled') or {}; seq=event.get('seq')
+        for token,row in list(self.unknown.items()):
+            if (row['resource']!=data.get('id') or row['core_epoch']!=getattr(self.ext,'epoch',None)
+                    or identity(data)!=row['identity'] or self.parent.legacy.generation(data)!=row['generation']
+                    or type(seq) is not int or seq<=row['after_seq']):continue
+            consecutive=seq==row['after_seq']+1; row['after_seq']=seq
+            if (consecutive and idle(data) and event.get('native')=='agent_settled' and event.get('state')=='idle'
+                    and event.get('session')==(native.get('session') or {}).get('id')
+                    and (native.get('caps',{}).get('agent.settled') or {}).get('v')==0):
+                self.unknown.pop(token,None)  # observation only: never re-arms any old consent
 
     def reap(self,*,now=None,alive_authors=None):
         now=time.monotonic() if now is None else now

@@ -1,7 +1,7 @@
 """Fake public extension/core surface; never starts a program or connects a socket."""
 import copy
 import threading
-from vqro_ext import Extension, VqroError
+from vqro_ext import Extension, Vqro, VqroError
 
 OPS = ("prompt", "steer", "follow_up", "abort", "clear_queue", "answer")
 
@@ -11,6 +11,7 @@ class FakeCore:
         self.name = name
         self.strict_render = True  # agents.Agents: a render bug raises in tests instead of becoming an error row
         self.cache_lock = threading.RLock()
+        self._command_context=threading.local()
         self.entries, self.resources, self.handlers, self.live = {}, {}, {}, {}
         self.inputs, self.titles = {}, {}
         self.providers = {"other": {"name": "other", "capabilities": {"agent."+op: {} for op in OPS}}}
@@ -25,6 +26,10 @@ class FakeCore:
         self.entries["doc/principals/owner"] = {"value": "owner", "version": 1}  # the core's owner row
         # The core's record of the current command's caller (D24); tests set another to act as someone else.
         self.caller_record = {"author": "client:1", "actor": "owner", "principal": "owner", "initiator": "owner"}
+
+    budget=Vqro.budget
+    _budget_deadline=Vqro._budget_deadline
+    _budget_remaining=Vqro._budget_remaining
 
     def guarded_call(self,method,params,guard):
         # The fake call is its physical dispatch cut; real SDK transport has its own tests.
@@ -130,6 +135,7 @@ class FakeCore:
                                 "status": {"state": "idle"}}
 
     def call(self, method, params):
+        self._budget_remaining()  # model absolute deadline at this fake's physical write
         self.calls.append((method, copy.deepcopy(params)))
         if method == 'command.list':
             return {'commands': [{'name': 'coord.inbox.window'}, {'name': 'coord.control'}]}
