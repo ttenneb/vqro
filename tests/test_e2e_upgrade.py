@@ -181,8 +181,9 @@ class UpgradeTests(unittest.TestCase):
         test.logs.side_effect = subprocess.TimeoutExpired('logs', 1)
         test.cleanup.side_effect = RuntimeError('cleanup failed')
         upgrade.finish(test)
-        self.assertEqual([call[0] for call in test.mock_calls], ['logs', 'cleanup', 'check', 'check', 'receipt'])
-        self.assertEqual([call.args[1] for call in test.check.call_args_list], [False, False])
+        self.assertEqual([call[0] for call in test.mock_calls], ['logs', 'cleanup', 'check', 'check', 'logs', 'check', 'receipt'])
+        test.logs.assert_any_call('post-stop')
+        self.assertEqual([call.args[1] for call in test.check.call_args_list], [False, False, False])
 
     def test_scratch_root_defaults_to_repository_and_guards_explicit_override(self):
         with tempfile.TemporaryDirectory(prefix='upgrade-root-') as temporary:

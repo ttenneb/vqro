@@ -5,6 +5,7 @@ independent review driver. Usage: --binary PATH [--extensions PATH] [case ...].
 The core binary defaults to the repository debug build; roots are private.
 """
 from python_interpreter import python
+from harness_evidence import Trace, MUTATIONS
 import argparse, json, os, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
@@ -27,6 +28,9 @@ ENV = {'HOME': str(ROOT / 'home'), 'PATH': '/usr/bin:/bin', 'XDG_RUNTIME_DIR': s
        'HC_SOCKET': str(ROOT / 'h'), 'HC_SESSION': 'k2-review'}
 
 
+TRACE = Trace()
+
+
 class RPCError(Exception):
     def __init__(self, error):
         super().__init__(error.get('message'))
@@ -41,6 +45,7 @@ class Client:
         self.file = self.reader = None
         self.lock = threading.Lock(); self.cv = threading.Condition()
         self.next, self.replies, self.closed = 0, {}, False
+        self.trace_connection = str(id(self))
         try:
             if deadline is not None:
                 self.sock.settimeout(max(.001, deadline - time.monotonic()))
@@ -82,6 +87,7 @@ class Client:
                     else:
                         self.send({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32000, 'message': 'no', 'data': {'kind': 'unsupported'}}})
                 elif 'method' not in msg:
+                    TRACE.received(msg['id'], self.trace_connection, 'error' in msg)
                     with self.cv: self.replies[msg['id']] = msg; self.cv.notify_all()
         except (OSError, ValueError):
             pass
@@ -92,21 +98,32 @@ class Client:
         with self.lock: self.sock.sendall((json.dumps(value) + '\n').encode())
 
     def call(self, method, params=None, timeout=20):
+        if TRACE.uncertain is not None and method in MUTATIONS:
+            raise RuntimeError('uncertain prior mutation; no further effects or replay')
         with self.cv: self.next += 1; ident = self.next
         started = time.monotonic()
-        self.send({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params or {}})
-        with self.cv:
-            end = started + timeout
-            while ident not in self.replies and not self.closed:
-                if self.startup_core is not None and self.startup_core.poll() is not None:
-                    raise RuntimeError('core exited during ' + method)
-                remaining = end - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(describe_timeout(method, params, time.monotonic() - started))
-                self.cv.wait(min(.05, remaining))
-            if ident not in self.replies: raise RuntimeError('core closed during ' + method)
-            reply = self.replies.pop(ident)
-        if 'error' in reply: raise RPCError(reply['error'])
+        token = TRACE.sent(method, ident, self.trace_connection, STEP)
+        try:
+            self.send({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params or {}})
+            with self.cv:
+                end = started + timeout
+                while ident not in self.replies and not self.closed:
+                    if self.startup_core is not None and self.startup_core.poll() is not None:
+                        raise RuntimeError('core exited during ' + method)
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(describe_timeout(method, params, time.monotonic() - started))
+                    self.cv.wait(min(.05, remaining))
+                if ident not in self.replies: raise RuntimeError('core closed during ' + method)
+                reply = self.replies.pop(ident)
+        except (OSError, RuntimeError) as error:
+            TRACE.failed(token, error)
+            raise
+        if 'error' in reply:
+            error = reply['error']
+            if (error.get('data') or {}).get('outcome') == 'indeterminate':
+                TRACE.failed(token, RPCError(error))
+            raise RPCError(error)
         return reply['result']
 
 
@@ -1101,7 +1118,8 @@ def case_admission_recovery():
         return any(row['name'] == 'agents.restart.admission' for row in owner.call(
             'command.list', {'paged': True, 'prefix': 'agents.restart.admission', 'limit': 4})['commands'])
     results = {}
-    for kind in ('missing', 'unreachable'):
+    for index, kind in enumerate(('missing', 'unreachable')):
+        STEP['loop_index'] = index
         scope('pause')
         raw_set('extension/agents', dict(original, enabled=False))
         wait(lambda: not registered(), label=kind + ': gate withdrawn')
@@ -1160,7 +1178,8 @@ def case_admission_recovery():
 def case_admission_open():
     """Actual restart-cut/capacity release wakes the oldest lane without native changes."""
     outcomes = {}
-    for condition in ('restart_cut', 'capacity'):
+    for index, condition in enumerate(('restart_cut', 'capacity')):
+        STEP['loop_index'] = index
         calls = []
         def receive(method, params):
             calls.append(params['args']['delivery'])
@@ -1220,6 +1239,33 @@ def case_admission_open():
 CASES = {'admission_open': case_admission_open, 'admission_recovery': case_admission_recovery, 'request_fence_reset': case_request_fence_reset, 'membership_repair': case_membership_repair, 'request_routing': case_request_routing, 'ordering_visibility': case_ordering_visibility, 'brick': case_brick, 'idle': case_idle, 'membership': case_membership, 'identity': case_identity, 'reconcile': case_reconcile, 'names': case_names,
          'rawcycle': case_rawcycle, 'invalid_declaration': case_invalid_declaration,
          'window': case_window, 'handover': case_handover, 'archive': case_archive, 'queue_epoch': case_queue_epoch, 'handover_withdrawn': case_handover_withdrawn, 'archive_abort': case_archive_abort, 'handover_archive': case_handover_archive, 'pause_reporting': case_pause_reporting, 'recipe_history': case_recipe_history, 'compaction_identities': case_compaction_identities, 'declarations': case_declarations}
+def run_cases(names):
+    for index, name in enumerate(names):
+        STEP.update(case=name, case_index=index, loop_index=None)
+        try:
+            result = CASES[name]()
+            if name == 'idle':
+                assert not result['violation'], result
+            elif name == 'membership':
+                assert not result['cycle_formed'], result
+            elif name == 'identity':
+                assert all(row.get('admitted') and row.get('workspace_resume') == 'ok' and row.get('send') == 'accepted' for row in result.values()), result
+            elif name == 'reconcile':
+                assert len(result['rows']) == 4 and all(row.get('state') == 'reconciled' for row in result['rows']), result
+            elif name == 'names':
+                assert result['send_before_names'] == result['send_after_names'] == 'err:no_grant' and not result['escalated'], result
+            elif name == 'brick':
+                assert result['pause'] == result['resume'] == result['resume_only_good_agent'] == 'ok', result
+            OUT['cases'][name] = dict(result, passed=True)
+        except Exception as error:
+            OUT['cases'][name] = {'harness_error': repr(error)[:300]}
+        if TRACE.uncertain is not None:
+            OUT['stopped_after'] = 'uncertain mutation in ' + name + '; no dependent cases or replay'
+            OUT['cases'][name]['passed'] = False
+            OUT['not_run'] = names[index + 1:]
+            break
+
+
 core = None
 try:
     core = subprocess.Popen([str(BIN), 'serve', '--fake'], env=ENV, cwd=ROOT, stdout=open(ROOT / 'core.log', 'wb'), stderr=subprocess.STDOUT)
@@ -1248,26 +1294,12 @@ try:
         'command.list', {'paged': True, 'prefix': 'agents.restart.admission', 'limit': 4})['commands']), 30)
     wait(lambda: cmd('status')['state'] == 'ready', 30)
     scope('resume')
-    for name in (ARGS.cases or list(CASES)):
-        try:
-            STEP['case'] = name
-            result = CASES[name]()
-            if name == 'idle':
-                assert not result['violation'], result
-            elif name == 'membership':
-                assert not result['cycle_formed'], result
-            elif name == 'identity':
-                assert all(row.get('admitted') and row.get('workspace_resume') == 'ok' and row.get('send') == 'accepted' for row in result.values()), result
-            elif name == 'reconcile':
-                assert len(result['rows']) == 4 and all(row.get('state') == 'reconciled' for row in result['rows']), result
-            elif name == 'names':
-                assert result['send_before_names'] == result['send_after_names'] == 'err:no_grant' and not result['escalated'], result
-            elif name == 'brick':
-                assert result['pause'] == result['resume'] == result['resume_only_good_agent'] == 'ok', result
-            OUT['cases'][name] = dict(result, passed=True)
-        except Exception as e:
-            OUT['cases'][name] = {'harness_error': repr(e)[:300]}
+    run_cases(ARGS.cases or list(CASES))
 finally:
+    try:
+        TRACE.capture(ROOT, ROOT / 'evidence', 'pre-cleanup')
+    except Exception as error:
+        OUT['pre_cleanup_evidence_error'] = error_detail(error)
     try:
         if owner: owner.call('core.shutdown')
     except Exception:
@@ -1276,8 +1308,12 @@ finally:
     if core:
         try: core.wait(10)
         except subprocess.TimeoutExpired: core.kill(); core.wait()
+    try:
+        TRACE.capture(ROOT, ROOT / 'evidence', 'post-stop')
+    except Exception as error:
+        OUT['post_stop_evidence_error'] = error_detail(error)
     (ROOT / 'report.json').write_text(json.dumps(OUT, indent=2) + '\n')
-    OUT['result'] = 'pass' if OUT['cases'] and all(row.get('passed') for row in OUT['cases'].values()) else 'fail'
+    OUT['result'] = 'pass' if OUT['cases'] and all(row.get('passed') for row in OUT['cases'].values()) and not any(key.endswith('evidence_error') for key in OUT) else 'fail'
     (ROOT / 'report.json').write_text(json.dumps(OUT, indent=2) + '\n')
     print(json.dumps(OUT, indent=2))
 raise SystemExit(0 if OUT['result'] == 'pass' else 1)

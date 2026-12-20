@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import e2e_barriers as barriers
+from harness_evidence import Trace, MUTATIONS
 
 
 class LayoutControls(unittest.TestCase):
@@ -139,7 +140,7 @@ class HelloControls(unittest.TestCase):
                     and node.name in ('RPCError', 'Client', 'describe_timeout')]
         with tempfile.TemporaryDirectory(prefix='quiet-hello-') as root:
             namespace = dict(socket=socket, threading=threading, time=time, json=json,
-                             ROOT=Path(root), STEP={'case': 'quiet-owner'})
+                             ROOT=Path(root), STEP={'case': 'quiet-owner'}, TRACE=Trace(), MUTATIONS=MUTATIONS)
             exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), 'exec'), namespace)
             server = socket.socket(socket.AF_UNIX)
             server.bind(str(Path(root) / 'p')); server.listen()
@@ -180,7 +181,7 @@ class HelloControls(unittest.TestCase):
                     and node.name in ('RPCError', 'Client', 'wait', 'error_detail', 'describe_timeout')]
         with tempfile.TemporaryDirectory(prefix='hello-control-') as root:
             namespace = dict(socket=socket, threading=threading, time=time, json=json,
-                             ROOT=Path(root), STEP={'case': 'startup-control'})
+                             ROOT=Path(root), STEP={'case': 'startup-control'}, TRACE=Trace(), MUTATIONS=MUTATIONS)
             exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), 'exec'), namespace)
             server = socket.socket(socket.AF_UNIX)
             server.bind(str(Path(root) / 'p')); server.listen()

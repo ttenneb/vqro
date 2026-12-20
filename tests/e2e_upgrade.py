@@ -24,6 +24,7 @@ import tempfile
 import time
 
 from e2e_barriers import identity, owned_processes
+from harness_evidence import Trace
 from python_interpreter import python
 
 REPO = Path(__file__).resolve().parents[1]
@@ -54,23 +55,38 @@ def clean_environment(root, target, tools):
     return env
 
 
-def rpc(endpoint, method, params=None):
+def rpc(endpoint, method, params=None, *, trace=None, context=None, deadline=None):
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(25)
+        def remaining():
+            left = 25 if deadline is None else min(25, deadline - time.monotonic())
+            if left <= 0:
+                raise TimeoutError('fixture deadline before RPC dispatch')
+            return left
+        sock.settimeout(remaining())
         sock.connect(str(endpoint))
         with sock.makefile('rwb', buffering=0) as wire:
             for ident, (name, args) in enumerate([
                 ('hello', {'client': 'upgrade-fixture', 'identity': {'kind': 'owner'}}),
                 (method, params or {})]):
-                wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': name, 'params': args}) + '\n').encode())
-                while True:
-                    line = wire.readline()
-                    if not line:
-                        raise ConnectionError(f'{name}: core closed connection')
-                    reply = json.loads(line)
-                    if reply.get('id') == ident:
-                        break
+                token = trace.sent(name, ident, str(id(sock)), context or {}) if trace else None
+                try:
+                    sock.settimeout(remaining())
+                    wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': name, 'params': args}) + '\n').encode())
+                    while True:
+                        sock.settimeout(remaining())
+                        line = wire.readline()
+                        if not line:
+                            raise ConnectionError(f'{name}: core closed connection')
+                        reply = json.loads(line)
+                        if reply.get('id') == ident:
+                            break
+                except (OSError, ValueError) as error:
+                    if trace: trace.failed(token, error)
+                    raise
+                if trace: trace.received(ident, str(id(sock)), 'error' in reply)
                 if 'error' in reply:
+                    if trace and (reply['error'].get('data') or {}).get('outcome') == 'indeterminate':
+                        trace.failed(token, RuntimeError('indeterminate RPC outcome'))
                     raise RuntimeError(f'{name}: {reply["error"]}')
             return reply['result']
 
@@ -124,6 +140,8 @@ class Upgrade:
         self.env = clean_environment(root, args.target, tools)
         self.rows, self.checkouts, self.children, self.installs = [], [], [], []
         self.started = time.monotonic()
+        self.deadline = self.started + 1800  # whole fixture, never an unbounded readiness loop
+        self.trace, self.step = Trace(), {'case': 'startup', 'loop_index': None}
         self.bin = root / 'home/.local/bin'
         self.installed = root / 'home/.local/share/vqro/extensions'
         self.harness = [tools['tmux'], '-S', str(root / 't'), '-f', '/dev/null']
@@ -141,8 +159,48 @@ class Upgrade:
                   'installs': self.installs, 'checks': self.rows, 'seconds': round(time.monotonic() - self.started, 3)}
         self.args.receipt.write_text(json.dumps(result, indent=2) + '\n')
 
-    def call(self, method, params=None):
-        return rpc(self.env['VQRO_SOCKET'], method, params)
+    def call(self, method, params=None, *, deadline=None):
+        limit = getattr(self, 'deadline', None)
+        if deadline is not None:
+            limit = deadline if limit is None else min(limit, deadline)
+        if getattr(self, 'stopping', False):
+            limit = None  # cleanup has its own bounded waits, even after fixture expiry
+        return rpc(self.env['VQRO_SOCKET'], method, params, trace=getattr(self, 'trace', None),
+                   context=getattr(self, 'step', None), deadline=limit)
+
+    def launch_agent(self, runtime):
+        deadline = min(self.deadline, time.monotonic() + 40)
+        def invoke(name, args):
+            budget = min(20000, int((deadline - time.monotonic()) * 1000) - 250)
+            assert budget > 0, 'launch fixture deadline exhausted; never replay'
+            return self.call('command.invoke', {'name': name, 'args': args, 'deadline_ms': budget}, deadline=deadline)
+        reply = invoke('pi.new', {'runtime': runtime, 'cwd': str(self.root)})
+        if reply.get('ready') is not True:
+            assert reply.get('ready') is False and reply.get('state') == 'starting' and reply.get('outcome') == 'observed', f'launch partial/indeterminate; never finish or replay: {reply}'
+            host = reply.get('host')
+            finish = reply.get('finish_launch') or {}
+            args = finish.get('args') or {}
+            assert isinstance(host, str) and finish.get('command') == 'agents.finish_launch' and args.get('host') == host, 'launch completion address missing'
+            assert set(args) <= {'host', 'launcher'}, 'unexpected launch completion arguments'
+            pinned = None
+            def registered():
+                nonlocal pinned
+                hosts = self.call('resource.list', {'id': host}, deadline=deadline)['resources']
+                assert len(hosts) == 1, 'launch host disappeared; never finish'
+                current = hosts[0]
+                assert current.get('kind') == 'terminal' and current.get('available') and current.get('state') == 'live', 'launch host ended/unavailable'
+                identity = tuple(current.get(key) for key in ('id', 'provider', 'instance', 'backend_ref', 'incarnation'))
+                if pinned is None: pinned = identity
+                assert identity == pinned, 'launch host identity changed; never finish'
+                rows = self.call('resource.list', {'host': host}, deadline=deadline)['resources']
+                agents = [row for row in rows if row.get('kind') == 'agent' and row.get('host') == host and row.get('available')]
+                assert len(agents) <= 1, 'ambiguous launched agent'
+                return agents[0] if agents else None
+            observed = wait(registered, max(0, deadline - time.monotonic()))
+            reply = invoke('agents.finish_launch', args)  # once, original owner; never spawn
+            assert reply.get('host') == host and reply.get('agent') == observed['id'], 'finished agent identity differs'
+        assert reply.get('ready') is True and reply.get('setup_confirmed') is not False and reply.get('agent'), f'launch setup unconfirmed; never replay: {reply}'
+        return reply
 
     def snapshot(self):
         return self.call('workspace.snapshot')
@@ -238,7 +296,8 @@ class Upgrade:
         self.apply([{'op': 'set', 'key': 'doc/settings/pi', 'value': {'runtimes': runtimes}}])
         self.agents = []
         for i in range(FIXTURE['agents']):
-            reply = self.call('command.invoke', {'name': 'pi.new', 'args': {'runtime': f'upgrade-{i}', 'cwd': str(self.root)}})
+            self.step.update(case='seed', loop_index=i)
+            reply = self.launch_agent(f'upgrade-{i}')
             rid = reply.get('agent')
             assert rid, f'base Pi fixture launch {i} did not identify its agent: {reply}'
             self.agents.append(rid)
@@ -433,13 +492,16 @@ class Upgrade:
                    if (before[key]['value'] != after[key]['value'] if key.startswith('layout/') else before[key] != after[key])}
         self.check('second restart: defaults, user choices, settings and layouts change nothing', not changed, json.dumps(changed))
 
-    def logs(self):
-        text = '\n'.join(path.read_text(errors='replace') for path in (self.root / 'state').rglob('*.log'))
-        (self.evidence / 'installed-core-extensions.log').write_text(text)
-        self.check('upgrade: no panel-item validation errors in logs',
+    def logs(self, phase='pre-cleanup'):
+        text = self.trace.capture(self.root, self.evidence, phase)
+        if phase == 'pre-cleanup':
+            (self.evidence / 'installed-core-extensions.log').write_text(text)
+        self.check('upgrade: no panel-item validation errors in ' + phase + ' logs',
                    not re.search(r'every panel item|panel item.*(?:invalid|needs)|invalid.*panel item', text, re.I))
 
     def cleanup(self):
+        self.stopping = True
+        self.step = {'case': 'cleanup', 'loop_index': None}
         errors, recorded = [], {}
 
         def attempt(stage, action):
@@ -536,7 +598,12 @@ def finish(test):
                 if cleanup_error is not None:
                     test.check('cleanup: teardown completed', False, repr(cleanup_error))
             finally:
-                test.receipt()
+                try:
+                    test.logs('post-stop')
+                except BaseException as error:
+                    test.check('upgrade: post-stop evidence completed', False, repr(error))
+                finally:
+                    test.receipt()
 
 
 def main():
@@ -584,16 +651,23 @@ def main():
         try:
             base = test.checkout(args.base, 'base')
             candidate = (base if args.candidate == args.base else test.checkout(args.candidate, 'candidate')) if args.candidate else REPO
+            test.step.update(case='base-install', loop_index=None)
             assert test.install(base, 'base') == 0, 'base real installer failed; see base-install.log'
+            test.step.update(case='base-health', loop_index=None)
             assert test.health('base'), 'base extensions failed before workspace seed'
+            test.step.update(case='seed', loop_index=None)
             test.seed()
+            test.step.update(case='candidate-install', loop_index=None)
             rc = test.install(candidate, 'candidate')
             healthy = test.health('upgrade')
             test.check('upgrade: candidate real installer succeeded', rc == 0, 'see candidate-install.log')
+            test.step.update(case='defaults', loop_index=None)
             test.defaults(candidate)
             if healthy:
+                test.step.update(case='clients', loop_index=None)
                 test.clients(candidate, modules)
                 test.health('after client matrix')
+                test.step.update(case='restart', loop_index=None)
                 test.restart()
         except Exception as error:
             test.check('upgrade fixture completed', False, repr(error))
