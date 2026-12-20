@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""Upgrade a live-shaped private install through the *real* Unix installer.
+
+Full gate only. VQRO_UPGRADE_BASE must identify the previously installed commit;
+no live installation is read. --candidate is for historical RED/GREEN proofs.
+One reusable Cargo target builds base then candidate (run this gate step alone).
+Both clients and their existing dependencies are required, not silently skipped.
+Only small receipts/logs survive; every fixture process and private install is removed.
+"""
+import argparse
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from e2e_barriers import identity, owned_processes
+from python_interpreter import python
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURE = json.loads((REPO / 'tests/fixtures/upgrade_workspace.json').read_text())
+
+
+def clean_environment(root, target, tools):
+    """Construct, never filter, the environment; no HERDR_*, credentials or live endpoints."""
+    home = Path.home()
+    env = {'HOME': str(root / 'home'), 'PATH': os.pathsep.join([
+        str(root / 'home/.local/bin'), str(Path(python()).parent),
+        str(Path(tools['cargo']).parent), '/usr/bin', '/bin']),
+        'SHELL': '/bin/sh', 'TERM': 'xterm-256color', 'LANG': 'C.UTF-8',
+        'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_STATE_HOME': str(root / 'xstate'),
+        'XDG_RUNTIME_DIR': str(root / 'run'), 'XDG_CACHE_HOME': str(root / 'cache'),
+        'HC_SOCKET': str(root / 'h'), 'HC_SESSION': 'upgrade-private',
+        'VQRO_SOCKET': str(root / 'p'), 'VQRO_STATE_DIR': str(root / 'state'),
+        'VQRO_HERDR': json.dumps([tools['hc'], 'connect']),
+        'CARGO_TARGET_DIR': str(target), 'CARGO_NET_OFFLINE': 'true',
+        'CARGO_HOME': os.environ.get('CARGO_HOME', str(home / '.cargo')),
+        'RUSTUP_HOME': os.environ.get('RUSTUP_HOME', str(home / '.rustup')),
+        'VQRO_PYTHON': python(), 'PYTHONDONTWRITEBYTECODE': '1',
+        'ZIG': tools['zig'],
+        'LIBGHOSTTY_VT_ZIG_PKG_DIR': os.environ.get('LIBGHOSTTY_VT_ZIG_PKG_DIR', str(home / '.cache/vqro/zig-pkg')),
+        'VQRO_LIBGHOSTTY_CACHE': os.environ.get('VQRO_LIBGHOSTTY_CACHE', str(home / '.cache/vqro/libghostty-vt'))}
+    assert not any(key.startswith('HERDR_') for key in env)
+    assert all(len(os.fsencode(env[key])) < 103 for key in ('VQRO_SOCKET', 'HC_SOCKET'))
+    return env
+
+
+def rpc(endpoint, method, params=None):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(25)
+        sock.connect(str(endpoint))
+        with sock.makefile('rwb', buffering=0) as wire:
+            for ident, (name, args) in enumerate([
+                ('hello', {'client': 'upgrade-fixture', 'identity': {'kind': 'owner'}}),
+                (method, params or {})]):
+                wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': name, 'params': args}) + '\n').encode())
+                while True:
+                    line = wire.readline()
+                    if not line:
+                        raise ConnectionError(f'{name}: core closed connection')
+                    reply = json.loads(line)
+                    if reply.get('id') == ident:
+                        break
+                if 'error' in reply:
+                    raise RuntimeError(f'{name}: {reply["error"]}')
+            return reply['result']
+
+
+def wait(predicate, timeout=30):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            value = predicate()
+            if value:
+                return value
+        except (OSError, RuntimeError) as error:
+            last = error
+        time.sleep(.08)
+    raise AssertionError(f'fact did not settle within {timeout}s; last error: {last}')
+
+
+def settings_preserved(current, original):
+    """Additive profile adoption is allowed; changing a user's existing values is not."""
+    if not all(current.get(key) == value for key, value in original.items()):
+        return False
+    profile = current.get('values')
+    return not isinstance(profile, dict) or all(profile.get(axis) == value
+        for axis, value in original.get('view', {}).items() if axis in ('tools', 'thinking'))
+
+
+def workspace_layout(spec, agents, terminals):
+    """The normalized relay-102 ordinary upgrade shape; no Stack conversions."""
+    tabs = [{'title': f'Agent {i:02}', 'node': {'view': 'agents-' + agents[i]}} for i in spec['agents']]
+    node = {'tabs': tabs, 'active': 0}
+    if spec['split']:
+        node = {'split': 'h', 'children': [tabs[0]['node'], {'tabs': tabs[1:], 'active': 0}], 'sizes': [1, 1]}
+    return {'split': 'h', 'sizes': [{'cells': FIXTURE['sidebar_cells']}, 1], 'children': [
+        {'view': 'upgrade-sidebar'}, {'tabs': [
+            {'title': 'Shell', 'node': {'view': terminals[0]}},
+            {'title': 'Agents', 'node': node},
+            {'title': 'Build', 'node': {'view': terminals[1]}}], 'active': 1}]}
+
+
+class Upgrade:
+    def __init__(self, args, root, evidence, tools):
+        self.args, self.root, self.evidence, self.tools = args, root, evidence, tools
+        self.env = clean_environment(root, args.target, tools)
+        self.rows, self.checkouts, self.children, self.installs = [], [], [], []
+        self.started = time.monotonic()
+        self.bin = root / 'home/.local/bin'
+        self.installed = root / 'home/.local/share/vqro/extensions'
+        self.harness = [tools['tmux'], '-S', str(root / 't'), '-f', '/dev/null']
+
+    def check(self, name, condition, detail=''):
+        row = {'name': name, 'status': 'PASS' if condition else 'FAIL', 'detail': str(detail) if not condition else ''}
+        self.rows.append(row)
+        print(row['status'], name, row['detail'], flush=True)
+        self.receipt()
+        return bool(condition)
+
+    def receipt(self):
+        result = {'base': self.args.base, 'candidate': self.args.candidate or 'working-checkout',
+                  'harness_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  'installs': self.installs, 'checks': self.rows, 'seconds': round(time.monotonic() - self.started, 3)}
+        self.args.receipt.write_text(json.dumps(result, indent=2) + '\n')
+
+    def call(self, method, params=None):
+        return rpc(self.env['VQRO_SOCKET'], method, params)
+
+    def snapshot(self):
+        return self.call('workspace.snapshot')
+
+    def apply(self, ops):
+        return self.call('workspace.apply', {'note': 'Private upgraded-workspace fixture', 'ops': ops})
+
+    def checkout(self, revision, name):
+        path = self.root / name
+        subprocess.run(['git', '-C', str(REPO), 'worktree', 'add', '--detach', str(path), revision],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
+        self.checkouts.append(path)
+        return path
+
+    def install(self, checkout, phase):
+        log_path = self.evidence / (phase + '-install.log')
+        started = time.monotonic()
+        with log_path.open('wb') as log:
+            # Cargo's timestamp fingerprints can reuse the base executable when another
+            # checkout predates that build. Drop only this package's release artifacts:
+            # dependencies stay warm, and the actual installer must compile its own source.
+            subprocess.run(['cargo', 'clean', '--release', '--package', 'vqro'], cwd=checkout,
+                           env=self.env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=30)
+            # Exactly dev-install's full install route; no test-specific copy or mocked installer.
+            process = subprocess.Popen(['/bin/sh', str(checkout / 'scripts/dev-install.sh')],
+                                       env=self.env, cwd=checkout, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            self.children.append(process)
+            try:
+                rc = process.wait(timeout=540)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=15)
+                rc = 124
+        print(f'{phase} installer: exit={rc}, seconds={time.monotonic()-started:.1f}, log={log_path}', flush=True)
+        # Preserve warnings from both historical release builds; never downgrade a warning to PASS.
+        build_log = log_path.read_text(errors='replace')
+        self.check(phase + ': release build has zero warnings',
+                   not re.search(r'^warning(?:\[|:)', build_log, re.M), str(log_path))
+        self.check(phase + ': release package compiled from the requested checkout',
+                   bool(re.search(r'Compiling vqro .*\(' + re.escape(str(checkout)) + r'\)', build_log)), str(log_path))
+        binaries = {}
+        for name in ('vqro', 'vqro-bridge-pi'):
+            if (self.bin / name).is_file():
+                binaries[name] = hashlib.sha256((self.bin / name).read_bytes()).hexdigest()
+        pin = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], text=True).strip()
+        self.installs.append({'phase': phase, 'source_pin': pin, 'installed_sha256': binaries,
+                              'seconds': round(time.monotonic() - started, 3), 'exit': rc})
+        self.receipt()
+        return rc
+
+    def health(self, phase):
+        def missing_panels():
+            agents = getattr(self, 'agents', [])
+            if not agents:
+                return []
+            live = self.snapshot().get('live', {})
+            return [rid for rid in agents if not any(row.get('type') == 'composer'
+                    for row in live.get('agents-' + rid, {}).get('items', []))]
+        def running():
+            rows = self.call('extension.list')['extensions']
+            # Spawned is not initialized: the old fallback crash happens after command
+            # registration. Observe actual production publications before calling it healthy.
+            return rows if all(not row.get('enabled', True) or row.get('running') for row in rows.values()) and not missing_panels() else None
+        try:
+            rows = wait(running, 25)
+        except AssertionError:
+            rows = self.call('extension.list')['extensions']
+        bad = {name: row for name, row in rows.items() if
+               (row.get('enabled', True) and not row.get('running')) or
+               row.get('crashes_total', row.get('crashes', 0)) or row.get('failure') or row.get('manifest_error')}
+        missing = missing_panels()
+        return self.check(phase + ': every enabled declared extension running, zero crashes', not bad and not missing,
+                          json.dumps({'extensions': bad, 'agent_panels_missing': missing}))
+
+    def seed(self):
+        wait(lambda: all(any(c.get('name') == name and c.get('available') for c in self.call('command.list')['commands'])
+                         for name in ('pi.new', 'tabs.open', 'agents.show')), 30)
+        # Suppress only the default initial shell; keep all bundled extension declarations intact.
+        settings = {'open_shell_when_empty': False}
+        self.apply([{'op': 'set', 'key': 'doc/settings/workspaces', 'value': settings}])
+        history = [{'role': 'assistant', 'content': [{'type': 'text', 'text': '\n'.join(
+            f'Synthetic retained upgrade conversation line {i:03}' for i in range(FIXTURE['history_lines']))}],
+                    'timestamp': 1700000000000}]
+        (self.root / 'history.json').write_text(json.dumps(history))
+        shutil.copyfile(REPO / 'tests/fixtures/fake_pi.py', self.root / 'fake_pi.py')
+        runtimes = []
+        for i in range(FIXTURE['agents']):
+            runtimes.append({'name': f'upgrade-{i}', 'argv': [python(), str(self.root / 'fake_pi.py'),
+                '--bridge-e2e', '--history-file', str(self.root / 'history.json'),
+                '--trace-file', str(self.root / f'pi-{i}.jsonl')],
+                'bridge_env': {'PATH': self.env['PATH']}})
+        self.apply([{'op': 'set', 'key': 'doc/settings/pi', 'value': {'runtimes': runtimes}}])
+        self.agents = []
+        for i in range(FIXTURE['agents']):
+            reply = self.call('command.invoke', {'name': 'pi.new', 'args': {'runtime': f'upgrade-{i}', 'cwd': str(self.root)}})
+            rid = reply.get('agent')
+            assert rid, f'base Pi fixture launch {i} did not identify its agent: {reply}'
+            self.agents.append(rid)
+        wait(lambda: all(any(row.get('type') == 'composer' for row in
+                    self.snapshot().get('live', {}).get('agents-' + rid, {}).get('items', [])) for rid in self.agents), 40)
+        # Real shells, owned by the private backend. Their existence exercises mixed persisted layouts.
+        self.terminals = []
+        for _ in range(3):
+            reply = self.call('command.invoke', {'name': 'tabs.open', 'args': {'argv': ['/bin/sh'], 'cwd': str(self.root)}})
+            self.terminals.append(reply['client']['focus']['view'])
+        snap = self.snapshot()
+        disabled = copy.deepcopy(snap['entries']['extension/icons']['value'])
+        disabled.update(enabled=False, upgrade_user_choice='keep disabled')
+        self.layouts = {spec['name']: workspace_layout(spec, self.agents, self.terminals) for spec in FIXTURE['layouts']}
+        self.settings = {'view': {'tools': 'summary', 'thinking': 'hide'}}
+        ops = [{'op': 'set', 'key': 'extension/icons', 'value': disabled},
+               {'op': 'set', 'key': 'doc/settings/agents', 'value': self.settings},
+               {'op': 'set', 'key': 'view/upgrade-sidebar', 'value': {'kind': 'panel', 'items': [{'text': 'Upgrade fixture'}]}},
+               # Reuse the real paused-pane crash shape (tests/agent_panel_fallback.py).
+               {'op': 'set', 'key': 'view/agents-upgrade-paused', 'value': {'kind': 'panel', 'owner': 'agents',
+                    'resource': 'upgrade-old-resource', 'agent_binding': True, 'publication_paused': True,
+                    'items': [{'type': 'text', 'text': 'Agents extension is not running.'}]}},
+               {'op': 'set', 'key': 'menu/agent-restore.unpause.upgrade', 'value': {'where': 'pane',
+                    'when': {'view': 'agents-upgrade-paused'}, 'command': 'agent-restore.unpause', 'label': 'Unpause'}},
+               {'op': 'set', 'key': 'workspace/active', 'value': {'layout': FIXTURE['layouts'][0]['name']}}]
+        ops += [{'op': 'set', 'key': 'layout/' + name, 'value': value} for name, value in self.layouts.items()]
+        ops += [{'op': 'set', 'key': 'doc/upgrade/saved-layouts', 'value': self.layouts}]
+        # Every window owns its current layout. Switch by a real client binding, not by
+        # rewriting workspace/active and pretending existing windows follow it.
+        ops += [{'op': 'set', 'key': 'binding/upgrade.' + str(i), 'value': {
+            'key': key, 'priority': 10000, 'label': 'Private upgrade ' + spec['name'],
+            'command': 'client.layout', 'args': {'name': spec['name']}}}
+            for i, (key, spec) in enumerate(zip(('e', 's'), FIXTURE['layouts']))]
+        self.apply(ops)
+        wait(lambda: all('Synthetic retained upgrade conversation line 099' in json.dumps(
+            self.snapshot().get('live', {}).get('agents-' + rid, {})) for rid in self.agents), 30)
+        self.check('base: synthetic retained history reaches every production agent panel', True)
+        self.base_defaults = copy.deepcopy(self.snapshot()['entries']['doc/vqro/defaults']['value'])
+        resources = self.snapshot()['resources']
+        traces = [json.loads((self.root / f'pi-{i}.jsonl').read_text().splitlines()[0]) for i in range(FIXTURE['agents'])]
+        self.check('base: live-shaped seed has 15 native fake Pi agents, 3 shells, 2 ordinary workspaces',
+                   len(self.agents) >= 12 and len(self.layouts) >= 2 and len(self.terminals) == 3 and
+                   all(any(row['id'] == rid and row.get('available') for row in resources) for rid in self.agents))
+        self.check('base: fake native runtimes inherit no real Herdr or bootstrap credentials',
+                   all(trace['herdr_in_child'] is False and trace['bootstrap_in_child'] is False for trace in traces))
+        self.check('base: old paused panel and restore menu are persisted',
+                   self.snapshot()['entries']['view/agents-upgrade-paused']['value']['publication_paused'])
+
+    def defaults(self, candidate):
+        snap = self.snapshot()['entries']
+        expected = json.loads((candidate / 'extensions/defaults.json').read_text())
+        observed = snap['doc/vqro/defaults']['value']
+        offered = [row['name'] for row in expected['extensions']
+                   if row.get('since', 1) > self.base_defaults.get('version', 1)]
+        self.check('upgrade: new defaults adopted exactly once', observed['version'] == expected.get('version', 1)
+                   and all(observed['installed'].count(name) == 1 and 'extension/' + name in snap for name in offered),
+                   {'offered': offered, 'observed': observed})
+        self.check('upgrade: user-disabled extension stays disabled',
+                   snap['extension/icons']['value'].get('enabled') is False and
+                   snap['extension/icons']['value'].get('upgrade_user_choice') == 'keep disabled')
+        retained = {'saved': snap['doc/upgrade/saved-layouts']['value'],
+                    'settings': snap['doc/settings/agents']['value'],
+                    'layouts': {name: snap['layout/' + name]['value'] for name in self.layouts}}
+        self.check('upgrade: saved layouts and changed settings survive',
+                   retained['saved'] == self.layouts and settings_preserved(retained['settings'], self.settings)
+                   and retained['layouts'] == self.layouts, json.dumps(retained))
+
+    def tmux(self, *args, check=True):
+        reply = subprocess.run([*self.harness, *args], env=self.env, capture_output=True, text=True,
+                               timeout=10)
+        if check and reply.returncode:
+            raise RuntimeError(f'tmux {args[0]}: {reply.stderr.strip()}')
+        return reply
+
+    def screen(self):
+        return self.tmux('capture-pane', '-t', 'upgrade', '-p').stdout
+
+    def clients(self, candidate, modules):
+        # OpenTUI is deliberately outside the bundled install map. Run the candidate's trial
+        # client against the genuinely installed core, without modifying the immutable closure.
+        client_ext = self.root / 'client-ext'
+        shutil.copytree(candidate / 'extensions/clients/opentui', client_ext / 'clients/opentui',
+                        ignore=shutil.ignore_patterns('node_modules', '__pycache__'))
+        shutil.copyfile(candidate / 'extensions/clients/opentui.json', client_ext / 'clients/opentui.json')
+        for name in ('package.json', 'bun.lock'):
+            assert (candidate / 'extensions/clients/opentui' / name).read_bytes() == (modules.parent / name).read_bytes(), \
+                f'OpenTUI dependency source differs: {name}; provide matching preinstalled dependencies'
+        (client_ext / 'clients/opentui/node_modules').symlink_to(modules, target_is_directory=True)
+        (self.bin / 'bun').symlink_to(self.tools['bun'])
+        for kind in ('rust', 'opentui'):
+            for width, height in ((160, 45), (120, 35)):
+                self.harness = [self.tools['tmux'], '-S', str(self.root / f't-{kind}-{width}'), '-f', '/dev/null']
+                env = dict(self.env)
+                if kind == 'opentui':
+                    env['VQRO_EXTENSIONS_DIR'] = str(client_ext)
+                argv = [str(self.bin / 'vqro'), *(['tui'] if kind == 'rust' else ['ui', 'opentui'])]
+                launch = '/usr/bin/env -i ' + shlex.join([f'{key}={value}' for key, value in env.items()] + argv)
+                log = self.evidence / f'{kind}-{width}x{height}.err'
+                self.tmux('new-session', '-d', '-s', 'upgrade', '-x', str(width), '-y', str(height),
+                          launch + ' 2>' + shlex.quote(str(log)))
+                self.tmux('set-option', '-g', 'status', 'off')
+                self.tmux('resize-window', '-t', 'upgrade', '-x', str(width), '-y', str(height))
+                try:
+                    wait(lambda: 'vqro' in self.screen(), 15)
+                    for shortcut, spec in zip(('e', 's'), FIXTURE['layouts']):
+                        self.tmux('send-keys', '-t', 'upgrade', 'C-g')
+                        wait(lambda: 'vqro (' in self.screen(), 8)
+                        self.tmux('send-keys', '-t', 'upgrade', shortcut)
+                        try:
+                            wait(lambda: spec['name'] in self.screen(), 8)
+                        finally:
+                            (self.evidence / f'{kind}-{width}x{height}-{spec["name"]}-switch.txt').write_text(self.screen())
+                        for index in spec['agents']:
+                            layout = copy.deepcopy(self.layouts[spec['name']])
+                            group = layout['children'][1]['tabs'][1]['node']
+                            if spec['split']:
+                                if index != spec['agents'][0]:
+                                    group['children'][1]['active'] = spec['agents'].index(index) - 1
+                            else:
+                                group['active'] = spec['agents'].index(index)
+                            self.apply([{'op': 'set', 'key': 'layout/' + spec['name'], 'value': layout},
+                                        {'op': 'set', 'key': 'workspace/active', 'value': {'layout': spec['name']}}])
+                            name = f'{kind} {width}x{height}: agent {index:02}'
+                            marker = f'UP{index:02}{width}{kind[0]}'
+                            # Bound the expected pane by the seed's actual ordinary split geometry.
+                            start = FIXTURE['sidebar_cells']
+                            middle = start + (width - start) // 2
+                            left = start if not spec['split'] or index == spec['agents'][0] else middle
+                            right = middle if spec['split'] and index == spec['agents'][0] else width
+                            def composer():
+                                text = self.screen()
+                                for y, line in enumerate(text.splitlines()):
+                                    for match in re.finditer('Message ', line):
+                                        if left <= match.start() < right:
+                                            return match.start() + 2, y + 1, text
+                                return None
+                            try:
+                                wait(lambda: 'Pi ' + self.agents[index] + ' ' in self.screen(), 8)
+                                text = self.screen()
+                                if re.search(r'Too small|Input paused', text, re.I):
+                                    self.check(name + ' input visible without fallback', False, text)
+                                    self.check(name + ' typing reaches its composer', False, 'input admission refused at a required viewport')
+                                    continue
+                                x, y, text = wait(composer, 8)
+                                shown = not re.search(r'Too small|Input paused|fallback|not running', text, re.I)
+                                self.check(name + ' input visible without fallback', shown, text)
+                                self.tmux('send-keys', '-t', 'upgrade', '-l', f'\x1b[<0;{x+1};{y}M\x1b[<0;{x+1};{y}m')
+                                self.tmux('send-keys', '-t', 'upgrade', '-l', marker)
+                                def typed():
+                                    return any(marker in line[left:right] for line in self.screen().splitlines())
+                                wait(typed, 3)
+                                self.check(name + ' typing reaches its composer', True)
+                            except AssertionError as error:
+                                self.check(name + ' editable composer', False, error)
+                            finally:
+                                (self.evidence / f'{kind}-{width}x{height}-agent-{index:02}.txt').write_text(self.screen())
+                finally:
+                    (self.evidence / f'{kind}-{width}x{height}-last.txt').write_text(self.screen())
+                    self.tmux('kill-server', check=False)
+        # UI tab activation was deliberate test input, not a restart migration.
+        self.apply([{'op': 'set', 'key': 'layout/' + name, 'value': layout} for name, layout in self.layouts.items()])
+
+    def stable_entries(self):
+        entries = self.snapshot()['entries']
+        keys = ['doc/vqro/defaults', 'extension/icons', 'doc/settings/agents', 'doc/upgrade/saved-layouts',
+                *['layout/' + name for name in self.layouts]]
+        return {key: entries[key] for key in keys}
+
+    def restart(self):
+        before = self.stable_entries()
+        self.call('core.shutdown')
+        wait(lambda: not Path(self.env['VQRO_SOCKET']).exists(), 15)
+        with (self.evidence / 'second-core.log').open('wb') as log:
+            process = subprocess.Popen([str(self.bin / 'vqro'), 'serve'], env=self.env,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            self.children.append(process)
+        wait(lambda: Path(self.env['VQRO_SOCKET']).exists(), 15)
+        self.health('second restart')
+        def agents_ready():
+            snap = self.snapshot()
+            return all(any(resource['id'] == rid and resource.get('available') for resource in snap['resources']) and
+                       any(row.get('type') == 'composer' for row in snap.get('live', {}).get('agents-' + rid, {}).get('items', []))
+                       for rid in self.agents)
+        wait(agents_ready, 30)
+        self.check('second restart: every existing agent returns with its composer', True)
+        # Tabs legitimately write and clear transient gone hints while providers reconnect.
+        # Final layout values must match exactly; defaults/choices must retain their versions too.
+        wait(lambda: all(self.stable_entries()[key]['value'] == value['value']
+                         for key, value in before.items() if key.startswith('layout/')), 10)
+        after = self.stable_entries()
+        changed = {key: {'before': before[key], 'after': after[key]} for key in before
+                   if (before[key]['value'] != after[key]['value'] if key.startswith('layout/') else before[key] != after[key])}
+        self.check('second restart: defaults, user choices, settings and layouts change nothing', not changed, json.dumps(changed))
+
+    def logs(self):
+        text = '\n'.join(path.read_text(errors='replace') for path in (self.root / 'state').rglob('*.log'))
+        (self.evidence / 'installed-core-extensions.log').write_text(text)
+        self.check('upgrade: no panel-item validation errors in logs',
+                   not re.search(r'every panel item|panel item.*(?:invalid|needs)|invalid.*panel item', text, re.I))
+
+    def cleanup(self):
+        self.tmux('kill-server', check=False)
+        recorded = owned_processes(self.root)
+        try:
+            self.call('core.shutdown')
+        except (OSError, RuntimeError):
+            pass
+        if Path(self.env['HC_SOCKET']).exists():
+            subprocess.run([self.tools['hc'], 'server', 'stop'], env=self.env, capture_output=True, timeout=15)
+        # Installer-started detached cores/bridges are scoped by private root + birth identity.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            recorded.update(owned_processes(self.root))
+            for pid, row in recorded.items():
+                if identity(pid) == row['start']:
+                    try:
+                        os.kill(int(pid), sig)
+                    except ProcessLookupError:
+                        pass
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and any(identity(pid) == row['start'] for pid, row in recorded.items()):
+                time.sleep(.05)
+        for process in self.children:
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        self.check('cleanup: no owned processes survive', not owned_processes(self.root))
+        for path in reversed(self.checkouts):
+            subprocess.run(['git', '-C', str(REPO), 'worktree', 'remove', '--force', str(path)], check=True, timeout=30)
+        # The real installer freezes closures. Make only our private directories removable;
+        # never traverse the shared OpenTUI dependency symlink.
+        for directory, _, _ in os.walk(self.root, followlinks=False):
+            Path(directory).chmod(0o700)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--base', default=os.environ.get('VQRO_UPGRADE_BASE'))
+    parser.add_argument('--candidate', help='historical proof revision; default current checkout including changes')
+    parser.add_argument('--target', type=Path, default=Path(os.environ.get('CARGO_TARGET_DIR', REPO / 'target')))
+    parser.add_argument('--receipt', type=Path, required=True)
+    parser.add_argument('--opentui-modules', type=Path, default=os.environ.get('VQRO_UPGRADE_OPENTUI_MODULES') or None)
+    args = parser.parse_args()
+    args.target = args.target.resolve()
+    args.receipt = args.receipt.resolve()
+    args.receipt.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform != 'linux':
+        print('SKIP e2e-upgrade: Linux private backend/process probes required')
+        return 77
+    if not args.base:
+        parser.error('VQRO_UPGRADE_BASE (or --base) is required; no live install is inspected')
+    def revision(value):
+        return subprocess.check_output(['git', '-C', str(REPO), 'rev-parse', '--verify', '--end-of-options',
+                                        value + '^{commit}'], text=True, timeout=10).strip()
+    args.base = revision(args.base)
+    if args.candidate:
+        args.candidate = revision(args.candidate)
+    tools = {name: shutil.which(name) for name in ('cargo', 'zig', 'bun', 'tmux')}
+    zon = (REPO / 'vendor/libghostty-vt/build.zig.zon').read_text()
+    wanted = re.search(r'\.minimum_zig_version = "([^"]+)"', zon).group(1)
+    local_zig = Path.home() / '.local' / ('zig-' + wanted) / 'zig'
+    tools['zig'] = os.environ.get('ZIG') or (str(local_zig) if local_zig.is_file() else tools['zig'])
+    tools['hc'] = str(Path.home() / '.local/bin/herdr-core')
+    assert all(value and Path(value).is_file() for value in tools.values()), f'upgrade tools missing: {tools}'
+    modules = (args.opentui_modules or REPO / 'extensions/clients/opentui/node_modules').resolve()
+    assert (modules / '@opentui').is_dir(), 'upgrade requires OpenTUI dependencies; provide --opentui-modules (no automatic installation)'
+    scratch = Path.home() / '.local/share/herdr/scratch'
+    scratch.mkdir(parents=True, exist_ok=True)
+    assert shutil.disk_usage(scratch).free >= 30 * 1024**3, 'less than 30 GiB free; refusing upgrade release builds'
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+    with tempfile.TemporaryDirectory(prefix='ug-', dir=scratch) as temporary:
+        root = Path(temporary)
+        for name in ('home/.local/bin', 'config', 'xstate', 'run', 'state', 'cache'):
+            (root / name).mkdir(parents=True, exist_ok=True)
+        (root / 'run').chmod(0o700)
+        (root / 'home/.local/bin/python3').symlink_to(python())
+        evidence = args.receipt.parent / (args.receipt.stem + '-logs')
+        evidence.mkdir(exist_ok=True)
+        test = Upgrade(args, root, evidence, tools)
+        try:
+            base = test.checkout(args.base, 'base')
+            candidate = (base if args.candidate == args.base else test.checkout(args.candidate, 'candidate')) if args.candidate else REPO
+            assert test.install(base, 'base') == 0, 'base real installer failed; see base-install.log'
+            assert test.health('base'), 'base extensions failed before workspace seed'
+            test.seed()
+            rc = test.install(candidate, 'candidate')
+            healthy = test.health('upgrade')
+            test.check('upgrade: candidate real installer succeeded', rc == 0, 'see candidate-install.log')
+            test.defaults(candidate)
+            if healthy:
+                test.clients(candidate, modules)
+                test.health('after client matrix')
+                test.restart()
+        except Exception as error:
+            test.check('upgrade fixture completed', False, repr(error))
+            import traceback
+            traceback.print_exc()
+        finally:
+            try:
+                test.logs()
+            finally:
+                test.cleanup()
+                test.receipt()
+        return 1 if any(row['status'] == 'FAIL' for row in test.rows) else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

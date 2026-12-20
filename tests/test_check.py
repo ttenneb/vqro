@@ -23,7 +23,7 @@ SCHEDULER = SOURCE[SOURCE.index("# Registration order"):SOURCE.index("sensitive(
 MODEL = SOURCE[SOURCE.index("opentui_model() {"):SOURCE.index("\nstep opentui-model")]
 RUNNER = SOURCE[SOURCE.index("# Registration order"):SOURCE.index("\nno_warnings()")]
 DURABILITY_SUITES = ('e2e-coordination-review', 'e2e-testing-unit', 'e2e-testing-integration',
-                     'e2e-testing-finish-gate', 'e2e-agents-ui')
+                     'e2e-testing-finish-gate', 'e2e-agents-ui', 'e2e-upgrade')
 
 
 def select_bash(path=None, initial='/bin/bash'):

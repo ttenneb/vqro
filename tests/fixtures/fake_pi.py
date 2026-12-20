@@ -9,6 +9,7 @@ import sys
 import time
 
 active = False
+history_seeded = False
 # Pi-shaped configuration (get_state / set_* commands); fake models, never a model call.
 MODELS = [{"id": "fake-small", "name": "Fake Small", "provider": "fixture", "reasoning": False},
           {"id": "fake-large", "name": "Fake Large", "provider": "fixture", "reasoning": True}]
@@ -126,6 +127,16 @@ for line in sys.stdin.buffer:
     if kind == "get_state":
         reply(command, {"isStreaming": active, "isCompacting": False, **config, "sessionId": f"fixture-{session}",
                         "messageCount": len(accepted), "pendingMessageCount": len(steering) + len(follow)})
+        # New Pi sessions do not fetch unbounded get_messages. Publish synthetic retained
+        # history once through the same native event path as the real runtime.
+        if "--history-file" in sys.argv and not history_seeded:
+            history_seeded = True
+            with open(sys.argv[sys.argv.index("--history-file") + 1]) as source:
+                history_rows = json.load(source)
+            for message in history_rows:
+                emit({"type": "message_start", "message": message})
+                emit({"type": "message_end", "message": message})
+            trace({"fixture_history_messages": len(history_rows)})
     elif kind == "get_available_models":
         reply(command, {"models": MODELS})
     elif kind == "set_model":
@@ -166,7 +177,12 @@ for line in sys.stdin.buffer:
         reply(command, {"commands": [{"name": "fixture-template", "description": "Fixture prompt template", "source": "prompt"},
                                      {"name": "skill:fixture", "description": "Fixture skill", "source": "skill"}]})
     elif kind == "get_messages":
-        reply(command, {"messages": [], "commands": []})
+        # Upgrade gates retain a long, synthetic conversation across the real bridge/core restart.
+        messages = []
+        if "--history-file" in sys.argv:
+            with open(sys.argv[sys.argv.index("--history-file") + 1]) as source:
+                messages = json.load(source)
+        reply(command, {"messages": messages, "commands": []})
     elif kind == "get_session_stats":
         # Pi1.5.2 shape: context occupancy may be unknown; aggregate cost has no currency/basis.
         reply(command, {"sessionId": f"fixture-{session}", "tokens": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},

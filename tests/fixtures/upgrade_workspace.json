@@ -1,0 +1,10 @@
+{
+  "provenance": "Normalized ordinary-pane shape from the private relay-102 upgrade reproduction: a fixed 38-column sidebar, shell tabs around a split agent tab, and a nested group of ordinary agent tabs. No user state, identities, paths or history are retained.",
+  "agents": 15,
+  "sidebar_cells": 38,
+  "layouts": [
+    {"name": "upgrade-main", "agents": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "split": true},
+    {"name": "upgrade-second", "agents": [13, 14], "split": false}
+  ],
+  "history_lines": 100
+}

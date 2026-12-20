@@ -63,6 +63,13 @@ listed); state-schema rollback; late crash 30 s after load (crash budget); 5 s s
   profile's pane keys), `e2e_scale_herdr.py`, and the TUI smoke
   `e2e_tui_smoke.sh` (private herdr-core and vqro core; 30 MB flood, core restart reattach, quit while the core
   cannot start);
+- `e2e-upgrade`: the real installer first installs `VQRO_UPGRADE_BASE` into a private HOME, then upgrades
+  a synthetic persisted workspace with 15 fake Pi agents, shells, ordinary nested tabs, two workspaces and an
+  old paused panel. Both real clients must keep every composer visible/editable at 160×45 and 120×35; declared
+  extension health, defaults, user Off, saved choices and a second restart are checked. This step runs alone
+  because base/candidate release builds share the gate target. It requires existing matching OpenTUI dependencies
+  (`VQRO_UPGRADE_OPENTUI_MODULES` may name their `node_modules`) and never reads the live install to infer a base.
+  See `research/upgrade-gate.md` for direct historical RED/GREEN runs and isolation boundaries;
 - the default scale profile;
 - a leftover-process check scoped to this run: `check.sh` re-runs itself in an owned transient systemd user
   service (`check_lifetime.py`, native main-process lifetime and `KillMode=control-group`). Every process stays

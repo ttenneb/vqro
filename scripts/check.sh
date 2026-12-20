@@ -27,6 +27,8 @@ fi
 # never PASS; skips are non-failing and listed explicitly in the table, summary and receipt.
 # Recorded kernel suspend requests or uncertain evidence invalidate observations (79), separately from product
 # FAIL (1) or SKIP (77). Request accounting is not proof of hardware residency; clocks remain independent evidence.
+# Full also requires VQRO_UPGRADE_BASE=<previous installed commit> and matching existing OpenTUI
+# dependencies (VQRO_UPGRADE_OPENTUI_MODULES can name their node_modules). No live install is read.
 # Needs: cargo, python3, Bash 4.4+; Linux full harnesses pin /usr/bin/tmux 3.7b
 # and ~/.local/bin/herdr-core. Non-Linux skips are recorded, never PASS.
 set -u
@@ -191,7 +193,7 @@ platform_skip_reason() {
     systemd-supervision) echo 'systemd supervision requires Linux' ;;
     opt-in:tmux|opt-in:tmux_provider|opt-in:undo_attribution|opt-in:provider_wire)
       echo 'pinned /usr/bin/tmux harness requires Linux' ;;
-    opt-in:herdr_provider|opt-in:fd_lifecycle|opt-in:accept_limits|e2e-providers|e2e-rex|e2e-tui-providers|e2e-tui-paste-dropdown|e2e-tui-sidebar-tree|e2e-tui-pick-search|e2e-tui-keys|e2e-tui-pane-basics|e2e-same-setup|e2e-tui-workspaces|e2e-scale-herdr|e2e-text-client|e2e-opentui|e2e-tui-smoke|e2e-item-streams)
+    opt-in:herdr_provider|opt-in:fd_lifecycle|opt-in:accept_limits|e2e-providers|e2e-rex|e2e-tui-providers|e2e-tui-paste-dropdown|e2e-tui-sidebar-tree|e2e-tui-pick-search|e2e-tui-keys|e2e-tui-pane-basics|e2e-same-setup|e2e-tui-workspaces|e2e-scale-herdr|e2e-text-client|e2e-opentui|e2e-tui-smoke|e2e-item-streams|e2e-upgrade)
       echo 'harness requires Linux /proc and/or pinned /usr/bin/tmux' ;;
     e2e-pi-provider|e2e-pi-rust-default|e2e-agents-ui|e2e-codex-launcher|e2e-claude-launcher|e2e-claude-restart|e2e-agent-stop)
       echo 'private Linux namespaces and /proc are required' ;;
@@ -257,7 +259,8 @@ sensitive() {
     # and finish-gate repeatedly records fsynced setup/receipt files plus a nested Integration run.
     # agents-ui keeps 1.3 MB of padding in the workspace rewritten with history on each layout/config commit.
     # Ordinary providers/stop and two-root same-setup lack those repeated cohorts or large-state amplification.
-    e2e-coordination-review|e2e-testing-unit|e2e-testing-integration|e2e-testing-finish-gate|e2e-agents-ui) return 0 ;;
+    # Upgrade also replaces this target's release-package artifacts; never overlap sibling build/test steps.
+    e2e-coordination-review|e2e-testing-unit|e2e-testing-integration|e2e-testing-finish-gate|e2e-agents-ui|e2e-upgrade) return 0 ;;
     # The default Rust suite includes the inventory core-lock hold-time assertion too.
     cargo-test|history-budget|scale-harness|e2e-testing-perf|e2e-tui-scale-budgets|e2e-sidebar-scale|e2e-item-streams|pi-bridge-memory|opt-in:core_storm|opt-in:accept_limits|opt-in:fd_lifecycle|e2e-scale-herdr) return 0 ;;
     *) return 1 ;;
@@ -482,6 +485,10 @@ if [ "$MODE" = full ]; then
   step e2e-testing-integration "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_integration.py
   step e2e-testing-perf "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_perf.py
   step e2e-testing-finish-gate "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_finish_gate.py
+  # Real base/candidate release builds share this target; drain sibling suites first.
+  step e2e-upgrade "${CARGO[@]}" VQRO_UPGRADE_BASE="${VQRO_UPGRADE_BASE:-}" \
+    VQRO_UPGRADE_OPENTUI_MODULES="${VQRO_UPGRADE_OPENTUI_MODULES:-}" \
+    python3 tests/e2e_upgrade.py --target "$TARGET" --receipt "$LOGS/upgrade-receipt.json"
   step e2e-providers "${CLEAN[@]}" python3 tests/e2e_providers.py "$TARGET"
   step e2e-rex "${CLEAN[@]}" python3 tests/e2e_rex.py "$TARGET"  # optional: SKIP without /usr/bin/rex
   step e2e-coordination-review "${CLEAN[@]}" python3 tests/e2e_coordination_review.py --binary "$TARGET/debug/vqro"
