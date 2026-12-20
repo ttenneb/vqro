@@ -3756,7 +3756,7 @@ impl App {
         let Some(root_hits) = self.hit.panels.get(key) else { return false };
         let zoom = root_hits.zooms.iter().chain(root_hits.detail.iter().flat_map(|hits| &hits.zooms)).any(|rect|rect.contains(pos));
         if zoom {
-            if button==MouseButton::Left {self.run_command("client.zoom",json!({}),ctx,Some(pos));}
+            if button==MouseButton::Left {self.run_command("client.zoom",json!({"view":key}),ctx,Some(pos));}
             return true;
         }
         let compact = root_hits.detail.as_deref().filter(|h| h.compact_controls.iter().any(|(r,_)|r.contains(pos)) || h.compact_search.is_some_and(|r|r.contains(pos)));
@@ -4528,6 +4528,7 @@ impl App {
             // Recovery badge stays reachable; the refusal itself must precede
             // long backend/contributed segments even in a 50-column window.
             spans.truncate(1);
+            if self.ws.safe_mode {spans.push(Span::styled(" SAFE MODE ",pal.badge(Some("warn"))));}
             spans.push(Span::styled(format!(" {}",panel::PANE_TOO_SMALL),pal.style(Some("warn"))));
             f.render_widget(Paragraph::new(Line::from(spans)),area);
             return;

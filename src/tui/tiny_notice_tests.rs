@@ -16,8 +16,8 @@ fn paint(app:&mut App)->Buffer {
 fn line(buf:&Buffer,y:u16)->String {(0..buf.area.width).map(|x|buf[(x,y)].symbol()).collect()}
 #[tokio::test]
 async fn tiny_refused_key_enter_and_paste_paint_the_same_warn_headline_at_50_columns() {
-    for action in ["key","enter","paste"] {
-        let mut app=setup();let buf=paint(&mut app);
+    for (action,safe) in [("key",false),("enter",false),("paste",false),("key",true),("enter",true),("paste",true)] {
+        let mut app=setup();app.ws.safe_mode=safe;let buf=paint(&mut app);
         let headline_row=(0..11).find(|y|line(&buf,*y).contains(HEADLINE)).expect("body headline");
         assert_eq!(buf[(0,headline_row)].fg,Palette::default().warn);
         let key=app.leaves[0].clone();
@@ -29,12 +29,42 @@ async fn tiny_refused_key_enter_and_paste_paint_the_same_warn_headline_at_50_col
         assert_eq!(app.message,HEADLINE,"{action}");
         let buf=paint(&mut app);let footer=line(&buf,11);
         assert!(footer.contains(HEADLINE),"{action}: {footer}");
+        assert_eq!(footer.contains("SAFE MODE"),safe,"recovery mode stays visible: {footer}");
         let x=(0..50).find(|x|buf[(*x,11)].symbol()=="P").unwrap();
         assert_eq!(buf[(x,11)].fg,Palette::default().warn);
         assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"retained draft");
         assert!(app.command_submissions.is_empty());
     }
 }
+#[tokio::test]
+async fn tiny_zoom_recovery_hit_targets_the_clicked_unfocused_pane() {
+    for width in [3u16,4,5,6,24] {
+        let mut app=setup();
+        let tiny=app.ws.entries["layout/main"].clone();
+        app.ws.entries.insert("layout/main".into(),json!({"split":"h","sizes":[1,{"cells":width}],"children":[{"view":"other"},tiny]}));
+        app.ws.entries.insert("view/other".into(),json!({"kind":"panel","items":[{"text":"Focused other pane"}]}));
+        let buf=paint(&mut app);
+        app.focus=0;
+        let focused=app.leaves[0].clone();
+        let clicked=app.leaves[1].clone();
+        let zoom=app.hit.panels[&clicked].zooms[0];
+        assert_eq!(zoom.width,width.min(6));
+        let label=if width>=6{"[Zoom]"}else{"Zoom"};
+        let expected:String=label.chars().take(width as usize).collect();
+        let painted:String=(zoom.x..zoom.right()).map(|x|buf[(x,zoom.y)].symbol()).collect();
+        assert!(painted.starts_with(&expected),"width={width}: {painted:?}");
+        assert_eq!(buf[(zoom.x,zoom.y)].fg,Palette::default().control);
+        let ctx=app.ctx_leaf(1);
+        // Exercise the location-based recovery handler without relying on a mouse
+        // dispatcher's focus side effect (the command itself must target the hit).
+        assert!(app.panel_click(&clicked,&clicked,Position::new(zoom.x,zoom.y),MouseButton::Left,ctx));
+        assert_ne!(clicked,focused);
+        assert_eq!(app.zoomed.as_deref(),Some(clicked.as_str()));
+        assert_eq!(app.pstate[&clicked].composers["draft"].editor.string(),"retained draft");
+        assert!(app.command_submissions.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn tiny_second_row_zoom_is_visible_and_uses_public_zoom_without_submitting() {
     let mut app=setup();let buf=paint(&mut app);let key=app.leaves[0].clone();
