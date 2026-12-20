@@ -22,7 +22,7 @@ async fn ordinary_and_stack_own_history_scroll_keep_the_agent_input_editable() {
             let key=app.leaves[0].clone();
             assert_eq!(app.has_stack_ancestor(&key),stacked);
             assert_eq!(app.occurrences[&key].stacks.is_empty(),!stacked);
-            assert!(!screen.contains("Too small"),"stacked={stacked}, width={width}: scrolling old coverage metadata away is not a too-small input");
+            assert!(!screen.contains("Pane too small"),"stacked={stacked}, width={width}: scrolling old coverage metadata away is not a too-small input");
             assert!(!app.hit.panels[&key].composers.is_empty());
             let id=app.pstate[&key].editing.clone().expect("agent autofocus");
             app.panel_key(&key,&key,KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE),json!({}));
@@ -36,7 +36,7 @@ async fn ordinary_actually_tiny_adaptive_input_stays_read_only() {
     let (mut app,_)=tests::app();
     app.ws.entries.insert("view/p".into(),agent());
     app.ws.entries.insert("layout/main".into(),json!({"view":"p"}));
-    assert!(paint(&mut app,20,12).contains("Too small"));
+    assert!(paint(&mut app,20,12).contains("Pane too small"));
     let id=app.pstate["p"].composers.keys().next().unwrap().clone();
     app.pstate.get_mut("p").unwrap().editing=Some(id.clone());
     app.panel_key("p","p",KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE),json!({}));

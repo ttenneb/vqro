@@ -49,6 +49,8 @@ const fn supported_features() -> [&'static str; crate::ui_model::panel::SUPPORTE
 }
 pub const SUPPORTED:&[&str]=&supported_features();
 
+pub(super) const PANE_TOO_SMALL: &str = "Pane too small — zoom to use";
+
 #[derive(Default)]
 pub struct Hits {
     /// Last rendered viewport, also used to validate a selection before a deferred redraw.
@@ -80,6 +82,8 @@ pub struct Hits {
     pub column_sorts: Vec<(Rect, Option<String>, usize)>,
     /// "↓ Latest · End" on a following list scrolled away from its end.
     pub latest: Option<Rect>,
+    /// Local recovery controls, independent of a composer's refused input hits.
+    pub zooms: Vec<Rect>,
     /// Inline row buttons (`actions`): rect, row index, action index.
     pub actions: Vec<(Rect, usize, usize)>,
     /// Table action overflow labels: rect and row index; opens the row's complete menu.
@@ -113,6 +117,7 @@ impl Hits {
         self.facets.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.column_sorts.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.zooms.retain_mut(|r|rect(r,clip,dx,dy));
         self.column_actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.composers.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.surfaces.retain_mut(|(r,_,complete)|{*complete &= r.intersection(clip)==*r;rect(r,clip,dx,dy)});
@@ -965,7 +970,10 @@ pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>
         paused.push(index);let visible=rect.intersection(canvas.area);canvas.set_style(visible,Style::new().bg(pal.surface));
         for y in visible.y..visible.bottom(){canvas.set_stringn(visible.x,y," ".repeat(visible.width as usize),visible.width as usize,Style::new().bg(pal.surface));}
         let mut item=row.item.clone();item["_tui_tiny"]=Value::Bool(true);
-        draw_compact_composer(&mut canvas,rect,&item,index,&mut Hits::default(),pal,state.composers.get(&row.id).map(|c|(c,false)));
+        let mut recovery=Hits::default();
+        draw_compact_composer(&mut canvas,rect,&item,index,&mut recovery,pal,state.composers.get(&row.id).map(|c|(c,false)));
+        hits.zooms.retain(|zoom|!zoom.intersects(rect));
+        hits.zooms.extend(recovery.zooms);
         hits.text.lines.retain(|line|line.rect.intersection(rect).height==0);
     }}
     hits.rows.retain(|(_,i)|!paused.contains(i));hits.composers.retain(|(_,i,_)|!paused.contains(i));hits.chips.retain(|(_,i,_)|!paused.contains(i));hits.actions.retain(|(_,i,_)|!paused.contains(i));
@@ -983,9 +991,14 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
     let fresh;let (c,editing)=match comp{Some(c)=>c,None=>{fresh=crate::ui_model::composer::Composer::new(item);(&fresh,false)}};
     if row.height==0{return;}
     if item["_tui_tiny"]==true {
-        let hint="Too small — Zoom this occurrence / enlarge";
-        buf.set_stringn(row.x,row.y,c.status().unwrap_or(hint),row.width as usize,pal.style(Some("warn")));
-        let preview=if c.status().is_some(){if row.height>1{buf.set_stringn(row.x,row.y+1,hint,row.width as usize,pal.style(Some("warn")));}2}else{1};
+        buf.set_stringn(row.x,row.y,PANE_TOO_SMALL,row.width as usize,pal.style(Some("warn")));
+        if row.height>1&&row.width>0 {
+            let zoom=Rect::new(row.x,row.y+1,row.width.min(6),1);
+            buf.set_stringn(zoom.x,zoom.y,"[Zoom]",zoom.width as usize,pal.style(Some("control")));
+            hits.zooms.push(zoom);
+        }
+        let mut preview=2;
+        if let Some(status)=c.status(){if row.height>preview{buf.set_stringn(row.x,row.y+preview,status,row.width as usize,pal.style(Some("warn")));preview+=1;}}
         if row.height>preview&&!c.editor.text.is_empty(){buf.set_stringn(row.x,row.y+preview,format!("Read-only draft: {}",c.editor.string().replace('\n'," ")),row.width as usize,pal.style(Some("dim")));}
         return;
     }

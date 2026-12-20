@@ -2022,12 +2022,7 @@ impl App {
                 "Input paused — reveal focused child; key consumed, press again after repaint"
                     .into();
         } else {
-            self.message = if self.view_kind(key) == "terminal" {
-                "Cannot fit terminal context — Zoom this occurrence / Resize body / Enlarge window"
-            } else {
-                "Cannot fit input context — Zoom this occurrence / Resize body / Enlarge window"
-            }
-            .into();
+            self.message = panel::PANE_TOO_SMALL.into();
         }
         false
     }

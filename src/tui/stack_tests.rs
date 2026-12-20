@@ -232,7 +232,7 @@ async fn stack_oversized_terminal_context_refuses_instead_of_reveal_loop() {
     for _ in 0..2 {
         assert!(!app.stack_input_allowed(&key));
         assert_eq!(app.stacks[&stack].scroll, 0);
-        assert!(app.message.starts_with("Cannot fit terminal context"));
+        assert_eq!(app.message,panel::PANE_TOO_SMALL);
     }
     app.run_command("client.zoom", json!({}), app.ctx_leaf(0), None);
     paint(&mut app, 40, 40);
@@ -323,7 +323,7 @@ async fn stack_compact_composer_has_plain_shaded_input_and_tiny_fallback_retains
     assert_eq!(app.pstate[&first].composers["draft"].editor.cursor, 4);
     app.ws.entries.get_mut("layout/main").unwrap()["tabs"][0]["size"] = json!({"cells":4});
     let buf = paint(&mut app, 48, 30);
-    assert!((3..7).any(|y| line(&buf, y).contains("Too small")));
+    assert!((3..7).any(|y| line(&buf, y).contains("Pane too small")));
     assert!(!app.hit.viewports[&first].safe);
     assert_eq!(
         app.pstate[&first].composers["draft"].editor.string(),
