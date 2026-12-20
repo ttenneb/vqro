@@ -620,7 +620,9 @@ concatenated.
   transcript labels them `Message from unknown sender`, never `You` or human. No implicit owner bootstrap or identity is invented.
   Every other sender uses the short plain-text **Message from `<display name>`** header, resolved only by
   matching the core-recorded effective principal to exactly one launcher-bound agent in public resource facts
-  (`resource.principal`, or `data.agent.principal` when the top-level binding is absent). Terminal aliases do
+  (`resource.principal`, then `data.agent.principal`, then `data.agent.tool_principal` only when
+  `data.agent.caps.agent.tool_principal` is `"env"`). The last is Pi's evidenced logical tool-work binding,
+  not an authentication token or an owner grant. Terminal aliases do
   not create agent ambiguity; multiple matching agents do. Names must be nonblank single-line text of at most
   256 UTF-8 bytes without control/format characters. Missing/ambiguous/unavailable bindings or invalid names
   produce **Message from unknown sender (unverified)**, never a hello label or a claimed `kind`, `agent` or `sender`.

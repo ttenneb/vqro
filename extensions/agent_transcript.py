@@ -307,6 +307,19 @@ def thought_rows(eid, text, limit=THOUGHT_LINES):
     return rows
 
 
+def bound_principal(resource):
+    """Launcher identity, or the runtime's evidenced logical tool identity (not a hello/name claim)."""
+    data = resource.get('data') if isinstance(resource.get('data'), dict) else {}
+    facts = data.get('agent') if isinstance(data.get('agent'), dict) else {}
+    tag = resource.get('principal') or facts.get('principal')
+    if tag:
+        return tag if isinstance(tag, str) else None
+    capabilities = facts.get('caps') if isinstance(facts.get('caps'), dict) else {}
+    agent = capabilities.get('agent') if isinstance(capabilities.get('agent'), dict) else {}
+    tag = facts.get('tool_principal') if agent.get('tool_principal') == 'env' else None
+    return tag if isinstance(tag, str) else None
+
+
 class Names:
     """Who a message is from, by the recorded origin (agent-v0 section 3.2) and the workspace's resources."""
 
@@ -321,9 +334,7 @@ class Names:
             for rid, r in self.resources.items():
                 if not isinstance(r, dict) or r.get("kind") != "agent":
                     continue
-                data = r.get("data") if isinstance(r.get("data"), dict) else {}
-                facts = data.get("agent") if isinstance(data.get("agent"), dict) else {}
-                tag = r.get("principal") or facts.get("principal")
+                tag = bound_principal(r)
                 if isinstance(tag, str) and tag not in ("", "undeclared", "owner-unset"):
                     holders.setdefault(tag, []).append((rid, r))
             self._principals = {tag: found[0] for tag, found in holders.items() if len(found) == 1}

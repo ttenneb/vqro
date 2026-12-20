@@ -1988,7 +1988,7 @@ class Agents:
         # SDK notification threads replace/remove resources and ordinary entries under this same lock.
         # Copy only immutable identity facts; release before classification or any downstream RPC.
         with self.ext.cache_lock:
-            bindings = [(rid, resource.get("principal") or agent_facts(resource).get("principal"))
+            bindings = [(rid, agent_transcript.bound_principal(resource))
                         for rid, resource in self.ext.resources.items() if resource.get("kind") == "agent"]
             owner = self.ext.owner()
         associated = [rid for rid, tag in bindings if tag == principal]

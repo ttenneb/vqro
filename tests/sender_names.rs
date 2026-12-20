@@ -22,6 +22,14 @@ fn launcher_bindings_are_unique_bounded_and_not_hello_labels() {
 }
 
 #[test]
+fn pi_tool_identity_needs_environment_capability_evidence() {
+    let mut rows = json!({"resources":[{"kind":"agent","name":"Pi","data":{"agent":{"tool_principal":"p:pi","caps":{"agent":{"tool_principal":"env"}}}}}]});
+    assert_eq!(agent::bound_sender_name(&rows,"p:pi").as_deref(),Some("Pi"));
+    rows["resources"][0]["data"]["agent"]["caps"]["agent"] = json!({});
+    assert_eq!(agent::bound_sender_name(&rows,"p:pi"),None);
+}
+
+#[test]
 fn named_native_frames_only_use_adapter_evidence_and_keep_claims_in_metadata() {
     let caller: Attribution = serde_json::from_value(json!({"principal":"p:peer","actor":"extension:agents"})).unwrap();
     let mut args = json!({"origin":{"kind":"unknown"}});

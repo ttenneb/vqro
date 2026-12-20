@@ -39,13 +39,19 @@ fn text(value: &Value, max: usize) -> Result<&str, Invalid> {
     Ok(value)
 }
 
+fn bound_principal(resource: &Value) -> Option<&str> {
+    let facts = &resource["data"]["agent"];
+    for value in [&resource["principal"], &facts["principal"]] {
+        if !value.is_null() && value.as_str() != Some("") { return value.as_str(); }
+    }
+    if facts["caps"]["agent"]["tool_principal"] == "env" { facts["tool_principal"].as_str() } else { None }
+}
+
 /// A display name from the same unique launcher binding used by agents.send; never a caller label.
 pub fn bound_sender_name(resources: &Value, principal: &str) -> Option<String> {
     if matches!(principal, "" | "undeclared" | "owner-unset") { return None; }
     let mut matches = resources.get("resources")?.as_array()?.iter().filter(|resource| {
-        let tag = resource.get("principal").filter(|value| !value.is_null() && value.as_str() != Some(""))
-            .unwrap_or(&resource["data"]["agent"]["principal"]);
-        resource["kind"] == "agent" && tag.as_str() == Some(principal)
+        resource["kind"] == "agent" && bound_principal(resource) == Some(principal)
     });
     let resource = matches.next()?;
     if matches.next().is_some() { return None; }

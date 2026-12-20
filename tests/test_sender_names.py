@@ -15,6 +15,16 @@ class SenderNames(unittest.TestCase):
         resources['r2']['principal'] = 'p:different'
         self.assertEqual(agent_transcript.Names(resources, 'r1').sender(value)[0], 'Message from unknown sender')
 
+    def test_real_pi_tool_binding_requires_its_declared_environment_evidence(self):
+        # src/bin/vqro-bridge-pi/state.rs::Agent.facts publishes this identity shape, not principal.
+        resource = {'id': 'r205', 'kind': 'agent', 'name': 'Pi', 'available': True,
+                    'data': {'agent': {'v': 0, 'tool_principal': 'p:pi',
+                                      'caps': {'agent': {'tool_principal': 'env'}}}}}
+        value = {'role': 'user', 'origin': {'principal': 'p:pi', 'kind': 'unknown'}}
+        self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from Pi')
+        resource['data']['agent']['caps']['agent'].clear()
+        self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from unknown sender')
+
     def test_claims_missing_names_and_ambiguous_bindings_never_name_sender(self):
         resources = {'r2': {'kind': 'agent', 'name': 'Claimed name', 'principal': 'p:other'}}
         origin = {'principal': 'p:peer', 'kind': 'agent', 'agent': 'r2'}
