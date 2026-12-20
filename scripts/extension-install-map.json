@@ -142,6 +142,10 @@
       "destination": "agent_restart_admission.py"
     },
     {
+      "source": "extensions/agent_thinking.py",
+      "destination": "agent_thinking.py"
+    },
+    {
       "source": "extensions/agent_transcript.py",
       "destination": "agent_transcript.py"
     },

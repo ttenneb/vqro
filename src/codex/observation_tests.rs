@@ -4,6 +4,39 @@ use crate::provider_client::items::ItemView;
 
 #[path = "refusal_tests.rs"]
 mod refusals;
+#[path = "../../tests/support/whole_thinking.rs"]
+mod whole_thinking;
+
+#[test]
+fn whole_thinking_codex_eviction_and_epoch_remove_whole_groups() {
+    let source = "x".repeat(95 * 1024);
+    let mut p = Projection::new("e".into());
+    p.apply(vec![Change::new("message", "thought", json!({"role":"thought","final":true,"content":[{"type":"text","text":source}]}))]);
+    whole_thinking::assert_text(&p.journal.snapshot(), &source);
+    for n in 0..100 {
+        p.apply(vec![Change::new("message", format!("m{n}"), json!({"role":"assistant","final":true,
+            "content":[{"type":"text","text":"x".repeat(16000)}]}))]);
+    }
+    whole_thinking::assert_no_orphans(&p.journal.snapshot());
+    assert!(p.journal.entity("message", "thought").is_none());
+    p.reset("next");
+    whole_thinking::assert_no_orphans(&p.journal.snapshot());
+    assert!(p.journal.is_empty());
+}
+
+#[test]
+fn whole_thinking_codex_preserves_all_disclosed_reasoning_summary_text() {
+    let source = "x".repeat(95 * 1024);
+    let mut endpoint = Endpoint::new("s".into(), "i".into(), "h".into(), "e".into());
+    endpoint.set_session(&json!({"id":"native","status":{"type":"idle"}}), "e2".into()).unwrap();
+    let mut projection = Projection::new("e2".into());
+    projection.apply(endpoint.notification("item/started", &json!({"threadId":"native","item":{
+        "id":"thought","type":"reasoning","summary":["start"]}})));
+    projection.apply(endpoint.notification("item/completed", &json!({"threadId":"native","item":{
+        "id":"thought","type":"reasoning","summary":[source]}})));
+    whole_thinking::assert_text(&projection.journal.snapshot(), &source);
+    assert!(projection.journal.entity_bytes() <= ENTITY_TOTAL);
+}
 
 fn drain(cursor: &mut ItemCursor, projection: &mut Projection, view: &mut ItemView) {
     loop {

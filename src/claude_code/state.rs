@@ -2,6 +2,7 @@
 use super::{availability::Availability, requests::Requests, startup::Startup};
 use crate::native_process::{Event, Exit};
 use crate::provider_client::items::{Coverage, ItemJournal, JournalConfig};
+use crate::provider_client::text_chunks::{self, Plan as TextPlan};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -229,13 +230,20 @@ impl State {
             key.0 == "tool" && matches!(v["status"].as_str(), Some("pending" | "running"))
         })
     }
-    fn evict(&mut self) -> bool {
-        let Some(at) = self.normal.iter().position(|key| !self.protected(key)) else {
+    fn evict(&mut self) -> bool { self.evict_except(None) }
+    fn evict_except(&mut self, except: Option<&Key>) -> bool {
+        let Some(at) = self.normal.iter().position(|key| Some(key) != except && !self.protected(key)) else {
             return false;
         };
         let key = self.normal.remove(at).unwrap();
         let conversation = matches!(key.0.as_str(), "message" | "tool")
             && self.journal.entity(&key.0, &key.1).is_some_and(|(_, value)| value["child"].is_null());
+        if let Some((_, value)) = self.journal.entity(&key.0, &key.1) {
+            for chunk in text_chunks::keys(&self.journal, &key.0, &key.1, value) {
+                let _ = self.journal.remove(text_chunks::KIND, &chunk);
+                self.entries.remove(&(text_chunks::KIND.into(), chunk));
+            }
+        }
         if self.journal.remove(&key.0, &key.1).is_err() {
             self.incomplete.insert("items".into());
             return false;
@@ -243,6 +251,9 @@ impl State {
         self.entries.remove(&key);
         self.conversation_omitted |= conversation;
         true
+    }
+    fn normal_usage(&self) -> (usize, usize) {
+        self.entries.values().filter(|entry| !entry.1).fold((0,0), |(bytes,count),entry| (bytes+entry.0,count+1))
     }
     pub fn put(&mut self, kind: &str, id: &str, value: Value) -> bool {
         let conversation = matches!(kind, "message" | "tool") && value["child"].is_null();
@@ -256,7 +267,32 @@ impl State {
         }
         stored
     }
-    fn put_inner(&mut self, kind: &str, id: &str, value: Value) -> bool {
+    fn put_inner(&mut self, kind: &str, id: &str, mut value: Value) -> bool {
+        if kind == "message" {
+            if let Some(mut plan) = TextPlan::prepare(&self.journal, kind, id, &value) {
+                let owner = (kind.to_owned(),id.to_owned());
+                for _ in 0..=512 {
+                    let (bytes,count) = self.normal_usage();
+                    if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,512,ENTITY_BYTES-1024,Some((bytes,count,NORMAL_BYTES,384))) { break; }
+                    if !self.evict_except(Some(&owner)) { plan.fallback();break; }
+                }
+                let (bytes,count) = self.normal_usage();
+                if !plan.fits(&self.journal,kind,id,ENTITY_TOTAL,512,ENTITY_BYTES-1024,Some((bytes,count,NORMAL_BYTES,384))) {
+                    self.incomplete.insert("messages".into());return false;
+                }
+                for chunk in plan.retired() {
+                    let _ = self.journal.remove(text_chunks::KIND,&chunk);
+                    self.entries.remove(&(text_chunks::KIND.into(),chunk));
+                }
+                for (chunk,data) in &plan.chunks {
+                    if !self.journal.entity(text_chunks::KIND,chunk).is_some_and(|(_,old)|old==data)
+                        && self.journal.put(text_chunks::KIND,chunk,data.clone()).is_err() {self.incomplete.insert("messages".into());return false;}
+                    self.entries.insert((text_chunks::KIND.into(),chunk.clone()),(crate::limits::encoded_bytes(data),false));
+                }
+                if plan.limited {self.incomplete.insert("messages".into());}
+                value = plan.value;
+            }
+        }
         let size = crate::limits::encoded_bytes(&value);
         if size > ENTITY_BYTES - 1024 {
             self.incomplete.insert("items".into());
@@ -273,7 +309,7 @@ impl State {
                 .filter(|(k, entry)| *k != &key && !entry.1)
                 .map(|(_, entry)| entry.0)
                 .sum();
-            let count = self.normal.iter().filter(|k| **k != key).count();
+            let count = self.entries.iter().filter(|(k,entry)| **k != key && !entry.1).count();
             if !control && (normal_bytes + size > NORMAL_BYTES || count >= 384) {
                 if self.evict() {
                     continue;
@@ -897,7 +933,7 @@ impl State {
                     let thought = block["type"] == "thinking";
                     let text = &block[if thought { "thinking" } else { "text" }];
                     if let Some(text) = text.as_str() {
-                        if text.len() > ENTITY_BYTES - 4096 {
+                        if !thought && text.len() > ENTITY_BYTES - 4096 {
                             self.incomplete.insert("messages".into());
                             continue;
                         }

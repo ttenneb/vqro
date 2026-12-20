@@ -1,4 +1,48 @@
 use super::*;
+#[path = "../../tests/support/whole_thinking.rs"]
+mod whole_thinking;
+
+#[test]
+fn whole_thinking_claude_eviction_removes_whole_groups() {
+    let source = "x".repeat(95 * 1024);
+    let mut s = state();
+    s.put("message", "thought", json!({"role":"thought","final":true,"content":[{"type":"text","text":source}]}));
+    whole_thinking::assert_text(&s.journal.snapshot(), &source);
+    for n in 0..100 {
+        s.put("message", &format!("m{n}"), json!({"role":"assistant","final":true,
+            "content":[{"type":"text","text":"x".repeat(16000)}]}));
+    }
+    whole_thinking::assert_no_orphans(&s.journal.snapshot());
+    assert!(s.journal.entity("message", "thought").is_none());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn whole_thinking_claude_qualified_restore_keeps_supplied_text() {
+    let source = "x".repeat(95 * 1024);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.jsonl");
+    let row = json!({"type":"assistant","version":"2.1.329","sessionId":"ROOT","cwd":"/fixture",
+        "isSidechain":false,"uuid":"thought","parentUuid":null,"message":{"role":"assistant",
+        "content":[{"type":"thinking","thinking":source,"signature":"opaque"}]}});
+    std::fs::write(&path, format!("{row}\n")).unwrap();
+    let tail = crate::claude_code::history::read(&crate::claude_code::history::Request {
+        path,session:"ROOT".into(),cwd:"/fixture".into()}, "2.1.329").unwrap();
+    let mut s = state();let fence=s.history_activity;
+    assert!(s.apply_transcript_history("ROOT",fence,tail));
+    whole_thinking::assert_text(&s.journal.snapshot(), &source);
+}
+
+#[test]
+fn whole_thinking_claude_preserves_all_supplied_thinking_text() {
+    for source in ["x".repeat(17000), "x".repeat(95 * 1024)] {
+        let mut s = state();
+        s.record(&json!({"type":"assistant","uuid":"thought","session_id":"ROOT","message":{
+            "id":"native","role":"assistant","content":[{"type":"thinking","thinking":source,"signature":"opaque"}]}}));
+        whole_thinking::assert_text(&s.journal.snapshot(), &source);
+        assert!(s.journal.entity_bytes() <= ENTITY_TOTAL);
+    }
+}
 #[test]
 fn windows_never_declares_restart_even_when_private_helper_is_configured() {
     let mut state = State::new("platform-test".into());

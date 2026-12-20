@@ -3,6 +3,7 @@ use std::collections::{BTreeMap,BTreeSet,HashMap,VecDeque};
 use std::sync::Arc;
 use serde_json::{json,Map,Value};
 use vqro::provider_client::items::{Coverage,ItemJournal,JournalConfig};
+use vqro::provider_client::text_chunks::{self,Plan as TextPlan};
 use super::admission::Signals;
 use super::native::{Event,Exit};
 #[path="content.rs"] mod content;
@@ -338,11 +339,33 @@ impl Agent {
             let active=self.open.iter().any(|(_,_,open)|*open==id) || (except.0!="request" && self.tools.values().any(|tool|tool==&id))
                 || (kind=="receipt" && self.receipts.get(&id).is_some_and(|receipt|matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched"))));
             if (kind.as_str(),id.as_str())==except || active {self.history.push_back((kind,id));continue;}
-            if self.journal.entity(&kind,&id).is_some() {let _=self.journal.remove(&kind,&id);self.journal.set_coverage(Coverage::Tail);return true;}
+            if let Some((_,value))=self.journal.entity(&kind,&id) {
+                let chunks=text_chunks::keys(&self.journal,&kind,&id,value);
+                for chunk in chunks {let _=self.journal.remove(text_chunks::KIND,&chunk);}
+                let _=self.journal.remove(&kind,&id);self.journal.set_coverage(Coverage::Tail);return true;
+            }
         }
         false
     }
-    fn store(&mut self,kind:&str,id:&str,value:Value,prunable:bool) {
+    fn store(&mut self,kind:&str,id:&str,mut value:Value,prunable:bool) {
+        if kind=="message" {
+            if let Some(mut plan)=TextPlan::prepare(&self.journal,kind,id,&value) {
+                if content::fit(&mut plan.value,ENTITY_BYTES) {plan.limited=true;}
+                plan.retain_referenced();
+                for _ in 0..=ENTITY_COUNT {
+                    if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITY_COUNT,ENTITY_BYTES,None) {break;}
+                    if !self.prune((kind,id)) {plan.fallback();break;}
+                }
+                if !plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITY_COUNT,ENTITY_BYTES,None) {self.incomplete.insert("items".into());return;}
+                for chunk in plan.retired() {let _=self.journal.remove(text_chunks::KIND,&chunk);}
+                for (chunk,data) in &plan.chunks {
+                    if self.journal.entity(text_chunks::KIND,chunk).is_some_and(|(_,old)|old==data) {continue;}
+                    if self.journal.put(text_chunks::KIND,chunk,data.clone()).is_err() {self.incomplete.insert("items".into());return;}
+                }
+                if plan.limited {self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
+                value=plan.value;
+            } else if content::fit(&mut value,ENTITY_BYTES) {self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
+        }
         if self.journal.entity(kind,id).is_some_and(|(_,old)|old==&value) {return;}
         let existed=self.journal.entity(kind,id).is_some();
         while !existed && self.journal.len()>=ENTITY_COUNT {if !self.prune((kind,id)){self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);return;}}
@@ -364,9 +387,7 @@ impl Agent {
         let at_ms=count(&message["timestamp"]);
         if let Some(at_ms)=at_ms{value["at_ms"]=json!(at_ms);}
         merge(&mut value);
-        if content::fit(&mut value,ENTITY_BYTES) {
-            self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
-        }
+        // Store normalizes disclosed thinking into bounded backing records before fitting this owner.
         value
     }
     pub fn historical_notice(&mut self,reason:&str) {
@@ -535,7 +556,8 @@ impl Agent {
         let value=self.message_value(working.as_ref().unwrap_or(message),final_value,position,extra.as_ref());
         let event=&record["assistantMessageEvent"];
         let field=event["contentIndex"].as_u64().map(|index|format!("/content/{index}/text"));
-        let appended=if let (Some(field),Some(delta))=(field,event["delta"].as_str()) {
+        let thinking=value["content"].as_array().is_some_and(|parts|parts.iter().any(|part|matches!(part["type"].as_str(),Some("thought"|"thinking"))));
+        let appended=if thinking {false} else if let (Some(field),Some(delta))=(field,event["delta"].as_str()) {
             let same=self.journal.entity("message",&id).and_then(|(_,old)|old.pointer(&field)).and_then(Value::as_str)
                 .zip(value.pointer(&field).and_then(Value::as_str)).is_some_and(|(old,new)|new.len()==old.len()+delta.len() && new.starts_with(old) && new.ends_with(delta));
             // A dropped binding must re-put the whole entity: an append keeps the old origin/delivery/role.

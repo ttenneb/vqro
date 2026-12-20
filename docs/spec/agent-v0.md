@@ -845,8 +845,10 @@ or process exit clears it. A late typed delta after terminal settlement is dropp
 A core-link reconnect intentionally keeps the draft: Pi and its native stream have not restarted. The journal
 bounds are unchanged. These are observed-output normalization/diagnostics, not model input or sender evidence.
 
-**Pi display previews.** An oversized message keeps one entity and its content order. Tool calls and text reserve
-space before thinking; shortened parts carry a grapheme-safe beginning (at most 48 KiB) and a plain note.
+**Pi display previews.** An oversized message keeps one message entity and its content order. Supplied thinking
+uses the shared backing-fragment projection below before this fitter runs. Tool calls and ordinary text reserve
+space before remaining inline thinking; shortened inline parts carry a grapheme-safe beginning (at most 48 KiB)
+and a plain note. Whole-group capacity refusal retains only a small labelled preview, not an invented full copy.
 Thinking loss says `This thinking is no longer retained here: N of M bytes kept`, using exact original/shown
 UTF-8 bytes, never rounded sizes or an unverified promise of a full native copy. Removing only metadata produces
 no text-cut note or preview counters, and does not switch a complete working prefix to count-only delta updates.
@@ -860,6 +862,38 @@ stay outside body folds. Hundreds of compact calls can
 share a message; if even minimum representations cannot fit, a visible counted note identifies the excess calls.
 Custom/notify text and restored messages use the same fitter. Entity/journal/history limits and explicit tail
 coverage remain in force; no full native-history retention is claimed. See `../research/pi-content-previews.md`.
+
+**Retained thinking fragments (Pi, Codex, Claude).** This is an adapter projection using existing items, not a
+new core operation, native capability, persistence promise or increased limit. Only plaintext reasoning/thinking
+actually supplied by a supported native observation/history source qualifies; Codex summaries are not unreported
+reasoning, and Claude's transcript reader retains its existing explicit source/version/session qualification.
+
+A thinking content part can carry `text_ref: {id, generation, epoch, part, chunks, bytes, kept, complete}` plus a
+small readable `text` preview. `id` and `generation` are opaque strings; `part` is the original content index;
+`bytes`/`kept` are exact original/retained UTF-8 byte counts. Private `_content_chunk` entities contain
+`owner: {kind, id}`, `id`, `generation`, `epoch`, `part`, zero-based `index`, byte `offset`, byte `end` and `text`;
+when scoped, their `child` matches the owner. Their record ids are derived from group/generation/index, but
+consumers validate values and never infer ownership from an id. Unknown viewers retain the readable preview
+and ignore private records. These are source text fragments, not extra conversation messages or native tools.
+
+Each encoded backing value is at most 32 KiB, below the existing 64 KiB record limit. The existing 512 KiB
+aggregate/count/control reserves and each adapter's smaller normal-data budget still apply to the whole group.
+Adapters preflight the owner, complete group and larger old/new staging header; publish backing records before
+the manifest; and remove whole owned groups on owner eviction/reset/replacement. A capacity refusal becomes a
+truthful preview with original/retained counts, never a missing middle presented as complete. Opaque metadata
+and duplicated native text mirrors are not retained at the expense of disclosed text. Streaming appends keep
+a generation only when they extend the retained prefix; authoritative replacement changes it. Restores rebuild
+from the already-qualified native history source; no native read is added on detail open.
+
+The bundled Thinking row is closed/lazy by default. Explicit open resolves the current canonical group, checking
+owner, scope, epoch, generation, index, count, offsets, end boundaries and total bytes before offering a full copy.
+Complete copy has no former 16 KiB Thinking-prefix limit; detail rendering stays in bounded pages (at most 16 KiB
+per page). Missing, stale, foreign, reordered offsets or inconsistent fragments refuse full copy and show an
+unavailability notice only inside Thinking. Arrival order alone is not text order. Collapse removes detail/copy
+publication when the last open viewer closes; the extension caches bounded open/page metadata, not text bodies.
+The existing Thinking popup/menu provides the non-lazy-client fallback. These commands never send native input.
+Source loss still uses the exact-byte Thinking-only notice above; metadata loss is not text loss. See
+`../research/whole-thinking.md` for implementation, bounds and qualification evidence.
 
 **Partial publication.** An entity, including a message, may carry optional `incomplete: true` when the adapter
 cut or refused part of its content to honor publication bounds. This is an explicit public indication that the

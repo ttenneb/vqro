@@ -1337,3 +1337,17 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   readback boundaries and honest agents stop attribution. Direct arming records owner intent first; cancelled
   compact audit and fresh/unplaced recovery never replay effects. Focused composition/manifest controls128 PASS;
   wider tests, parent-named quick lane and one combined P1-P3/composition/resolution review remain pending.
+
+## Supplied whole thinking, relay-101b candidate (2026-12-20)
+
+- Approved bounded-fragment option implemented across Pi, Codex disclosed summaries and Claude supplied live /
+  qualified-history thinking. Shared SDK grouping uses the existing record, aggregate, count and protected-control
+  budgets; whole-group refusal/eviction stays explicit. No new native read, core operation or persistence guarantee.
+- Thinking opens lazily from canonical records, verifies complete ownership/byte boundaries, offers full verified
+  copy and bounded pages, and removes detail/copy on final collapse. Existing popup/menu is the fallback. Backing
+  records are display data, not missing native control inventory; input/admission/authentication paths are untouched.
+- RED reproduced old 95 KiB losses on all three adapters. Native and real command/publication tests now check
+  exact reconstruction, metadata-heavy source, UTF-8, streaming/end/restore, replacement, eviction/reset, stale /
+  missing / foreign refusal, bounded pages, full copy and collapse. Genuine capacity loss remains separately tested.
+- Source candidate and targeted qualification only: a fresh adapter-class review, exact-pin quick and integration /
+  install are separate decisions. See `research/whole-thinking.md` and the normative `spec/agent-v0.md` projection.

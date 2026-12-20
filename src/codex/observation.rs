@@ -2,6 +2,7 @@
 //! The SDK alone owns wire records, revisions, snapshot cuts, cursors and retention gaps.
 use super::{runtime::Observer, Change, ENTITY_BYTES};
 use crate::provider_client::items::{Coverage, ItemCursor, ItemJournal, JournalConfig, Next};
+use crate::provider_client::text_chunks::{self, Plan as TextPlan};
 use crate::provider_client::{OpenRequest, ProviderError, ProviderStream, StreamCommand};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -93,6 +94,11 @@ impl Projection {
         self.incomplete = false;
     }
     fn remove(&mut self, key: &Key) {
+        if let Some((_, value)) = self.journal.entity(&key.0, &key.1) {
+            for chunk in text_chunks::keys(&self.journal, &key.0, &key.1, value) {
+                self.remove(&(text_chunks::KIND.into(), chunk));
+            }
+        }
         if let Some(entry) = self.entries.remove(key) {
             if !entry.control {
                 self.normal_bytes -= entry.bytes;
@@ -144,7 +150,8 @@ impl Projection {
                 self.normal_bytes -= old.bytes;
                 self.normal_count -= 1;
             }
-        } else {
+        } else if key.0 != text_chunks::KIND {
+            // Backing records leave with their owner, never by independent tail eviction.
             self.order.push_back(key.clone());
         }
         let entry = Entry {
@@ -238,6 +245,29 @@ impl Projection {
         if kind == "state" && self.incomplete {
             value["items_incomplete"] = json!(true);
         }
+        if kind == "message" {
+            if let Some(mut plan) = TextPlan::prepare(&self.journal, kind, id, &value) {
+                let owner = (kind.to_owned(), id.to_owned());
+                for _ in 0..=ENTITIES {
+                    if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITIES,ENTITY_BYTES-1024,
+                        Some((self.normal_bytes,self.normal_count,ENTITY_TOTAL-CONTROL_RESERVE,ENTITIES-CONTROL_ENTITIES))) {break;}
+                    let evict=self.order.iter().find(|key| **key!=owner && self.entries.get(*key).is_some_and(|e|!e.protected)).cloned();
+                    if let Some(evict)=evict {self.remove(&evict);} else {plan.fallback();break;}
+                }
+                if !plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITIES,ENTITY_BYTES-1024,
+                    Some((self.normal_bytes,self.normal_count,ENTITY_TOTAL-CONTROL_RESERVE,ENTITIES-CONTROL_ENTITIES))) {
+                    self.incomplete();return false;
+                }
+                for chunk in plan.retired() {self.remove(&(text_chunks::KIND.into(),chunk));}
+                for (chunk,data) in &plan.chunks {
+                    if !self.journal.entity(text_chunks::KIND,chunk).is_some_and(|(_,old)|old==data)
+                        && self.journal.put(text_chunks::KIND,chunk,data.clone()).is_err() {self.incomplete();return false;}
+                    self.account((text_chunks::KIND.into(),chunk.clone()),data);
+                }
+                if plan.limited {self.incomplete();}
+                value=plan.value;
+            }
+        }
         if bytes(&value) > ENTITY_BYTES - 1024 {
             let mut short = json!({"incomplete":true,"position":value["position"]});
             if matches!(kind, "message" | "tool") {
@@ -281,6 +311,19 @@ impl Projection {
         if self.journal.entity(&change.kind, &change.id).is_none()
             && !self.put(&change.kind, &change.id, change.value, true)
         {
+            return;
+        }
+        let thinking=self.journal.entity(&change.kind,&change.id).is_some_and(|(_,v)|
+            v["role"]=="thought" || v["content"].as_array().is_some_and(|parts|parts.iter().any(|p|matches!(p["type"].as_str(),Some("thought"|"thinking")))));
+        if thinking {
+            let mut at=0;
+            while at<text.len() {
+                let mut end=(at+CHUNK).min(text.len());while !text.is_char_boundary(end) {end-=1;}
+                let Some((_,old))=self.journal.entity(&change.kind,&change.id) else{return;};
+                let Some(value)=text_chunks::append(&self.journal,&change.kind,&change.id,old.clone(),&field,&text[at..end]) else{self.incomplete();return;};
+                if !self.put(&change.kind,&change.id,value,true) {return;}
+                at=end;
+            }
             return;
         }
         let mut at = 0;

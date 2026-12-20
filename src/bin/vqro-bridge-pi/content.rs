@@ -23,7 +23,7 @@ fn source(block:&Value)->(String,usize,&'static str){
         let shown=block["_preview_shown"].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|text.is_char_boundary(*n));
         (text[..shown.unwrap_or(text.len())].to_owned(),if tool{"Tool arguments"}else if block["type"]=="thought"{"Thinking"}else{"Text"})
     }else{(block.to_string(),"Content")};
-    let bytes=block["_source_bytes"].as_u64().or_else(||block["_preview_bytes"].as_u64()).and_then(|n|usize::try_from(n).ok()).unwrap_or(text.len());
+    let bytes=block["_source_bytes"].as_u64().or_else(||block["_preview_bytes"].as_u64()).or_else(||block["text_ref"]["bytes"].as_u64()).and_then(|n|usize::try_from(n).ok()).unwrap_or(text.len());
     (text,bytes,label)
 }
 fn fitted_end(text:&str,budget:usize,cost:impl Fn(usize)->usize)->usize{

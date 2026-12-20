@@ -33,7 +33,7 @@ def transcript_entities(entities, scope=None):
             continue
         if kind == 'receipt':
             out[key] = record
-        elif kind in ('message', 'tool', 'request'):
+        elif kind in ('message', 'tool', 'request', '_content_chunk'):
             if value.get('child') == scope:
                 out[key] = record
         elif scope is None and not value.get('child'):

@@ -183,7 +183,7 @@ fn small_transcript_projects_labelled_extra_and_never_replaces_live_message() {
     assert!(state.journal.entity("notice", "restore-history").is_none());
 }
 #[test]
-fn known_metadata_and_tool_blocks_are_summarized_without_raw_json() {
+fn known_tool_metadata_is_summarized_but_disclosed_thinking_text_is_retained() {
     let (_dir, req) = fixture();
     let metadata = json!({"type":"file-history-snapshot","messageId":"u1","snapshot":{},"isSnapshotUpdate":false});
     let mut assistant: serde_json::Value =
@@ -198,7 +198,8 @@ fn known_metadata_and_tool_blocks_are_summarized_without_raw_json() {
     let shown = tail.items[0].1.to_string();
     assert!(shown.contains("[tool call: Read]"));
     assert!(!shown.contains("secret-looking"));
-    assert!(!shown.contains("private internal reasoning"));
+    assert!(shown.contains("private internal reasoning"));
+    assert!(!shown.contains("\"signature\""), "opaque native signatures are not display source");
     assistant["message"]["content"] = json!([{"type":"unknown-new-block","raw":"do not guess"}]);
     std::fs::write(&req.path, format!("{assistant}\n")).unwrap();
     assert!(read(&req, "2.1.329").is_err());

@@ -12,6 +12,7 @@ import re
 import time
 
 from vqro_display import plain, sender_text
+import agent_thinking
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")  # CSI, OSC, 2-byte escapes
 ROLE_LABEL = {"thought": "Thinking", "coordination": "Coordination", "system": "System"}
@@ -288,8 +289,40 @@ def thinking_preview_notices(value):
     return rows
 
 
+def thought_source(value):
+    """Resolve only an explicit owner's verified fragments; no missing/stale bytes become copy payload."""
+    entities, owner = value.get("__thought_entities__"), value.get("__thought_owner__")
+    content = value.get("content") if isinstance(value.get("content"), list) else []
+    texts, complete, seen = [], True, set()
+    for part in content:
+        if not isinstance(part, dict) or not (value.get("role") == "thought" or part.get("type") in THOUGHT_BLOCKS):
+            continue
+        if "text_ref" in part:
+            ref = part["text_ref"]
+            marker = ref.get("part") if isinstance(ref, dict) else None
+            if type(marker) is not int or marker in seen or not isinstance(entities, dict) or not isinstance(owner, tuple):
+                return "", False, False
+            seen.add(marker)
+            resolved = agent_thinking.resolve(entities, owner, part, value.get("child"))
+            if resolved is None:
+                return "", False, False
+            text, whole = resolved
+            texts.append(text)
+            complete = complete and whole
+        elif isinstance(part.get("text"), str):
+            body, note = preview_parts(part)
+            texts.append(body)
+            original, shown = part.get("_preview_bytes"), part.get("_preview_shown")
+            complete = complete and not (note and type(original) is int and type(shown) is int and shown < original)
+        elif isinstance(part.get("thinking"), str):
+            texts.append(part["thinking"])
+    return "\n".join(texts), complete and bool(texts), bool(texts)
+
+
 def thought_text(value):
     """The reasoning a message carries: its thought blocks (an assistant message), or its text (a thought message)."""
+    if "__thought_entities__" in value:
+        return thought_source(value)[0]
     content = value.get("content") if isinstance(value.get("content"), list) else []
     if value.get("role") == "thought":
         return "\n".join(preview_body(b) for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
@@ -749,6 +782,39 @@ class TablePager:
     def __init__(self, resource):
         self.resource, self.state, self.seen = resource, {}, set()
         self.groups, self.scopes_seen = {}, set()
+        self.thinking_details = {}  # bounded metadata only; text remains in the canonical item reducer
+
+    def thinking_value(self, eid, value, popup=False):
+        state = self.thinking_details.get(eid)
+        if state is None:
+            return value
+        if state["stamp"] != thinking_stamp(value):
+            self.thinking_details.pop(eid, None)
+            return value
+        return {**value, "__thinking_open__": bool(state["clients"]), "__thinking_page__": state["page"],
+                "__thinking_popup__": popup and state.get("popup", False)}
+
+    def thinking_toggle(self, eid, stamp, client, opened, page, popup=False):
+        state = self.thinking_details.get(eid)
+        if state is None or state["stamp"] != stamp:
+            state = {"stamp": stamp, "clients": set(), "page": 0, "popup": False}
+        if opened:
+            if len(state["clients"]) >= 16 and client not in state["clients"]:
+                return False
+            state["clients"].add(client)
+            state["page"], state["popup"] = page, popup or state["popup"]
+            self.thinking_details.pop(eid, None)
+            self.thinking_details[eid] = state
+        else:
+            state["clients"].discard(client)
+            if not state["clients"]:
+                self.thinking_details.pop(eid, None)
+        def cost():
+            return sum(len(key.encode()) + len(item["stamp"]) + sum(len(c) for c in item["clients"]) + 128
+                       for key, item in self.thinking_details.items())
+        while len(self.thinking_details) > 256 or cost() > 128 * 1024:
+            self.thinking_details.pop(next(iter(self.thinking_details)))
+        return True
 
     def group(self, scope, initial, items):
         """Turn identity and visible group ID survive pruning of the popup's first-item run key."""
@@ -952,11 +1018,14 @@ def thinking_turns(entities):
         thought_message = kind == "message" and value.get("role") in ("assistant", "thought")
         text = thought_text(value) if thought_message else ""
         lost = bool(thinking_preview_notices(value)) if thought_message else False
-        if kind == "tool" or text or lost:
+        blocks = value.get("content") if isinstance(value.get("content"), list) else []
+        referenced = thought_message and any(isinstance(p, dict) and "text_ref" in p for p in blocks)
+        if kind == "tool" or text or lost or referenced:
             number += 1
             numbers[kind, eid] = number
-        if text or lost:
-            leader = {**value, "__thought__": text, "__step__": number, "__links__": []}
+        if text or lost or referenced:
+            leader = {**value, "__thought__": text, "__step__": number, "__links__": [],
+                      "__thought_entities__": entities, "__thought_owner__": (kind, eid)}
             thoughts.append((eid, leader))
         if kind == "tool":
             run = run or eid
@@ -971,7 +1040,64 @@ THINKING_COLUMNS = [{"width": 7, "align": "right", "sortable": True},
                     {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}]
 
 
+def thinking_stamp(value):
+    blocks = value.get("content") if isinstance(value.get("content"), list) else []
+    refs = [p["text_ref"] for p in blocks if isinstance(p, dict) and isinstance(p.get("text_ref"), dict)]
+    identity = [{key: ref.get(key) for key in ("id", "generation", "epoch", "part")} for ref in refs]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def chunked_thinking_step(eid, value, resource=None, available=None):
+    first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "Thinking")), STEP_BYTES)
+    number, at = value["__step__"], value.get("at_ms")
+    args = {"resource": resource, "message": eid, "stamp": thinking_stamp(value)}
+    row = {"id": "th:" + eid, "text": "┊ " + first, "style": "dim", "has_children": True,
+           "on_toggle": {"command": "agents.thinking_detail", "args": args},
+           "columns": [str(number), when(at) or "", first], "column_styles": ["dim", "dim", "dim"],
+           "column_sort": [number, at if type(at) is int else None, first],
+           "sort": {"step": number, **({"time": at} if type(at) is int else {})},
+           "menu": [{"label": "Open thinking", "command": "agents.thinking_detail", "args": {**args, "open": True, "popup": True}}]}
+    if value.get("__thinking_open__"):
+        text, complete, verified = thought_source(value)
+        children = []
+        if not verified:
+            children.append({"type": "text", "style": "dim", "wrap": True, "text": "This thinking is not available here."})
+        else:
+            for part in value.get("content", []):
+                ref = part.get("text_ref") if isinstance(part, dict) else None
+                if isinstance(ref, dict) and ref.get("complete") is False:
+                    kept, total = ref.get("kept"), ref.get("bytes")
+                    message = (f"This thinking is no longer retained here: {kept} of {total} bytes kept"
+                               if type(kept) is int and type(total) is int and kept < total
+                               else "This thinking is not fully available here.")
+                    children.append({"type": "text", "style": "dim", "wrap": True, "text": message})
+            pages = agent_thinking.pages(text)
+            requested = value.get("__thinking_page__", 0)
+            page = min(max(0, requested if type(requested) is int else 0), max(0, len(pages) - 1))
+            if pages:
+                children.append({**pages[page], "id": "th-body:" + eid})
+            if len(pages) > 1:
+                def action(label, index):
+                    return {"text": label, "command": "agents.thinking_detail", "args": {**args, "open": True, "page": index}}
+                children.append({"type": "chips", "text": f"Page {page + 1} of {len(pages)}",
+                                 "chips": ([action("‹ Prev", page - 1)] if page else []) +
+                                          [{"text": f"Page {page + 1} of {len(pages)}", "style": "dim"}] +
+                                          ([action("Next ›", page + 1)] if page + 1 < len(pages) else [])})
+            if complete and text:
+                row["copy"] = text  # the whole verified source, never the page or a silently clipped prefix
+                row["actions"] = [{"text": "copy", "command": "client.copy"}]
+                row["menu"].append({"label": "Copy thinking", "command": "client.copy"})
+        row["children"] = children
+        if value.get("__thinking_popup__"):
+            row["expanded"] = True  # explicit menu fallback for clients without lazy children
+    link_actions(row, value, resource, "thinking", available)
+    return row
+
+
 def thinking_step(eid, value, resource=None, available=None):
+    blocks = value.get("content") if isinstance(value.get("content"), list) else []
+    if any(isinstance(p, dict) and "text_ref" in p for p in blocks):
+        return chunked_thinking_step(eid, value, resource, available)
     row = thought_step(eid, value["__thought__"])
     if "children" not in row:
         # The client cuts a one-line step at the column width, which only it knows (relay-98): open every step the
@@ -990,18 +1116,20 @@ def thinking_step(eid, value, resource=None, available=None):
                sort={"step": number, **({"time": at} if type(at) is int else {})})
     if row.get("copy"):
         row["actions"] = [{"text": "copy", "command": "client.copy"}]
-        row["menu"] = [{"label": "Copy thinking", "command": "client.copy"}]
+        row["menu"] = [{"label": "Copy retained thinking" if notices else "Copy thinking", "command": "client.copy"}]
     link_actions(row, value, resource, "thinking", available)
     return row
 
 
 def thinking_table(steps, title, resource=None, available=None):
     """The existing table popup, with one literal expandable/copyable row per thinking step."""
+    chunked = any(any(isinstance(p, dict) and "text_ref" in p for p in value.get("content", [])) for _, value in steps)
+    limit = BUDGET - 16 * 1024 if chunked else TABLE_BYTES
     items, size = [], 0
     for index, (eid, value) in enumerate(steps):
         row = thinking_step(eid, value, resource, available)
         size += len(json.dumps(row, ensure_ascii=False).encode())
-        if size > TABLE_BYTES:
+        if size > limit:
             items.append({"type": "text", "style": "dim",
                           "text": f"… {len(steps) - index} more thinking steps not shown here (pane limit)"})
             break
@@ -1021,7 +1149,8 @@ def thinking_group(steps, resource, view, available=None, pager=None, scope=None
     group_id = "thinking:" + first
     if pager is not None:
         group_id = pager.group(scope or "thinking:" + first, group_id, data)
-        data = pager.window(group_id, data, ACTIVITY_BYTES, "thinking steps")
+        chunked = any(any(isinstance(p, dict) and "text_ref" in p for p in value.get("content", [])) for _, value in steps)
+        data = pager.window(group_id, data, BUDGET - 16 * 1024 if chunked else ACTIVITY_BYTES, "thinking steps")
     children = [{"text": "Step · Time · Thinking", "columns": ["Step", "Time", "Thinking"], "style": "heading",
                  "focusable": False, "table_header": True}] + data
     return {"id": group_id, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
@@ -1721,7 +1850,7 @@ def budget_row(row, allocation):
     return best
 
 
-def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None, presentation=False):
+def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None, presentation=False, thinking_state=None):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
     agent's reported folder (relative file paths in tool calls resolve against it). `turn_active` explicitly
@@ -1751,6 +1880,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
     thinking, runs, available = table_context(entities, names.agent, cwd)
+    details = thinking_state if thinking_state is not None else pager
+    if details is not None:
+        thinking = {run: [(eid, details.thinking_value(eid, value)) for eid, value in steps]
+                    for run, steps in thinking.items()}
     # A permission/dialog wait (including operation-scoped requests without a run) is not work.
     waiting = any(kind == "request" and isinstance(value, dict) and value.get("status") == "pending"
                   for (kind, _), (_, value) in entities.items())

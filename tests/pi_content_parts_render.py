@@ -28,11 +28,17 @@ def descendants(rows):
         yield row
         yield from descendants(row.get("children", []))
 
-note = "This thinking is no longer retained here: 49152 of 97280 bytes kept"
-assert not any(note == row.get("text") or "Thinking too long" in row.get("text", "") for row in rows), "inline thinking cut note"
-steps = [row for row in descendants(rows) if row.get("id", "").startswith("th:")]
-assert any(note == child.get("text") for step in steps for child in descendants(step.get("children", []))), "Thinking-local loss evidence absent"
-assert sum(note == row.get("text") for row in descendants(rows)) == 1, "duplicated thinking loss evidence"
+assert not any("This thinking is no longer retained here" in row.get("text", "") or "Thinking too long" in row.get("text", "")
+               for row in descendants(rows)), "fully retained thinking must not claim a cut"
+turns, _ = transcript.thinking_turns(entities)
+eid, thought = next(iter(turns.values()))[0]
+expected = "Thinking prefix. " + "x" * (95 * 1024 - len("Thinking prefix. "))
+assert transcript.thought_text(thought) == expected, "95 KiB source reassembly is not exact"
+closed = transcript.thinking_step(eid, thought, "r1")
+assert closed.get("has_children") and "children" not in closed and "copy" not in closed, "thinking is not lazy"
+opened = transcript.thinking_step(eid, dict(thought, __thinking_open__=True), "r1")
+assert opened.get("copy") == expected, "full Thinking copy absent"
+assert len(json.dumps(opened.get("children", []), ensure_ascii=False).encode()) <= 16 * 1024, "detail page over bound"
 assert "Thinking prefix. " in json.dumps(rows), "thinking prefix absent from transcript/fold"
 assert "Tool arguments (preview)" not in json.dumps(rows), rows
-print("Pi 95 KB thinking -> ItemView -> one Activity tool, thinking prefix and row-local exact-byte loss PASS")
+print("Pi 95 KiB thinking -> ItemView -> one Activity tool, exact lazy Thinking and full copy PASS")

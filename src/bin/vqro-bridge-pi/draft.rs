@@ -45,7 +45,7 @@ impl Draft {
         if !message["content"].is_array(){message["content"]=json!([]);}
         let parts=message["content"].as_array_mut().unwrap();
         if parts.len()>MAX_PARTS{parts.truncate(MAX_PARTS);refused=true;}
-        for part in parts{*part=compact(part,PREFIX_BYTES);}
+        for part in parts{*part=compact(part,if part["type"]=="thought"{MAX_BYTES}else{PREFIX_BYTES});}
         if !fit_source(&mut message){
             refused=true;
             // A native header/identity can itself exceed the cap. Keep only its bounded identity witness.
@@ -96,7 +96,7 @@ impl Draft {
                 *block=tool.clone();
             },_=>{}, // Native argument fragments remain unknown until toolcall_end.
         }
-        *block=compact(block,PREFIX_BYTES);
+        *block=compact(block,if block_kind=="thought"{MAX_BYTES}else{PREFIX_BYTES});
         if let Some(usage)=usage{candidate["usage"]=usage.clone();}
         if !fit_source(&mut candidate){self.refused=true;return true;}
         self.message=candidate;true

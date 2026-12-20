@@ -203,7 +203,10 @@ fn recognize(
                         && block["thinking"].is_string()
                         && block["signature"].is_string() =>
                 {
-                    "[thinking not shown]".into()
+                    // Qualified native text, not its opaque signature. The projection applies the existing
+                    // journal/entity limits after splitting; do not replace a supplied thought with a label.
+                    blocks.push(json!({"type":"thought","text":block["thinking"]}));
+                    continue;
                 }
                 Some("tool_use")
                     if role == "assistant"

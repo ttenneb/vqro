@@ -1236,9 +1236,17 @@ impl Endpoint {
             if item["type"] == "commandExecution" {
                 fields.remove("aggregatedOutput");
             }
+            if item["type"] == "reasoning" {
+                fields.remove("summary");
+                fields.remove("content"); // no second mirror of disclosed text in the bounded owner
+            }
+        }
+        if item["type"] == "reasoning" {
+            // The disclosed text has its own bounded projection; opaque/additional metadata must not crowd it out.
+            native = json!({"id":item["id"],"type":item["type"]});
         }
         value["native"] = native;
-        if !small(&value, ENTITY_BYTES - 1024) {
+        if item["type"] != "reasoning" && !small(&value, ENTITY_BYTES - 1024) {
             let mut short =
                 json!({"incomplete":true,"native_type":item["type"],"final":final_item});
             if kind == "message" {

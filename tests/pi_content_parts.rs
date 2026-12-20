@@ -15,6 +15,52 @@
 use serde_json::{json,Value};
 use state::Agent;
 use unicode_segmentation::UnicodeSegmentation;
+#[path="support/whole_thinking.rs"] mod whole_thinking;
+
+#[test]
+fn whole_thinking_pi_delta_end_and_restore_keep_exact_source(){
+    let source="x".repeat(95*1024);
+    let mut agent=make();
+    observe(&mut agent,json!({"type":"message_start","message":message(json!([]))}));
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}));
+    for delta in source.as_bytes().chunks(8192) {
+        observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":std::str::from_utf8(delta).unwrap()}}));
+    }
+    whole_thinking::assert_text(&agent.journal.snapshot(),&source);
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":source}}));
+    observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":source}]))}));
+    whole_thinking::assert_text(&agent.journal.snapshot(),&source);
+    let root=tempfile::tempdir().unwrap();let file=root.path().join("fixture.jsonl");
+    std::fs::write(&file,format!("{}\n{}\n",json!({"type":"session","version":3,"id":"fixture"}),
+        json!({"type":"message","id":"m","parentId":null,"message":message(json!([{"type":"thinking","thinking":source}]))}))).unwrap();
+    let tail=history::load(&json!({"sessionId":"fixture","sessionFile":file})).unwrap();
+    let mut restored=make();restored.historical_messages(&tail.messages);
+    whole_thinking::assert_text(&restored.journal.snapshot(),&source);
+    bounded(&agent);bounded(&restored);
+}
+#[test]
+fn whole_thinking_pi_eviction_and_epoch_do_not_leave_orphan_fragments(){
+    let mut agent=make();
+    observe(&mut agent,json!({"type":"message_end","message":r212()}));
+    for n in 0..100 {
+        let mut m=message(json!([{"type":"text","text":"x".repeat(16000)}]));m["timestamp"]=json!(2000+n);
+        observe(&mut agent,json!({"type":"message_end","message":m}));
+    }
+    whole_thinking::assert_no_orphans(&agent.journal.snapshot());bounded(&agent);
+    agent.new_session_epoch();
+    whole_thinking::assert_no_orphans(&agent.journal.snapshot());
+    assert!(rows(&agent,"_content_chunk").is_empty());
+}
+#[test]
+fn whole_thinking_pi_exact_source_survives_large_parts_and_metadata(){
+    for source in ["x".repeat(17000), "x".repeat(95*1024), "界👩🏽‍💻\"\n".repeat(5000)] {
+        let mut agent=make();
+        observe(&mut agent,json!({"type":"message_end","message":message(json!([
+            {"type":"thinking","thinking":source,"thinkingSignature":"opaque".repeat(18000)}]))}));
+        whole_thinking::assert_text(&agent.journal.snapshot(),&source);
+        bounded(&agent);
+    }
+}
 #[path="support/python.rs"] mod test_python;
 fn make()->Agent{Agent::new("fixture".into(),admission::Signals::new())}
 fn observe(agent:&mut Agent,row:Value){agent.observe(&native::Event::Record(row));}
@@ -36,13 +82,13 @@ fn relay101_metadata_only_refit_keeps_all_17000_thinking_bytes_without_a_cut_not
         observe(&mut agent,json!({"type":event,"message":message(json!([thought]))}));
         let values=rows(&agent,"message");assert_eq!(values.len(),1);
         let block=&values[0]["content"][0];
-        assert_eq!(block["text"].as_str(),Some(source.as_str()),"metadata-only {event} must not claim a text cut");
+        whole_thinking::assert_text(&agent.journal.snapshot(),&source);
+        assert_eq!(block["text_ref"]["complete"],true,"metadata-only {event} must not claim a text cut");
         assert!(block.get("_preview_bytes").is_none());
         assert!(block.get("_preview_shown").is_none());
         if event=="message_start" {
             observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" next"}}));
-            let updated=rows(&agent,"message");
-            assert_eq!(updated[0]["content"][0]["text"].as_str(),Some((source.clone()+" next").as_str()),"metadata compaction must not freeze a complete source prefix");
+            whole_thinking::assert_text(&agent.journal.snapshot(),&(source.clone()+" next"));
         }
         bounded(&agent);
     }
@@ -50,12 +96,12 @@ fn relay101_metadata_only_refit_keeps_all_17000_thinking_bytes_without_a_cut_not
 #[test]
 fn relay101_real_thinking_loss_reports_exact_kept_and_original_bytes(){
     let mut agent=make();
-    observe(&mut agent,json!({"type":"message_end","message":r212()}));
+    observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":"x".repeat(600*1024)}]))}));
     let values=rows(&agent,"message");let thought=&values[0]["content"][0];
-    assert_eq!(thought["_preview_bytes"],95*1024);
-    assert_eq!(thought["_preview_shown"],48*1024);
+    assert_eq!(thought["_preview_bytes"],600*1024);
+    assert_eq!(thought["_preview_shown"],256);
     let text=thought["text"].as_str().unwrap();
-    assert!(text.ends_with("\n\nThis thinking is no longer retained here: 49152 of 97280 bytes kept"));
+    assert!(text.ends_with("\n\nThis thinking is no longer retained here: 256 of 614400 bytes kept"));
     assert!(!text.contains("The full text is in Pi"));
     bounded(&agent);
 }
@@ -84,7 +130,10 @@ fn assert_r212(value:&Value){
     let blocks=value["content"].as_array().unwrap();assert_eq!(blocks.len(),2);
     assert_eq!(blocks[0]["type"],"thought");
     let text=blocks[0]["text"].as_str().unwrap();assert!(text.starts_with("Thinking prefix. "));
-    assert!(text.contains("This thinking is no longer retained here: 49152 of 97280 bytes kept"),"missing exact thinking loss note: {}",&text[text.len().saturating_sub(200)..]);
+    assert!(!text.contains("This thinking is no longer retained here:"));
+    assert_eq!(blocks[0]["text_ref"]["bytes"],95*1024);
+    assert_eq!(blocks[0]["text_ref"]["kept"],95*1024);
+    assert_eq!(blocks[0]["text_ref"]["complete"],true);
     assert_eq!(blocks[1],call(1,json!({"path":"fixture.txt"})));
     assert_eq!(value["native"]["timestamp"],1000);
 }
@@ -115,7 +164,8 @@ fn relay74_text_reserved_before_thinking_but_order_is_unchanged(){
     let mut agent=make();let text="Answer prefix. ".to_owned()+&"t".repeat(20*1024);
     observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":"thought".repeat(20000)},{"type":"text","text":text},call(0,json!({}))]))}));
     let value=&rows(&agent,"message")[0];assert_eq!(value["content"][1]["text"],text);assert_eq!(value["content"][2],call(0,json!({})));
-    assert!(value["content"][0]["text"].as_str().unwrap().starts_with("thought"));assert!(value["content"][0]["text"].as_str().unwrap().contains("This thinking is no longer retained here:"));bounded(&agent);
+    assert!(value["content"][0]["text"].as_str().unwrap().starts_with("thought"));
+    whole_thinking::assert_text(&agent.journal.snapshot(),&"thought".repeat(20000));bounded(&agent);
 }
 #[test]
 fn relay74_many_large_tool_calls_keep_every_identity_with_visible_previews(){
@@ -149,8 +199,12 @@ fn relay74_pathological_call_count_has_exact_visible_count_and_order(){
 fn relay74_utf8_prefix_ends_at_a_grapheme_boundary_and_counts_encoded_bytes(){
     for unit in ["界", "e\u{301}", "👩🏽‍💻", "\"\n"]{
         let source=unit.repeat(40000);let mut agent=make();observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":source}]))}));
-        let value=&rows(&agent,"message")[0];let text=value["content"][0]["text"].as_str().unwrap();let (prefix,_)=text.rsplit_once("\n\nThis thinking is no longer retained here:").unwrap();
-        assert!(source.starts_with(prefix));assert!(source.grapheme_indices(true).any(|(index,_)|index==prefix.len()));assert!(!prefix.is_empty());assert!(prefix.len()<=48*1024);bounded(&agent);
+        let value=&rows(&agent,"message")[0];let part=&value["content"][0];
+        let text=part["text"].as_str().unwrap();
+        let prefix=if part["text_ref"]["complete"]==true {
+            whole_thinking::assert_text(&agent.journal.snapshot(),&source);text
+        } else {text.rsplit_once("\n\nThis thinking is no longer retained here:").unwrap().0};
+        assert!(source.starts_with(prefix));assert!(source.grapheme_indices(true).any(|(index,_)|index==prefix.len()));assert!(!prefix.is_empty());assert!(prefix.len()<=256);bounded(&agent);
     }
 }
 #[test]
@@ -266,5 +320,5 @@ fn relay74_deltas_after_thinking_limit_keep_current_message_and_following_call()
     observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call0","toolName":"read"}}));
     observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":call(0,json!({"path":"fixture"}))}}));
     let value=&rows(&agent,"message")[0];assert_eq!(value["content"][1],call(0,json!({"path":"fixture"})));assert_eq!(value["native"]["timestamp"],1000);
-    let text=value["content"][0]["text"].as_str().unwrap();assert_eq!(text.matches("This thinking is no longer retained here:").count(),1);assert!(text.contains("of 163840 bytes kept"));bounded(&agent);
+    whole_thinking::assert_text(&agent.journal.snapshot(),&"x".repeat(163840));bounded(&agent);
 }

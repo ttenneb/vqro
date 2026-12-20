@@ -413,7 +413,7 @@ class AgentItemView(ItemView):
     advance the display cursor without recreating that history. No evicted-id ledger grows
     with session length. Non-timeline loss revokes native inventory readiness.
     """
-    TIMELINE = frozenset(('message', 'tool', 'plan', 'compaction', 'notice', 'receipt'))
+    TIMELINE = frozenset(('message', 'tool', 'plan', 'compaction', 'notice', 'receipt', '_content_chunk'))
 
     def __init__(self, **bounds):
         super().__init__(**bounds)
@@ -428,7 +428,7 @@ class AgentItemView(ItemView):
 
     @classmethod
     def timeline(cls, key, value):
-        return (key[0] in ('notice', 'receipt') or isinstance(value, dict) and type(value.get('position')) is int
+        return (key[0] in ('notice', 'receipt', '_content_chunk') or isinstance(value, dict) and type(value.get('position')) is int
                 and (key[0] in cls.TIMELINE or agent_transcript.generic_kind(key[0])))
 
     @property
@@ -787,6 +787,7 @@ class Agents:
         self.settings_inventory = {}
         self.open_pane, self.published_pane = set(), {}
         self.open_thinking, self.published_thinking = {}, {}
+        self.thinking_scopes = {}
         self.open_tools, self.published_tools = {}, {}  # rid -> the run its open tools table shows; last published  # ⚙ popups shown (republished as the view or agent changes)
         self.open_startup, self.published_startup = {}, {}  # rid -> open read-only categories; (rid, category) -> content
         self.table_pages = {}  # resource -> (stream epoch, shared derived in-pane table cursors)
@@ -829,6 +830,7 @@ class Agents:
                                 ("pane", self.pane_menu, "The agent pane's ⚙ popup: view filters, settings, bridge terminal, stop"),
                                 ("tools", self.tools_table, "One turn's tools as a table (args: run = the turn's first tool id)"),
                                 ("thinking", self.thinking_table, "One turn's thinking as a table (args: run = its first thinking message id)"),
+                                ("thinking_detail", self.thinking_detail, "Open, collapse or page retained Thinking text; read-only"),
                                 ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
                                 ("table_page", self.table_page, "Page an in-pane agent table (args: group, direction)"),
                                 ("forget", self.forget, "Forget an unavailable agent's cached facts (its process is not touched)")]:
@@ -1456,6 +1458,53 @@ class Agents:
         present = {item.get("id") for item in content.get("items", [])}
         return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row in present and row is not None else {})}}}
 
+    def thinking_pager(self, r, conversation):
+        saved = self.table_pages.get(r["id"])
+        if saved is None or saved[0] != conversation.view.epoch:
+            saved = (conversation.view.epoch, agent_transcript.TablePager(r["id"]))
+            self.table_pages[r["id"]] = saved
+        return saved[1]
+
+    def thinking_detail(self, args):
+        """Existing lazy_children callback. Reads retained records only; never calls the native runtime."""
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        message, stamp = args.get("message"), args.get("stamp")
+        opened, page, popup = args.get("open", True), args.get("page", 0), args.get("popup", False)
+        if (not isinstance(message, str) or not message or len(message) > 256 or
+                not isinstance(stamp, str) or len(stamp) != 64 or type(opened) is not bool or
+                type(popup) is not bool or type(page) is not int or not 0 <= page < 4096):
+            raise VqroError("thinking detail needs its exact message/stamp and a bounded page", "invalid")
+        context = args.get("context") if isinstance(args.get("context"), dict) else {}
+        client = hashlib.sha256(json.dumps([context.get("client"), context.get("view")], sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            conversation = self.conversations.get(r["id"])
+            if conversation is None:
+                raise VqroError("this thinking is no longer retained here", "not_found")
+            with conversation.lock:
+                epoch = agent_facts(r).get("epoch")
+                if conversation.view.epoch is None or isinstance(epoch, str) and epoch != conversation.view.epoch:
+                    raise VqroError("the thinking stream changed; reopen it", "conflict")
+                record = conversation.view.entities.get(("message", message))
+                if record is None or not isinstance(record[1], dict):
+                    raise VqroError("this thinking is no longer retained here", "not_found")
+                value = record[1]
+                if agent_transcript.thinking_stamp(value) != stamp:
+                    raise VqroError("this thinking changed; reopen it", "conflict")
+                scope = value.get("child")
+                turns, _ = agent_transcript.thinking_turns(agent_work.transcript_entities(conversation.view.entities, scope))
+                run = next((run for run, steps in turns.items() if any(eid == message for eid, _ in steps)), None)
+                if run is None:
+                    raise VqroError("this thinking is no longer retained here", "not_found")
+                pager = self.thinking_pager(r, conversation)
+                if not pager.thinking_toggle(message, stamp, client, opened, page, popup):
+                    raise VqroError("too many Thinking detail viewers; close another detail and reopen", "overloaded")
+                if popup:
+                    self.thinking_scopes[r["id"]] = scope
+                    self.open_thinking[r["id"]] = run
+            self.publish_panel(r)
+        return {"client": {"popup": {"view": "agents-thinking-" + r["id"], "width": 120, "reveal": "th:" + message}}} if popup else {}
+
     def thinking_panel(self, r, run_id):
         """The Thinking popup uses the same retained conversation and table component as Activity."""
         conversation = self.conversations.get(r["id"])
@@ -1465,8 +1514,10 @@ class Agents:
         cwd = session.get("cwd") if isinstance(session.get("cwd"), str) else None
         if conversation is not None:
             with conversation.lock:
-                turns, _, available = agent_transcript.table_context(agent_work.transcript_entities(conversation.view.entities), r["id"], cwd)
-                steps = turns.get(run_id, [])
+                scope = self.thinking_scopes.get(r["id"])
+                turns, _, available = agent_transcript.table_context(agent_work.transcript_entities(conversation.view.entities, scope), r["id"], cwd)
+                pager = self.thinking_pager(r, conversation)
+                steps = [(eid, pager.thinking_value(eid, value, popup=True)) for eid, value in turns.get(run_id, [])]
         return selected_panel(agent_transcript.thinking_table(steps, "Thinking · " + label(r.get("name") or "Agent") + " " + r["id"],
                                                              resource=r["id"], available=available))
 
@@ -1483,6 +1534,7 @@ class Agents:
         target = "agents-thinking-" + r["id"]
         with self.lock:
             self.open_thinking[r["id"]] = run
+            self.thinking_scopes.pop(r["id"], None)
             content = self.thinking_panel(r, run)
             self.publish(target, content)
             self.published_thinking[r["id"]] = content
@@ -2020,7 +2072,10 @@ class Agents:
                         and value.get("incomplete") is not True and any(
                             kind in ("message", "tool") and type(item.get("position")) is int
                             for (kind, _), (_, item) in transcript.items()))
-        activity = agent_transcript.rows(transcript, names, coverage, self.view_of(r["id"]), turn_active=child_active)
+        conversation = self.conversations.get(r["id"])
+        details = self.thinking_pager(r, conversation) if conversation is not None else None
+        activity = agent_transcript.rows(transcript, names, coverage, self.view_of(r["id"]), turn_active=child_active,
+                                         thinking_state=details)
         # Scoped tools remain inline; the parent's turn-table command has no child-scope contract.
         def inline_only(items):
             for item in items:
@@ -3503,6 +3558,7 @@ class Agents:
 
     def publish_gone(self, rid):
         self.table_pages.pop(rid, None)
+        self.thinking_scopes.pop(rid, None)
         self.compose_refusals.pop(rid, None)
         self.published.pop(rid, None)
         with self.log_lock:  # the agent is gone: so are its logged errors
