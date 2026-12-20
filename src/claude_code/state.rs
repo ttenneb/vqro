@@ -45,6 +45,7 @@ pub struct State {
     pub background: Option<Vec<Value>>,
     background_revision: u64,
     ledger_complete: bool,
+    conversation_omitted: bool,
     boot: String,
     epoch_number: u64,
     serial: u64,
@@ -101,6 +102,7 @@ impl State {
             background: None,
             background_revision: 0,
             ledger_complete: true,
+            conversation_omitted: false,
             boot,
             epoch_number: 1,
             serial: 0,
@@ -232,14 +234,29 @@ impl State {
             return false;
         };
         let key = self.normal.remove(at).unwrap();
+        let conversation = matches!(key.0.as_str(), "message" | "tool")
+            && self.journal.entity(&key.0, &key.1).is_some_and(|(_, value)| value["child"].is_null());
         if self.journal.remove(&key.0, &key.1).is_err() {
             self.incomplete.insert("items".into());
             return false;
         }
         self.entries.remove(&key);
+        self.conversation_omitted |= conversation;
         true
     }
     pub fn put(&mut self, kind: &str, id: &str, value: Value) -> bool {
+        let conversation = matches!(kind, "message" | "tool") && value["child"].is_null();
+        let stored = self.put_inner(kind, id, value);
+        self.conversation_omitted |= !stored && conversation;
+        if self.conversation_omitted && self.journal.entity("notice", "restore-history").is_none()
+            && !(kind == "notice" && id == "restore-history") {
+            // The inner writer cannot recurse into this wrapper. Preserve one
+            // epoch-local disclosure even when later live retention evicts history.
+            self.put_inner("notice", "restore-history", json!({"text":"Earlier messages not shown", "display_hint":"conversation_gap"}));
+        }
+        stored
+    }
+    fn put_inner(&mut self, kind: &str, id: &str, value: Value) -> bool {
         let size = crate::limits::encoded_bytes(&value);
         if size > ENTITY_BYTES - 1024 {
             self.incomplete.insert("items".into());
@@ -247,7 +264,8 @@ impl State {
         }
         let key = (kind.to_owned(), id.to_owned());
         let control = matches!(kind, "state" | "session" | "startup")
-            || (kind == "request" && value["status"] == "pending");
+            || (kind == "request" && value["status"] == "pending")
+            || (kind == "notice" && id == "restore-history");
         for _ in 0..=512 {
             let normal_bytes: usize = self
                 .entries
@@ -308,7 +326,7 @@ impl State {
                 self.put("message", &id, value);
             }
         }
-        if tail.omitted {
+        if tail.omitted || self.conversation_omitted {
             self.put("notice", "restore-history", json!({"text":"Earlier messages not shown", "display_hint":"conversation_gap"}));
         } else if self.journal.entity("notice", "restore-history").is_some() {
             if self.journal.remove("notice", "restore-history").is_ok() {
@@ -405,6 +423,7 @@ impl State {
         self.journal.set_coverage(Coverage::Tail);
         self.entries.clear();
         self.normal.clear();
+        self.conversation_omitted = false;
         self.tools.clear();
         self.active_tools.clear();
         self.position = 0;

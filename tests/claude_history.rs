@@ -92,6 +92,54 @@ fn projected_history_survives_publication_root_filter_and_pane_rows_before_live_
     );
 }
 
+#[test]
+fn relay104_complete_reader_cut_exceeding_state_budget_has_a_typed_gap() {
+    let (_dir, req) = fixture();
+    let rows: Vec<_> = (0..64).map(|i| {
+        let parent = if i == 0 { serde_json::Value::Null } else { json!(format!("m{}", i - 1)) };
+        json!({"type":"user","version":"2.1.329","sessionId":req.session,"cwd":req.cwd,
+            "isSidechain":false,"uuid":format!("m{i}"),"parentUuid":parent,
+            "message":{"role":"user","content":(0..4).map(|_| json!({"type":"text","text":"x".repeat(1024)})).collect::<Vec<_>>()}})
+    }).collect();
+    let file = rows.iter().map(|row| row.to_string() + "\n").collect::<String>();
+    assert!(file.len() < MAX_BYTES);
+    std::fs::write(&req.path, file).unwrap();
+    let tail = read(&req, "2.1.329").unwrap();
+    assert!(!tail.omitted);
+    assert_eq!(tail.items.len(), 64);
+    let mut state = State::new("retention".into());
+    assert!(state.apply_transcript_history(&req.session, 0, tail));
+    assert!(state.journal.entity("message", "transcript-history:m0").is_none());
+    assert!(state.journal.entity("message", "transcript-history:m63").is_some());
+    let (_, notice) = state.journal.entity("notice", "restore-history").expect("State retention is omission evidence");
+    assert_eq!(notice["text"], "Earlier messages not shown");
+    assert_eq!(notice["display_hint"], "conversation_gap");
+}
+
+#[test]
+fn relay104_later_provider_retention_removal_keeps_a_typed_gap() {
+    let (_dir, req) = fixture();
+    std::fs::write(&req.path, row(&req, "old", "restored before live retention")).unwrap();
+    let mut state = State::new("retention".into());
+    assert!(state.apply_transcript_history(&req.session, 0, read(&req, "2.1.329").unwrap()));
+    assert!(state.journal.entity("notice", "restore-history").is_none());
+    for i in 0..80 {
+        assert!(state.put("message", &format!("live-{i}"), json!({"position":i + 1,"role":"assistant",
+            "content":[{"type":"text","text":"y".repeat(8192)}],"final":true})));
+    }
+    assert!(state.journal.entity("message", "transcript-history:old").is_none());
+    assert!(state.journal.entity("message", "live-79").is_some());
+    let (_, notice) = state.journal.entity("notice", "restore-history").expect("provider removes need backend evidence");
+    assert_eq!(notice["display_hint"], "conversation_gap");
+    // A small complete file does not erase retention loss elsewhere in this epoch.
+    assert!(state.apply_transcript_history(&req.session, 0, read(&req, "2.1.329").unwrap()));
+    assert!(state.journal.entity("notice", "restore-history").is_some());
+    state.replace_owned(json!({}), 2);
+    assert!(state.journal.entity("notice", "restore-history").is_none());
+    assert!(state.apply_transcript_history(&req.session, 0, read(&req, "2.1.329").unwrap()));
+    assert!(state.journal.entity("notice", "restore-history").is_none(), "a new epoch does not inherit old loss");
+}
+
 fn fixture() -> (tempfile::TempDir, Request) {
     let dir = tempfile::tempdir().unwrap();
     let env = HashMap::from([(
