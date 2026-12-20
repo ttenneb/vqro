@@ -137,6 +137,24 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.assertEqual(self.native['lifecycle'], 'live')
         self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in self.ext.calls))
 
+    def test_acknowledged_intent_alias_loss_reuses_or_cancels_the_same_receipt(self):
+        for restore_alias in (False, True):
+            with self.subTest(restore_alias=restore_alias):
+                self.setUp()
+                ticket = self.prepare()['ticket']
+                self.flow.continuity.authorize({'ticket': ticket})
+                intent = self.flow.tickets[ticket].pop('continuity_intent')
+                if restore_alias:
+                    self.assertEqual(self.flow.continuity.authorize({'ticket': ticket})['state'], 'authorized')
+                    self.assertEqual(self.flow.tickets[ticket]['continuity_intent'], intent)
+                self.assertEqual(self.flow.cancel({'ticket': ticket})['state'], 'cancelled')
+                rows = [row['value'] for key, row in self.coordination.engine.store.view().items()
+                        if key.startswith('restart-intents/')]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]['intent'], intent)
+                self.assertEqual(rows[0]['state'], 'cancelled')
+                self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in self.ext.calls))
+
     def test_uncertain_authorization_reply_cannot_create_a_second_intent(self):
         ticket = self.prepare()['ticket']
         invoke = self.ext.invoke

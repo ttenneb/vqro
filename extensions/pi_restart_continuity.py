@@ -36,8 +36,24 @@ class PiRestartContinuity:
         self.flow.owner()  # never a waiting worker / copied callback identity
         ticket = args['ticket']
         plan, _ = self.flow.current(ticket)
-        if plan.get('continuity_intent'):
-            return {'state': 'authorized', 'ticket': ticket}
+        with self.flow.lock:
+            saved = self.flow.tickets.get(ticket)
+            if saved is None or saved['state'] != 'prepared':
+                raise VqroError('Restart cancelled before authorization; nothing stopped.', 'conflict')
+            if saved.get('continuity_intent'):
+                return {'state': 'authorized', 'ticket': ticket}
+            authorization = saved.get('continuity_authorization')
+            if authorization:
+                if isinstance(authorization.get('intent'), str):
+                    # A refreshed local alias reuses the acknowledged intent;
+                    # this receipt is metadata, never retained owner authority.
+                    saved['continuity_intent'] = authorization['intent']
+                    return {'state': 'authorized', 'ticket': ticket}
+                raise VqroError('Restart authorization is running or unconfirmed; do not repeat it.', 'conflict')
+            # Exactly one protected prepare per ticket. Keep this fence after
+            # an uncertain reply: retrying could create an untracked intent.
+            # No callback/owner proof is retained, and no RPC holds this lock.
+            saved['continuity_authorization'] = {'state': 'preparing'}
         guard = self.guard(plan)
         answer = self.operation('prepare', {'source': plan['source']['id'], 'attempt': ticket,
                                           'launcher': 'pi', 'guard': guard})
@@ -49,6 +65,7 @@ class PiRestartContinuity:
             saved = self.flow.tickets.get(ticket)
             retained = saved is not None and saved['state'] == 'prepared'
             if retained:
+                saved['continuity_authorization'] = {'state': 'prepared', 'intent': answer['intent']}
                 saved['continuity_intent'] = answer['intent']
         if not retained:
             # The late reply positively identifies unconsumed metadata. Cancel
@@ -172,15 +189,16 @@ class PiRestartContinuity:
         return result
 
     def cancel(self, plan):
-        if not plan.get('continuity_intent'):
+        intent_id = plan.get('continuity_intent') or (plan.get('continuity_authorization') or {}).get('intent')
+        if not intent_id:
             return {'state': 'not reserved'}
         reservation = plan.get('continuity_reservation')
         if not reservation:
-            intent = self.get(intent=plan['continuity_intent'])
+            intent = self.get(intent=intent_id)
             reservation = intent.get('reservation')
         if reservation:
             record = self.get(reservation=reservation)
-            if record.get('intent') != plan['continuity_intent'] or record.get('attempt') != plan['ticket']:
+            if record.get('intent') != intent_id or record.get('attempt') != plan['ticket']:
                 raise VqroError('Cancellation does not own this exact continuity attempt.', 'conflict')
             return self.operation('cancel', {'reservation': reservation, 'no_effect': {'outcome': 'rejected'}})
-        return self.operation('cancel', {'intent': plan['continuity_intent']})
+        return self.operation('cancel', {'intent': intent_id})

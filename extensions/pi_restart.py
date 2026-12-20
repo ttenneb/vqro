@@ -248,8 +248,9 @@ class PiRestarts:
             saved['state'] = 'cancelling'
             plan = copy.deepcopy(saved)
         # No policy lock spans an RPC; an event reader may need that same lock.
-        if plan.get('continuity_intent'):
-            self.continuity.cancel(plan)
+        # The single-flight receipt can still own an acknowledged intent when
+        # only its local execution alias was lost. Unknown replies do no RPC.
+        self.continuity.cancel(plan)
         with self.lock:
             self.tickets.pop(ticket, None)
             if self.sources.get(plan['source']['id']) == ticket:

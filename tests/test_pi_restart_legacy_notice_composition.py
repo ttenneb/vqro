@@ -66,14 +66,16 @@ class LegacyNoticeComposition(unittest.TestCase):
     def test_owner_ticket_refresh_preserves_exact_legacy_authorization_in_journal(self):
         plan = self.legacy()
         self.authorize(plan, False)
-        # Exercise reauthorization after loss of only the local intent reference;
-        # the actual owner creates the replacement intent, never the worker.
-        self.flow.tickets[plan['ticket']].pop('continuity_intent')
+        # Refresh after loss of only the local alias reuses the acknowledged
+        # intent receipt: never create a replacement intent for this ticket.
+        intent = self.flow.tickets[plan['ticket']].pop('continuity_intent')
         result = self.execute(plan['ticket'])
         self.assertEqual(result['state'], 'restarted')
         journal = next(iter(self.operational.values()))['value']
         self.assertEqual(journal['authorization']['kind'], 'bridge_publication')
         self.assertEqual(journal['authorization']['settlement']['seq'], 1)
+        self.assertEqual(journal['continuity_intent'], intent)
+        self.assertEqual(sum(name == 'coordination.notice.restart.prepare' for name, _ in self.order), 1)
         self.assertEqual(journal['stop_actor'], 'extension:agents')
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
