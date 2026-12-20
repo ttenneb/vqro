@@ -2612,8 +2612,11 @@ class Agents:
                 group = choice.get("group") if isinstance(choice.get("group"), str) else ""
                 shown = label(str(choice.get("label") or choice.get("value")), 120)
                 # This is a provider-declared hint, never inferred from a model/provider name.
-                if entry.get("choice_status") == "switchable_now":
+                choice_status = choice.get('status', entry.get('choice_status'))
+                if choice_status == "switchable_now":
                     shown += " — switchable now"
+                elif choice_status == 'not_usable_with_account':
+                    shown += ' — not usable with this account (new input would be refused)'
                 groups.setdefault(group, []).append({"label": shown, "value": choice.get("value")})
             if not groups:
                 groups[""] = []

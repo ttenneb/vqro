@@ -652,6 +652,20 @@ class AgentsTests(unittest.TestCase):
         self.command('configure', **models[-1]['args'], value='q/luna')
         self.assertEqual(self.native()[-1][1]['args']['value'], 'q/luna')
 
+    def test_named_account_choices_warn_instead_of_claiming_switchable_now(self):
+        self.declare_settings()
+        entry = self.core.resources['r2']['data']['agent']['config'][0]
+        entry.update(choice_status='switchable_now', description='Use New Pi agent… with another runtime.',
+                     choices=[{'value': 'p/a', 'label': 'A', 'group': 'Named account'},
+                              {'value': 'other/luna', 'label': 'Luna', 'group': 'Other', 'status': 'not_usable_with_account'}])
+        popup = self.command('config', resource='r2')
+        rows = self.core.live[popup['client']['popup']['view']]['items']
+        blocked = next(o for row in rows for o in row.get('options', []) if o['value'] == 'other/luna')
+        self.assertIn('not usable with this account', blocked['label'])
+        self.assertIn('new input would be refused', blocked['label'])
+        self.assertNotIn('switchable now', blocked['label'])
+        self.assertTrue(any('New Pi agent…' in row.get('text', '') for row in rows))
+
     def test_current_unoffered_model_is_named_but_never_selectable(self):
         self.declare_settings()
         entry = self.core.resources['r2']['data']['agent']['config'][0]

@@ -991,7 +991,10 @@ stale or undeclared before a native write. The bundled agents extension wraps th
 any connected client may use them, as with every other agent op.
 Optional config-choice `group` strings produce separate select rows without changing the original
 resource/option/value/revision guards. Optional config `choice_status:"switchable_now"` is an explicit adapter
-observation rendered on each choice; absent/unknown statuses add no availability claim. Neither hint authorizes
+observation rendered on each choice; a choice's optional `status` overrides that default. The known
+`not_usable_with_account` status qualifies named-account input restrictions; absent/unknown statuses add no
+availability claim. `value_label` preserves a read-only current value outside choices, and `omitted_choices`
+counts the undisplayed models alongside a retained plain-text notice. None of these hints authorizes
 a write or infers provider/account access. Pi uses them for its running native availability snapshot; settings
 show omission counts and general Accounts → Sign in… / Restart agent… guidance, never guessed per-model requirements.
 

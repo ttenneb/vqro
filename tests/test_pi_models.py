@@ -63,6 +63,46 @@ class PiModelsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(declarations.configure({'id': 'model', 'value': control.model_value(model)}),
                              ('set_model', {'provider': model['provider'], 'modelId': model['id']}))
 
+    async def test_named_account_discloses_and_refuses_other_provider_models(self):
+        models = [{'provider': 'named-alias', 'id': 'allowed'}, {'provider': 'other', 'id': 'offered'}]
+        options, _ = await control.read(RecordedPi(models, {'model': models[0]}))
+        declarations = control.Declarations()
+        declarations.account_provider = 'named-alias'  # explicit launcher metadata, not auth inspection
+        declarations.update(options, [])
+        choice = declarations.options[0]['choices'][1]
+        self.assertEqual(choice.get('status'), 'not_usable_with_account')
+        command, reason = declarations.configure({'id': 'model', 'value': control.model_value(models[1])})
+        self.assertNotEqual(command, 'set_model')
+        self.assertIn('new input would be refused', reason)
+        self.assertEqual(declarations.configure({'id': 'model', 'value': control.model_value(models[0])})[0], 'set_model')
+
+    async def test_bridge_uses_its_own_named_account_launch_metadata(self):
+        from pi_bridge.program import Bridge
+        env = {'VQRO_ACCOUNT': json.dumps({'id': 'named'}),
+               'VQRO_PI_ACCOUNT': json.dumps({'id': 'named', 'native_provider': 'named-alias'})}
+        bridge = Bridge(['fake-pi'], cwd=Path('/private-fixture'), env=env, token='fixture-only')
+        self.assertEqual(bridge.declared.account_provider, 'named-alias')
+        shared = Bridge(['fake-pi'], cwd=Path('/private-fixture'), env={}, token='fixture-only')
+        self.assertIsNone(shared.declared.account_provider)
+
+    async def test_combined_facts_shrink_models_and_keep_exact_notice(self):
+        from types import SimpleNamespace
+        from pi_bridge.program import Bridge
+        recorded = json.loads((Path(__file__).parent / 'fixtures/pi_metadata_1.5.2.json').read_text())
+        options, _ = await control.read(RecordedPi(recorded['get_available_models']['models'], recorded['get_state']))
+        bridge = Bridge(['fake-pi'], cwd=Path('/private-fixture'), env={}, token='fixture-only')
+        bridge.declared.update(options, [{'name': 'cmd' + str(n), 'description': 'x' * 300} for n in range(64)])
+        bridge.pi = SimpleNamespace(snapshot=lambda: {'status': 'blocked', 'available': True, 'run': {}, 'queues': {},
+                                                     'requests': [{'message': '界\\\"' * 4000}]})
+        facts = bridge.facts()
+        from vqro_provider import facts as validate_facts
+        validate_facts(facts)
+        self.assertLessEqual(len(json.dumps(facts['data'], ensure_ascii=False).encode()), 65536)
+        model = next(row for row in facts['data']['agent']['config'] if row['id'] == 'model')
+        missing = len(recorded['get_available_models']['models']) - len(model['choices'])
+        self.assertGreater(missing, 0)
+        self.assertIn(f'{missing} more models not shown', model['description'])
+
     async def test_current_model_not_offered_is_not_switchable(self):
         current = {"provider": "old-account", "id": "current"}
         options, _ = await control.read(RecordedPi([{"provider": "new-account", "id": "offered"}], {"model": current}))

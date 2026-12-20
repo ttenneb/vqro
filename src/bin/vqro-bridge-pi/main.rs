@@ -136,6 +136,7 @@ async fn run()->Result<std::process::ExitCode> {
     let account_raw=std::env::var("VQRO_ACCOUNT").ok();
     let mut agent=Agent::with_cwd(instance.clone(),signals.clone(),cwd.to_string_lossy().into_owned());
     agent.account=launcher_account::parse(account_raw.as_deref()).map_err(anyhow::Error::msg)?;
+    agent.account_model_provider=agent.account.as_ref().map(|_|expected_alias.clone().unwrap_or_default());
     agent.testing_plugin=testing_plugin;
     let shared=Arc::new(Shared {agent:Mutex::new(agent),fallback:panel::Fallback::tty(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),cwd:cwd.to_string_lossy().into_owned(),provider_name:name.clone(),instance:instance.clone(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
     shared.agent.lock().unwrap().expanders_on=expanders_on;
@@ -510,6 +511,15 @@ async fn configure(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:I
     let change={let mut agent=shared.agent.lock().unwrap();
         if !agent.facts(&shared.provider_name,&shared.cwd)["data"]["agent"]["config"].as_array().is_some_and(|rows|rows.iter().any(|row|row["id"]==id)) && agent.configuration.options().iter().any(|row|row["id"]==id){return rejected("too_large","configuration facts are currently incomplete");}
         let change=match agent.configuration.prepare(id,&args["value"],args.get("rev"),&agent.signals.current().metadata){Ok(change)=>change,Err(error)=>return rejected(error.kind,error.message)};
+        if id=="model"{
+            if let Some(bound)=agent.model_provider_binding(){
+                if change.args["provider"]!=bound{return rejected("unsupported",configuration::ACCOUNT_REFUSAL);}
+            }
+            let published=agent.facts(&shared.provider_name,&shared.cwd);
+            if !published["data"]["agent"]["config"].as_array().is_some_and(|rows|rows.iter().any(|row|row["id"]=="model" && row["choices"].as_array().is_some_and(|choices|choices.iter().any(|choice|choice["value"]==args["value"])))){
+                return rejected("stale","model is not offered in the current bounded settings; nothing sent");
+            }
+        }
         agent.configuration_pending(true);change
     };shared.wake();
     dispatch_mutation(shared,provider,Mutation::Configure(change),deadline,false).await

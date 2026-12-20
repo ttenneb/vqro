@@ -25,11 +25,17 @@ Use the separate runtime-neutral agents extension for declared native controls, 
 
 ## Running-agent models
 
-Agent settings lists Pi's native `get_available_models` snapshot grouped by provider, each choice marked
-**switchable now**. Both bridges allow up to **4096 choices / 53,248 bytes** of compact UTF-8 choice JSON,
+Agent settings lists Pi's native `get_available_models` snapshot grouped by provider. Shared-login choices
+are marked **switchable now**. With a named account, other-provider choices stay visible but say **not usable
+with this account (new input would be refused)**; the setter refuses them and names **New Pi agent…** with
+another runtime. This uses the launcher's own binding metadata, not credential inspection. Both bridges allow up to **4096 choices / 53,248 bytes** of compact UTF-8 choice JSON,
 whichever is reached first, instead of the old first-64 cutoff. The 457-model recorded catalogue fits whole;
-the byte budget leaves room inside the existing 64 KiB resource-facts envelope. If a larger catalogue hits
-either bound, settings says **N more models not shown**. No omitted or current-only model is selectable.
+the final projection also measures **all** published data against the actual 64 KiB SDK/core envelope,
+including commands, native summaries, Unicode/escaping and the notice itself. Under pressure it shrinks the
+list and says **N more models not shown**, retaining that notice rather than dropping all settings or
+disconnecting. Native observations omitted for space are explicitly unknown, never empty/answered. Choices
+return when pressure falls. No omitted or current-only model is selectable; a current-only model remains
+named in a read-only row.
 Choice values are opaque; use the exact declaration, never construct a provider/model path.
 
 A missing model's requirements are unknown, not inferred from its name. Accounts → Sign in… opens native

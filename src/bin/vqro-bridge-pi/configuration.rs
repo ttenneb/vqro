@@ -5,7 +5,9 @@ use super::admission::Refusal;
 pub const MAX_CHOICES:usize=64; // thinking levels, not the model catalogue
 pub const MAX_MODELS:usize=4096;
 pub const MODEL_CHOICES_BYTES:usize=52*1024;
-const MODEL_DESCRIPTION:&str="Switchable now in this running Pi (all providers). Missing? Access is unreported: Accounts → Sign in… or New Pi agent… with another runtime. Restart agent… reloads startup configuration; it preserves the current runtime, model and account.";
+pub const MAX_FACTS_BYTES:usize=64*1024;
+pub const ACCOUNT_REFUSAL:&str="Not usable with this account (new input would be refused); use New Pi agent… with another runtime.";
+const MODEL_DESCRIPTION:&str="Choices marked switchable now are offered by this running Pi. Missing? Access is unreported: Accounts → Sign in… or New Pi agent… with another runtime. Restart agent… reloads startup configuration; it preserves the current runtime, model and account.";
 #[derive(Clone)]
 struct Model {key:String,provider:String,id:String,label:String}
 #[derive(Default)]
@@ -57,7 +59,7 @@ impl Configuration {
             if self.omitted_models>0{description.push_str(&format!("{} more models not shown (settings limits: {MAX_MODELS} models, {MODEL_CHOICES_BYTES} bytes). ",self.omitted_models));}
             if current.as_ref().is_some_and(|current|!models.iter().any(|row|row.key==current.key)){description.push_str("Current model is display-only, not offered for switching. ");}
             description.push_str(MODEL_DESCRIPTION);
-            options.push(json!({"id":"model","label":"Model","category":"model","type":"select","value":current.as_ref().map(|model|&model.key),"description":description,"choice_status":"switchable_now","value_label":current.as_ref().map(|model|format!("{} · {}",model.provider,model.label)),"choices":models.iter().map(choice).collect::<Vec<_>>()}));
+            options.push(json!({"id":"model","label":"Model","category":"model","type":"select","value":current.as_ref().map(|model|&model.key),"description":description,"choice_status":"switchable_now","omitted_choices":self.omitted_models,"value_label":current.as_ref().map(|model|format!("{} · {}",model.provider,model.label)),"choices":models.iter().map(choice).collect::<Vec<_>>()}));
         }
         if let (Some(levels),Some(current))=(&self.levels,metadata["thinkingLevel"].as_str()){
             options.push(json!({"id":"thinking_level","label":"Thinking level","category":"thought_level","type":"select","value":current,"choices":levels.iter().map(|level|json!({"value":level,"label":level})).collect::<Vec<_>>()}));
@@ -98,4 +100,66 @@ impl Configuration {
         Ok(Change{id:id.into(),value:value.clone(),command,args})
     }
     pub fn matches(&self,change:&Change)->bool{self.options.iter().any(|option|option["id"]==change.id && option["value"]==change.value)}
+}
+fn mark(data:&mut Value,field:&str){
+    if !data["agent"]["incomplete"].is_array(){data["agent"]["incomplete"]=json!([]);}
+    let fields=data["agent"]["incomplete"].as_array_mut().unwrap();
+    if !fields.iter().any(|value|value==field){fields.push(json!(field));}
+}
+/// Match the Python provider SDK's UTF-8 JSON separators, conservatively above core compact bytes.
+pub fn facts_bytes(value:&Value)->usize{
+    fn spaces(value:&Value)->usize{match value{
+        Value::Array(rows)=>rows.len().saturating_sub(1)+rows.iter().map(spaces).sum::<usize>(),
+        Value::Object(rows)=>rows.len()+rows.len().saturating_sub(1)+rows.values().map(spaces).sum::<usize>(),_=>0,
+    }}
+    serde_json::to_vec(value).unwrap().len()+spaces(value)
+}
+fn retain(data:&mut Value,index:usize,choices:&[Value],omitted:usize,count:usize){
+    let model=&mut data["agent"]["config"][index];model["choices"]=json!(&choices[..count]);
+    let missing=omitted+choices.len()-count;model["omitted_choices"]=json!(missing);
+    let prefix=if missing>0{format!("{missing} more models not shown (settings limits: {MAX_MODELS} models, {MODEL_CHOICES_BYTES} choice bytes; {MAX_FACTS_BYTES} published-data bytes). ")}else{String::new()};
+    let description=if model["choice_status"].is_null(){"Native configuration change unresolved; further switches are unavailable until readback."}else{MODEL_DESCRIPTION};
+    model["description"]=json!(prefix+description);
+}
+fn maximum_choices(data:&mut Value,index:usize,choices:&[Value],omitted:usize,mut low:usize){
+    retain(data,index,choices,omitted,choices.len());
+    if facts_bytes(data)<=MAX_FACTS_BYTES && serde_json::to_vec(&data["agent"]["config"][index]["choices"]).unwrap().len()<=MODEL_CHOICES_BYTES{return;}
+    let mut high=choices.len();while low<high{
+        let middle=(low+high).div_ceil(2);retain(data,index,choices,omitted,middle);
+        if facts_bytes(data)<=MAX_FACTS_BYTES && serde_json::to_vec(&data["agent"]["config"][index]["choices"]).unwrap().len()<=MODEL_CHOICES_BYTES{low=middle;}else{high=middle-1;}
+    }retain(data,index,choices,omitted,low);
+}
+/// Project the complete facts, preserving a small model entry and its exact omission disclosure.
+pub fn fit_facts(data:&mut Value,bound:Option<&str>){
+    let bound=bound.map(str::to_owned);
+    let index=data["agent"]["config"].as_array().and_then(|rows|rows.iter().position(|row|row["id"]=="model"));
+    if let (Some(index),Some(bound))=(index,bound){
+        if let Some(choices)=data["agent"]["config"][index]["choices"].as_array_mut(){
+            for choice in choices{if choice["group"]!=bound{choice["status"]=json!("not_usable_with_account");}}
+        }
+    }
+    let choices=index.and_then(|index|data["agent"]["config"][index]["choices"].as_array().cloned()).unwrap_or_default();
+    let omitted=index.and_then(|index|data["agent"]["config"][index]["omitted_choices"].as_u64()).unwrap_or(0) as usize;
+    if let Some(index)=index{if facts_bytes(data)>MAX_FACTS_BYTES || serde_json::to_vec(&choices).unwrap().len()>MODEL_CHOICES_BYTES{mark(data,"config.model.choices");maximum_choices(data,index,&choices,omitted,0);}}
+    while facts_bytes(data)>MAX_FACTS_BYTES && data["agent"]["commands"].as_array().is_some_and(|rows|!rows.is_empty()){
+        mark(data,"commands");data["agent"]["commands"].as_array_mut().unwrap().pop();
+    }
+    while facts_bytes(data)>MAX_FACTS_BYTES{
+        let remove=data["agent"]["config"].as_array().and_then(|rows|rows.iter().rposition(|row|row["id"]!="model"));
+        let Some(remove)=remove else{break;};mark(data,"config");data["agent"]["config"].as_array_mut().unwrap().remove(remove);
+    }
+    for nested in [false,true]{for field in ["queues","queue","requests","run","usage","usage_limits","completion","view_error","failure","retry"]{
+        if facts_bytes(data)>MAX_FACTS_BYTES{
+            let owner=if nested{&mut data["agent"]}else{&mut *data};
+            if owner.get(field).is_some_and(|value|!value.is_null()){owner[field]=Value::Null;mark(data,&format!("facts.{field}"));}
+        }
+    }}
+    if facts_bytes(data)>MAX_FACTS_BYTES{
+        mark(data,"facts.other");
+        data.as_object_mut().unwrap().retain(|key,_|key=="agent");
+        data["agent"].as_object_mut().unwrap().retain(|key,_|matches!(key.as_str(),"v"|"state"|"epoch"|"account"|"config"|"incomplete"));
+    }
+    if let Some(index)=index{if data["agent"]["config"][index]["choices"].as_array().is_some_and(|rows|rows.len()<choices.len()){
+        let low=data["agent"]["config"][index]["choices"].as_array().unwrap().len();maximum_choices(data,index,&choices,omitted,low);
+    }}
 }

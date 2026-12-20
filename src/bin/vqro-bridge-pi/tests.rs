@@ -16,6 +16,31 @@ fn full_recorded_model_catalogue_survives_resource_facts_budget(){
     assert!(serde_json::to_vec(&facts["data"]).unwrap().len()<60*1024);
 }
 #[test]
+fn review_combined_metadata_keeps_bounded_models_and_exact_disclosure(){
+    let recorded:Value=serde_json::from_str(include_str!("../../../tests/fixtures/pi_metadata_1.5.2.json")).unwrap();
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    for command in ["get_state","get_available_models"]{agent.observe(&native::Event::Record(json!({"type":"response","command":command,"success":true,"data":recorded[command]})));}
+    // Ordinary bounded queue/command pressure, including escaping and non-ASCII bytes.
+    agent.queue=Some(json!([{"text":"界\\\"".repeat(4000)}]));
+    let commands:Vec<_>=(0..64).map(|n|json!({"name":format!("cmd{n}"),"description":"x".repeat(300)})).collect();
+    agent.observe(&native::Event::Record(json!({"type":"response","command":"get_commands","success":true,"data":{"commands":commands}})));
+    let facts=agent.facts("fixture",".");
+    let model=facts["data"]["agent"]["config"].as_array().unwrap().iter().find(|row|row["id"]=="model").expect("retain the model and omission notice");
+    let shown=model["choices"].as_array().unwrap().len();let total=recorded["get_available_models"]["models"].as_array().unwrap().len();
+    assert!(shown<total);assert!(model["description"].as_str().unwrap().contains(&format!("{} more models not shown",total-shown)));
+    assert!(super::configuration::facts_bytes(&facts["data"])<=super::configuration::MAX_FACTS_BYTES);
+}
+#[test]
+fn review_named_account_qualifies_other_providers_without_hiding_them(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    agent.account=Some(json!({"id":"named"}));agent.account_model_provider=Some("named-alias".into());
+    agent.observe(&native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"named-alias","id":"allowed"}}})));
+    agent.observe(&native::Event::Record(json!({"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"named-alias","id":"allowed"},{"provider":"other","id":"offered"}]}})));
+    let facts=agent.facts("fixture",".");let model=&facts["data"]["agent"]["config"][0];
+    assert_eq!(model["choices"].as_array().unwrap().len(),2);
+    assert_eq!(model["choices"][1]["status"],"not_usable_with_account");
+}
+#[test]
 fn live_custom_hidden_absent_and_non_boolean_display_never_leak(){
     for display in [None,Some(json!(false)),Some(Value::Null),Some(json!("true")),Some(json!(1)),Some(json!({})),Some(json!([]))]{
         let mut agent=Agent::new("fixture".into(),admission::Signals::new());
@@ -209,6 +234,17 @@ async fn fixture_native_observed(root:&std::path::Path,argv:&[String],observed:O
     (shared,provider,core)
 }
 async fn dispose(shared:&Shared,provider:&Provider){let native=shared.native.get().unwrap();native.stop();tokio::time::timeout(Duration::from_secs(2),native.exited()).await.unwrap();provider.close();}
+#[tokio::test]
+async fn review_named_account_setter_refuses_before_native_write(){
+    let root=tempfile::tempdir().unwrap();let (shared,provider,_core)=fixture(root.path(),true).await;
+    {let mut agent=shared.agent.lock().unwrap();agent.account=Some(json!({"id":"named"}));agent.account_model_provider=Some("named-alias".into());
+        agent.observe(&native::Event::Record(json!({"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"other","id":"offered"}]}})));
+    }
+    let result=configure(&shared,&provider,&json!({"id":"model","value":json!(["other","offered"]).to_string()}),Instant::now()+Duration::from_secs(2)).await.unwrap();
+    assert!(matches!(result,Outcome::Rejected{ref kind,ref message,..} if kind=="unsupported" && message.contains("new input would be refused")));
+    assert!(!root.path().join("ledger").exists(),"set_model must never reach the fake native process");
+    dispose(&shared,&provider).await;
+}
 #[tokio::test]
 async fn c2_effect_identity_mismatch_is_forbidden_before_any_native_write(){
     let root=tempfile::tempdir().unwrap();let (shared,provider,mut core)=fixture(root.path(),true).await;

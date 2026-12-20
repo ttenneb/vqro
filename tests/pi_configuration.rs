@@ -29,6 +29,14 @@ fn option_revisions_change_only_with_reported_value_or_descriptor(){
     let mut next=state();next["steeringMode"]=json!("all");c.rebuild(&next);assert!(c.matches(&change));assert!(option(&c,"steering_mode")["rev"].as_u64()>before.as_u64());
 }
 #[test]
+fn publication_projection_uses_explicit_account_metadata_and_real_envelope(){
+    let c=make();let mut data=json!({"agent":{"v":0,"config":c.options(),"commands":[],"account":{"id":"named","native_provider":"custom/provider"}},"queues":["界\\\"".repeat(9000)]});
+    configuration::fit_facts(&mut data,Some("custom/provider"));
+    assert!(configuration::facts_bytes(&data)<=configuration::MAX_FACTS_BYTES);
+    assert_eq!(data["agent"]["account"]["native_provider"],"custom/provider");
+    assert!(configuration::ACCOUNT_REFUSAL.contains("new input would be refused"));
+}
+#[test]
 fn unresolved_setter_masks_old_values_and_prevents_another_claim(){
     let mut c=make();c.pending=true;c.rebuild(&state());assert!(option(&c,"model")["value"].is_null());assert!(option(&c,"model")["incomplete"].is_array());
     assert_eq!(c.prepare("steering_mode",&json!("all"),None,&state()).err().unwrap().kind,"busy");

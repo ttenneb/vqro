@@ -51,15 +51,28 @@ these were deliberately not inspected. The recorded catalogue qualifies shape/si
 
 Both bridges use the native snapshot only. Choices preserve native provider/ID as an opaque JSON pair, group
 by provider, and explicitly report `choice_status:"switchable_now"`. The generic Agent settings renderer uses
-those optional hints without deriving availability from provider/model names. Current-but-unoffered models
-remain visible as current state, never as a native switch choice.
+those optional hints without deriving availability from provider/model names. A read-only `value_label` row
+names current-but-unoffered/undisplayed models, never adding them as native switch choices.
+
+Named-account startup metadata is a separate evidenced restriction: the shipped native plugin accepts new
+input only on the account's bound alias (`extensions/pi_accounts/index.mjs:50–59`). Other native model choices
+stay visible with `status:"not_usable_with_account"` and the explicit new-input warning; setters refuse them
+before native transport. Shared-login choices keep the default status. This distinguishes native selection
+availability from next-turn usability, without inspecting auth or promising to switch accounts. The binding
+stays private adapter state; no new account identity/provenance facts or restart comparison fields are added.
 
 Bounds are **4096 models** and **53,248 bytes** (52 KiB) of compact UTF-8 choice JSON. Pi's inspected native picker
 has no comparable count cutoff; these are vqro metadata bounds, not native restrictions. The complete recorded
-457-model catalogue fits, including all OpenAI/OpenRouter entries. The byte bound reserves12 KiB inside the core's
-64 KiB data cap; the Rust bridge's existing outer60 KiB publication guard remains unchanged. Each omitted
-record is disclosed as **N more models not shown**, with the numeric limits, never silently dropped. Revisions
-and native membership guards are preserved; an unknown/unoffered choice is rejected before `set_model`.
+457-model catalogue fits, including all OpenAI/OpenRouter entries. A second, complete-publication budget
+checks **65,536 bytes** using the actual Python SDK UTF-8 JSON separators, conservatively above Rust/core's
+compact serialization. This replaces the old Rust drop-all-config guard with checked projection, not a
+headroom assumption. The calculation includes native summaries, commands, configuration, per-choice account
+warnings and the notice itself. Model choices shrink first with exact **N more models not shown** disclosure;
+commands/other configuration shrink with incomplete markers only if no model choices can fit. If necessary,
+native summaries become explicitly unknown rather than disconnecting, hiding the notice or claiming answered
+requests/empty queues. The native catalogue is retained and choices return when pressure falls. Setters
+recheck membership in the current bounded publication as well as native offers; removed choices cannot reach
+`set_model`. Exceptional optional-fact overflow is explicitly marked, not a promise of complete observations.
 
 Models absent from this running snapshot cannot be classified per model as another account versus startup
 configuration: Pi RPC does not expose that evidence. Settings therefore gives one general Accounts → Sign in… / New Pi agent… /
@@ -73,7 +86,10 @@ qualified per-model requirements remains a separate future adapter/plugin seam, 
   catalogues disclose exact omission counts and stay within both limits.
 - `src/bin/vqro-bridge-pi/tests.rs:full_recorded_model_catalogue_survives_resource_facts_budget`: full catalogue
   survives actual resource-facts serialization below60 KiB.
-- `tests/test_pi_models.py`: equivalent Python regressions, including OpenAI after the former cutoff.
+- `tests/test_pi_models.py`: equivalent Python regressions, including OpenAI after the former cutoff, named
+  account refusal and actual SDK validation under combined command/request pressure with Unicode/escaping.
+- Rust `review_*` component tests: combined publication pressure preserves exact omissions, named-account
+  choices remain visible/qualified, and a refused cross-provider setter writes nothing to the fake runtime.
 - `tests/test_pi_provider.py`: recorded-catalogue subprocess/provider check, observed setter readback and stale
   refusal, using only the fake Pi runtime.
 - `tests/test_agents.py:test_model_choices_group_by_declared_provider_and_report_native_availability`: provider

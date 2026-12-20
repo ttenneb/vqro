@@ -970,13 +970,16 @@ dialogs remain answerable; nothing is auto-approved.
 3. **Config and commands.** Facts `data.agent.config` and `data.agent.commands`, republished on change, cut with
    `incomplete` over the facts bound.
    - Config options: `{id, label, description?, category?, type: select|boolean|string|number, value, choices?:
-     [{value, label, description?, group?}], choice_status?, value_label?, rev}`; `category` is open (`model | mode | thought_level | _…`).
+     [{value, label, description?, group?, status?}], choice_status?, value_label?, omitted_choices?, rev}`; `category` is open (`model | mode | thought_level | _…`).
      Optional choice `group` is a presentation label: consumers may group choices while preserving the same
      option id, values and revision. `choice_status:"switchable_now"` explicitly reports current native
-     availability for these choices, not a promise of credentials, billing or future availability. Missing or
-     unknown statuses are not inferred. `value_label?` names the current read-only value even when absent from
+     availability by default, not a promise of credentials, billing or future availability. A choice's optional
+     `status` overrides that default. `not_usable_with_account` reports a known named-account input restriction:
+     native selection can exist while new input would be refused, so the adapter refuses that setting with an
+     explicit account/action explanation. Missing or unknown statuses are not inferred. `value_label?` names the current read-only value even when absent from
      selectable choices (including catalogue cuts); it never inserts that value into choices. These optional
-     presentation hints are ignored by older consumers.
+     presentation hints are ignored by older consumers. `omitted_choices?` counts undisplayed native models;
+     the adapter also retains a plain-text exact omission notice when bounding the complete published facts.
      `agent.configure {v, id, value, rev?}`: a stale `rev` or a value outside `choices` rejects before any native
      write; `observed` only once the runtime reports the new value, else `accepted` or `dispatched`. A change that
      alters what a declaration means bumps `caps.rev` (§2.4). A native future-turn override may report

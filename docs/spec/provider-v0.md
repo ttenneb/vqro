@@ -256,7 +256,7 @@ Public calls stay resource-centric: `resource.spawn {provider?, kind, ...}`, `re
 - **Config options and commands: agent standard v0 section 6.3, adopted ahead of the rest of `data.agent`.** A
   runtime that has them declares `agent.configure` / `agent.command` and publishes, republished whenever they change:
   - `data.agent.config: [{id, label, description?, category?, type: select|boolean|string|number, value,
-    choices?: [{value, label, description?, group?}], choice_status?, rev}]` (`category` open: `model | mode | thought_level | _…`);
+    choices?: [{value, label, description?, group?, status?}], choice_status?, value_label?, omitted_choices?, rev}]` (`category` open: `model | mode | thought_level | _…`);
     optional grouping/status hints follow agent-v0 §6.3; they do not change native admission.
     `agent.configure {v, id, value, rev?}`. A stale `rev`, an undeclared id or a value outside `choices` rejects
     (`stale` / `unsupported`) before any native write. The outcome is `observed` only once the runtime reports the

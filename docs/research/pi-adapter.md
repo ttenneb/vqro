@@ -77,8 +77,14 @@ stale revisions, wrong types and values outside advertised choices reject before
 A setter is written once. Its unresolved workflow masks old model/image and queue-batch semantics, blocks sends
 and another setter, but not native controls. A native ACK is only accepted; observed requires the later reported
 value. Late ACKs continue readback without replay. Facts are published and followed by an acknowledged scoped read
-before an observed reply. Config/command catalogs are omitted with an explicit incomplete marker if combined facts
-would exceed60KiB. A failed/unknown readback stays visibly unresolved, never falsely ready.
+before an observed reply. Complete published data is measured against64KiB using the Python SDK's UTF-8 JSON
+separators (a conservative measure above Rust/core compact bytes). Model choices shrink with an exact retained
+omission notice; commands and other config then shrink with explicit incomplete markers if needed. Runtime
+summaries become unknown, never empty/answered, only if minimal configuration still cannot fit. The complete
+native catalogue stays cached and choices return when publication pressure falls. Named-account provider
+bindings come only from launch metadata, qualify other-provider choices and refuse their setters because the
+shipped native plugin would refuse new input. Shared-login native selection stays unchanged. A failed/unknown
+readback stays visibly unresolved, never falsely ready.
 
 Private native subprocess/SDK tests cover a late ACK past the caller deadline, no duplicate setter, concurrent
 setter refusal, fresh facts/fence delivery, and successful ACK with mismatching readback remaining only accepted.

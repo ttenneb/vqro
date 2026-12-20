@@ -107,6 +107,11 @@ class Bridge:
         self.failure = None
         self._cancel_attempts = set()
         self.declared = control.Declarations()  # agent v0 6.3 config/commands; unknown until Pi answers
+        account = json.loads(env.get('VQRO_ACCOUNT') or 'null')
+        alias = json.loads(env.get('VQRO_PI_ACCOUNT') or 'null')
+        if isinstance(account, dict) and isinstance(account.get('id'), str):
+            self.declared.account_provider = (alias.get('native_provider', '') if isinstance(alias, dict)
+                                             and alias.get('id') == account['id'] else '')
         for effect in OPS:
             self.provider.effect("agent." + effect)(self._effect)
 
@@ -117,13 +122,16 @@ class Bridge:
 
     def facts(self):
         snapshot = self.pi.snapshot()
-        return {"ref": "agent", "incarnation": "", "kind": "agent", "state": "live",
+        facts = {"ref": "agent", "incarnation": "", "kind": "agent", "state": "live",
                 "name": "Pi", "title": "Pi RPC", "cwd": str(self.cwd),
                 "status": {"state": snapshot["status"]}, "data": {**agent_data(snapshot),
                     # Agent standard v0 section 6.3 lists (the rest of data.agent is not adopted yet).
                     "agent": {**self.declared.facts(), **({"testing_plugin": self.testing_plugin.fact()} if self.testing_plugin else {})},
                     "views": [view for view in (self.status_view, self.view) if view is not None],
                     **({"view_error": self.view_problem} if self.view_problem else {})}}
+        control.fit_facts(facts['data'])
+        self.declared.published = facts['data']['agent'].get('config')
+        return facts
 
     async def _effect(self, effect, args):
         if self.closing or self.pi is None:

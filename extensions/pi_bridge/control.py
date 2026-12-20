@@ -20,9 +20,11 @@ MODES = [{"value": "one-at-a-time", "label": "One at a time"}, {"value": "all", 
 MAX_CHOICES = 64  # thinking levels, not the model catalogue
 MAX_MODELS = 4096
 MODEL_CHOICES_BYTES = 52 * 1024
+MAX_FACTS_BYTES = 64 * 1024
+ACCOUNT_REFUSAL = 'Not usable with this account (new input would be refused); use New Pi agent… with another runtime.'
 MAX_COMMANDS = 64
 MODEL_DESCRIPTION = (
-    "Switchable now in this running Pi (all providers). Missing? Access is unreported: Accounts → Sign in… "
+    "Choices marked switchable now are offered by this running Pi. Missing? Access is unreported: Accounts → Sign in… "
     "or New Pi agent… with another runtime. Restart agent… reloads startup configuration; "
     "it preserves the current runtime, model and account."
 )
@@ -83,6 +85,7 @@ async def read(pi, *, observe_commands=None):
             description += MODEL_DESCRIPTION
             options.append({"id": "model", "label": "Model", "category": "model", "type": "select", "value": current,
                             "description": description, 'choice_status': 'switchable_now',
+                            'omitted_choices': omitted,
                             'value_label': (str(data['model']['provider']) + ' · ' + str(data['model'].get('name') or data['model']['id'])) if current else None,
                             "choices": choices})
         levels = await _data(pi, "get_available_thinking_levels", "levels")
@@ -112,6 +115,82 @@ async def read(pi, *, observe_commands=None):
     return options, commands
 
 
+def fit_facts(data):
+    """Bound the complete published data using the provider SDK's exact UTF-8 encoding.
+
+    Work on a public projection: pressure must not destroy the native catalogue, and
+    its omitted-choice notice must survive even when commands/runtime summaries shrink.
+    """
+    from copy import deepcopy
+    agent = data['agent']
+    agent['config'] = deepcopy(agent.get('config'))
+    agent['commands'] = deepcopy(agent.get('commands'))
+    config = agent.get('config') or []
+    model = next((row for row in config if row.get('id') == 'model'), None)
+    original = list(model.get('choices', [])) if model else []
+    omitted = model.get('omitted_choices', 0) if model else 0
+
+    def size():
+        return len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode())
+
+    def fits():
+        return size() <= MAX_FACTS_BYTES and (not model or len(json.dumps(model['choices'], ensure_ascii=False, separators=(',', ':')).encode()) <= MODEL_CHOICES_BYTES)
+
+    def mark(field):
+        fields = agent.setdefault('incomplete', [])
+        if field not in fields:
+            fields.append(field)
+
+    def retain(count):
+        model['choices'] = original[:count]
+        missing = omitted + len(original) - count
+        model['omitted_choices'] = missing
+        prefix = f'{missing} more models not shown (settings limits: {MAX_MODELS} models, {MODEL_CHOICES_BYTES} choice bytes; {MAX_FACTS_BYTES} published-data bytes). ' if missing else ''
+        model['description'] = prefix + MODEL_DESCRIPTION
+
+    def maximize(low=0):
+        retain(len(original))
+        if fits():
+            return
+        high = len(original)
+        while low < high:
+            middle = (low + high + 1) // 2
+            retain(middle)
+            if fits():
+                low = middle
+            else:
+                high = middle - 1
+        retain(low)
+
+    if model and not fits():
+        mark('config.model.choices')
+        maximize()
+    while size() > MAX_FACTS_BYTES and agent.get('commands'):
+        mark('commands')
+        agent['commands'].pop()
+    while size() > MAX_FACTS_BYTES and any(row is not model for row in config):
+        mark('config')
+        config.remove(next(row for row in reversed(config) if row is not model))
+    # The existing runtime summaries are observations, not durable request bodies.
+    # Unknown with an explicit marker is safer than disconnecting or hiding model limits.
+    for owner in (data, agent):
+        for field in ('queues', 'queue', 'requests', 'run', 'usage', 'usage_limits', 'completion', 'view_error', 'failure', 'retry'):
+            if size() > MAX_FACTS_BYTES and owner.get(field) is not None:
+                owner[field] = None
+                mark('facts.' + field)
+    if size() > MAX_FACTS_BYTES:
+        mark('facts.other')
+        for key in list(data):
+            if key != 'agent':
+                del data[key]
+        for key in list(agent):
+            if key not in ('v', 'state', 'epoch', 'account', 'config', 'incomplete'):
+                del agent[key]
+    if model and len(model['choices']) < len(original):
+        maximize(len(model['choices']))
+    return data
+
+
 class Declarations:
     """Current facts with per-option `rev`, bumped whenever an option's value or choices change."""
 
@@ -119,9 +198,18 @@ class Declarations:
         self.options = None   # None = unknown
         self.native = None    # Pi's own (slash) commands; None = unknown
         self._revs = {}
+        self.account_provider = None
+        self.published = None
 
     def update(self, options, native):
+        self.published = None
         if options is not None:
+            if self.account_provider is not None:
+                for option in options:
+                    if option.get('id') == 'model':
+                        for choice in option.get('choices', []):
+                            if choice.get('group') != self.account_provider:
+                                choice['status'] = 'not_usable_with_account'
             for option in options:
                 old = next((o for o in self.options or [] if o["id"] == option["id"]), None)
                 changed = old is None or {k: v for k, v in old.items() if k != "rev"} != option
@@ -141,7 +229,8 @@ class Declarations:
         """(native command, args) or (error kind, message)."""
         if args.get("v", 0) != 0:
             return "unsupported", "agent.configure v must be 0"
-        option = next((o for o in self.options or [] if o["id"] == args.get("id")), None)
+        declared = self.published if self.published is not None else self.options
+        option = next((o for o in declared or [] if o["id"] == args.get("id")), None)
         if option is None:
             return "unsupported", f"option {args.get('id')!r} is not declared by this agent"
         if "rev" in args and args["rev"] != option["rev"]:
@@ -153,6 +242,8 @@ class Declarations:
             return "unsupported", f"value is not one of the declared choices for {option['id']}"
         if option["id"] == "model":
             provider, model = json.loads(value)
+            if self.account_provider is not None and provider != self.account_provider:
+                return 'unsupported', ACCOUNT_REFUSAL
             return "set_model", {"provider": provider, "modelId": model}
         if option["id"] == "thinking_level":
             return "set_thinking_level", {"level": value}
