@@ -330,15 +330,19 @@ impl Agent {
             }
         }
     }
+    fn history_evictable(&self,kind:&str,id:&str,except:(&str,&str))->bool {
+        let active=self.open.iter().any(|(_,_,open)|open==id)
+            || (except.0!="request" && self.tools.values().any(|tool|tool==id))
+            || (kind=="receipt" && self.receipts.get(id).is_some_and(|receipt|matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched"))));
+        (kind,id)!=except && !active
+    }
     fn prune(&mut self,except:(&str,&str))->bool {
         // Incoming conversation/native controls have priority over optional UI mirrors.
         if self.prune_private_ui("") {return true;}
         let count=self.history.len();
         for _ in 0..count {
             let Some((kind,id))=self.history.pop_front() else {break;};
-            let active=self.open.iter().any(|(_,_,open)|*open==id) || (except.0!="request" && self.tools.values().any(|tool|tool==&id))
-                || (kind=="receipt" && self.receipts.get(&id).is_some_and(|receipt|matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched"))));
-            if (kind.as_str(),id.as_str())==except || active {self.history.push_back((kind,id));continue;}
+            if !self.history_evictable(&kind,&id,except) {self.history.push_back((kind,id));continue;}
             if let Some((_,value))=self.journal.entity(&kind,&id) {
                 let chunks=text_chunks::keys(&self.journal,&kind,&id,value);
                 for chunk in chunks {let _=self.journal.remove(text_chunks::KIND,&chunk);}
@@ -353,6 +357,18 @@ impl Agent {
             if let Some(mut plan)=TextPlan::prepare(&self.journal,kind,id,&value) {
                 if thinking && content::fit(&mut plan.value,ENTITY_BYTES) {plan.limited=true;}
                 plan.retain_referenced();
+                // Use exactly prune's eligibility, including optional UI mirrors and whole owned groups.
+                // If even reclaiming every candidate cannot admit this group, fall back BEFORE pruning.
+                let candidates=self.private_ui.iter().filter(|(id,_)|!id.is_empty()).map(|(id,_)|("_ui",id.as_str()))
+                    .chain(self.history.iter().filter(|(k,i)|self.history_evictable(k,i,(kind,id))).map(|(k,i)|(k.as_str(),i.as_str())))
+                    .collect::<BTreeSet<_>>();
+                let reclaim=candidates.into_iter().map(|(k,i)|text_chunks::owner_usage(&self.journal,k,i))
+                    .fold((0,0),|(bytes,count),(b,c)|(bytes+b,count+c));
+                let possible=|plan:&TextPlan|plan.fits_reclaiming(&self.journal,kind,id,ENTITY_TOTAL,ENTITY_COUNT,ENTITY_BYTES,None,reclaim);
+                if !possible(&plan) {
+                    plan.fallback();
+                    if !possible(&plan) {self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);return;}
+                }
                 for _ in 0..=ENTITY_COUNT {
                     if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITY_COUNT,ENTITY_BYTES,None) {break;}
                     if !self.prune((kind,id)) {plan.fallback();break;}

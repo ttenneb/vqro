@@ -5,7 +5,7 @@ Human-approved option 1: retain supplied text in existing items, then resolve it
 ## Implementation
 
 - `src/provider_client/text_chunks.rs` is shared by all three normalizers. A typed content part carries a small preview and `text_ref`; private `_content_chunk` records hold the source with owner/part/epoch/generation/index and byte boundaries. Encoded values are at most 32 KiB. No new core operation, dependency or persistence layer was introduced.
-- Whole-group admission counts backing values, owner, existing protected controls, per-adapter normal-data reserves, record/count limits and the larger old/new owner header during staging. Before eviction, Claude/Codex also preflight the budget after all eligible ordinary owners are reclaimed; impossible groups fall back before destroying unrelated conversation. Owned retained references are verified/preserved, never reinterpreted as their small preview text. Backing puts precede the manifest; replacement/eviction/reset removes owned backing records. Failed admission produces a labelled prefix with exact retained/original counts. Metadata-only loss is not text loss.
+- Whole-group admission counts backing values, owner, existing protected controls, per-adapter normal-data reserves, record/count limits and the larger old/new owner header during staging. Before eviction, all three adapters also preflight the budget after every eligible ordinary owner is reclaimed; impossible groups fall back before destroying unrelated conversation. Pi includes optional `_ui` mirrors and shares the exact protected-history predicate with its actual pruner. Owned retained references are verified/preserved, never reinterpreted as their small preview text. Backing puts precede the manifest; replacement/eviction/reset removes owned backing records. Failed admission produces a labelled prefix with exact retained/original counts. Metadata-only loss is not text loss.
 - Pi chunks before its 60 KiB message fitter; its existing 512 KiB draft can hold thinking beyond the former 48 KiB display prefix. Streaming and authoritative message-end/history use the same projection. Tool/text priority, native indices and overflow diagnostics remain.
 - Codex retains disclosed reasoning-summary text before fitting, including subsequent deltas. Duplicate text mirrors and opaque extra reasoning metadata do not crowd out that text. This does not obtain unreported reasoning. Native writer/admission/authentication paths are unchanged.
 - Claude retains supplied live thinking and plaintext thinking in its already-qualified transcript projection instead of replacing the latter with a placeholder. Reader enablement, supported version, session qualification, byte caps and source labels remain unchanged. Opaque signatures are not display text.
@@ -20,5 +20,20 @@ Human-approved option 1: retain supplied text in existing items, then resolve it
 `tests/test_thinking_chunks.py` and `tests/test_thinking_detail_command.py` cover exact/reordered reconstruction; foreign/missing/stale/bad-offset refusal; child scoping; lazy default; bounded pages; full 95 KiB copy; explicit open/page/collapse publications; two-connection close behavior using FakeCore's real caller envelope; stale action rejection; pane-menu to popup-collapse fallback; bounded missed-close metadata; ignored argument identities; and no native invocation. The display-window test ensures backing text does not consume the control-inventory half-budget or revoke invocation readiness.
 
 `tests/pi_content_parts_render.py` exercises real native output through the SDK item reducer and transcript projection, checking one Activity tool, exact full source, closed lazy row, complete opened copy and bounded detail page. Existing regressions that expected the old 48 KiB loss now require exact retained content; genuine loss is separately tested with 600 KiB against unchanged capacity. No claim is made that a historical live screenshot's exact missing payload has been recovered.
+
+## Pi pressure-path audit (review finding 5)
+
+There are exactly three production `TextPlan::prepare` entry points: Pi `Agent::store`, Codex `Projection::put`, and
+Claude `State::put`. Pi live/native-end observations and thinking deltas reach `store`; the ordinary text-only append
+shortcut is disabled for thinking. Pi resume uses `main.rs`'s `history::load` then `Agent::historical_messages`, whose
+standard assistant-message branch calls the same `store`. There is no fourth group-admission implementation.
+
+The native-end RED fixture supplies 500 KiB thinking plus 48 KiB ordinary text below the unchanged 1 MiB native
+record bound. The actual session-v3 file-tail RED uses 500+8 KiB, fitting the unchanged 512 KiB history source window
+but exceeding journal capacity after fragment/owner overhead. Both formerly discarded five settled conversation
+messages before ultimately falling back anyway. The corrected preflight uses only truly reclaimable owned groups,
+optional UI mirrors and the existing open-message/tool/pending-receipt protections before any removal. A positive
+440+48 KiB case verifies that reclaimable UI capacity is counted, so an otherwise admissible full group is not
+needlessly reduced to a preview. This is source/history qualification, not a larger history window or a new read.
 
 Exact commands, RED/GREEN logs and subsequent gate receipts are recorded in the task's private evidence directory; a source candidate or targeted PASS is not a complete quick/full gate or an install.

@@ -17,6 +17,53 @@ use state::Agent;
 use unicode_segmentation::UnicodeSegmentation;
 #[path="support/whole_thinking.rs"] mod whole_thinking;
 
+fn pi_pressure_source(history:bool){
+    let mut agent=make();
+    for n in 0..5 {observe(&mut agent,json!({"type":"message_end","message":{"role":"assistant","timestamp":n+1,"content":[{"type":"text","text":"retained conversation"}],"stopReason":"stop"}}));}
+    // File history has a 512KiB source window: 500+8 fits that unchanged bound, but backing overhead
+    // plus the owner still cannot fit the journal. Native end uses the reviewer's exact 500+48 fixture.
+    let ordinary=if history {8*1024}else{48*1024};
+    let payload=message(json!([{"type":"thinking","thinking":"x".repeat(500*1024)},{"type":"text","text":"y".repeat(ordinary)}]));
+    let incoming=json!({"type":"message_end","message":payload.clone()});
+    assert!(vqro::limits::encoded_bytes(&incoming)<native::MAX_RECORD);
+    if history {
+        let root=tempfile::tempdir().unwrap();let file=root.path().join("pressure.jsonl");
+        let bytes=format!("{}\n{}\n",json!({"type":"session","version":3,"id":"pressure"}),
+            json!({"type":"message","id":"m","parentId":null,"message":payload}));
+        assert!(bytes.len() as u64<=history::TAIL_BYTES);
+        std::fs::write(&file,bytes).unwrap();
+        let tail=history::load(&json!({"sessionId":"pressure","sessionFile":file})).unwrap();
+        assert_eq!(tail.messages["messages"].as_array().unwrap().len(),1);
+        agent.historical_messages(&tail.messages);
+    }else{observe(&mut agent,incoming);}
+    let values=rows(&agent,"message");
+    let newest=values.iter().find(|v|v["native"]["timestamp"]==1000).unwrap();
+    assert_eq!(newest["content"][0]["_preview_bytes"],500*1024);
+    assert_eq!(newest["content"][0]["_preview_shown"],256);
+    assert_eq!(newest["content"][1]["text"].as_str().unwrap().len(),ordinary);
+    assert_eq!(values.iter().filter(|v|v["content"][0]["text"]=="retained conversation").count(),5,
+        "an intrinsically impossible group must not evict prior conversation (history={history})");
+    whole_thinking::assert_no_orphans(&agent.journal.snapshot());bounded(&agent);
+}
+#[test]
+fn whole_thinking_pi_impossible_native_end_preserves_conversation(){pi_pressure_source(false);}
+#[test]
+fn whole_thinking_pi_impossible_restored_message_preserves_conversation(){pi_pressure_source(true);}
+#[test]
+fn whole_thinking_pi_optional_ui_is_real_reclaimable_capacity(){
+    let mut agent=make();
+    for n in 0..5 {observe(&mut agent,json!({"type":"message_end","message":{"role":"assistant","timestamp":n+1,"content":[{"type":"text","text":"retained conversation"}],"stopReason":"stop"}}));}
+    observe(&mut agent,json!({"type":"extension_ui_request","id":"widget","method":"setWidget","widgetKey":"capacity","widgetLines":["u".repeat(30*1024)]}));
+    assert!(agent.journal.entity_bytes()>30*1024);
+    let source="x".repeat(440*1024);
+    observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":source},{"type":"text","text":"y".repeat(48*1024)}]))}));
+    let values=rows(&agent,"message");
+    assert_eq!(values.iter().filter(|v|v["content"][0]["text"]=="retained conversation").count(),5);
+    let newest=values.iter().find(|v|v["native"]["timestamp"]==1000).unwrap();
+    assert_eq!(newest["content"][0]["text_ref"]["complete"],true,"optional UI can be reclaimed before refusing an otherwise admissible group");
+    whole_thinking::assert_text(&agent.journal.snapshot(),&source);
+    whole_thinking::assert_no_orphans(&agent.journal.snapshot());bounded(&agent);
+}
 #[test]
 fn whole_thinking_pi_delta_end_and_restore_keep_exact_source(){
     let source="x".repeat(95*1024);

@@ -19,7 +19,8 @@ pub fn assert_text(snapshot: &[u8], expected: &str) {
         .map(|line| serde_json::from_str(line).unwrap()).collect();
     let epoch = rows.iter().find(|r| r["op"] == "snapshot" && r["phase"] == "begin").unwrap()["epoch"].clone();
     let message = rows.iter().find(|r| r["op"] == "put" && r["kind"] == "message"
-        && matches!(r["value"]["role"].as_str(), Some("thought" | "assistant")))
+        && (r["value"]["role"]=="thought" || r["value"]["role"]=="assistant"
+            && r["value"]["content"].as_array().is_some_and(|parts|parts.iter().any(|p|matches!(p["type"].as_str(),Some("thought"|"thinking"))))))
         .expect("supplied thinking must retain its owning message");
     let mut actual = String::new();
     for (part_index, part) in message["value"]["content"].as_array().unwrap().iter().enumerate() {
