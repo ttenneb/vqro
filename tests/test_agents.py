@@ -1105,6 +1105,31 @@ class AgentV0Tests(unittest.TestCase):
         self.assertEqual(self.native(), [])
         self.assertNotIn("agents-stop-r2", self.core.live)
 
+    def test_failed_turn_has_distinct_frame_and_list_state_without_error_text_inference(self):
+        resource = self.core.resources['r2']
+        facts = resource['data']['agent']
+        facts['requests'] = []
+        facts['completion'] = {'id': 'run-error', 'reason': 'error',
+                               'error': {'message': '429 rate limit quota auth overload'},
+                               'native': {'stopReason': 'error'}}
+        self.command('list')
+        self.assertEqual(self.core.live['agents-list']['items'][0]['description'], 'turn failed')
+        frame = self.agents.frame(resource)
+        self.assertEqual(frame['title_right'], '● turn failed')
+        self.assertEqual(frame['title_right_style'], 'error')
+        self.assertNotIn('rate limited', frame['title_right'])
+        self.assertEqual(self.native(), [], 'rendering an error must never retry the turn')
+        # Activity and lifecycle outrank the last completion; none of this changes admission state.
+        for state, lifecycle, completion, expected in (
+                ('running', 'live', facts['completion'], 'running'),
+                ('idle', 'live', {'reason': 'end_turn', 'error': {'message': '429'}}, 'idle'),
+                ('idle', 'live', {'reason': 'cancelled'}, 'idle'),
+                ('idle', 'ended', facts['completion'], 'ended')):
+            facts.update(state=state, lifecycle=lifecycle, completion=completion)
+            self.agents.publish_list()
+            self.assertEqual(self.core.live['agents-list']['items'][0]['description'], expected)
+            self.assertEqual(self.agents.frame(resource)['title_right'], '● ' + expected)
+
     def test_list_status_uses_v0_lifecycle_and_state(self):
         self.command("list")
         row = self.core.live["agents-list"]["items"][0]

@@ -75,6 +75,20 @@ inventory request outstanding until EOF: immediately ACKing and exiting permits 
 normal shutdown, so it is not an isolated test of the frame bound. This avoids that race by an ordered exit barrier,
 not by retries, sleeps or raised timeouts.
 
+## Failed-turn presentation (relay-97 item 6)
+
+The Agents frame and list show **turn failed** (error styling in the frame) when a live agent's observed activity
+is idle and its last completion explicitly reports `reason:error`. Running, request and lifecycle states still
+outrank that historical completion; a subsequent successful/cancelled completion clears the label. This is
+extension presentation, not a new activity enum or a change to native idle/admission (`extensions/agents.py`,
+`tests/test_agents.py::AgentV0Tests.test_failed_turn_has_distinct_frame_and_list_state_without_error_text_inference`).
+
+No HTTP/rate-limit class is inferred from error prose, even text containing “429”. Pi's published completion
+witness currently contains `stopReason`, timestamp and error-message completeness, not an explicit HTTP status
+(`src/bin/vqro-bridge-pi/state.rs`, `docs/spec/agent-v0.md`). Therefore this path cannot truthfully add
+“rate limited (429)”. Existing explicitly reported availability classes still use their existing blocked labels;
+a failed turn alone is not evidence of ongoing account-wide blockage and never triggers a retry.
+
 ## Strict privacy / read-only launch observation (review correction)
 
 The initial best-effort native-text export was rejected. **No native/terminal text is copied into `pi.new` replies

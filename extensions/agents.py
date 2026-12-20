@@ -110,6 +110,11 @@ def status(resource):
     if isinstance(lifecycle, str) and lifecycle != "live":
         return label(lifecycle)  # agent v0 section 7: stopping, disconnected, unknown, ended
     state = agent_facts(resource).get("state")
+    completion = agent_facts(resource).get('completion')
+    # A failed last turn is distinct presentation, not a new activity/admission state.
+    # No rate-limit/HTTP class is inferred from error prose (including text containing 429).
+    if state == 'idle' and isinstance(completion, dict) and completion.get('reason') == 'error':
+        return 'turn failed'
     if isinstance(state, str):
         return label(state.replace("_", " "))
     value = resource.get("status")
@@ -1273,7 +1278,7 @@ class Agents:
         blocked = availability_label(r)
         state = blocked or status(r)
         waiting = bool(blocked) or state == "blocked" or bool(self.requests_v0(r) if self.v0(r, "respond") else None)
-        style = "warn" if waiting or ended(r) or agent_facts(r).get("lifecycle") not in (None, "live") else "ok" if state == "idle" else "info"
+        style = "error" if state == 'turn failed' else "warn" if waiting or ended(r) or agent_facts(r).get("lifecycle") not in (None, "live") else "ok" if state == "idle" else "info"
         transform = agent_facts(r).get("input_transform")
         note = []
         if isinstance(transform, dict) and transform.get("state") == "may":
