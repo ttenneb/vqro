@@ -19,7 +19,8 @@ class AdaptiveAgent(unittest.TestCase):
         self.resource = self.core.resources['r2']
         self.fixture.make_v0()
         self.values = {
-            ('message', 'question'): {'position': 1, 'role': 'user', 'content': source.text('Please inspect'), 'final': True},
+            ('message', 'question'): {'position': 1, 'role': 'user', 'content': source.text('Please inspect'), 'final': True,
+                                      'historical': True, 'history_label': 'retained history'},
             ('message', 'thinking'): {'position': 2, 'role': 'thought', 'content': source.text('Authorized retained reasoning'), 'final': True},
             ('tool', 'tool'): {'position': 3, 'title': 'bash', 'input': {'command': 'inspect'}, 'status': 'completed',
                               'content': source.text('Retained tool output\nsecond output line')},
@@ -38,7 +39,7 @@ class AdaptiveAgent(unittest.TestCase):
         panel = self.panel()
         self.assertEqual(panel['adaptive'], {'below_rows': 18, 'below_cols': 72, 'tail_rows': 10, 'tail_group': 'agent-output'})
         self.assertEqual(panel['presentation']['profile'], 'agent-view')
-        self.assertEqual(panel['presentation']['settings'], agents.VIEW_PANE + 'r2')
+        self.assertEqual(panel['presentation']['settings'], agents.VIEW_DEFAULTS)
         self.assertEqual(panel['presentation']['axes'], {'tools': ['summary', 'show'], 'thinking': ['show', 'hide'],
                                                         'history': ['show', 'hide']})
         self.assertEqual(panel['presentation']['defaults'], {'tools': 'summary', 'thinking': 'hide', 'history': 'show'})
@@ -133,7 +134,14 @@ class AdaptiveAgent(unittest.TestCase):
         self.assertEqual(saved['values'], {'tools': 'summary', 'thinking': 'hide', 'history': 'hide'})
         self.assertEqual(saved['history_label'], 'hidden')
         self.assertEqual(self.app.view_of('r2')['history_label'], 'hidden')
-        self.assertEqual(self.panel()['presentation']['defaults']['history'], 'hide')
+        self.assertEqual(self.panel()['presentation']['defaults']['history'], 'show', 'declaration defaults stay fixed')
+        self.assertEqual(self.panel()['presentation']['settings'], agents.VIEW_PANE + 'r2')
+
+    def test_historical_user_header_uses_the_same_display_only_axis(self):
+        row = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')
+        self.assertEqual(row['type'], 'text', 'a separate message-card title must not mask the axis')
+        self.assertIn('retained history', row['text'])
+        self.assertEqual(row['presentation']['otherwise']['text'], 'User')
 
     def test_history_show_hide_is_not_overridden_by_compact_fitting(self):
         self.values['message', 'reply'].update(historical=True, history_label='retained history')

@@ -17,37 +17,30 @@
       "essential": true
     },
     {
-      "type": "message",
-      "id": "m:question",
-      "text": "User",
-      "title": "User",
-      "body": "Please inspect",
-      "look": "card",
-      "fold": 40,
+      "type": "text",
       "focusable": true,
+      "id": "m:question",
+      "text": "User · retained history",
+      "style": "bold",
       "copy": "Please inspect",
-      "requires": [
-        "message",
-        "card",
-        "fold"
-      ],
-      "fallback": [
-        {
-          "type": "text",
-          "focusable": true,
-          "id": "m:question",
-          "text": "User",
-          "style": "bold",
-          "copy": "Please inspect"
+      "presentation": {
+        "when": {
+          "history": [
+            "show"
+          ]
         },
-        {
-          "type": "text",
-          "wrap": true,
-          "focusable": true,
-          "text": "Please inspect",
-          "style": "plain"
+        "otherwise": {
+          "text": "User"
         }
-      ],
+      },
+      "group": "agent-output"
+    },
+    {
+      "type": "text",
+      "wrap": true,
+      "focusable": true,
+      "text": "Please inspect",
+      "style": "plain",
       "group": "agent-output"
     },
     {
@@ -298,6 +291,6 @@
       "thinking": "hide",
       "history": "show"
     },
-    "settings": "doc/agents/view/r2"
+    "settings": "doc/settings/agents"
   }
 }

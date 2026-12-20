@@ -6,9 +6,13 @@ Graphical clients select optional `adaptive_panel` and `presentation_profile` hi
 locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 
 - Profile `agent-view`: `tools=summary|show`, `thinking=show|hide`,
-  `history=show|hide`; defaults Summary, Hide, Show. Standalone preferences use
-  `doc/agents/view/<resource>.values`; existing standalone fields remain readable.
-  Stack bindings and settings menus belong to the collections extension. Agent
+  `history=show|hide`; declaration defaults are fixed Summary, Hide, Show.
+  Standalone preferences use `doc/agents/view/<resource>.values`, or
+  `doc/settings/agents.values` when no own record exists. One idempotent, undoable
+  adoption transaction adds `values` to legacy preference records before publication,
+  preserving their old fields. Reading/rendering never writes settings. Existing
+  “Make these defaults” updates that ordinary standalone preference source.
+  Explicit Stack bindings and settings menus belong to the collections extension. Agent
   settings actions with Stack context (including legacy tab-fallback paths) route
   to that shared menu. A resource/view-only invocation naming stacked occurrences
   opens its occurrence picker instead of selecting the first match.

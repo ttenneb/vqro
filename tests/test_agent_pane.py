@@ -1965,7 +1965,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(json.loads(read['copy']), {"path": "ci.yml"}, "or its input when there is no output")
         colours = agent_transcript.tool_row("t9", {"status": "completed", "content": text("\x1b[31mred\x1b[0m \x1b]0;title\x07ok")})
         self.assertEqual(colours["copy"], "red ok", "copied without terminal colour codes")
-        for expected in ("show", "summary", "hide"):
+        for expected in ("show", "hide", "show"):
             self.core.handlers["agents.view"]({"context": {"view": "agents-r2"}, "set": "thinking", "value": "cycle"})
             self.assertEqual(self.agents.view_of("r2")["thinking"], expected)
 

@@ -19,6 +19,7 @@ EXTERNAL = {
     'ability/vqro.terminal-observation',
     'ui/vqro.markdown', 'ui/vqro.pin', 'ui/vqro.follow',
     'ui/vqro.composer', 'ui/logs.tail',
+    'ui/vqro.adaptive_panel', 'ui/vqro.presentation_profile',
 }
 
 

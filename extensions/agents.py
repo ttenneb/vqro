@@ -851,6 +851,7 @@ class Agents:
                 declarations.setdefault(key, self.declaration_fallback(key,
                     {k: v for k, v in entry["value"].items() if k != "owner"} | {"resource": key[len("view/agents-"):]}))
         ext.contribute(declarations)  # reconciles removed/moved launcher entries
+        self.migrate_view_profiles()
         from agent_restart import AgentRestarts
         self.restarts = AgentRestarts(ext)
         ext.on_event(self.event)
@@ -1050,30 +1051,53 @@ class Agents:
             except Exception as error:  # report, keep the worker alive
                 print(f"agents: conversation update failed: {error}", file=sys.stderr, flush=True)
 
+    def migrate_view_profiles(self):
+        """Adopt legacy standalone preferences once, in one undoable transaction.
+
+        Keep every old field. Existing values (including malformed/future records)
+        are never rewritten. No render-time writes and no per-Stack preference copy.
+        """
+        with self.ext.cache_lock:
+            entries = dict(self.ext.entries)
+        global_ = entries.get(VIEW_DEFAULTS, {}).get('value')
+        legacy = global_.get('view') if isinstance(global_, dict) else None
+        inherited = {**VIEW_AXIS_DEFAULTS, **view_axes(legacy if isinstance(legacy, dict) else {})}
+        if isinstance(global_, dict) and isinstance(global_.get('values'), dict):
+            inherited.update({axis: value for axis, value in global_['values'].items()
+                              if axis in VIEW_AXES and value in VIEW_AXES[axis]})
+        ops = []
+        for key, entry in entries.items():
+            if key != VIEW_DEFAULTS and not key.startswith(VIEW_PANE):
+                continue
+            own = entry.get('value')
+            if not isinstance(own, dict) or 'values' in own:
+                continue
+            fields = own.get('view') if key == VIEW_DEFAULTS else own
+            mapped = view_axes(fields if isinstance(fields, dict) else {})
+            if mapped:
+                ops.append({'op': 'set', 'key': key, 'value': {**own, 'values': {**inherited, **mapped}},
+                            'expect': entry['version']})
+        if ops:
+            self.ext.apply(ops, 'agents: adopt standalone presentation profile values')
+
     def view_of(self, rid):
         defaults = self.ext.value(VIEW_DEFAULTS)
         own = self.ext.value(VIEW_PANE + rid)
-        values = own.get("values") if isinstance(own, dict) and isinstance(own.get("values"), dict) else {}
-        axes = {axis: value for axis, value in values.items() if axis in ("tools", "thinking")}
-        if values.get("history") in ("show", "hide"):
-            axes["history_label"] = "shown" if values["history"] == "show" else "hidden"
-        return agent_transcript.view_settings({"thinking": "hide"},
-                                              defaults.get("view") if isinstance(defaults, dict) else None, own, axes)
+
+        def legacy_axes(record):
+            values = record.get('values') if isinstance(record, dict) and isinstance(record.get('values'), dict) else {}
+            out = {axis: value for axis, value in values.items() if axis in ('tools', 'thinking')}
+            if values.get('history') in ('show', 'hide'):
+                out['history_label'] = 'shown' if values['history'] == 'show' else 'hidden'
+            return out
+
+        return agent_transcript.view_settings({'thinking': 'hide'},
+            defaults.get('view') if isinstance(defaults, dict) else None, legacy_axes(defaults), own, legacy_axes(own))
 
     def presentation_of(self, rid):
-        """One profile declaration, never a resolved Stack/viewport-specific projection.
-
-        Legacy standalone preferences remain readable as declared view defaults until
-        the next explicit settings edit writes the generic values record. Stack records
-        are resolved by each client, not selected from the first matching resource.
-        """
-        defaults = dict(VIEW_AXIS_DEFAULTS)
-        global_ = self.ext.value(VIEW_DEFAULTS)
-        own = self.ext.value(VIEW_PANE + rid)
-        for layer in (global_.get("view") if isinstance(global_, dict) else None, own):
-            if isinstance(layer, dict):
-                defaults.update(view_axes(layer))
-        return {"profile": VIEW_PROFILE, "axes": VIEW_AXES, "defaults": defaults, "settings": VIEW_PANE + rid}
+        """Fixed declaration defaults; nearest explicit Stack bindings resolve locally."""
+        key = VIEW_PANE + rid if isinstance(self.ext.value(VIEW_PANE + rid), dict) else VIEW_DEFAULTS
+        return {"profile": VIEW_PROFILE, "axes": VIEW_AXES, "defaults": dict(VIEW_AXIS_DEFAULTS), "settings": key}
 
     def stack_view_context(self, args):
         """Recognize modern and legacy tab-fallback contexts without choosing an occurrence.
@@ -1138,9 +1162,9 @@ class Agents:
         if what in agent_transcript.KINDS and rid not in self.conversations:
             raise VqroError(f"{label(r.get('name') or rid)} doesn't stream its conversation, so there is nothing to show or "
                             "hide here", "unsupported")
-        if what in agent_transcript.KINDS and value == "cycle":  # the pane keys: show -> summary -> hide -> show
-            modes = agent_transcript.MODES
-            change = {what: modes[(modes.index(current[what]) + 1) % len(modes)]}
+        if what in agent_transcript.KINDS and value == "cycle":
+            modes = VIEW_AXES.get(what, agent_transcript.MODES)
+            change = {what: modes[(modes.index(current[what]) + 1) % len(modes)] if current[what] in modes else modes[0]}
         elif what in agent_transcript.KINDS and value in agent_transcript.MODES:
             change = {what: value}
         elif what == "history_label" and value in ("shown", "hidden"):
@@ -1154,7 +1178,8 @@ class Agents:
             fields = current["summary"]
             change = {"summary": [f for f in fields if f != value] + ([] if value in fields else [value])}
         elif what == "defaults":
-            key, entry = VIEW_DEFAULTS, {"view": {k: v for k, v in current.items() if k != "hidden_senders"}}
+            key, entry = VIEW_DEFAULTS, {"view": {k: v for k, v in current.items() if k != "hidden_senders"},
+                                         "values": view_axes(current)}
             self.ext.retrying(lambda: self.ext.apply([{"op": "set", "key": key, "value": entry, "expect": self.ext.version(key)}],
                                                      "agents: default view for agent panes"))
             return {"ok": True}
@@ -1183,7 +1208,9 @@ class Agents:
         modes = [{"label": m, "value": m} for m in agent_transcript.MODES]
         hidden = view["hidden_senders"]
         return [
-            *[row(f"{kind.capitalize()}: {view[kind]}", kind, modes) for kind in agent_transcript.KINDS],
+            *[row(f"{kind.capitalize()}: {view[kind]}", kind,
+                  [{"label": mode, "value": mode} for mode in VIEW_AXES[kind]] if kind in VIEW_AXES else modes)
+              for kind in agent_transcript.KINDS],
             row(f"History label: {view['history_label']}", "history_label",
                 [{"label": v, "value": v} for v in ("shown", "hidden")]),
             row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
@@ -3376,6 +3403,9 @@ class Agents:
         from agent_launch_wait import remember
         remember(self.ext, kind, event)
         if kind in ("entries", "resource", "resource.removed", "provider", "missed"):
+            if kind == 'entries' and any(change.get('key') == VIEW_DEFAULTS or change.get('key', '').startswith(VIEW_PANE)
+                    for change in event.get('changes') or [] if isinstance(change, dict)):
+                self.migrate_view_profiles()
             self.refresh(prune_views=kind in ("entries", "resource.removed", "missed"))
             if kind != "entries":
                 self.sync_conversations()

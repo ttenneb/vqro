@@ -1776,6 +1776,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             history_presentation(body[0], value, names)
         if key in view["hidden_senders"]:
             return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
+        if presentation and value.get("historical") is True:
+            # Message cards have a separate title field, which display-only text
+            # summaries cannot replace. Keep this header an ordinary row so the
+            # history axis applies equally to user and assistant history labels.
+            return body
         if value.get("role") == "user":
             rendered = framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
             if isinstance(value.get("origin"), dict):
