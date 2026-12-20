@@ -14,10 +14,11 @@ TUI and OpenTUI must independently pass the fixtures before release (D29). Norma
 - Round-5 geometry supersedes the old two-row title/rule design: one plain title per child, no title rule;
   expanded children add assigned body rows, then ONE corner-handle row DIRECTLY under the last content row.
   One gap follows an expanded child if another entry follows. Collapsed children occupy only their title.
-  Pinned container heading is two rows. Rail reserves one column only on overflow. Status is the same dot
+  Pinned container heading is ONE row; the first child title is on the immediately following row, with no blank
+  separator. Rail reserves one column only on overflow. Status is the same dot
   glyph for every state; semantic colour and explicit text convey state. No shape-changing status badges.
 - `src/ui_model/stack.rs` is the renderer-independent Rust allocation/guard reference. It consumes list height
-  AFTER the two heading rows; full inner width BEFORE an overflow rail. The empty fixture is recovery-only;
+  AFTER the one heading row; full inner width BEFORE an overflow rail. The empty fixture is recovery-only;
   a stored ordered container remains nonempty.
 - Panels optionally declare `adaptive:{below_rows?,below_cols?,tail_rows?,tail_group?}`;
   `presentation:{profile,axes:{axis:[value,...]},defaults:{axis:value},settings?}`.
@@ -50,7 +51,10 @@ TUI and OpenTUI must independently pass the fixtures before release (D29). Norma
 
 `tests/fixtures/client/stack.json` is language-neutral JSON with independent allocation, validation, transaction,
 presentation/profile and visibility cases. Coordinates are zero-based, half-open logical row intervals; null
-means no handle. Expected geometry uses wide checked integers, not terminal u16 rectangles. Rust tests consume
+means no handle. Allocation `rows` excludes the single pinned heading row (`heading_rows:1`); when supplied,
+`viewport_rows` includes it, so `rows = max(0, viewport_rows - 1)`. Title/body/handle offsets are list-relative:
+first title offset 0 is the row immediately below the heading. Existing list-height vectors are unchanged.
+Expected geometry uses wide checked integers, not terminal u16 rectangles. Rust tests consume
 this file; downstream TypeScript/Python conformance must consume the same expected values, not regenerate them
 from their own implementation. More cases may be appended without changing existing case semantics.
 

@@ -17,6 +17,19 @@ class StackFixtureTests(unittest.TestCase):
     def setUpClass(cls):
         cls.f = json.loads((ROOT / 'tests/fixtures/client/stack-occurrence.json').read_text())
 
+    def test_one_row_heading_viewport_allocation_vectors(self):
+        geometry = json.loads((ROOT / 'tests/fixtures/client/stack.json').read_text())
+        self.assertEqual(geometry.get('heading_rows'), 1)
+        cases = {case['name']: case for case in geometry['allocation']}
+        for name in ('one-row-heading-collapsed', 'one-row-heading-weighted', 'one-row-heading-fixed-overflow'):
+            case = cases[name]
+            self.assertEqual(case['rows'], case['viewport_rows'] - geometry['heading_rows'])
+            self.assertEqual(geometry['heading_rows'] + case['expected']['title_rows'][0], 1,
+                             'first child title immediately follows the heading, with no blank row')
+        self.assertEqual(cases['one-row-heading-weighted']['expected']['body_rows'], [7])
+        self.assertEqual(cases['one-row-heading-fixed-overflow']['expected']['max_scroll'], 1)
+        self.assertTrue(cases['one-row-heading-fixed-overflow']['expected']['overflow'])
+
     def test_repeated_nested_reordered_and_zoom_selectors(self):
         for case in self.f['cases'] + [self.f['nested'], self.f['duplicate_inside_entry']]:
             tree = copy.deepcopy(case.get('tree', self.f['tree']))

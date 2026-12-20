@@ -1,6 +1,10 @@
 {
   "revision": 1,
+  "heading_rows": 1,
   "allocation": [
+    {"name":"one-row-heading-collapsed","viewport_rows":2,"rows":1,"columns":48,"entries":[{"expanded":false}],"expected":{"body_rows":[0],"title_rows":[0],"handle_rows":[null],"extent":1,"width":48,"overflow":false,"max_scroll":0}},
+    {"name":"one-row-heading-weighted","viewport_rows":10,"rows":9,"columns":48,"entries":[{}],"expected":{"body_rows":[7],"title_rows":[0],"handle_rows":[8],"extent":9,"width":48,"overflow":false,"max_scroll":0}},
+    {"name":"one-row-heading-fixed-overflow","viewport_rows":10,"rows":9,"columns":48,"entries":[{"size":{"cells":8}}],"expected":{"body_rows":[8],"title_rows":[0],"handle_rows":[9],"extent":10,"width":47,"overflow":true,"max_scroll":1}},
     {"name":"empty-recovery","rows":0,"columns":0,"entries":[],"expected":{"body_rows":[],"title_rows":[],"handle_rows":[],"extent":0,"width":0,"overflow":false,"max_scroll":0}},
     {"name":"one-fixed-unused-space","rows":20,"columns":80,"entries":[{"size":{"cells":8}}],"expected":{"body_rows":[8],"title_rows":[0],"handle_rows":[9],"extent":10,"width":80,"overflow":false,"max_scroll":0}},
     {"name":"mixed-round-five","rows":40,"columns":80,"entries":[{"size":{"cells":8},"min_rows":4},{"size":{"cells":14},"min_rows":6},{"expanded":false,"size":1,"min_rows":6}],"expected":{"body_rows":[8,14,0],"title_rows":[0,11,28],"handle_rows":[9,26,null],"extent":29,"width":80,"overflow":false,"max_scroll":0}},

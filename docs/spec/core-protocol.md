@@ -351,7 +351,9 @@ includes ALL children, including collapsed, archived and inactive descendants; h
 expanded children add their body, ONE bottom corner-handle row immediately after its last content row, then
 one gap row if another child follows. Collapsed children occupy only the title, with no rule/footer/gap.
 There are no inner vertical frames or title rules and no extra blank row above the handle. The pinned
-container heading occupies two rows, subtracted BEFORE allocation. Let H be remaining list rows. Reserve
+container heading occupies ONE row, subtracted BEFORE allocation; the first child title is on the immediately
+following row, without a blank separator. Allocation fixture `rows` excludes that one-row heading; optional
+`viewport_rows` includes it (`rows = max(0, viewport_rows - 1)`). Let H be remaining list rows. Reserve
 one title per child, one handle per expanded child and the above gaps. Fixed expanded bodies receive
 `max(cells,min_rows)`. Weighted expanded bodies start at `min_rows` and share positive remaining rows by
 weight, cumulative-floor rounding in child order: share i is `floor(R*cumulative_weight_i/W)` minus the previous

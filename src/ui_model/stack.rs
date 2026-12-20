@@ -27,7 +27,7 @@ fn add(a: u64, b: u64) -> Result<u64, &'static str> {
         .ok_or("Stack extent exceeds exact integer range")
 }
 
-/// `rows` excludes the pinned two-row heading; `columns` precedes the optional one-column rail.
+/// `rows` excludes the pinned one-row heading; `columns` precedes the optional one-column rail.
 /// Expanded defaults true, size defaults weight 1, minimum defaults 1. Never squash for overflow.
 pub fn allocate(entries: &[Value], rows: u64, columns: u64) -> Result<Allocation, &'static str> {
     if rows > MAX_EXTENT || columns > MAX_EXTENT {
