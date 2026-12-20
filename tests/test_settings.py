@@ -530,8 +530,10 @@ class SettingsTests(unittest.TestCase):
         public={r["backing"]:r["id"] for r in seed.get("extension_names",{}).get("entries",[])}
         names={public.get(s["name"],s["name"]) for s in defaults}
         self.assertEqual(len(names),len(defaults),"default extension names must be unique")
-        self.assertEqual(len(names),31)
-        self.assertEqual(seed["version"],20)
+        self.assertEqual(len(names),32)
+        self.assertEqual(seed["version"],21)
+        self.assertIn('collections', names)
+        self.assertEqual(next(row['since'] for row in defaults if row['name']=='collections'),21)
         notices=next(row for row in defaults if row["name"]=="agent-notices")
         self.assertEqual(notices["since"],19)
         self.assertTrue(notices["enabled"],"automatic parent notices are now the approved default")

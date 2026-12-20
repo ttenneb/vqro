@@ -1,5 +1,5 @@
 {
-  "name": "collections", "title": "Collections", "version": "0.2.0",
+  "name": "collections", "title": "collections", "version": "0.2.0",
   "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
   "summary": "Helpers landing, work annotations, archive and shared Stack agent presentation.",
   "description": "Observed workers land in their actual caller's Helpers Stack unless placement was explicitly requested. Layout owns the only ordered child list; documents hold exact launch/parent annotations and presentation settings. Archive moves real view references, never stops or forgets execution. Done names its actor and is not inferred from runtime state. Undo and native receipt-qualified restore preserve organization without launch or input replay.",
