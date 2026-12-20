@@ -659,7 +659,7 @@ test("O2 panel/popup page controls also stay inside their painted viewport",asyn
 
 test("T1 queued paste and key stop on hide/resize before repaint, and never resume after restoration",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");
-  for(const change of ["collapse","scroll","resize","hide-and-restore","overloaded-retry","zoom-and-restore","layout-and-restore","overlay-and-restore"])  {
+  for(const change of ["collapse","scroll","resize","hide-and-restore","overloaded-retry","zoom-and-restore","layout-and-restore","overlay-and-restore","palette-and-restore"])  {
     const renderer:any=new EventEmitter();renderer.requestRender=()=>{};const screen=new Screen({} as any,{}),a=new App(renderer,screen,"unused");screen.app=a;
     const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"a",title:"Terminal",size:{cells:6},node:{view:"t"}},{id:"b",title:"Panel",size:{cells:8},node:{view:"p"}}]};
     a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.entries.set("view/p",{kind:"panel"});a.ws.resources.set("r",{state:"live",available:true});
@@ -673,6 +673,7 @@ test("T1 queued paste and key stop on hide/resize before repaint, and never resu
     else if(change==="zoom-and-restore"){a.clientCommand("client.stack",{action:"zoom",stack_id:"s",entry_id:"b"},{});paint();a.clientCommand("client.zoom",{enabled:false},{});paint();}
     else if(change==="layout-and-restore"){a.ws.entries.set("layout/other",{view:"p"});a.ws.entries.set("workspace/active",{layout:"other"});paint();a.ws.entries.set("workspace/active",{layout:"main"});paint();}
     else if(change==="overlay-and-restore"){a.overlay={kind:"prefix",sel:0};paint();a.overlay=null;paint();}
+    else if(change==="palette-and-restore"){a.clientCommand("client.palette",{},{});paint();a.onKey({name:"escape",sequence:"\u001b"} as any);paint();}
     else {a.clientCommand("client.stack",{action:change==="scroll"?"scroll":"collapse",by:3,stack_id:"s",entry_id:"a"},{});if(change==="hide-and-restore"){paint();a.clientCommand("client.stack",{action:"expand",stack_id:"s",entry_id:"a"},{});paint();}}
     release();await term.queue;expect(calls.length,change).toBe(1);expect(calls[0][0]).toBe("stream.input");
     }finally{(Bun as any).sleep=sleep;}
@@ -700,6 +701,10 @@ test("T3 terminal resize needs dispatched plus actual current paint; refused/unk
     await offer();expect(calls.filter(call=>call[0]==="stream.input").length,`${outcome}: before paint`).toBe(0);
     if(outcome==="stream-error")manager.onStream("stream.error",{stream:71,error:{message:"non-owner resize refused"}});
     paint();renderer.emit("frame");await offer();expect(calls.filter(call=>call[0]==="stream.input").length,`${outcome}: painted`).toBe(outcome==="dispatched"||outcome==="superseded"?3:0);
+    if(outcome==="dispatched") {
+      manager.onStream("stream.error",{stream:71,error:{message:"late resize refusal"}});await offer();expect(calls.filter(call=>call[0]==="stream.input").length).toBe(3);
+      paint();renderer.emit("frame");await offer();expect(calls.filter(call=>call[0]==="stream.input").length).toBe(3);expect(term.inputBlocked).toBe("late resize refusal");
+    }
     if(outcome!=="dispatched"&&outcome!=="superseded")expect(term.inputBlocked).not.toBe(null);expect(calls.filter(call=>call[0]==="stream.resize").length).toBe(outcome==="superseded"?2:1);
   }
 });
@@ -741,6 +746,30 @@ test("T7 narrow long-name Stack headings reserve publisher status text before fi
     const status=paint.find(call=>call.text==="needs answer");expect(status,`${columns} cols`).not.toBe(undefined);expect(status.fg).toBe(a.pal.color("dim"));expect(status.x+12<=columns).toBe(true);
     expect(paint.filter(call=>call.text==="●").length).toBe(1);expect(paint.find(call=>call.text==="●").fg).toBe(a.pal.color("warn"));
   }
+});
+
+test("T8 protected message bodies and geometry require current root/detail paint without retiring stable drafts",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const protection of ["warn","error","essential"])for(const detail of [false,true])for(const change of ["body","long-body","look","title"]) {
+    const a=new App({requestRender(){}} as any,{} as any,"unused");
+    const source=(changed:boolean)=>{const warning:any={id:"warning",type:"message",text:"Context",body:"old warning",...(protection==="essential"?{essential:true}:{style:protection})};
+      if(changed){if(change==="body")warning.body="new warning";if(change==="long-body")warning.body="new required context\n".repeat(80);if(change==="look")warning.look="card";if(change==="title")warning.title="New required heading";}
+      const value={items:[warning,{id:"c",type:"composer",command:"send",args:{revision:changed?2:1}}]};return detail?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:value}]}:{kind:"panel",...value};};
+    a.ws.entries.set("view/p",source(false));paintComposerViewport(a,Screen);if(detail)a.state("p").detailFocus=true;
+    a.composerCommand({panel:"p",row:"c",action:"focus"},{});const key=detail?"p#detail":"p",composer=a.state(key).composers.get("c")!;composer.editor.insert("retained draft");paintComposerViewport(a,Screen);
+    let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;a.ws.entries.set("view/p",source(true));
+    a.composerCommand({panel:"p",row:"c",action:"send"},{});expect(calls,`${protection}/${detail}/${change}: before paint`).toBe(0);expect(composer.editor.string()).toBe("retained draft");expect(a.closedDrafts).toEqual([]);
+    paintComposerViewport(a,Screen);a.composerCommand({panel:"p",row:"c",action:"send"},{});expect(calls,`${protection}/${detail}/${change}: current paint`).toBe(change==="long-body"?0:1);
+    if(change==="long-body")expect(composer.editor.string()).toBe("retained draft");
+  }
+});
+
+test("T8 optional transcript and opaque args churn preserve protected context and submit latest same-ID args before repaint",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const source=(revision:number)=>({kind:"panel",items:[{id:"warning",type:"message",body:"Necessary context unchanged",essential:true},{id:"optional",type:"text",text:`stream ${revision}`},{id:"c",type:"composer",command:"send",args:{revision,opaque:{value:revision}}}]});
+  a.ws.entries.set("view/p",source(1));a.composerCommand({panel:"p",row:"c",action:"focus"},{});const composer=a.state("p").composers.get("c")!;composer.editor.insert("retained");paintComposerViewport(a,Screen);
+  const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;a.ws.entries.set("view/p",source(2));a.reconcileComposers();a.composerCommand({panel:"p",row:"c",action:"send"},{});
+  expect(calls.length,a.message).toBe(1);expect(calls[0][1].args).toMatchObject({text:"retained",revision:2,opaque:{value:2}});expect(a.state("p").composers.get("c")).toBe(composer);expect(a.closedDrafts).toEqual([]);
 });
 
 test("split renderer applies fixed-cell geometry on both axes", async () => {

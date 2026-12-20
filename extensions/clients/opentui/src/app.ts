@@ -574,9 +574,9 @@ export class App {
       if(detail)required.push({x:area.x,y:area.y-1,w:area.w,h:1});
       const checkWarnings=(value:Json,panelKey:string,page:number)=>{
         const declared=m.rows(value,page,"",new Proxy({},{has:()=>true,get:()=>true}),FEATURES),snapshot=this.listed.get(panelKey),panelArea=this.paintedPanels.get(panelKey)?.area;
-        for(const row of declared.filter(row=>["warn","error"].includes(row.item.style)||["warning","error"].includes(row.item.type))) {
+        for(const row of declared.filter(row=>m.kind(row.item)!=="composer"&&(row.item.essential===true||["warn","error"].includes(row.item.style)||["warning","error"].includes(row.item.type)))) {
           const rect=this.rowSurfaces.get(panelKey)?.get(row.id),shown=snapshot?.rows.find(shown=>shown.id===row.id);
-          const same=shown&&["text","body","description","style","type"].every(field=>shown.item[field]===row.item[field]);
+          const same=shown&&["text","body","title","description","style","type","format","wrap","fold","expanded","look","frame","essential"].every(field=>shown.item[field]===row.item[field]);
           if(!rect||!panelArea||!same){warnings=false;fits=false;continue;}
           required.push(rect);warnings&&=contains(rect)&&contains(rect,leaf.inner)&&contains(rect,panelArea);
         }
