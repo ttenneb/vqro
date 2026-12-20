@@ -183,13 +183,18 @@ class SendQueueTests(unittest.TestCase):
         self.assertIn('256 KiB', str(details))
 
     def test_unknown_or_failed_entry_keeps_controls_until_exact_late_message_replaces_it(self):
-        for stage in ('unknown', 'rejected'):
-            with self.subTest(stage=stage):
+        # Retry is offered only while native admission is NOT known (relay-97): a rejected send, or an unknown one
+        # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
+        for stage, native, expected in (('unknown', 'indeterminate', ['Retry', 'Edit']), ('rejected', 'rejected', ['Retry', 'Edit']),
+                                        ('unknown', 'accepted', ['Edit'])):
+            with self.subTest(stage=stage, native=native):
                 self.setUp()
                 reply = self.agents.compose(self.args())
-                self.agents.send_queue.update(self.agents.send_queue.records[reply['delivery']], stage)
+                record = self.agents.send_queue.records[reply['delivery']]
+                self.agents.send_queue.update(record, stage)
+                record['native_outcome'] = native
                 self.agents.publish_panel(self.resource)
-                self.assertEqual([a['text'] for a in self.queue()[0]['actions']], ['Retry', 'Edit'])
+                self.assertEqual([a['text'] for a in self.queue()[0]['actions']], expected)
                 calls = len([1 for method, _ in self.core.calls if method == 'resource.invoke'])
                 self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'message', 'id': 'native', 'rev': 1,
                     'value': {'position': 1, 'role': 'user', 'final': True, 'delivery': reply['delivery'],
