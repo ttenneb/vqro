@@ -254,8 +254,13 @@ class LaunchNotices:
             child = binding(resources, args['child'])
             if self.engine.restart_continuity.source_held(child, work):
                 fail('busy', 'child has an exact restart-continuity hold')
-            if (any(self.engine.restart_continuity.effective(row['value'], work)['child'] == child
-                    for key, row in work.rows.items() if key.startswith(RECEIPTS))
+            originals = [row['value'] for key, row in work.rows.items() if key.startswith(RECEIPTS)]
+            retired = self.engine.restart_continuity.retired_epoch_receipts(work)
+            current = [self.engine.restart_continuity.effective(row, work) for row in originals
+                       if row['receipt'] not in retired]
+            # Retired lineage supplies no association/cycle authority. Its
+            # immutable original and receipt-id collision fences still apply.
+            if (any(row['child'] == child for row in originals + current)
                     or any(row['value']['child'] == child for key, row in work.rows.items() if key.startswith(RETIRED))):
                 fail('conflict', 'child already has an immutable original launch relation')
             host = resources.get(args['spawn'], {})
@@ -268,10 +273,10 @@ class LaunchNotices:
             else:
                 matches = {self.engine.restart_continuity.association(rid, initiator, resources, work)
                            for rid in policy._principal_agents.get(initiator, set())}
-                for key, row in work.rows.items():
-                    if not key.startswith(RECEIPTS) or row['value'].get('child', {}).get('principal') != initiator:
+                for row in current:
+                    if row.get('child', {}).get('principal') != initiator:
                         continue
-                    prior = self.engine.restart_continuity.effective(row['value'], work)['child']
+                    prior = row['child']
                     try:
                         if binding(resources, prior['id']) == prior:
                             matches.add(prior['id'])
@@ -285,8 +290,6 @@ class LaunchNotices:
                 if self.engine.restart_continuity.source_held(launcher['agent'], work):
                     fail('busy', 'launcher has an exact restart-continuity hold')
                 cursor, seen = launcher['agent']['id'], {child['id']}
-                current = [self.engine.restart_continuity.effective(row['value'], work)
-                           for key, row in work.rows.items() if key.startswith(RECEIPTS)]
                 parents = {row['child']['id']: row['launcher']['agent']['id']
                            for row in current if row.get('launcher', {}).get('kind') == 'agent'}
                 while cursor in parents or cursor in seen:
