@@ -1,5 +1,7 @@
 # Pi resume history: bounded file tail, not unbounded RPC
 
+> Presentation guidance superseded by relay-104 (d863d69d); see the living [agent spec](../spec/agent-v0.md).
+
 Human-approved Pi-only exception (2026-11-30): the bridge may read Pi's own published session
 file read-only on the execution host to show a bounded history tail. This does not authorize
 reading Claude transcripts or discovering native history paths.
@@ -49,9 +51,7 @@ Native `core/agent-session.js:1521-1524` emits live role `custom` through `messa
 The existing bridge already displayed those as `message` entities, but did not check `display`. A separately
 approved follow-up filters live custom records before projection unless `display` is strictly boolean true,
 including full-message updates. Hidden text/details never enter retained items or the transcript. Displayed
-live custom records keep their existing native-kind presentation. This projection metadata does not introduce
-an ordinary Agents-pane history tag or History-label setting: relay-104 retired history-only labels/styles for
-conversation messages, while retaining native provenance facts.
+live custom messages keep their existing message presentation, not the restored notice/label styling.
 
 A giant single record, unreadable file, mismatched/unknown header, malformed records or unusable
 tail gets the plain omission notice, not another history fetch. The file read runs off the bridge's

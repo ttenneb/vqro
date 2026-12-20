@@ -1,5 +1,7 @@
 # Agent pane retention window (relay-86 part 1)
 
+> Presentation guidance superseded by relay-104 (d863d69d); see the living [agent spec](../spec/agent-v0.md).
+
 ## Cause and scope
 
 The intentional three-attempt stop comes from the Agents conversation's incompatible-stream handling.
@@ -71,9 +73,8 @@ state loss and a clean same-epoch reconstruction.
 
 State is capped at half the declared/clamped count and bytes; under shared byte pressure it may lose more to
 preserve the last timeline entity. State omission revokes native inventory readiness, not stream progress, and
-has its own tracked count and native-control warning, not a separate visible history counter. Body clipping
-preserves scope, position and attribution. Since relay-104, proven timeline/body/envelope loss joins one short
-`Earlier messages not shown` notice; the former counter labels are retired and unknown coverage alone is not loss.
+has its own truthful count/note. Body clipping preserves scope, position and attribution; if even that envelope
+cannot fit, the pane says so explicitly instead of relabelling lost new content as older history.
 
 Live retention uses age-ordered `OrderedDict` indices and cached byte totals. Snapshot admission uses a bounded
 positional heap (O(log N), approved separately) to handle out-of-order wire input without scanning history; one
