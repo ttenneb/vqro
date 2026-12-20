@@ -310,6 +310,9 @@ struct App {
     last_panel_press: Option<(std::time::Instant, String, String, bool, scrollback::Pos, u8)>,
     /// The last left press in a terminal: when, where and how many in a row (double and triple clicks).
     last_press: Option<(std::time::Instant, String, scrollback::Pos, u8)>,
+    /// The clock multi-click detection reads: real time, or one frozen instant in unit tests, where a loaded host can
+    /// take longer than the double-click window between two simulated presses.
+    input_clock: Option<std::time::Instant>,
     scroll_mode: Option<ScrollMode>,
     /// Nesting of panel key/click handling: only the outermost reports lazy rows opened or closed (`fire_toggles`).
     toggle_depth: usize,
@@ -732,7 +735,7 @@ impl App {
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
-            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
+            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
@@ -2217,7 +2220,7 @@ impl App {
     /// press a line, each copied at once when `copy_on_select` is on).
     fn selection_press(&mut self, view: &str, pos: Position) {
         let Some(p) = self.terminal_pos(view, pos, false) else { return };
-        let now = std::time::Instant::now();
+        let now = self.input_now();
         let count = match &self.last_press {
             Some((at, v, q, n)) if v == view && q.row == p.row && q.col.abs_diff(p.col) <= 1 && now.duration_since(*at) < std::time::Duration::from_millis(400) => n % 3 + 1,
             _ => 1,
@@ -3466,6 +3469,10 @@ impl App {
     }
 
     /// Capture only text presses. Controls in panel chrome retain their ordinary click path.
+    fn input_now(&self) -> std::time::Instant {
+        self.input_clock.unwrap_or_else(std::time::Instant::now)
+    }
+
     fn panel_mouse_press(&mut self, key: &str, view: &str, pos: Position, button: MouseButton, ctx: Value) {
         self.panel_selections.remove(key);
         if button == MouseButton::Left {
@@ -3474,7 +3481,7 @@ impl App {
                 let hits = if detail { hits.detail.as_deref() } else { Some(hits) };
                 if let Some(text) = hits.map(|h| &h.text) {
                     if let Some(anchor) = text.position(pos, false) {
-                        let now = std::time::Instant::now();
+                        let now = self.input_now();
                         let count = match &self.last_panel_press {
                             Some((at, panel, clicked_view, was_detail, p, n)) if panel == key && clicked_view == view && *was_detail == detail
                                 && p.row == anchor.row && p.col.abs_diff(anchor.col) <= 1 && now.duration_since(*at) < std::time::Duration::from_millis(400) => n % 3 + 1,
@@ -5579,6 +5586,23 @@ mod tests {
                 assert!(app.message.starts_with("copy: sent 18 characters"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn multiclick_tests_do_not_depend_on_host_speed() {
+        // A loaded host can take longer than the 400 ms double-click window between two simulated presses
+        // (seen in gates at load 14-25); unit tests read a frozen input clock, so the second press still counts.
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"alpha beta"}]}}
+        }}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        app.panel_mouse_press("p", "p", Position { x: 2, y: 1 }, MouseButton::Left, json!({}));
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 2, 1);
+        std::thread::sleep(std::time::Duration::from_millis(450)); // models the stalled host, not a wait for anything
+        app.panel_mouse_press("p", "p", Position { x: 2, y: 1 }, MouseButton::Left, json!({}));
+        assert_eq!(app.panel_selections["p"].range.unit, scrollback::Unit::Word);
     }
 
     #[tokio::test]
