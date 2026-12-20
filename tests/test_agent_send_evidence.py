@@ -1,5 +1,6 @@
 """Public agents command evidence; fake core, no processes or live sessions."""
 import copy
+import threading
 import unittest
 from unittest import mock
 
@@ -17,11 +18,19 @@ class SendEvidenceTests(unittest.TestCase):
                     original = self.core.call
                     rows = [{'actual_author': 'client:boot:7', 'client': client, 'actor': principal}]
                     self.core.calls.clear()
-                    with mock.patch.object(self.core, 'call', side_effect=lambda method, args: {'clients': rows} if method == 'client.list' else original(method, args)) as calls:
+                    command_thread=threading.get_ident(); classification_queries=[]
+                    def rpc(method,args):
+                        if method=='client.list':
+                            # Lease lifecycle may read actual_author in its own thread.
+                            # Sender classification must never infer identity from UI labels.
+                            if threading.get_ident()==command_thread:classification_queries.append(args)
+                            return {'clients':rows}
+                        return original(method,args)
+                    with mock.patch.object(self.core,'call',side_effect=rpc):
                         self.command('send', resource='r2', mode='start', text='hello',
                                      origin={'kind': 'human'}, principal='owner', context={'human': True})
                     self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': expected})
-                    self.assertFalse(any(call.args[0] == 'client.list' for call in calls.call_args_list))
+                    self.assertFalse(classification_queries)
 
     def test_unique_core_bound_agent_principal_is_agent_not_owner_or_label(self):
         self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'principal': 'p:worker'}

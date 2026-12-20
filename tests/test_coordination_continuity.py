@@ -128,7 +128,9 @@ class ContinuityTests(unittest.TestCase):
         sender = dict(fixtures.OWNER, provenance='inbox-record')
         args = {'origin': {'principal': 'p:original', 'actor': 'p:original', 'agent': 'r9', 'sender': sender}}
         service.invoke('r1', 'agent.send', args, 1000)
-        sent = ext.vqro.calls[-1][1]['args']['origin']
+        native=[args for method,args in ext.vqro.calls if method=='resource.invoke']
+        self.assertEqual(len(native),1,'lease cleanup is not a second native effect')
+        sent = native[0]['args']['origin']
         self.assertEqual(sent['principal'], ext.info['principal'])
         self.assertEqual(sent['actor'], ext.info['actor'])
         self.assertEqual(sent['sender'], sender)
