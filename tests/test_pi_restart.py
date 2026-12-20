@@ -399,7 +399,13 @@ class Restart(unittest.TestCase):
         self.native['caps']['agent.stop'] = {}
         with self.assertRaises(VqroError) as error:
             self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
-        self.assertIn('cannot prove it is idle right now', str(error.exception))
+        text = str(error.exception)
+        self.assertIn('older or custom bridge', text)
+        self.assertIn('missing', text)
+        self.assertIn('Waiting until idle will not', text)
+        self.assertNotIn('after it finishes', text)
+        self.assertNotIn('cannot prove it is idle right now', text)
+        self.assertEqual(error.exception.kind, 'unsupported')
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
 
     def test_missing_guard_with_causal_status_requires_explicit_path_and_still_refuses_busy(self):

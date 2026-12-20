@@ -20,9 +20,11 @@ say why they are skipped. No previous input is resent.
   not an age/version guess. It needs its separately disclosed risk confirmation. vqro closes and drains its local
   input/queue admission, then performs a synchronous native `get_state` round trip on the same ordered bridge
   channel as earlier admitted sends. Cached idle publications never authorize this stop. If the bridge cannot
-  provide that causal read, or current idle/empty-queue/session/model evidence does not match, it refuses:
-  “This agent cannot prove it is idle right now; restart it after it finishes, or stop it yourself.” Another route
-  can still send input between the read and stop, as the confirmation explains.
+  provide that causal read, or current idle/empty-queue/session/model evidence does not match, it refuses.
+  An older/custom bridge missing both the native guard and fresh-read capability instead says that waiting
+  until idle will not add those capabilities; nothing restarted. A supported fresh read that cannot establish
+  current idle says: “This agent cannot prove it is idle right now; restart it after it finishes, or stop it yourself.”
+  Another route can still send input between the read and stop, as the confirmation explains.
 
 An explicitly configured **custom `bridge_argv` must load the restart guard itself to get the safe path**. When
 it invokes the matching Rust bridge directly, pass its execution-host-local module with

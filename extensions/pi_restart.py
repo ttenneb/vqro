@@ -20,7 +20,7 @@ PREFIX = 'doc/agent-restore/views/'
 COMMAND = 'vqro-restart-quiesce'
 LIMIT = 128
 EXIT_WAIT = 8
-from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
 
 
 def facts(row):
@@ -112,7 +112,7 @@ class PiRestarts:
         guarded = any(row.get('name') == COMMAND for row in native.get('commands') or [] if isinstance(row, dict))
         fresh_status = any(row.get('name') == 'get_state' for row in native.get('commands') or [] if isinstance(row, dict))
         if not guarded and args.get('allow_older') is True and not fresh_status:
-            raise VqroError(FRESH_REFUSAL + (' ' + CUSTOM_GUARD_NOTE if custom else ''), 'unsupported')
+            raise VqroError(CAPABILITY_REFUSAL + (' ' + CUSTOM_GUARD_NOTE if custom else ''), 'unsupported')
         external = not guarded and args.get('allow_older') is True and fresh_status and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
         valid = (source.get('kind') == 'agent' and source.get('available') is True
                  and native.get('lifecycle') == 'live' and provider.get('role') == 'runtime'
