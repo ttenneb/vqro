@@ -82,6 +82,49 @@ class EngineTests(unittest.TestCase):
         self.assertLessEqual(len(calls), 2, "records() must not be re-read once per resumed target")
         self.assertEqual(sorted(wakes), sorted((agent, 1) for agent in agents))
 
+    def test_missing_or_unreachable_admission_keeps_delivery_pending_then_dispatches_once(self):
+        from coordination_engine import NativeNotInvoked
+        from vqro_ext import VqroError
+        for kind in ('not_found', 'unavailable'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                sent = self.send()
+                self.resume()
+                def absent(*_args):
+                    raise NativeNotInvoked(VqroError('Shared admission absent', kind))
+                self.engine.invoke = absent
+                self.engine.dispatch_one()
+                pending = self.engine.get(sent['delivery'])
+                self.assertIn(pending['state'], ('recorded', 'held'))
+                self.assertIsNone(pending['attempt'])
+                self.assertEqual(pending['failures'], 0)
+                self.assertEqual(self.ledger, [])
+                self.assertIsNone(self.engine.dispatch_one(), 'local deferral must prevent a hot dispatch loop')
+                self.now += 1100
+                self.engine = self.make_engine()  # durable intent survives extension restart
+                self.resume()
+                self.assertEqual(self.engine.dispatch_one()['state'], 'accepted')
+                self.assertEqual([row[2]['delivery'] for row in self.ledger], [sent['delivery']])
+                self.assertIsNone(self.engine.dispatch_one())
+
+    def test_unstarted_recipe_tail_after_prior_native_effect_stays_partial_and_never_replays(self):
+        from coordination_engine import NativeNotInvoked
+        from vqro_ext import VqroError
+        sent = self.send(mode='preempt', strategy='interrupt_then_start')
+        self.resume()
+        def partial(target, op, args, deadline):
+            if op == 'agent.send':
+                raise NativeNotInvoked(VqroError('Shared admission absent', 'not_found'))
+            self.ledger.append((target, op, copy.deepcopy(args)))
+            return {'outcome': 'observed'}
+        self.engine.invoke = partial
+        self.assertEqual(self.engine.dispatch_one()['state'], 'partial')
+        self.assertEqual(self.engine.get(sent['delivery'])['state'], 'partial')
+        self.engine = self.make_engine()
+        self.resume()
+        self.assertIsNone(self.engine.dispatch_one())
+        self.assertEqual([row[1] for row in self.ledger], ['agent.queue', 'agent.interrupt'])
+
     def test_restart_starts_paused_then_first_attempt_is_durable(self):
         sent = self.send()
         self.assertIsNone(self.engine.dispatch_one())
