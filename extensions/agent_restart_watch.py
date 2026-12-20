@@ -74,6 +74,7 @@ class LegacyWatches:
                 or provider.get('connected') is not True or provider.get('synced') is False
                 or provider.get('generation')!=watch['generation'] or not idle(row) or seq!=expected
                 or self.parent.reservations.get(rid)!=watch['reservation']
+                or watch['state']=='consumed' and (self.parent.block_owners.get(rid)!=watch['reservation'] or rid not in self.parent.blocked)
                 or watch.get('kind')!='human_confirmation' and (facts(row).get('caps',{}).get('agent.settled') or {}).get('v')!=0):
             self.disarm(watch,'Agent identity, activity or observation continuity changed before stop')
             raise VqroError(watch['reason'],'conflict',data={'outcome':'rejected','sent':False})
@@ -85,7 +86,7 @@ class LegacyWatches:
 
     def drained(self,rid):
         watch=self.rows.get(rid)
-        if watch and watch['state']=='armed' and watch.pop('overlap',False):
+        if watch and watch['state']=='armed' and not watch.get('closing') and watch.pop('overlap',False):
             if self.parent.block_owners.get(rid)==watch['reservation']:
                 self.parent.block_owners.pop(rid,None); self.parent.blocked.discard(rid)
             watch['reason']='Earlier owned input drained; sends reopened, waiting for a new bridge publication.'

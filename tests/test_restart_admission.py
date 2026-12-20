@@ -49,6 +49,20 @@ class Admission(unittest.TestCase):
                 self.publication(2); self.assertEqual(self.inspect()['state'],'disarmed')
                 self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
 
+    def test_overlap_reply_during_human_close_never_reopens_its_owned_cut(self):
+        from unittest.mock import patch
+        self.arm(); lease=self.enter(); self.publication(1)
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        self.ext.caller_record['author']='client:coord'
+        def reported_leave(_remaining):
+            self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
+            self.assertIn('old',self.flow.blocked,'no reopen window is permitted inside a human close')
+        with patch.object(self.flow.admissions,'wait',side_effect=reported_leave):
+            closed=self.flow.admission({'resource':'old','reservation':'R','human_confirmed':True})
+        self.assertTrue(closed['closed']); self.assertIn('old',self.flow.blocked)
+        self.assertEqual(self.flow.block_owners.get('old'),'R')
+        self.assertEqual(self.inspect()['state'],'consumed')
+
     def test_absolute_expiry_on_leave_is_not_drain_when_cleanup_timer_has_not_run(self):
         from unittest.mock import patch
         self.arm()

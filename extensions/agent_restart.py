@@ -346,8 +346,10 @@ class AgentRestarts:
                 self.block_owners.pop(rid)
                 self.blocked.discard(rid)
             watch=self.legacy.rows.get(rid)
-            if owned and watch and watch['reservation']==reservation and watch['state'] not in ('consumed','disarmed'):
-                watch.update(state='cancelled',reason='Restart reservation was released; no later event may re-arm it.')
+            if owned and watch and watch['reservation']==reservation:
+                watch.pop('closing',None)
+                if watch['state'] not in ('consumed','disarmed'):
+                    watch.update(state='cancelled',reason='Restart reservation was released; no later event may re-arm it.')
             return owned
 
     def admission(self, args):
@@ -396,6 +398,7 @@ class AgentRestarts:
                 if not valid:
                     raise VqroError(watch.get('reason','No qualifying restart authorization; nothing stopped.'),'conflict')
             self.block(rid, reservation)
+            if args.get('human_confirmed') is True:self.legacy.rows[rid]['closing']=True
             draining=[row for row in self.leases.rows.values() if row['resource']==rid]
             while self.in_flight.get(rid, 0):
                 remaining = deadline - time.monotonic()
@@ -405,6 +408,8 @@ class AgentRestarts:
             if any(row.get('completion')=='unreported' for row in draining):
                 self.release(rid,reservation)
                 raise VqroError('A send to this agent did not report back; nothing stopped.','conflict')
+            if self.block_owners.get(rid)!=reservation or rid not in self.blocked:
+                raise VqroError('Owned send admission reopened before close completed; nothing stopped.','conflict',data={'outcome':'rejected','sent':False})
             publication = None
             if args.get('event') is True:
                 watch=self.legacy.inspect(args)
@@ -418,6 +423,7 @@ class AgentRestarts:
                     watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'))
                 watch['state']='consumed'
                 self.legacy.validate(watch)
+                watch.pop('closing',None)
         return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}
 
     def stop_legacy(self,args):
