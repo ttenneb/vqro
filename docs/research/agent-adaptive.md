@@ -1,0 +1,66 @@
+# Ordinary agent size adaptation
+
+The agents extension declares one bounded source for the ordinary agent panel. It
+never receives window dimensions or publishes a resource at one window's size.
+Graphical clients select optional `adaptive_panel` and `presentation_profile` hints
+locally using the Stack occurrence contract in `../spec/stack-contract.md`.
+
+- Profile `agent-view`: `tools=summary|show`, `thinking=show|hide`,
+  `history=show|hide`; defaults Summary, Hide, Show. Standalone preferences use
+  `doc/agents/view/<resource>.values`; existing standalone fields remain readable.
+  Stack bindings and settings menus belong to the collections extension. Agent
+  settings actions with Stack context (including legacy tab-fallback paths) route
+  to that shared menu. A resource/view-only invocation naming stacked occurrences
+  opens its occurrence picker instead of selecting the first match.
+- One ordinary text tool row owns its summary, retained output, copy payload and
+  actions. Show uses that source without a fold hint; Summary overlays its header
+  with the existing numeric `fold:1` hint. Compact fitting does not reset the profile.
+  The existing retained-window pager remains available without a duplicate Activity
+  transcript. Thinking remains authorized declared material even when an occurrence
+  hides it. History labels are display-only alternatives on the same header.
+- `adaptive` selects below 18 body rows or 72 columns, with the `agent-output` group
+  and the collections preference `expanded_tail_lines` (default 10, valid 1–100).
+  The client budgets **rendered lines**, preserves manual scrolling and supplies
+  truthful local earlier-output disclosure. Source coverage/budget disclosures,
+  unresolved warnings and the one original fenced composer are essential context.
+- The pane menu, not a per-child gear, owns options. The selected native input choice
+  and all original composer IDs, arguments, capability/inventory/epoch fences and
+  admission behavior stay unchanged. Compact controls, safe fitting, retained-draft
+  fallback and clipping guards are client responsibilities, not a new composer.
+- Startup inventories use their existing detail/category popups through the pane
+  menu on adaptive clients; old clients retain the readable inline fallback.
+- Frame status always uses `●` plus explicit text: running accent,
+  idle/available/settled ok, needs answer warn, unavailable/error error, ended dim.
+  Clients colour only the dot, not the title or textual state. Settled is not done.
+
+## Evidence and limits
+
+`tests/test_agent_adaptive.py` checks the actual publication and shared client
+example `tests/fixtures/client/agent-adaptive.json`, original fences, profile
+routing, retained hidden material, preference bounds and semantic status roles.
+`tests/agent_adaptive_contract.rs` subjects that example to core panel admission.
+The agent pane, menu and retained-window paging regressions exercise the existing
+ordinary paths; they use in-memory events rather than sleeps or real sessions.
+`tests/test_agent_display.py` covers 128 rich values, membership growth,
+complete questions, external usage, large bodies/copy payloads, wrapper charges,
+rebalancing and unknown-publication reconciliation.
+
+This publisher work is not a claim that a client fits, clips or guards input
+correctly: joined TUI/OpenTUI acceptance must test both windows against the actual
+source. Local fitting saves no publication bytes.
+
+`agent_display.Publisher` therefore budgets the sum of this extension's actual
+encoded `(view, content)` values, including aliases and popups. Ordinary panels
+share a 6 MiB ceiling after reserving complete popup/control values; other live
+usage can lower it further with 512 KiB race headroom. Existing panels shrink
+before new growth. Mandatory warnings and composers are never cut; one large
+optional body/copy is bounded as well as the number of rows. A visible disclosure
+says when retained material is outside the common published display window. The
+native retained model, stream limits, requested layout sizes and user retention
+preferences are unchanged. Dedupe caches reference that same admitted source,
+not a separate full/compact transcript pair.
+
+Complete questions/control popups that cannot be admitted refuse rather than
+publishing truncated decisions. There is no cross-extension reservation: racing
+publishers can still receive a core admission refusal. An uncertain publication
+requires a fresh read before the next write; it is not automatically replayed.

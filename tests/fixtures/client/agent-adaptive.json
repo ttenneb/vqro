@@ -1,0 +1,303 @@
+{
+  "title": "Pi r2",
+  "follow": true,
+  "search": true,
+  "items": [
+    {
+      "id": "send-history-gap",
+      "type": "text",
+      "style": "dim",
+      "text": "earlier sends before the restart are not shown",
+      "essential": true
+    },
+    {
+      "type": "text",
+      "style": "dim",
+      "text": "Showing the recent history this agent reported.",
+      "essential": true
+    },
+    {
+      "type": "message",
+      "id": "m:question",
+      "text": "User",
+      "title": "User",
+      "body": "Please inspect",
+      "look": "card",
+      "fold": 40,
+      "focusable": true,
+      "copy": "Please inspect",
+      "requires": [
+        "message",
+        "card",
+        "fold"
+      ],
+      "fallback": [
+        {
+          "type": "text",
+          "focusable": true,
+          "id": "m:question",
+          "text": "User",
+          "style": "bold",
+          "copy": "Please inspect"
+        },
+        {
+          "type": "text",
+          "wrap": true,
+          "focusable": true,
+          "text": "Please inspect",
+          "style": "plain"
+        }
+      ],
+      "group": "agent-output"
+    },
+    {
+      "type": "text",
+      "text": "",
+      "group": "agent-output",
+      "compact": "omit"
+    },
+    {
+      "type": "text",
+      "focusable": true,
+      "id": "turn:question",
+      "text": "Pi",
+      "style": "agent",
+      "compact": "omit",
+      "group": "agent-output"
+    },
+    {
+      "id": "th:thinking",
+      "style": "dim",
+      "text": "Step 1 · ┊ Authorized retained reasoning",
+      "copy": "Authorized retained reasoning",
+      "columns": [
+        "1",
+        "",
+        "Authorized retained reasoning"
+      ],
+      "column_styles": [
+        "dim",
+        "dim",
+        "dim"
+      ],
+      "column_sort": [
+        1,
+        null,
+        "Authorized retained reasoning"
+      ],
+      "sort": {
+        "step": 1
+      },
+      "presentation": {
+        "when": {
+          "thinking": [
+            "show"
+          ]
+        },
+        "otherwise": "omit"
+      },
+      "group": "agent-output"
+    },
+    {
+      "id": "t:tool",
+      "menu": [
+        {
+          "label": "Copy output",
+          "command": "client.copy"
+        },
+        {
+          "label": "Step 1",
+          "text": "Step 1",
+          "command": "agents.thinking",
+          "args": {
+            "resource": "r2",
+            "selected_resource": "r2",
+            "run": "thinking",
+            "row": "th:thinking"
+          }
+        },
+        {
+          "label": "Tools of this turn as a table…",
+          "command": "agents.tools",
+          "args": {
+            "resource": "r2",
+            "selected_resource": "r2",
+            "run": "tool"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "text": "copy",
+          "command": "client.copy"
+        },
+        {
+          "text": "Step 1",
+          "command": "agents.thinking",
+          "args": {
+            "resource": "r2",
+            "selected_resource": "r2",
+            "run": "thinking",
+            "row": "th:thinking"
+          }
+        }
+      ],
+      "text": "Step 2 · ✓ bash   inspect\nRetained tool output\nsecond output line",
+      "style": "plain",
+      "copy": "Retained tool output\nsecond output line",
+      "badges": [
+        {
+          "text": "2 lines",
+          "style": "dim"
+        }
+      ],
+      "expanded": false,
+      "type": "text",
+      "focusable": true,
+      "wrap": true,
+      "presentation": {
+        "when": {
+          "tools": [
+            "show"
+          ]
+        },
+        "otherwise": {
+          "text": "Step 2 · ✓ bash   inspect",
+          "fold": 1
+        }
+      },
+      "group": "agent-output"
+    },
+    {
+      "type": "text",
+      "text": "",
+      "group": "agent-output",
+      "compact": "omit"
+    },
+    {
+      "id": "m:reply",
+      "type": "text",
+      "focusable": true,
+      "text": "Recent reply\nlast output",
+      "wrap": true,
+      "style": "plain",
+      "copy": "Recent reply\nlast output",
+      "menu": [
+        {
+          "label": "Copy source",
+          "command": "client.copy"
+        }
+      ],
+      "fold": 1,
+      "fold_style": "inline",
+      "expanded": true,
+      "group": "agent-output"
+    },
+    {
+      "type": "composer",
+      "id": "compose",
+      "pin": "bottom",
+      "text": "Message Pi",
+      "command": "agents.compose",
+      "args": {
+        "resource": "r2",
+        "caps_rev": 2,
+        "inventory_rev": "46b5daaf461b73fe87718607a5d0b8c4868b3c25b1dd79050128bdac24e5ca0b",
+        "inventory_epoch": "e1"
+      },
+      "placeholder": "Message Pi…",
+      "rows": 8,
+      "max_bytes": 65536,
+      "submit": "Enter",
+      "autofocus": true,
+      "clear_on_submit": true,
+      "requires": [
+        "composer"
+      ],
+      "send_button": false,
+      "controls": [
+        {
+          "type": "select",
+          "arg": "mode",
+          "text": "Input",
+          "value": "auto",
+          "options": [
+            {
+              "label": "auto (select declared mode)",
+              "value": "auto"
+            },
+            {
+              "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+              "value": "boundary"
+            },
+            {
+              "label": "Queue (settle) · trigger=unknown · idle=unknown",
+              "value": "settle"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "text": "Message Pi…",
+        "command": "agents.compose",
+        "args": {
+          "resource": "r2",
+          "mode": "auto",
+          "caps_rev": 2,
+          "inventory_rev": "46b5daaf461b73fe87718607a5d0b8c4868b3c25b1dd79050128bdac24e5ca0b",
+          "inventory_epoch": "e1"
+        },
+        "input": "Message",
+        "multiline": true
+      },
+      "essential": true
+    },
+    {
+      "type": "text",
+      "pin": "bottom",
+      "style": "dim",
+      "text": "Pi",
+      "compact": "omit"
+    }
+  ],
+  "title_right": "● idle",
+  "title_right_style": "ok",
+  "menu_context": {
+    "agent_error": false,
+    "agent_app": null,
+    "agent_working": false,
+    "agent_queued": false,
+    "agent_forgettable": false,
+    "notify_parent_on": false,
+    "notify_parent_off": false
+  },
+  "adaptive": {
+    "below_rows": 18,
+    "below_cols": 72,
+    "tail_rows": 10,
+    "tail_group": "agent-output"
+  },
+  "presentation": {
+    "profile": "agent-view",
+    "axes": {
+      "tools": [
+        "summary",
+        "show"
+      ],
+      "thinking": [
+        "show",
+        "hide"
+      ],
+      "history": [
+        "show",
+        "hide"
+      ]
+    },
+    "defaults": {
+      "tools": "summary",
+      "thinking": "hide",
+      "history": "show"
+    },
+    "settings": "doc/agents/view/r2"
+  }
+}

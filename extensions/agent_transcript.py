@@ -409,6 +409,16 @@ def transform_names(names):
     return "extensions (unknown which)"
 
 
+def history_presentation(row, value, names):
+    """History labels are a display-only axis; retain the same row/copy/action identity."""
+    if value.get("historical") is True:
+        sender = names.sender(value)[0]
+        history = clip(plain(str(value.get("history_label") or "history")), 128)
+        prefix = sender + " · " + history
+        row["presentation"] = {"when": {"history": ["show"]},
+                               "otherwise": {"text": sender + row["text"][len(prefix):]}}
+
+
 def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",), history_label="shown"):
     sender, style, _ = names.sender(value)
     historical = value.get("historical") is True
@@ -667,7 +677,7 @@ def output_lines(output):
     return len(ANSI.sub("", output).rstrip("\n").split("\n")) if output else 0
 
 
-def tool_row(eid, value, cwd=None):
+def tool_row(eid, value, cwd=None, inline_output=True):
     """One line per tool call (redesign): icon, name, its main argument; size and time on the right. Opening it shows
     the other arguments as "name value" lines and the output, wrapped and cut."""
     status = value.get("status") if isinstance(value.get("status"), str) else "unknown"
@@ -697,7 +707,7 @@ def tool_row(eid, value, cwd=None):
             places.append({"type": "text", "style": "link", "text": clip(plain(loc["path"] + line), 1024)})
     # Locations too get a bounded share before the output (24 long ones used to push it out: vqro-lead-secondary).
     children += bounded_children(places, LOCATION_BYTES, "locations")
-    if output:
+    if output and inline_output:
         children += output_rows(output)
     children += [r for r in content_rows([b for b in value.get("content") or [] if isinstance(b, dict) and b.get("type") != "text"])]
     children = bounded_children(children)
@@ -1716,15 +1726,24 @@ def budget_row(row, allocation):
     return best
 
 
-def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None):
+def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None, presentation=False):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
     agent's reported folder (relative file paths in tool calls resolve against it). `turn_active` explicitly
     supplies this transcript's activity for scoped callers; None derives the root resource's facts."""
     view = view or view_settings()
+    # The ordinary adaptive pane declares authorized source material ONCE, independent of
+    # any occurrence's axes. Other read-only tables keep their existing projection.
+    if presentation:
+        view = dict(view, tools="show", thinking="show", history_label="shown")
     if pager is not None:
         pager.begin()
     startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent, pager)
+    if presentation:
+        # Full startup inventories remain in the ordinary pane menu/popups. They are not
+        # a second transcript, nor mandatory rows in every small occurrence.
+        for row in startup:
+            row["requires_absent"] = row.get("requires_absent", []) + ["adaptive_panel"]
     # Reserve room for the existing coverage/earlier-conversation notices and separators.
     budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
@@ -1753,6 +1772,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         other = value.get("role") not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
         body = message_rows(eid, value, names, receipts, True, OTHER_FOLD if other else FOLD_LINES,
                             "hide", view["summary"], view["history_label"])
+        if presentation:
+            history_presentation(body[0], value, names)
         if key in view["hidden_senders"]:
             return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
         if value.get("role") == "user":
@@ -1770,6 +1791,38 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                                     "children": children})
             return rendered
         return framed(eid, value, body) if other else body
+
+    def inline_tool(eid, value, shown, run):
+        row = tool_row(eid, value, cwd, inline_output=not presentation)
+        row["text"] = f"Step {shown['__step__']} · " + row["text"]
+        link_actions(row, shown, names.agent, "tools", available)
+        if presentation:
+            # A numeric fold hint operates on a row's text, not its child expansion.
+            # Reuse the existing bounded extraction as ONE ordinary text source; Show
+            # keeps it, Summary replaces display only. No full/compact output copies.
+            summary = row["text"]
+
+            def texts(children):
+                for child in children:
+                    if child.get("text"):
+                        yield child["text"]
+                    yield from texts(child.get("children", []))
+
+            detail = list(texts(row.pop("children", [])))
+            output = plain(ANSI.sub("", text_of(value)))
+            if output:
+                # Unlike the old first-lines inspection preview, this common source
+                # keeps verbatim recent output too; local tail fitting can reach it.
+                bounded = budget_row({"type": "text", "text": output, "wrap": True}, STEP_CHILD_BYTES)
+                detail.extend(texts([bounded]))
+            row.update(type="text", focusable=True, wrap=True, text="\n".join([summary] + detail))
+            for key in ("columns", "column_styles", "column_sort"):
+                row.pop(key, None)
+            row["presentation"] = {"when": {"tools": ["show"]},
+                                   "otherwise": {"text": summary, "fold": 1}}
+            row.setdefault("menu", []).append({"label": "Tools of this turn as a table…", "command": "agents.tools",
+                                              "args": {"resource": names.agent, "selected_resource": names.agent, "run": run}})
+        return row
 
     def turn(items, boundary, latest=False):
         nonlocal working
@@ -1799,6 +1852,16 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         thoughts = next((thinking[eid] for _, kind, eid, _ in items if kind == "message" and eid in thinking), [])
         tools = next((runs[eid] for _, kind, eid, _ in items if kind == "tool" and eid in runs), [])
         thought_by_id, tool_by_id = dict(thoughts), dict(tools)
+        tool_window, tool_notices = None, []
+        if presentation and tools and pager is not None:
+            # Reuse the ordinary retained-window pager, but declare each tool inline
+            # once, in native position order. Paging changes the common display window,
+            # never a profile-specific transcript or the retained native history.
+            source_tools = [inline_tool(eid, value, tool_by_id[eid], tools[0][0]) for eid, value in tools]
+            group = pager.group("activity:" + boundary, "g:" + tools[0][0], source_tools)
+            window = pager.window(group, source_tools, ACTIVITY_BYTES, "tools")
+            tool_window = {row["id"]: row for row in window if row.get("id", "").startswith("t:")}
+            tool_notices = [dict(row, essential=True) for row in window if row.get("id", "") not in tool_window]
         replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
                    and content_rows(value.get("content"))]
         first_reply = replies[0] if replies else {}
@@ -1820,6 +1883,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                             "historical": carrier.get("historical"), "history_label": carrier.get("history_label")}
             header = message_rows("turn:" + boundary, header_value, names, {}, thinking="hide", history_label=view["history_label"])[0]
             header["id"] = "turn:" + boundary
+            if presentation:
+                history_presentation(header, header_value, names)
+                if header_value.get("historical") is not True:
+                    header["compact"] = "omit"
             if result:
                 result.append({"type": "text", "text": ""})
             result.append(header)
@@ -1872,11 +1939,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 # Body omissions must be visible even with Activity/details folded.
                 result.extend(preview_notices(value))
                 if view["tools"] == "show":
-                    shown = tool_by_id[eid]
-                    row = tool_row(eid, value, cwd)
-                    row["text"] = f"Step {shown['__step__']} · " + row["text"]
-                    link_actions(row, shown, names.agent, "tools", available)
-                    result.append(row)
+                    if tool_window is None:
+                        result.append(inline_tool(eid, value, tool_by_id[eid], tools[0][0]))
+                    elif "t:" + eid in tool_window:
+                        result.append(tool_window["t:" + eid])
                 continue
             if kind == "message" and value.get("role") in ("assistant", "thought"):
                 if eid in thought_by_id:
@@ -1884,6 +1950,12 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     if view["thinking"] == "show":
                         row = thinking_step(eid, thought_by_id[eid], names.agent, available)
                         row["text"] = f"Step {thought_by_id[eid]['__step__']} · " + row["text"]
+                        if presentation:
+                            # Hiding presentation must not remove declared actions. The
+                            # thought is read-only here; its ordinary table owns links.
+                            row.pop("actions", None)
+                            row.pop("menu", None)
+                            row["presentation"] = {"when": {"thinking": ["show"]}, "otherwise": "omit"}
                         result.append(row)
                 if value.get("role") == "thought" or is_step(kind, value):
                     result.extend(preview_notices(value))
@@ -1925,11 +1997,13 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     if result and result[-1].get("text"):
                         result.append({"type": "text", "text": ""})
                     result.extend(rows_)
+        result.extend(tool_notices)
         if active:
             begin()  # native turn started before its first message/tool arrived
             # One selectable, unpinned tail row: End/follow sees it; scrolling away hides it.
             # Turn identity stays fixed as replies/tools grow, without changing header/selection text.
-            working = {"id": "working:" + boundary, "text": "Working", "style": "dim", "spinner": True}
+            working = {"id": "working:" + boundary, "text": "Working", "style": "dim", "spinner": True,
+                       **({"compact": "omit"} if presentation else {})}
         end_retries()
         flush_hidden()
         if result:
@@ -1979,15 +2053,27 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         del shown[:max(1, len(shown) // 8)]  # one block larger than the budget: keep its newest rows
         dropped = dropped or 1
     if dropped:
-        shown.insert(0, {"type": "text", "style": "dim", "text": "… earlier conversation not shown here (pane limit)"})
+        shown.insert(0, {"type": "text", "style": "dim", "text": "… earlier conversation not shown here (pane limit)",
+                         **({"essential": True} if presentation else {})})
     # Coverage is decided from what the agent DECLARED (agent-v0 §4): a tail or state-only snapshot is never shown as
     # complete, in neutral words. Nothing here claims history was cut: positions are not evidence of that.
     timeline = any(isinstance(v, dict) and type(v.get("position")) is int for (_, _), (_, v) in entities.items())
     if coverage == "state_only":
-        shown.insert(0, {"type": "text", "style": "dim", "text": "The agent sent only its current state, not its conversation."})
+        shown.insert(0, {"type": "text", "style": "dim", "text": "The agent sent only its current state, not its conversation.",
+                         **({"essential": True} if presentation else {})})
     elif coverage == "tail":
         shown.insert(0, {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported." if timeline
-                         else "No messages in the recent history this agent reported."})
+                         else "No messages in the recent history this agent reported.",
+                         **({"essential": True} if presentation else {})})
     if pager is not None:
         pager.finish()
-    return startup + shown + ([working] if working else [])
+    result = startup + shown + ([working] if working else [])
+    if presentation:
+        for row in shown + ([working] if working else []):
+            # Authored coverage/budget notices stay outside the fitted tail. Clients
+            # never have to infer a disclosure's importance from its words.
+            if not row.get("essential"):
+                row["group"] = "agent-output"
+            if not row.get("text") and not row.get("children"):
+                row["compact"] = "omit"
+    return result

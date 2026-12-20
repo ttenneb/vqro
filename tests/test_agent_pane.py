@@ -950,7 +950,7 @@ class AgentPane(unittest.TestCase):
             ('tool', 'b'): {'position': 3, 'title': 'read', 'status': 'completed', 'input': {'path': 'B'}},
         }
         self.feed(snapshot(values))
-        rows = self.core.live['agents-r2']['items']
+        rows = self.agents.conversation_rows(self.core.resources['r2'])
         self.assertNotIn('User · writing…', json.dumps(rows, ensure_ascii=False))
         groups = [row for row in rows if row.get('id', '').startswith('g:')]
         runs = agent_transcript.tool_runs({key: (1, value) for key, value in values.items()})
@@ -966,6 +966,7 @@ class AgentPane(unittest.TestCase):
                          'a suppressed user entry still delimits native tool runs')
 
     def test_parent_tool_table_and_scoped_inline_tools_do_not_cross_scopes(self):
+        self.core.handlers['agents.view']({'resource': 'r2', 'set': 'thinking', 'value': 'show'})
         self.feed(snapshot({
             ('child', 'review'): {'parent': None, 'items': 'scoped'},
             ('tool', 'root-tool'): {'position': 1, 'title': 'read', 'status': 'completed', 'input': {'path': 'ROOT FILE'}},
@@ -1346,9 +1347,9 @@ class AgentPane(unittest.TestCase):
         self.assertNotIn("r2", self.agents.conversations)
 
     def gear(self):
-        """Open the pane's ⚙ popup; its rows."""
-        chip = next(r for r in self.core.live["agents-r2"]["items"] if r.get("id") == "gear")["chips"][0]
-        reply = self.core.handlers[chip["command"]](dict(chip["args"]))
+        """Open the ordinary pane-menu popup (no per-child gear in adaptive panes)."""
+        menu = self.core.entries['menu/agents.r2.pane']['value']
+        reply = self.core.handlers[menu["command"]](dict(menu["args"]))
         return self.core.live[reply["client"]["popup"]["view"]]["items"]
 
     def test_opening_gear_uses_event_caches_not_a_workspace_snapshot(self):
@@ -1386,15 +1387,17 @@ class AgentPane(unittest.TestCase):
     def test_view_filters_in_the_gear_write_this_panes_settings_and_make_default_copies_them(self):
         self.feed(snapshot(CONVERSATION))
         toolbar = self.gear()
-        thinking = next(c for c in toolbar if c.get("text") == "Thinking: show")
+        thinking = next(c for c in toolbar if c.get("text") == "Thinking: hide")
         self.core.handlers["agents.view"](dict(thinking["args"], value="hide"))
-        self.assertEqual(self.core.value("doc/agents/view/r2"), {"thinking": "hide"})
+        self.assertEqual(self.core.value("doc/agents/view/r2"), {"thinking": "hide",
+                         "values": {"tools": "summary", "thinking": "hide", "history": "show"}})
         senders = next(c for c in toolbar if c.get("text") == "Senders: all")
         self.assertIn("principal:p:lead", [o["value"] for o in senders["options"]])
         self.core.handlers["agents.view"](dict(senders["args"], value="principal:p:lead"))
         self.assertEqual(self.core.value("doc/agents/view/r2")["hidden_senders"], ["principal:p:lead"])
         self.agents.event("entries", {"changes": [{"key": "doc/agents/view/r2"}]})
-        self.assertIn("· hidden: 1 thinking", self.texts())
+        thought = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'th:m4')
+        self.assertEqual(thought['presentation']['otherwise'], 'omit', 'the source remains available to other occurrences')
         self.assertIn("Thinking: hide", [r.get("text") for r in self.core.live["agents-pane-r2"]["items"]], "the open ⚙ follows")
         self.core.handlers["agents.view"]({"resource": "r2", "set": "defaults"})
         self.assertEqual(self.core.value("doc/settings/agents")["view"]["thinking"], "hide")
@@ -1446,9 +1449,8 @@ class AgentPane(unittest.TestCase):
             facts["availability"] = {"state": "blocked", "retry_after_ms": invalid}
             self.assertEqual(self.agents.frame(resource)["title_right"], "● blocked")
 
-    def test_no_header_line_one_gear_button_and_the_state_in_the_frame(self):
-        """relay-11 (the human): no name line inside the pane, one small ⚙ for settings, bridge terminal and Stop; the
-        frame carries name · folder and the state."""
+    def test_no_header_line_or_per_child_gear_and_the_state_in_the_frame(self):
+        """The adaptive ordinary pane shares a title slot and keeps options in its pane menu."""
         self.core.resources["r9"] = {"id": "r9", "kind": "terminal", "name": "pi-bridge-1", "state": "live", "provider": "herdr"}
         self.core.providers["herdr"] = {"name": "herdr", "capabilities": {"terminal.kill": {}}}
         self.core.resources["r2"]["host"] = "r9"
@@ -1460,13 +1462,10 @@ class AgentPane(unittest.TestCase):
         self.assertEqual((pane["title"], pane["title_right"], pane["title_right_style"]), ("Pi r2 · ~/Projects/site", "● idle", "ok"))
         self.assertNotIn("toolbar", pane, "no top bar at all (the human, 17:00)")
         self.assertEqual(self.core.entries["menu/agents.r2.pane"]["value"]["command"], "agents.pane", "⚙ also in the pane menu (D15)")
-        gear = {"text": "", "icon": {"name": "settings", "text": "⚙"}, "style": "control", "icon_style": "control", "command": "agents.pane", "args": {"resource": "r2"}}
-        row = next(r for r in items if r.get("id") == "gear")
-        self.assertEqual((row["chips"], row["pin"], "requires_absent" in row), ([gear], "bottom", False),
-                         "no message box here: the ⚙ is a bottom row for every client")
+        self.assertFalse(any(row.get('id') == 'gear' for row in items), 'one shared menu, no per-child settings row')
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
-        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "History label: shown", "Senders: all",
+        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "History label: shown", "Senders: all",
                                                          "Summary: time, tokens, tools",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Delivery details", agents_module.RETENTION_NOTE, "Message queue…",
@@ -1487,10 +1486,8 @@ class AgentPane(unittest.TestCase):
                                                "inventory_rev": self.agents.invocation_inventory(self.core.resources['r2'])[0],
                                                "inventory_epoch": 'e1'}))
         self.assertEqual((composer["controls"][0]["type"], composer["controls"][0]["value"]), ("select", "auto"), "one input-settings button")
-        self.assertEqual(composer["controls"][1], {"type": "button", "text": "", "icon": {"name": "settings", "text": "⚙"},
-                                                   "style": "control", "icon_style": "control", "command": "agents.pane", "args": {"resource": "r2"}}, "⚙ beside Input")
-        stand_in = next(r for r in items if r.get("id") == "gear")
-        self.assertEqual(stand_in["requires_absent"], ["composer_buttons"], "older clients: a ⚙ row instead, never both")
+        self.assertEqual(len(composer['controls']), 1, 'native input choice is retained; shared view settings stay in the menu')
+        self.assertFalse(any(row.get('id') == 'gear' for row in items))
         self.assertIs(composer["send_button"], False, "no Send button: Enter sends")
         self.assertEqual([c["value"] for c in composer["controls"][0]["options"]], ["auto", "boundary", "settle"], "steer before follow-up")
         self.core.handlers["agents.send"](dict(composer["args"], mode="settle", text="later"))  # declared modes still send
@@ -1962,12 +1959,13 @@ class AgentPane(unittest.TestCase):
         self.assertTrue(content["search"])
         sender = next(r for r in content["items"] if r.get("id") == "m:m2")
         self.assertEqual((sender["focusable"], sender["copy"]), (True, "Let me look.\nFirst the CI log."))
-        group = next(r for r in content["items"] if str(r.get("id", "")).startswith("g:"))
-        self.assertEqual(group["children"][2]["copy"].splitlines()[0], "line 0 of the test log", "a tool row copies its output")
-        self.assertEqual(json.loads(group["children"][1]["copy"]), {"path": "ci.yml"}, "or its input when there is no output")
+        tool = next(row for row in content['items'] if row.get('id') == 't:t2')
+        self.assertEqual(tool['copy'].splitlines()[0], "line 0 of the test log", "a tool row copies its output")
+        read = next(row for row in content['items'] if row.get('id') == 't:t1')
+        self.assertEqual(json.loads(read['copy']), {"path": "ci.yml"}, "or its input when there is no output")
         colours = agent_transcript.tool_row("t9", {"status": "completed", "content": text("\x1b[31mred\x1b[0m \x1b]0;title\x07ok")})
         self.assertEqual(colours["copy"], "red ok", "copied without terminal colour codes")
-        for expected in ("summary", "hide", "show"):
+        for expected in ("show", "summary", "hide"):
             self.core.handlers["agents.view"]({"context": {"view": "agents-r2"}, "set": "thinking", "value": "cycle"})
             self.assertEqual(self.agents.view_of("r2")["thinking"], expected)
 

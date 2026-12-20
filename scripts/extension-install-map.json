@@ -86,6 +86,10 @@
       "destination": "agent_context.py"
     },
     {
+      "source": "extensions/agent_display.py",
+      "destination": "agent_display.py"
+    },
+    {
       "source": "extensions/agent_launch.py",
       "destination": "agent_launch.py"
     },

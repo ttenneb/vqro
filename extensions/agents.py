@@ -15,12 +15,13 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_command_args import context_fields, required
-from vqro_ext import Extension, VqroError, views_in
+from vqro_ext import Extension, VqroError, node_at, views_in
 from vqro_display import label, plain
 from vqro_views import ended, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
+import agent_display
 import agent_work
 import agent_context
 from agent_send_queue import SendQueue, RETENTION_NOTE
@@ -362,7 +363,19 @@ def parent_notice(ext, resource):
 
 
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
-VIEW_PANE = "doc/agents/view/"  # + rid: this agent pane's own view settings (AS10d: per pane, workspace defaults)
+VIEW_PANE = "doc/agents/view/"  # + rid: standalone presentation preferences (Stack bindings resolve locally)
+VIEW_PROFILE = "agent-view"
+VIEW_AXES = {"tools": ["summary", "show"], "thinking": ["show", "hide"], "history": ["show", "hide"]}
+VIEW_AXIS_DEFAULTS = {"tools": "summary", "thinking": "hide", "history": "show"}
+
+
+def view_axes(view):
+    """Translate legacy standalone labels; Stack records use only the public axes."""
+    return {**{axis: view[axis] for axis in ("tools", "thinking") if view.get(axis) in VIEW_AXES[axis]},
+            **({"history": {"shown": "show", "hidden": "hide"}[view["history_label"]]}
+               if view.get("history_label") in ("shown", "hidden") else {})}
+
+
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
                   "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
 
@@ -777,6 +790,7 @@ class Agents:
         self.table_pages = {}  # resource -> (stream epoch, shared derived in-pane table cursors)
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
         self.published_aliases = {}
+        self.display = agent_display.Publisher(ext, self.publication_targets, self.publication_changed)
         # Conversations from item streams; a worker attaches, reattaches and republishes (coalesced).
         self.conversations, self.conv_lock, self.conv_event = {}, threading.Lock(), threading.Event()
         self.conv_dirty, self.conv_attach = set(), set()
@@ -996,7 +1010,7 @@ class Agents:
         if rid in self.open_settings:
             stamp = self.invocation_inventory(r)[0]
             if self.settings_inventory.get(rid) != stamp:
-                self.ext.publish("agents-settings-" + rid, self.settings_panel(r))
+                self.publish("agents-settings-" + rid, self.settings_panel(r))
                 self.settings_inventory[rid] = stamp
 
     def isolated(self, rid, what, fn, *args):
@@ -1038,14 +1052,86 @@ class Agents:
 
     def view_of(self, rid):
         defaults = self.ext.value(VIEW_DEFAULTS)
-        return agent_transcript.view_settings(defaults.get("view") if isinstance(defaults, dict) else None,
-                                              self.ext.value(VIEW_PANE + rid))
+        own = self.ext.value(VIEW_PANE + rid)
+        values = own.get("values") if isinstance(own, dict) and isinstance(own.get("values"), dict) else {}
+        axes = {axis: value for axis, value in values.items() if axis in ("tools", "thinking")}
+        if values.get("history") in ("show", "hide"):
+            axes["history_label"] = "shown" if values["history"] == "show" else "hidden"
+        return agent_transcript.view_settings({"thinking": "hide"},
+                                              defaults.get("view") if isinstance(defaults, dict) else None, own, axes)
+
+    def presentation_of(self, rid):
+        """One profile declaration, never a resolved Stack/viewport-specific projection.
+
+        Legacy standalone preferences remain readable as declared view defaults until
+        the next explicit settings edit writes the generic values record. Stack records
+        are resolved by each client, not selected from the first matching resource.
+        """
+        defaults = dict(VIEW_AXIS_DEFAULTS)
+        global_ = self.ext.value(VIEW_DEFAULTS)
+        own = self.ext.value(VIEW_PANE + rid)
+        for layer in (global_.get("view") if isinstance(global_, dict) else None, own):
+            if isinstance(layer, dict):
+                defaults.update(view_axes(layer))
+        return {"profile": VIEW_PROFILE, "axes": VIEW_AXES, "defaults": defaults, "settings": VIEW_PANE + rid}
+
+    def stack_view_context(self, args):
+        """Recognize modern and legacy tab-fallback contexts without choosing an occurrence.
+
+        The collections command revalidates layout/version and resolves the nearest
+        profile. Missing/ambiguous context is never replaced with a first view match.
+        """
+        context = args.get("context")
+        if context is None:
+            context = {}
+        if not isinstance(context, dict):
+            raise VqroError("invalid occurrence context; choose the view again", "conflict")
+        occurrence = context.get("occurrence")
+        if context.get("stack_id") or "stack_path" in context or (isinstance(occurrence, dict) and occurrence.get("entries")):
+            return True
+        path = context.get("path")
+        layout = context.get("layout")
+        if isinstance(layout, str) and path is not None:
+            if not isinstance(path, list) or len(path) > 32 or any(type(i) is not int or i < 0 for i in path):
+                raise VqroError("invalid occurrence path; choose the view again", "conflict")
+            root = self.ext.value("layout/" + layout)
+            for length in range(len(path) + 1):
+                try:
+                    node = node_at(root, path[:length])
+                except (KeyError, IndexError, TypeError):
+                    node = None
+                if not isinstance(node, dict):
+                    raise VqroError("occurrence changed; choose the view again", "conflict")
+                if node.get("presentation") == "stack":
+                    return True
+            return False  # an explicitly identified standalone occurrence
+        rid = args.get("resource", context.get("resource"))
+        candidates = {context["view"]} if isinstance(context.get("view"), str) else set()
+        if isinstance(rid, str):
+            candidates.add(view(rid))
+            candidates.update(key[5:] for key, entry in self.ext.entries.items()
+                              if key.startswith("view/") and isinstance(entry.get("value"), dict)
+                              and entry["value"].get("resource") == rid)
+
+        def stacked(node):
+            if not isinstance(node, dict):
+                return False
+            if node.get("presentation") == "stack" and candidates.intersection(views_in(node)):
+                return True
+            return any(stacked(child) for child in node.get("children", [])) or any(
+                stacked(tab.get("node")) for tab in node.get("tabs", []) if isinstance(tab, dict))
+
+        # A view/resource-only legacy invocation may name several occurrences. Let
+        # collections show its picker; never edit the first matching child's source.
+        return any(stacked(entry.get("value")) for key, entry in self.ext.entries.items() if key.startswith("layout/"))
 
     def set_view(self, args):
         """agents.view {resource, set, value}: one view setting of this agent pane (a workspace setting, so it is
         undoable). `set` is thinking|tools|system (show|summary|hide), history_label (shown|hidden),
         density, sender (toggles that sender),
         summary (toggles a summary field), or defaults (this pane's settings become the default for new panes)."""
+        if self.stack_view_context(args):
+            return self.ext.invoke("collections.agent_view", {"context": args.get("context") or {}})
         r = self.agent(args, inspect=True)
         rid, what, value = r["id"], args.get("set"), args.get("value")
         current = self.view_of(rid)
@@ -1078,7 +1164,14 @@ class Agents:
 
         def write():
             own = self.ext.value(key) if isinstance(self.ext.value(key), dict) else {}
-            return self.ext.apply([{"op": "set", "key": key, "value": {**own, **change}, "expect": self.ext.version(key)}],
+            values = own.get("values") if isinstance(own.get("values"), dict) else {}
+            values = {**values, **view_axes({**current, **change})}
+            # Cached legacy controls can still select old summary/hide modes. They
+            # must not leave a contradictory newer axis shadowing that saved value.
+            for axis in ("tools", "thinking"):
+                if axis in change and change[axis] not in VIEW_AXES[axis]:
+                    values.pop(axis, None)
+            return self.ext.apply([{"op": "set", "key": key, "value": {**own, **change, "values": values}, "expect": self.ext.version(key)}],
                                   "agents: agent pane view")
         self.ext.retrying(write)
         return {"ok": True}
@@ -1145,6 +1238,8 @@ class Agents:
 
     def pane_menu(self, args):
         """agents.pane {resource}: open the ⚙ popup; {value: bridge}: show the agent's bridge terminal (from it)."""
+        if args.get("value") != "bridge" and self.stack_view_context(args):
+            return self.ext.invoke("collections.agent_view", {"context": args.get("context") or {}})
         # This is derived UI: the event-fed caches already supply its facts. A full workspace
         # snapshot also copies every live transcript, making a small popup scale with all agents.
         # Actions selected here validate their target again in their own command handlers.
@@ -1168,7 +1263,7 @@ class Agents:
         with self.lock:
             self.open_pane.add(r["id"])
             content = self.gear_panel(r)
-            self.ext.publish(target, content)
+            self.publish(target, content)
             self.published_pane[r["id"]] = content
         return {"client": {"popup": {"view": target, "width": 60}}}
 
@@ -1199,7 +1294,7 @@ class Agents:
         with self.lock:
             self.open_tools[r["id"]] = run
             content = self.tools_panel(r, run)
-            self.ext.publish(target, content)
+            self.publish(target, content)
             self.published_tools[r["id"]] = content
         present = {item.get("id") for item in content.get("items", [])}
         return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row in present and row is not None else {})}}}
@@ -1232,7 +1327,7 @@ class Agents:
         with self.lock:
             self.open_thinking[r["id"]] = run
             content = self.thinking_panel(r, run)
-            self.ext.publish(target, content)
+            self.publish(target, content)
             self.published_thinking[r["id"]] = content
         present = {item.get("id") for item in content.get("items", [])}
         return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row in present and row is not None else {})}}}
@@ -1251,6 +1346,10 @@ class Agents:
         if category != "identity":
             content["toolbar"] = [{"text": "Full start-up details and sources…", "command": "agents.startup",
                                    "args": {"resource": r["id"], "category": "identity"}}]
+        else:
+            content["toolbar"] = [{"text": title + "…", "command": "agents.startup",
+                                   "args": {"resource": r["id"], "category": key}}
+                                  for key, title in agent_transcript.STARTUP_CATEGORIES.items()]
         if stale:
             content["items"].insert(0, {"type": "text", "style": "warn", "text": "Retained start-up details may be stale; waiting for valid reconstruction on this stream."})
         return selected_panel(content)
@@ -1266,7 +1365,7 @@ class Agents:
         with self.lock:
             self.open_startup.setdefault(r["id"], set()).add(category)
             content = self.startup_panel(r, category)
-            self.ext.publish(target, content)
+            self.publish(target, content)
             self.published_startup[(r["id"], category)] = content
         return {"client": {"popup": {"view": target, "width": 120}}}
 
@@ -1279,8 +1378,20 @@ class Agents:
         folder = agent_transcript.home_short(folder) if folder else None
         blocked = availability_label(r)
         state = blocked or status(r)
-        waiting = bool(blocked) or state == "blocked" or bool(self.requests_v0(r) if self.v0(r, "respond") else None)
-        style = "error" if state == 'turn failed' else "warn" if waiting or ended(r) or agent_facts(r).get("lifecycle") not in (None, "live") else "ok" if state == "idle" else "info"
+        requests = bool(self.requests_v0(r) if self.v0(r, "respond") else None)
+        waiting = bool(blocked) or state == "blocked" or requests
+        if ended(r) or agent_facts(r).get("lifecycle") == "ended":
+            style = "dim"
+        elif not r.get("available") or agent_facts(r).get("lifecycle") not in (None, "live") or state in ("error", "failed", "turn failed", "unavailable"):
+            style, state = "error", "unavailable" if not r.get("available") else state
+        elif waiting:
+            style = "warn"
+            if requests and not blocked:
+                state = "needs answer"
+        elif state in ("idle", "available", "settled"):
+            style = "ok"
+        else:
+            style = "accent" if state in ("running", "working") else "dim"
         transform = agent_facts(r).get("input_transform")
         note = []
         if isinstance(transform, dict) and transform.get("state") == "may":
@@ -1388,7 +1499,7 @@ class Agents:
             self.publish_panel(r)
         return {}
 
-    def conversation_rows(self, r):
+    def conversation_rows(self, r, presentation=False):
         """The agent's conversation as rows, or None when it has no item stream (today's panel stays)."""
         c = self.conversations.get(r["id"])
         if c is None:
@@ -1408,7 +1519,8 @@ class Agents:
                 notes.append({'type': 'text', 'style': 'dim', 'text':
                               f"{c.view.window['unshown']} items not shown: their scope/attribution envelopes cannot fit the view limit"})
             if c.view.epoch is None:
-                return notes + [{"type": "text", "style": "dim", "text": "Loading the conversation…"}]
+                return [dict(row, **({"essential": True} if presentation else {})) for row in notes] + [
+                    {"type": "text", "style": "dim", "text": "Loading the conversation…"}]
             refresh = {'command': 'agents.refresh_history', 'args': {'resource': r['id']},
                        'actions': [{'text': 'Refresh history', 'command': 'agents.refresh_history', 'args': {'resource': r['id']}}]}
             if not self.stream_current(c, r):
@@ -1429,8 +1541,11 @@ class Agents:
             if saved is None or saved[0] != c.view.epoch:
                 saved = (c.view.epoch, agent_transcript.TablePager(r["id"]))
                 self.table_pages[r["id"]] = saved
+            if presentation:
+                notes = [dict(row, essential=True) for row in notes]
             out = notes + agent_transcript.rows(agent_work.transcript_entities(c.view.entities), names, c.view.coverage, self.view_of(r["id"]),
-                                                session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1]) + live
+                                                session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1],
+                                                presentation=presentation) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
         if c.stream is None and r.get("available") is not False and not c.incompatible:  # stopped: the note says so
             out.append({"type": "text", "style": "dim", "text": "Reconnecting to the conversation…"})
@@ -1660,7 +1775,7 @@ class Agents:
             value = dict(entry, publication_paused=True)
             version = self.write_binding(target, value, expected)
             try:
-                self.ext.publish(target, None)
+                self.publish(target, None)
             except VqroError as error:
                 if error.kind != 'conflict':
                     raise  # another author already owns the released panel
@@ -1784,7 +1899,7 @@ class Agents:
             raise VqroError("this child reports no scoped or endpoint view", "unsupported")
         self.open_children[r["id"]] = child
         target = "agents-children-" + r["id"]
-        self.ext.publish(target, self.child_panel(r, child))
+        self.publish(target, self.child_panel(r, child))
         return {"client": {"popup": {"view": target, "width": 120}}}
 
     def stop(self, args):
@@ -1952,7 +2067,7 @@ class Agents:
                       {"text": "Stop agent "+rid+" (kill terminal "+hid+")", "style": "error", "command": "agents.stop",
                        "args": {**selection, "resource": rid, "how": "host_kill", "host": hid, "serves": served, "confirm": True}}]
         items.append({"type": "text", "style": "warn", "text": "Undo can't bring it back, and nothing is resent. Esc cancels."})
-        self.ext.publish("agents-stop-"+rid, selected_panel({"title": "Stop "+name+" "+rid+"?", "items": items}))
+        self.publish("agents-stop-"+rid, selected_panel({"title": "Stop "+name+" "+rid+"?", "items": items}))
         return {"client": {"popup": {"view": "agents-stop-"+rid, "width": 76}}}
 
     def forget(self, args):
@@ -2162,7 +2277,7 @@ class Agents:
             if mode == "start" and busy(r) and descriptor.get("busy") == "reject":
                 row["description"] = "the agent is busy: the runtime will refuse this"
             items.append(row)
-        self.ext.publish(target, selected_panel({"title": "Send to "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"],
+        self.publish(target, selected_panel({"title": "Send to "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"],
                                   "items": items}))
         return {"client": {"popup": {"view": target, "width": 76}}}
 
@@ -2264,7 +2379,7 @@ class Agents:
                    'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode,
                             'caps_rev': record['choice_caps_rev']}}
                   for mode, descriptor in self.modes(r).items()]
-        self.ext.publish('agents-send-' + r['id'], selected_panel({'title': 'Choose delivery', 'items': items}))
+        self.publish('agents-send-' + r['id'], selected_panel({'title': 'Choose delivery', 'items': items}))
 
     def queue_panel(self, r):
         return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
@@ -2277,7 +2392,7 @@ class Agents:
         r = self.agent(args, inspect=True)
         with self.lock:
             self.open_send_queues.add(r['id'])
-            self.ext.publish('agents-send-queue-' + r['id'], self.queue_panel(r))
+            self.publish('agents-send-queue-' + r['id'], self.queue_panel(r))
         return {'client': {'popup': {'view': 'agents-send-queue-' + r['id']}}}
 
     def queued_submission(self, args):
@@ -2327,7 +2442,7 @@ class Agents:
             if not self.send_queue.retryable(record):
                 return self.send_queue.status(record)
             if record['stage'] == 'unknown' and args.get('confirm') is not True:
-                self.ext.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [
+                self.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [
                     {'type': 'text', 'text': 'The previous send may have arrived. Sending again may run it twice.'},
                     {'text': 'Send again explicitly', 'command': 'agents.send_retry',
                      'args': {'resource': r['id'], 'delivery': record['delivery'], 'confirm': True}}]}))
@@ -2518,7 +2633,7 @@ class Agents:
                         return
                     self.tier1_dirty = False
                     data = {rid: dict(entry) for rid, entry in self.tier1.items()}
-                self.ext.publish("agents.terminal_status", {"data": data})
+                self.publish("agents.terminal_status", {"data": data})
         except BaseException:
             with self.tier1_lock:
                 self.tier1_publishing, self.tier1_dirty = False, True  # the next report publishes again
@@ -2607,7 +2722,7 @@ class Agents:
             # An answer is consent to the question shown: a revised or re-issued request is shown again, never
             # answered with the old choice (agent v0 section 5).
             if r["id"] in self.open_requests:
-                self.ext.publish("agents-requests-"+r["id"], self.requests_panel(r))
+                self.publish("agents-requests-"+r["id"], self.requests_panel(r))
             raise VqroError("the request changed since it was shown; check it again. Nothing sent.", "stale")
         method, choices = request.get("method"), request.get("choices")
         ids = [c.get("id") for c in choices if isinstance(c, dict)] if isinstance(choices, list) else []
@@ -2685,7 +2800,7 @@ class Agents:
         if "request" not in args:
             target = "agents-requests-"+rid
             self.open_requests.add(rid)
-            self.ext.publish(target, self.requests_panel(r))
+            self.publish(target, self.requests_panel(r))
             return {"client": {"popup": {"view": target, "width": 80}}}
         if self.v0(r, "respond"):
             return self.answer_v0(r, args)
@@ -2800,7 +2915,7 @@ class Agents:
         target = "agents-settings-"+r["id"]
         self.open_settings.add(r["id"])
         self.settings_inventory[r["id"]] = self.invocation_inventory(r)[0]
-        self.ext.publish(target, self.settings_panel(r))
+        self.publish(target, self.settings_panel(r))
         return {"client": {"popup": {"view": target, "width": 76}}}
 
     def configure(self, args):
@@ -2854,12 +2969,12 @@ class Agents:
         else:
             canonical = "agent-"+r["id"]
             sources = [canonical] if canonical in self.ext.live or "view/"+canonical in self.ext.entries else []
-        conversation = self.conversation_rows(r)
+        conversation = self.conversation_rows(r, presentation=True)
         if conversation is not None:
             # The agent's own item stream: the conversation is drawn here (agent pane, K3 phase 2).
-            content = {**self.frame(r), "follow": True, "search": True,
+            content = {"title": title, "follow": True, "search": True,
                        "items": [*conversation, *self.bottom_rows(r),
-                agent_transcript.facts_footer(agent_facts(r), plain(str(r.get("name") or r["id"])))]}
+                dict(agent_transcript.facts_footer(agent_facts(r), plain(str(r.get("name") or r["id"]))), compact="omit")]}
         elif sources:
             # Keep controls/warnings here, but never copy a provider's transcript into another
             # publication. Generic client composition enforces read-only source rows.
@@ -2925,16 +3040,33 @@ class Agents:
                 "focusable": True, "text": pi_terminal_message(refusal["command"]), "command": "accounts.show",
                 "actions": [{"text": "Open Accounts", "command": "accounts.show"}],
                 "menu": [{"label": "Open Accounts…", "command": "accounts.show"}]})
+        content.update(self.frame(r))
         content["menu_context"] = self.pane_menu_flags(r)
+        if conversation is not None:
+            setting = self.ext.value("doc/settings/collections")
+            tail = setting.get("expanded_tail_lines") if isinstance(setting, dict) else None
+            tail = tail if type(tail) is int and 1 <= tail <= 100 else 10
+            content["adaptive"] = {"below_rows": 18, "below_cols": 72, "tail_rows": tail, "tail_group": "agent-output"}
+            content["presentation"] = self.presentation_of(r["id"])
+            # The pane menu owns settings; no per-child gear or second composer. Input
+            # choices remain the SAME native select, locally hidden by compact clients.
+            content["items"] = [row for row in content["items"] if row.get("id") != "gear"]
+            for row in content["items"]:
+                if row.get("type") == "composer":
+                    row["controls"] = [control for control in row.get("controls", []) if control.get("command") != "agents.pane"]
+                if row.get("type") == "composer" or row.get("style") in ("warn", "error") or row is history_gap:
+                    row["essential"] = True
+                if row.get("essential"):
+                    row.pop("group", None)
         working_at_end(content["items"])
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
         if size > bound:  # reserve the warning before dropping oldest rows; keep disclosures/input in place
-            warning = {"type": "text", "style": "warn", "text": "Bounded agent panel: some provider output omitted."}
+            warning = {"type": "text", "style": "warn", "essential": True, "text": "Bounded agent panel: some provider output omitted."}
             protected = {id(content['items'][0]), id(history_gap)}
             if conversation:
                 protected.add(id(conversation[0]))  # the transcript's own history-scope disclosure
-            protected.update(id(row) for row in content['items'] if row.get('type') == 'composer')
+            protected.update(id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('essential'))
             size += len(json.dumps(warning, ensure_ascii=False).encode()) + 2
             kept = [warning]
             for row in content['items']:
@@ -2982,7 +3114,7 @@ class Agents:
         rows = rows[:128]
         if count > 128:
             rows.append({"type": "text", "style": "warn", "text": f"Showing 128 of {count} agents; existing agent panes remain usable."})
-        self.ext.publish("agents-list", {"title": "Agents", "requires": ["menu"],
+        self.publish("agents-list", {"title": "Agents", "requires": ["menu"],
                                          "items": rows or [{"type": "text", "text": "No agents observed."}]})
 
     def declaration_fallback(self, key, value):
@@ -3030,13 +3162,14 @@ class Agents:
                        ("stop", "Stop agent…", "agents.stop", {"live": True}, self.can_stop(r)),
                        ("settings", "Agent settings…", "agents.config", {"live": True}, self.has_settings(r)),
                        ("pane", "Pane options…", "agents.pane", {"live": True}, True),
+                       ("startup", "Start-up details…", "agents.startup", {"live": True}, True),
                        ('notify_parent_on', 'Notify parent when idle: On', 'agent-notices.toggle', {'menu.notify_parent_on': True}, True),
                        ('notify_parent_off', 'Notify parent when idle: Off', 'agent-notices.toggle', {'menu.notify_parent_off': True}, True),
                        ("forget", "Forget agent", "agents.forget", {"menu.agent_forgettable": True}, True)]
             for i, (key, title, command, condition, supported) in enumerate(actions):
                 if supported:
                     entries[f"menu/agents.{rid}.{key}"] = {"where": "pane", "label": title, "command": command,
-                        "args": {"resource": rid}, "when": {"resource": rid, "resource_kind": "agent", **condition},
+                        "args": {"resource": rid, **({"category": "identity"} if key == "startup" else {})}, "when": {"resource": rid, "resource_kind": "agent", **condition},
                         "group": "agent", "order": 100 + i}
         return entries
 
@@ -3065,7 +3198,7 @@ class Agents:
                     self.ext.apply(ops, "agents: stale actions/panels")
                     for key in stale:
                         if key.startswith("view/"):
-                            self.ext.publish(key[5:], None)  # release this publisher's derived cache too
+                            self.publish(key[5:], None)  # release this publisher's derived cache too
             try:
                 self.ext.retrying(prune)
             except VqroError as error:
@@ -3076,6 +3209,37 @@ class Agents:
             if changed or prune_views:
                 self.ext.contribute(entries)
             self.signature = signature
+
+    def publication_targets(self):
+        """Live values, not occurrences: repeated occurrences share one declaration."""
+        agents = {rid for rid, resource in self.ext.resources.items() if resource.get('kind') == 'agent'}
+        targets = set()
+        for rid in agents:
+            entry = self.ext.value('view/' + view(rid)) or {}
+            if not entry.get('publication_paused') and (not entry.get('agent_binding') or entry.get('resource') == rid):
+                targets.add(view(rid))
+        targets.update(key[5:] for key, entry in self.ext.entries.items() if key.startswith('view/')
+                       and isinstance(entry.get('value'), dict) and entry['value'].get('agent_binding') is True
+                       and entry['value'].get('resource') in agents and not entry['value'].get('publication_paused'))
+        return targets
+
+    def publication_changed(self, target, content):
+        # Keep dedupe caches on the SAME admitted source, not a second full/compact
+        # transcript cache after an aggregate-budget rebalance.
+        if target in self.published_aliases:
+            if content is None:
+                self.published_aliases.pop(target, None)
+            else:
+                self.published_aliases[target] = content
+        for rid in tuple(self.published):
+            if view(rid) == target:
+                if content is None:
+                    self.published.pop(rid, None)
+                else:
+                    self.published[rid] = content
+
+    def publish(self, target, content, *, ordinary=False):
+        return self.display.publish(target, content, ordinary=ordinary)
 
     @staticmethod
     def binding_content(content, entry):
@@ -3108,8 +3272,7 @@ class Agents:
                 content = broken_panel(resource, error)
             canonical_content = self.binding_content(content, target)
             if canonical and self.published.get(rid) != canonical_content:
-                self.ext.publish(view(rid), canonical_content)
-                self.published[rid] = canonical_content
+                self.published[rid] = self.publish(view(rid), canonical_content, ordinary=True)
             # Alias bindings are normal agent panels backed by the same bounded
             # item stream, not another runtime or conversation attachment.
             for key, entry in list(self.ext.entries.items()):
@@ -3118,12 +3281,11 @@ class Agents:
                     alias = key[5:]
                     alias_content = self.binding_content(content, value)
                     if self.published_aliases.get(alias) != alias_content:
-                        self.ext.publish(alias, alias_content)
-                        self.published_aliases[alias] = alias_content
+                        self.published_aliases[alias] = self.publish(alias, alias_content, ordinary=True)
             if rid in self.open_send_queues:
-                self.ext.publish('agents-send-queue-' + rid, self.queue_panel(resource))
+                self.publish('agents-send-queue-' + rid, self.queue_panel(resource))
             if rid in self.open_children:
-                self.ext.publish("agents-children-" + rid, self.child_panel(resource, self.open_children[rid]))
+                self.publish("agents-children-" + rid, self.child_panel(resource, self.open_children[rid]))
             if rid in self.open_tools:
                 try:
                     table = self.tools_panel(resource, self.open_tools[rid])
@@ -3133,7 +3295,7 @@ class Agents:
                     self.log_failure(rid, "tools table", error)
                     table = broken_panel(resource, error)
                 if self.published_tools.get(rid) != table:
-                    self.ext.publish("agents-tools-" + rid, table)
+                    self.publish("agents-tools-" + rid, table)
                     self.published_tools[rid] = table
             if rid in self.open_thinking:
                 try:
@@ -3144,7 +3306,7 @@ class Agents:
                     self.log_failure(rid, "thinking table", error)
                     table = broken_panel(resource, error)
                 if self.published_thinking.get(rid) != table:
-                    self.ext.publish("agents-thinking-" + rid, table)
+                    self.publish("agents-thinking-" + rid, table)
                     self.published_thinking[rid] = table
             for category in self.open_startup.get(rid, ()):
                 try:
@@ -3155,7 +3317,7 @@ class Agents:
                     self.log_failure(rid, "start-up table", error)
                     startup = broken_panel(resource, error)
                 if self.published_startup.get((rid, category)) != startup:
-                    self.ext.publish("agents-startup-" + category + "-" + rid, startup)
+                    self.publish("agents-startup-" + category + "-" + rid, startup)
                     self.published_startup[(rid, category)] = startup
             if rid in self.open_pane:
                 try:
@@ -3166,7 +3328,7 @@ class Agents:
                     self.log_failure(rid, "pane options", error)
                     gear = broken_panel(resource, error)
                 if self.published_pane.get(rid) != gear:
-                    self.ext.publish("agents-pane-" + rid, gear)
+                    self.publish("agents-pane-" + rid, gear)
                     self.published_pane[rid] = gear
 
     def publish_gone(self, rid):
@@ -3180,15 +3342,15 @@ class Agents:
         self.published_pane.pop(rid, None)
         self.open_tools.pop(rid, None)
         if rid in self.open_thinking:
-            self.ext.publish("agents-thinking-" + rid, {"items": [{"type": "text", "style": "dim", "text": "Agent gone."}]})
+            self.publish("agents-thinking-" + rid, {"items": [{"type": "text", "style": "dim", "text": "Agent gone."}]})
         self.open_thinking.pop(rid, None)
         self.published_thinking.pop(rid, None)
         for category in self.open_startup.pop(rid, ()):
-            self.ext.publish("agents-startup-" + category + "-" + rid, {"items": [{"type": "text", "style": "warn",
+            self.publish("agents-startup-" + category + "-" + rid, {"items": [{"type": "text", "style": "warn",
                 "text": "Agent gone; start-up details are no longer current."}]})
             self.published_startup.pop((rid, category), None)
         if rid in self.open_children:
-            self.ext.publish("agents-children-" + rid, {"items": [{"type": "text", "style": "warn", "text": "Parent agent gone; child activity is no longer current."}]})
+            self.publish("agents-children-" + rid, {"items": [{"type": "text", "style": "warn", "text": "Parent agent gone; child activity is no longer current."}]})
         self.open_children.pop(rid, None)
         self.published_tools.pop(rid, None)
         entry = self.ext.entries.get("view/"+view(rid), {})
@@ -3197,7 +3359,7 @@ class Agents:
                 value.get('resource') != rid and value.get('resource') in self.ext.resources):
             return
         if entry.get("value", {}).get("owner") == "agents":
-            self.ext.publish(view(rid), {"items": [{"type": "text", "style": "warn", "text": "Agent gone (facts not currently available); no operation sent. Close this tab or use Close ended tabs."}]})
+            self.publish(view(rid), {"items": [{"type": "text", "style": "warn", "text": "Agent gone (facts not currently available); no operation sent. Close this tab or use Close ended tabs."}]})
 
     def publish_panels(self, resources=None):
         if resources is None:
@@ -3219,7 +3381,7 @@ class Agents:
                 self.sync_conversations()
             else:  # a pane's view settings or the defaults changed: redraw those panes
                 keys = [c.get("key", "") for c in event.get("changes") or [] if isinstance(c, dict)]
-                if VIEW_DEFAULTS in keys:
+                if VIEW_DEFAULTS in keys or "doc/settings/collections" in keys:
                     self.publish_panels([self.ext.resources[rid] for rid in self.conversations if rid in self.ext.resources])
                 else:
                     for key in keys:
@@ -3241,7 +3403,7 @@ class Agents:
                 if changed and rid != changed:
                     continue
                 r = self.ext.resources.get(rid)
-                self.ext.publish("agents-settings-"+rid, self.settings_panel(r) if r else {"items": [{"type": "text", "text": "Agent is gone; nothing sent."}]})
+                self.publish("agents-settings-"+rid, self.settings_panel(r) if r else {"items": [{"type": "text", "text": "Agent is gone; nothing sent."}]})
                 if not r:
                     self.open_settings.discard(rid)
             for rid in tuple(self.open_requests):
@@ -3249,9 +3411,9 @@ class Agents:
                     continue
                 r = self.ext.resources.get(rid)
                 if r:
-                    self.ext.publish("agents-requests-"+rid, self.requests_panel(r))
+                    self.publish("agents-requests-"+rid, self.requests_panel(r))
                 else:
-                    self.ext.publish("agents-requests-"+rid, {"items": [{"type": "text", "text": "Agent is gone; nothing sent."}]})
+                    self.publish("agents-requests-"+rid, {"items": [{"type": "text", "text": "Agent is gone; nothing sent."}]})
                     self.open_requests.discard(rid)
         elif kind == 'view.content' and event.get('view') == 'agent-notices':
             self.refresh()  # only availability changes declarations; status stays live
@@ -3259,7 +3421,7 @@ class Agents:
             for rid in tuple(self.open_settings):
                 resource = self.ext.resources.get(rid)
                 if resource:
-                    self.ext.publish('agents-settings-' + rid, self.settings_panel(resource))
+                    self.publish('agents-settings-' + rid, self.settings_panel(resource))
         elif kind == 'view.content' and str(event.get('view', '')).startswith('coord-requests-'):
             r = self.ext.resources.get(event['view'][len('coord-requests-'):])
             if r and r.get('kind') == 'agent':

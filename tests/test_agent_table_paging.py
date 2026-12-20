@@ -120,9 +120,9 @@ class CommandPaging(unittest.TestCase):
         fixture=source.AgentPane();fixture.setUp();self.addCleanup(fixture.doCleanups)
         values={('tool',f't{i}'):{'position':i,'title':'bash','status':'completed','content':source.text('output\n'*400)} for i in range(12)}
         fixture.feed(source.snapshot(values))
-        def group(): return next(r for r in fixture.core.live['agents-r2']['items'] if r.get('id')=='g:t0')
-        def ids(): return [r['id'] for r in group()['children'] if r.get('id','').startswith('t:')]
-        latest=ids(); footer=group()['children'][-1]
+        def rows(): return fixture.core.live['agents-r2']['items']
+        def ids(): return [r['id'] for r in rows() if r.get('id','').startswith('t:')]
+        latest=ids(); footer=next(row for row in rows() if row.get('id') == 'pager:g:t0')
         self.assertEqual(footer['type'],'chips')
         before=len(fixture.core.calls)
         fixture.core.handlers['agents.table_page'](footer['chips'][0]['args'])
