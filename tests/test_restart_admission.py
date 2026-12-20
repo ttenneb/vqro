@@ -49,6 +49,22 @@ class Admission(unittest.TestCase):
                 self.publication(2); self.assertEqual(self.inspect()['state'],'disarmed')
                 self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
 
+    def test_absolute_expiry_on_leave_is_not_drain_when_cleanup_timer_has_not_run(self):
+        from unittest.mock import patch
+        self.arm()
+        with patch('agent_restart_admission.time.monotonic',return_value=10):lease=self.enter()
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        self.ext.caller_record['author']='client:coord'
+        def late_leave(_remaining):
+            with patch('agent_restart_admission.time.monotonic',return_value=12):
+                self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
+        with patch.object(self.flow.admissions,'wait',side_effect=late_leave):
+            with self.assertRaisesRegex(VqroError,'A send to this agent did not report back'):
+                self.flow.admission({'resource':'old','reservation':'R','human_confirmed':True})
+        self.assertEqual(self.inspect()['state'],'disarmed')
+        self.assertNotIn('old',self.flow.blocked)
+        self.assertFalse(self.flow.in_flight)
+
     def test_expiry_during_human_close_is_not_a_drained_reply(self):
         from unittest.mock import patch
         self.arm(); self.enter()

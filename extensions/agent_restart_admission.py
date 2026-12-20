@@ -58,7 +58,9 @@ class AdmissionLeases:
             row=self.rows.get(token)
             if row is None:return {'released':False}
             if row['holder']!=holder:raise VqroError('Admission lease belongs to another actual caller.','forbidden')
-            return {'released':self._remove(token)}
+            expired=time.monotonic()>=row['expires']
+            return {'released':self._remove(token,expired,
+                'A send to this agent did not report back before its lease expired; restart disarmed.')}
 
     def reap(self,*,now=None,alive_authors=None):
         now=time.monotonic() if now is None else now
