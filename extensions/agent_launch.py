@@ -250,6 +250,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     prepared = prepare_placement(ext, choices)
     presentation = {k: prepared[k] for k in ('placement', 'context', '_helpers') if k in prepared}
     helpers = '_helpers' in presentation
+    helpers_note = prepared.get('_helpers_note') if show_agent is None else None
     from agent_launch_wait import install
     launches = install(ext)
     ticket = launches.reserve()
@@ -402,4 +403,14 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     record = launches.add(result['resource'], complete, failure, ticket=ticket, deadline=deadline, outcome=result['outcome'])
     record['expected_agents'] = expected_agents
     record['starting_fields'] = lambda observed: {'launch_error': known_error(observed)} if brand == 'Pi' else {}
-    return launches.wait(record)
+    answer = launches.wait(record)
+    if helpers_note:
+        answer = dict(answer, organization={'state': 'normal placement', 'reason': helpers_note})
+        if answer.get('ready') is True:
+            try:
+                ext.notify('Normal placement: ' + helpers_note + '.', 'warn')
+            except VqroError:
+                pass  # the structured reply still carries the placement note
+        # A starting/budget-expired reply performs no new RPC, preserving the
+        # existing wait seam's bounded return path and no-replay behavior.
+    return answer

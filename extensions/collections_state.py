@@ -164,6 +164,7 @@ def prepare_launch(ext, args):
     """
     args = copy.deepcopy(args)
     args.pop('_helpers', None)  # never accept a claimed parent/location from a launcher argument
+    args.pop('_helpers_note', None)
     if 'placement' in args or not hasattr(ext, 'caller'):
         return args
     owner = parent_identity(ext)
@@ -172,6 +173,9 @@ def prepare_launch(ext, args):
     context = args.get('context') or {}
     if not isinstance(context, dict):
         raise VqroError('launch context must be an object', 'invalid')
+    if 'layout' in context and (not isinstance(context['layout'], str) or not context['layout']
+                                or ext.value('layout/' + context['layout']) is None):
+        raise VqroError('parent occurrence layout is gone; select placement again', 'conflict')
     if 'layout_version' in context:
         name = context.get('layout')
         expected = context['layout_version']
@@ -181,20 +185,28 @@ def prepare_launch(ext, args):
     # Resolve the caller's actual parent occurrence FIRST, even when Helpers
     # already exists. A prior Stack is not a license to choose the first parent.
     parents = []
+    actual_parent_occurrences = 0
     for key, layout in ext.entries.items():
-        if not key.startswith('layout/') or context.get('layout') and key != 'layout/' + context['layout']:
+        if not key.startswith('layout/'):
             continue
         for node, path in walk(layout.get('value')):
             view = node.get('view')
             if not view or mapping(ext.value('view/' + view)).get('resource') != owner['identity']['resource']:
+                continue
+            actual_parent_occurrences += 1
+            if context.get('layout') and key != 'layout/' + context['layout']:
                 continue
             selector = occurrence(layout['value'], path, view)
             if ('path' in context and context['path'] != path or context.get('view') and context['view'] != view
                     or context.get('occurrence') is not None and context['occurrence'] != selector):
                 continue
             parents.append((key, layout, path, dict(owner, layout=key[7:], view=view, path=path, occurrence=selector)))
+    explicit_occurrence = 'path' in context or context.get('view') is not None or context.get('occurrence') is not None
+    if actual_parent_occurrences == 0 and not explicit_occurrence:
+        args['_helpers_note'] = 'parent has no visible pane; not added to Helpers'
+        return args  # a headless caller still gets the ordinary launch/show path
     if len(parents) != 1:
-        raise VqroError('parent occurrence is missing or ambiguous; specify placement', 'conflict')
+        raise VqroError('parent occurrence context is stale or ambiguous; specify placement', 'conflict')
     key, layout, parent_path, owner = parents[0]
     candidates = []
     for annotation_key, annotation in ext.entries.items():

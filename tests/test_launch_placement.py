@@ -194,6 +194,68 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(sum(m == 'resource.spawn' for m, _ in self.core.calls), 1)
 
 
+class HeadlessParentPlacementTests(unittest.TestCase):
+    def core(self, *, unplaced_view=False, other_layout=False):
+        from agent_fixture import FakeCore
+        core = FakeCore('pi')
+        core.caller_record = dict.fromkeys(('actor','principal','initiator'), 'p:parent')
+        core.caller_record['author'] = 'client:parent'
+        core.resources['parent'] = {'id':'parent','kind':'agent','principal':'p:parent',
+            'state':'live','available':True,'host':'parent-host','provider':'other','instance':'i',
+            'incarnation':'parent-inc','backend_ref':'parent','data':{'agent':{'epoch':'parent-epoch',
+            'session':{'id':'parent-session'}}}}
+        core.resources['parent-host'] = {'id':'parent-host','kind':'terminal','principal':'p:parent',
+            'state':'live','available':True,'bridge':True,'provider':'host','instance':'i'}
+        ops = []
+        if unplaced_view:
+            ops.append({'op':'set','key':'view/parent','value':{'kind':'panel','owner':'agents','resource':'parent'}})
+        if other_layout:
+            ops.extend([{'op':'set','key':'view/other','value':{'kind':'panel'}},
+                        {'op':'set','key':'layout/main','value':{'view':'other'}}])
+        if ops:
+            core.apply(ops, 'unplaced-parent fixture')
+        return core
+
+    def test_zero_actual_parent_occurrences_keep_normal_default_placement(self):
+        from collections_state import prepare_launch
+        for unplaced_view, other_layout in ((False,False),(True,False),(True,True)):
+            with self.subTest(unplaced_view=unplaced_view, other_layout=other_layout):
+                core = self.core(unplaced_view=unplaced_view, other_layout=other_layout)
+                prepared = prepare_launch(core, {})
+                self.assertNotIn('_helpers', prepared)
+                self.assertIn('parent has no visible pane; not added to Helpers', prepared['_helpers_note'])
+                self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_headless_default_launch_spawns_once_uses_ordinary_view_and_reports_note(self):
+        from agent_launch import launch
+        for unplaced_view in (False, True):
+            with self.subTest(unplaced_view=unplaced_view):
+                core = self.core(unplaced_view=unplaced_view)
+                result = launch(core, {'bridge':True,'argv':['never-executed']}, brand='Pi', initialize_route=lambda _: None)
+                self.assertTrue(result['ready'])
+                self.assertEqual(sum(method == 'resource.spawn' for method, _ in core.calls), 1)
+                self.assertTrue(any(method == 'agents.show' for method, _ in core.calls))
+                self.assertFalse(any(method == 'collections.observe' for method, _ in core.calls))
+                self.assertEqual(result['organization']['state'], 'normal placement')
+                self.assertEqual(result['organization']['reason'], 'parent has no visible pane; not added to Helpers')
+                self.assertTrue(any('Normal placement: parent has no visible pane; not added to Helpers' in text
+                                    for text, _ in core.notices))
+
+    def test_stale_context_is_not_mistaken_for_an_unplaced_parent(self):
+        from collections_state import prepare_launch
+        core = self.core(unplaced_view=True, other_layout=True)
+        for context in ({'layout':'missing'}, {'layout':'main','path':[0]},
+                        {'layout':'main','view':'parent'}, {'layout':'main','view':''},
+                        {'layout':'main','path':None},
+                        {'layout':'main','occurrence':{'entries':[],'view':'parent'}},
+                        {'layout':'main','layout_version':0}):
+            with self.subTest(context=context), self.assertRaises(VqroError):
+                prepare_launch(core, {'context':context})
+        core.apply([{'op':'set','key':'layout/main','value':{'view':'parent'}}], 'parent is actually placed')
+        with self.assertRaises(VqroError):
+            prepare_launch(core, {'context':{'layout':'main','path':[99]}})
+
+
 class LauncherPlacementTests(unittest.TestCase):
     def fixture(self):
         from agent_fixture import FakeCore

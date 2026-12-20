@@ -12,7 +12,11 @@ or its core-tagged bridge terminal, identifies the parent; names, focus, cwd, en
 claims and supplied parent labels do not. A repeated parent occurrence requires explicit
 occurrence context or placement. Layout paths retain their captured version. Parent annotations capture the exact view,
 layout path and occurrence selector; an existing Helpers Stack does not bypass repeated-parent
-disambiguation. Native parent restore follows that original view binding, never another alias
+disambiguation. A bound parent with **zero** placed occurrences (including a declared but
+unplaced parent view) uses normal placement and reports “parent has no visible pane; not added
+to Helpers”. Zero matches after an explicit stale occurrence selection is not this fallback:
+stale context and multiple unselected parent occurrences still refuse before spawn.
+Native parent restore follows that original view binding, never another alias
 of the same resource. A supervised nested launcher is authenticated through the core envelope's
 actual author/actor joined to `client.list`, preserving the effective principal and original
 initiator instead of demanding that its extension actor equal the parent.
