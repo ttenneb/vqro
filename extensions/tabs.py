@@ -26,14 +26,20 @@ def focus_view(node, view):
     return any(focus_view(child, view) for child in node.get("children", []))
 
 
-def show(view, title, view_value=None, args=None):
+def automatic_title_fields(title, resource):
+    # Extension-owned provenance, not a client title rule: explicit Rename removes it, even for the same text.
+    return {'tabs_auto_title': resource} if title == 'unknown command' and resource else {}
+
+
+def show(view, title, view_value=None, args=None, *, auto_resource=None):
     """Activate an existing view by default; explicit placement uses the common extension choice."""
     only_unplaced=(args or {}).get('if_unplaced') is True
     if only_unplaced:
         if 'placement' in args:raise VqroError('if_unplaced cannot combine with explicit placement.','invalid')
         ext.fresh()
+    automatic = automatic_title_fields(title, auto_resource)
     if args and 'placement' in args:
-        return place(ext, view, title, view_value, args)
+        return place(ext, view, title, view_value, args, tab_metadata=automatic)
     def attempt():
         preconditions=[]
         if only_unplaced:
@@ -46,7 +52,7 @@ def show(view, title, view_value=None, args=None):
         selection_only = False
         if view_value is not None and ext.value(f"view/{view}") != view_value:
             ops.append({"op": "set", "key": f"view/{view}", "value": view_value, "expect": ext.version(f"view/{view}")})
-        tab = {"title": title, "node": {"view": view}}
+        tab = {"title": title, "node": {"view": view}, **automatic}
         mark_ended({"tabs": [tab]})
         lay = ext.context_layout(args)  # the invoking window's layout (or the shared one)
         if lay is None:
@@ -93,8 +99,16 @@ def open_tab(args):
     if "cwd" not in spawn and ext.layout_folder(args):
         spawn["cwd"] = ext.layout_folder(args)
     r = spawn_shell(ext.vqro, spawn)["resource"]
+    # Name this new tab from what we actually requested when native metadata has not arrived yet.
+    # This is naming policy only: never fill in or rewrite the resource's observed argv/name.
+    named = dict(r)
+    if not isinstance(r.get('argv'), list) and isinstance(spawn.get('argv'), list) and spawn['argv']:
+        named['argv'] = spawn['argv']
+    if not r.get('name') and spawn.get('name'):
+        named['name'] = spawn['name']
     try:
-        return dict(show(f"term-{r['id']}", title_of(r), {"kind": "terminal", "resource": r["id"]}, args), resource=r['id'])
+        return dict(show(f"term-{r['id']}", title_of(named), {"kind": "terminal", "resource": r["id"]}, args,
+                         auto_resource=r['id']), resource=r['id'])
     except VqroError as error:
         return placement_failed(ext, r['id'], error)
 
@@ -108,7 +122,7 @@ def show_cmd(args):
         if resource is None:
             return result
         rid = resource["id"]
-        return show(f"term-{rid}", title_of(resource), {"kind": "terminal", "resource": rid}, args)
+        return show(f"term-{rid}", title_of(resource), {"kind": "terminal", "resource": rid}, args, auto_resource=rid)
     if "view" in args:
         view = required_string(args, "view")
         value = ext.value("view/" + view) or {}  # live-only views need no persisted declaration
@@ -207,7 +221,8 @@ class Shell:
         """A tab showing the new shell, started in `cwd` (the layout's folder) when it is spawned here."""
         if self.resource is None:
             self.resource = spawn_shell(ext.vqro, {"cwd": cwd} if cwd else {})["resource"]
-        return {"title": title_of(self.resource), "node": {"view": self.view()}}
+        title = title_of(self.resource)
+        return {"title": title, "node": {"view": self.view()}, **automatic_title_fields(title, self.resource['id'])}
 
     def view(self):
         return None if self.resource is None else f"term-{self.resource['id']}"
@@ -322,6 +337,7 @@ def rename_tab(args):
     if not text:
         raise VqroError("empty name", "invalid")
     tabs["tabs"][i]["title"] = text
+    tabs["tabs"][i].pop('tabs_auto_title', None)
     ext.apply([{"op": "set", "key": key, "value": root, "expect": ver}], "tabs: rename")
 
 
@@ -640,6 +656,15 @@ def mark_ended(node):
             if text.endswith(old):
                 tab["title"] = text[:-len(old)]
                 break
+        automatic = tab.get('tabs_auto_title')
+        if automatic:
+            if tab.get('title') != 'unknown command':
+                tab.pop('tabs_auto_title', None)
+            elif automatic in ids:
+                resource = ext.resources.get(automatic) or {}
+                if isinstance(resource.get('argv'), list):
+                    tab['title'] = title_of(resource)
+                    tab.pop('tabs_auto_title', None)
 
 
 resource_states = {}
@@ -647,11 +672,18 @@ resource_states = {}
 
 @ext.on_event
 def resource_state(kind, event):
-    if kind not in ("resource", "resource.removed", "missed"):
+    if kind not in ("resource", "resource.removed", "missed", "entries"):
         return
     rid = event.get("id")
-    if kind == "resource":
-        state = ended(ext.resources.get(rid))
+    if kind == 'entries':
+        # Native facts may precede the transaction that first shows their placeholder. Reconcile on that
+        # actual layout/view publication too; never wait for another resource update or a timer.
+        if not any(change.get('key', '').startswith(('layout/', 'view/')) for change in event.get('changes', [])):
+            return
+    elif kind == "resource":
+        resource = ext.resources.get(rid) or {}
+        argv = resource.get('argv')
+        state = (ended(ext.resources.get(rid)), resource.get('name'), tuple(argv) if isinstance(argv, list) else None)
         if rid in resource_states and resource_states[rid] == state:
             return  # High-frequency working/progress facts never scan or write layouts.
         resource_states[rid] = state
@@ -659,7 +691,8 @@ def resource_state(kind, event):
         resource_states.pop(rid, None)
     else:
         resource_states.clear()
-        resource_states.update((rid, ended(r)) for rid, r in ext.resources.items())
+        resource_states.update((rid, (ended(r), r.get('name'), tuple(r['argv']) if isinstance(r.get('argv'), list) else None))
+                               for rid, r in ext.resources.items())
     def attempt():
         ops = []
         for key, entry in list(ext.entries.items()):

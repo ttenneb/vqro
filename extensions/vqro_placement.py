@@ -88,8 +88,8 @@ def replaced_program(ext, view):
     return result
 
 
-def place(ext, view, title, view_value, args):
-    """Place an already existing resource/view; no execution effects or absolute-path retry."""
+def place(ext, view, title, view_value, args, *, tab_metadata=None):
+    """Place an already existing resource/view; optional extension-owned tab metadata is copied with it."""
     args = prepare(ext, args, terminal=(view_value or ext.value('view/' + view) or {}).get('kind') == 'terminal')
     choice = args['placement']
     ops = []
@@ -107,7 +107,7 @@ def place(ext, view, title, view_value, args):
     replaced = None
     if where == 'tab':
         group = node_at(root, path) if path is not None else first_tabs(root)
-        tab = {'title': title, 'node': node}
+        tab = {**(tab_metadata or {}), 'title': title, 'node': node}
         if group is None:
             root = {'tabs': [{'title': 'main', 'node': root}, tab], 'active': 1}
         else:
