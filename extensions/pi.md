@@ -148,11 +148,13 @@ a header of at most4KiB and a tail of at most512KiB, retaining at most4096 entri
 message/tool items (`historical:true`). Session-v3 header/id validation and parent-id traversal exclude
 abandoned branches within the window; projection stops at a compaction boundary. It never opens an
 unbounded `get_messages` RPC (Pi provides no paging/limit), so large history cannot overflow and close
-the native transport. A top-of-history notice counts omitted standard messages only when the bounded
-window contains the complete parent chain; otherwise it says “Earlier messages not shown (history limit)”.
-Native `messageCount` is not compatible because it includes custom records: skipped custom records alone
-never produce an earlier-messages notice. Ancestors before compaction are counted, never projected. Unreadable/unknown format or an unrepresentable tail shows
-“earlier conversation too large to show here”. Omissions mark `incomplete:history`; coverage stays
+the native transport. Missing history uses one short informational notice, “Earlier messages not shown”,
+with `display_hint: "conversation_gap"`; the publisher deduplicates it with local gap evidence. Omitted
+standard-message counts and limit explanations stay under `native.reason`, not in the displayed label.
+Counts are known only when the bounded window contains the complete parent chain. Native `messageCount`
+is not compatible because it includes custom records: skipped custom records alone never produce an
+earlier-messages notice. Ancestors before compaction are counted, never projected. An unreadable/unknown
+format or an unrepresentable tail uses the same short notice. Omissions mark `incomplete:history`; coverage stays
 `tail`, not a claim of complete reconstruction. Historical items never create an input receipt or a
 live turn; the runtime remains running and its delivery gate stays closed.
 
