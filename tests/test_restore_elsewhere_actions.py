@@ -139,6 +139,32 @@ class ElsewhereActions(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertFalse(self.ext.effects)
 
+    def test_direct_stack_terminal_switch_reaches_public_show_without_duplicate(self):
+        from test_workspace_tabs import Core, load
+        self.record['runtime'] = 'tier1-pi'
+        self.ext.entries[PREFIX + self.view]['value'] = copy.deepcopy(self.record)
+        self.ext.entries['view/here']['value'] = {'kind': 'terminal', 'resource': 'old'}
+        self.other['kind'] = 'terminal'
+        self.ext.entries['view/there']['value'] = {'kind': 'terminal', 'resource': 'other'}
+        self.ext.entries['doc/agents/terminals/other'] = {'version': 1, 'value': {'session': {'id': 'native'}}}
+        root = {'presentation': 'stack', 'id': 's', 'title': 'Stack', 'tabs': [
+            {'id': 'e', 'title': 'Other', 'node': {'view': 'there'}}]}
+        self.ext.entries['layout/main']['value'] = copy.deepcopy(root)
+        refusal = elsewhere_refusal(self.record, [self.other], self.ext.entries)
+        self.assertTrue(self.policy.record_elsewhere(self.view, self.record, 1, self.claim, refusal))
+        core = Core()
+        core.entries, core.resources = copy.deepcopy(self.ext.entries), copy.deepcopy(self.ext.resources)
+        tabs = load(core, 'tabs')['tabs']
+        self.ext.invoke = lambda name, args: tabs['show_cmd'](args) if name == 'tabs.show' else self.fail(name)
+        result = self.policy.elsewhere_action({'view': self.view, 'resource': 'other', 'action': 'switch'})
+        selector = {'entries': [{'stack_id': 's', 'stack_entry_id': 'e'}], 'view': 'there'}
+        self.assertEqual(result['client']['focus'], {'view': 'there', 'occurrence': selector})
+        self.assertEqual(result['client']['reveal'], {'occurrence': selector})
+        self.assertEqual(core.value('layout/main'), dict(root, active=0))
+        self.assertIsNone(core.value('view/term-other'))
+        self.assertFalse(core.calls)
+        self.assertFalse(self.ext.effects)
+
     def test_stop_end_or_new_epoch_never_automatically_dispatches_resume(self):
         self.block()
         self.other['state'] = 'finished'

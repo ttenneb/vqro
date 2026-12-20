@@ -106,7 +106,8 @@ class PaneBasics(unittest.TestCase):
         self.assertNotIn("input", rows[1])
         reply = self.run_(rows[1]["command"], rows[1]["args"], path=[1, 0, 0], view="a")
         self.assertEqual(self.tabs()["tabs"][1]["node"], {"split": "h", "children": [leaf("d"), leaf("a")], "sizes": [1, 1]})
-        self.assertEqual(reply["client"], {"focus": {"view": "a"}, "close": True})
+        self.assertEqual(reply["client"], {"focus": {"view": "a", "occurrence": {"entries": [], "view": "a"}},
+                                           "reveal": {"occurrence": {"entries": [], "view": "a"}}, "close": True})
 
     def test_right_click_menus_need_no_typing(self):
         # Human feedback batch 5: pane and tab menu items finish with the mouse; Zoom and Unzoom follow `zoomed`.

@@ -142,9 +142,9 @@ def show_cmd(args):
     if "view" in args:
         view = required_string(args, "view")
         value = ext.value("view/" + view) or {}  # live-only views need no persisted declaration
-        if value.get("kind") == "terminal":
-            return show_cmd(dict(args, resource=value["resource"]))
-        return show(view, args.get("title") or view, None, args)
+        # Explicit view navigation preserves its binding and occurrence. Resource-only requests above
+        # still use their ordinary canonical-view policy; never normalize a selected view into a new one.
+        return show(view, args.get("title") or value.get('title') or view, None, args)
     raise VqroError("missing resource or view (or picked from a resource chooser)", "invalid")
 
 

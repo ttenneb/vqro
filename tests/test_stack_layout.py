@@ -208,6 +208,69 @@ class StackLayoutTests(unittest.TestCase):
         self.assertEqual(result['client']['focus'], {'view': 'a', 'occurrence': selector})
         self.assertEqual(result['client']['reveal'], {'occurrence': selector})
 
+    def test_public_terminal_view_show_keeps_noncanonical_view_and_occurrence(self):
+        for explicit in (False, True):
+            core = fixture_core()
+            core.entries['view/a']['value'] = {'kind': 'terminal', 'resource': 'r1'}
+            core.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'state': 'live', 'available': True}
+            root = stack()
+            core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+            tabs = load(core, 'tabs')['tabs']
+            selector = {'entries': [{'stack_id': 's', 'stack_entry_id': 'a'}], 'view': 'a'}
+            args = {'view': 'a', 'context': {'layout': 'main'}}
+            if explicit:
+                args['occurrence'] = selector
+            else:
+                args['context']['occurrence'] = selector
+            result = tabs['show_cmd'](args)
+            self.assertEqual(result['client']['focus'], {'view': 'a', 'occurrence': selector})
+            self.assertEqual(result['client']['reveal'], {'occurrence': selector})
+            self.assertEqual(core.value('layout/main'), root)
+            self.assertIsNone(core.value('view/term-r1'))
+            self.assertEqual(core.value('view/a'), {'kind': 'terminal', 'resource': 'r1'})
+            self.assertFalse(core.calls)
+
+    def test_public_pane_extraction_recomputes_destination_selector(self):
+        from vqro_ext import select_occurrence
+        for command in ('break_out', 'move'):
+            core = fixture_core()
+            core.apply([{'op': 'set', 'key': 'view/c', 'value': {'kind': 'panel'}}], 'fixture')
+            container = {'presentation': 'stack', 'id': 's', 'title': 'Stack', 'tabs': [
+                {'id': 'e', 'title': 'Entry', 'future': 'keep', 'node': {
+                    'split': 'h', 'children': [{'view': 'a'}, {'view': 'b'}]}}]}
+            root = {'tabs': [{'title': 'Stack tab', 'node': container}, {'title': 'Other', 'node': {'view': 'c'}}]}
+            core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+            panes = load(core, 'panes')['panes']
+            old = {'entries': [{'stack_id': 's', 'stack_entry_id': 'e'}], 'view': 'a'}
+            context = {'layout': 'main', 'layout_version': 1, 'path': [0, 0, 0], 'view': 'a',
+                       'tab_path': [], 'tab_index': 0, 'stack_id': 's', 'stack_entry_id': 'e', 'occurrence': old}
+            result = panes[command]({'context': context, 'to': 2})
+            focus = result['client']['focus']
+            self.assertEqual(focus['occurrence'], {'entries': [], 'view': 'a'})
+            selected = select_occurrence(core.value('layout/main'), 'a', focus['occurrence'])
+            self.assertIsNotNone(selected)
+            with self.assertRaises(VqroError):
+                select_occurrence(core.value('layout/main'), 'a', old)
+            self.assertEqual(core.value('layout/main')['tabs'][0]['node']['tabs'][0]['future'], 'keep')
+            self.assertFalse(core.calls)
+
+    def test_ambiguous_pane_extraction_refuses_before_mutation(self):
+        for command in ('break_out', 'move'):
+            core = fixture_core()
+            container = {'presentation': 'stack', 'id': 's', 'title': 'Stack', 'tabs': [
+                {'id': 'e', 'title': 'Entry', 'node': {'split': 'h', 'children': [{'view': 'a'}, {'view': 'b'}]}}]}
+            root = {'tabs': [{'title': 'Stack tab', 'node': container}, {'title': 'Existing A', 'node': {'view': 'a'}}]}
+            core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+            panes = load(core, 'panes')['panes']
+            context = {'layout': 'main', 'layout_version': 1, 'path': [0, 0, 0], 'view': 'a',
+                       'tab_path': [], 'tab_index': 0, 'stack_id': 's', 'stack_entry_id': 'e',
+                       'occurrence': {'entries': [{'stack_id': 's', 'stack_entry_id': 'e'}], 'view': 'a'}}
+            before = copy.deepcopy(core.entries)
+            with self.assertRaises(VqroError):
+                panes[command]({'context': context, 'to': 2})
+            self.assertEqual(core.entries, before)
+            self.assertFalse(core.calls)
+
     def test_public_move_on_root_stack_refuses_normally_without_tab_context(self):
         for split_child in (False, True):
             core = fixture_core()

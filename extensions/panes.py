@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, is_stack, stack_ancestor, replace_at, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, is_stack, stack_ancestor, layout_occurrences, select_occurrence, replace_at, views_in, spawn_shell  # noqa: E402
 
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
@@ -263,6 +263,19 @@ def follow(ctx):
     return {'client': {'focus': focus}}
 
 
+def follow_moved(ctx, root, leaf):
+    """Preview the destination selector BEFORE committing; a selector change transfers no draft state."""
+    if not ctx.get('view'):
+        return None
+    matches = [context for context in layout_occurrences(root, ctx['view'])
+               if node_at(root, context['path']) is leaf]
+    if len(matches) != 1:
+        raise VqroError('moved pane destination is ambiguous; nothing moved', 'conflict')
+    selector = matches[0]['occurrence']
+    select_occurrence(root, ctx['view'], selector)  # Even an explicit selector must have one match.
+    return {'client': {'reveal': {'occurrence': selector}, 'focus': {'view': ctx['view'], 'occurrence': selector}}}
+
+
 def put(root, paths, nodes):
     for p, n in zip(paths, nodes):
         root = replace_at(root, p, n)
@@ -339,6 +352,7 @@ def make_group(args):
 @ext.command("panes.break", "Move a pane out to a new tab of its own")
 def break_out(args):
     ctx, key, ver, root, scope, found, i = arrange(args)
+    leaf = node_at(root, ctx['path'])
     unit = found[i]
     if unit == scope:
         raise VqroError("this pane is already a whole tab", "invalid")
@@ -349,8 +363,9 @@ def break_out(args):
     name = title(resource, ext.resources) if resource and ctx.get("kind") == "terminal" and "title" not in (ext.value(f"view/{ctx.get('view')}") or {}) else None
     group["tabs"].insert(t + 1, {"title": name or ctx.get("title") or "pane", "node": node})
     group["active"] = t + 1
+    reply = follow_moved(ctx, root, leaf)
     ext.apply([{"op": "set", "key": key, "value": root, "expect": ver}], "panes: break out")
-    return follow(ctx)
+    return reply
 
 
 MOVE_PICK = "panes.move-to"
@@ -381,6 +396,7 @@ def move(args):
     here = ctx["tab_index"]
     if not 0 <= to < len(tabs) or to == here:
         raise VqroError(f"pick another tab, 1 to {len(tabs)}", "invalid")
+    leaf = node_at(root, ctx['path'])
     unit = found[i]
     destination = tabs[to]
     if unit == scope:  # the pane is the whole tab: the tab goes away
@@ -392,8 +408,8 @@ def move(args):
     destination["node"] = {"split": "h", "children": [destination["node"], node], "sizes": [1, 1]}
     group = node_at(root, ctx["tab_path"])
     group["active"] = to
+    reply = follow_moved(ctx, root, leaf) or {'client': {}}
     ext.apply([{"op": "set", "key": key, "value": root, "expect": ver}], "panes: move to tab")
-    reply = follow(ctx) or {"client": {}}
     if args.get("close"):
         reply["client"]["close"] = True
     return reply
