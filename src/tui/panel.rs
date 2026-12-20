@@ -66,6 +66,8 @@ pub struct Hits {
     pub latest: Option<Rect>,
     /// Inline row buttons (`actions`): rect, row index, action index.
     pub actions: Vec<(Rect, usize, usize)>,
+    /// Table action overflow labels: rect and row index; opens the row's complete menu.
+    pub action_overflows: Vec<(Rect, usize)>,
     /// Column action cells: rect, row index, column index (visible cells only).
     pub column_actions: Vec<(Rect, usize, usize)>,
     /// Composer draft rectangles, row indices and first visible visual rows (not rules/controls).
@@ -712,7 +714,30 @@ fn facet_line(buf: &mut Buffer, area: Rect, v: &Value, st: &State, pal: &Palette
 }
 
 /// Where columns start and how wide they are, for one pane (feature `columns`).
-struct ColumnLayout { start: u16, widths: Vec<usize>, aligns: Vec<bool>, header: Option<String> }
+struct ColumnLayout { start: u16, widths: Vec<usize>, aligns: Vec<bool>, header: Option<String>, actions: Option<(u16, u16)> }
+
+fn inline_actions(item: &Value) -> impl Iterator<Item = (usize, &str)> {
+    item["actions"].as_array().into_iter().flatten().enumerate().filter_map(|(i, a)|
+        a["text"].as_str().filter(|_| a["command"].is_string()).map(|text| (i, text)))
+}
+
+/// Overflow and ordinary right-click use the same complete menu, even if a producer omitted action fallbacks.
+/// Keep published rows untouched; this is only the TUI's menu projection for table rows.
+pub(super) fn table_action_menu(item: &Value) -> Option<Value> {
+    if !item["columns"].is_array() { return None; }
+    let mut menu = item["menu"].as_array().cloned().unwrap_or_default();
+    let mut any = false;
+    for (i, text) in inline_actions(item) {
+        any = true;
+        let action = &item["actions"][i];
+        if menu.iter().any(|entry| entry["command"] == action["command"] && entry["args"] == action["args"]
+            && entry["input"] == action["input"]) { continue; }
+        let mut entry = action.clone();
+        entry["label"] = Value::String(text.to_string());
+        menu.push(entry);
+    }
+    any.then(|| { let mut row = item.clone(); row["menu"] = Value::Array(menu); row })
+}
 
 /// Cells before a row's text: indent, expander, checkbox and icon, as `draw_row` lays them out.
 fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
@@ -728,10 +753,7 @@ fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
 fn suffix_width(item: &Value) -> u16 {
     let detail = item["detail"].as_str().map(|d| icons::width(d) + 1).unwrap_or(0);
     let badge = item["badges"].get(0).and_then(|b| b["text"].as_str().map(|t| icons::width(t) + 3 + if b["spinner"] == true { 2 } else { 0 })).unwrap_or(0);
-    let actions = item["actions"].as_array().into_iter().flatten()
-        .filter(|a| a["command"].is_string()).filter_map(|a| a["text"].as_str())
-        .fold(0u16, |n, t| n.saturating_add(icons::width(t).saturating_add(3)));
-    detail.saturating_add(badge).saturating_add(actions).saturating_add(1)
+    detail.saturating_add(badge).saturating_add(1)
 }
 
 fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> ColumnLayout {
@@ -739,11 +761,23 @@ fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> Co
     let start = data.iter().map(|r| prefix_width(r, icons)).max().unwrap_or(1);
     let reserve = data.iter().map(|r| suffix_width(&r.item)).max().unwrap_or(1);
     let owned: Vec<Flat> = data.iter().map(|r| (*r).clone()).collect();
-    let widths = column_widths(spec, &owned, width.saturating_sub(start + reserve) as usize);
+    let available = width.saturating_sub(start.saturating_add(reserve)) as usize;
+    let baseline = column_widths(spec, &owned, available);
+    // Preserve each fill column's declared minimum (12 cells by default); actions may not erase the body.
+    let minimum = spec.iter().zip(&baseline).map(|(c, &w)| if c["width"] == "fill" {
+        (c["min_width"].as_u64().unwrap_or(12).min(usize::MAX as u64) as usize).min(w)
+    } else { w }).sum::<usize>().saturating_add(baseline.iter().filter(|&&w| w > 0).count().saturating_sub(1));
+    let wanted = data.iter().map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
+        n.saturating_add(icons::width(text).saturating_add(3)))).max().unwrap_or(0);
+    let action_width = (wanted as usize).min(available.saturating_sub(minimum));
+    let widths = column_widths(spec, &owned, available.saturating_sub(action_width));
+    let action_start = (start as usize).saturating_add(widths.iter().sum::<usize>())
+        .saturating_add(widths.iter().filter(|&&w| w > 0).count().saturating_sub(1)).saturating_add(1);
+    let actions = (wanted > 0).then_some((action_start.min(u16::MAX as usize) as u16, action_width as u16));
     let aligns = spec.iter().map(|c| c["align"] == "right").collect::<Vec<_>>();
     let labelled = spec.iter().any(|c| c["label"].is_string());
     let header = labelled.then(|| join_cells(spec.iter().map(|c| c["label"].as_str().unwrap_or("").to_string()).collect(), &widths, &aligns));
-    ColumnLayout { start, widths, aligns, header }
+    ColumnLayout { start, widths, aligns, header, actions }
 }
 
 /// A group's `child_table` lays out only its immediate children. Descendants and
@@ -836,6 +870,7 @@ impl ColumnLayout {
         // Client-internal padded column extent: after_text suffixes align even when the last cell is short.
         out.item["_column_extent"] = Value::from(lead + self.widths.iter().sum::<usize>()
             + self.widths.iter().filter(|&&w| w > 0).count().saturating_sub(1));
+        if let Some((left, width)) = self.actions { out.item["_table_actions"] = serde_json::json!([left, width]); }
         // `column_styles` (parallel to `columns`): a semantic style per cell, drawn over the row's text; clients
         // without it draw the cells in the row's style.
         let styled: Vec<Value> = r.item["column_styles"].as_array().into_iter().flatten().zip(&spans)
@@ -1128,7 +1163,8 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
         let prefix = if kind == "text" { text.indent + text.marker } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
         let x = row.x.saturating_add(prefix).min(row.right());
-        let right = hits.actions.iter().filter(|(r, _, _)| r.y == row.y + dy).map(|(r, _, _)| r.x.saturating_sub(1)).min().unwrap_or(row.right());
+        let right = hits.actions.iter().map(|(r, _, _)| r).chain(hits.action_overflows.iter().map(|(r, _)| r))
+            .filter(|r| r.y == row.y + dy).map(|r| r.x.saturating_sub(1)).min().unwrap_or(row.right());
         let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
         hits.text.capture(buf, rect, joins.get((dy + skip) as usize).copied().unwrap_or("\n"));
     }
@@ -1261,7 +1297,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             }
             // Right side: inline buttons (`actions`, feature actions), then detail, then badges before it.
             let mut right = row.right().saturating_sub(1);
-            if item["suffix_position"] == "after_text" {
+            if item["suffix_position"] == "after_text" && !item["_table_actions"].is_array() {
                 let actions = item["actions"].as_array().into_iter().flatten()
                     .filter(|a| a["command"].is_string()).filter_map(|a| a["text"].as_str())
                     .fold(0u16, |n, t| n.saturating_add(icons::width(t).saturating_add(3)));
@@ -1274,15 +1310,42 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 right = right.min(x.saturating_add(text_width.max(12)).saturating_add(1)
                     .saturating_add(actions).saturating_add(badges).saturating_add(detail));
             }
-            for (ai, a) in item["actions"].as_array().into_iter().flatten().enumerate().collect::<Vec<_>>().into_iter().rev() {
-                let Some(t) = a["text"].as_str().filter(|_| a["command"].is_string()) else { continue };
-                let label = format!("[{t}]");
-                let aw = icons::width(&label);
-                if right < x + aw + 12 { break; }
-                right -= aw;
-                buf.set_string(right, y, &label, ink(pal.style(Some("control"))));
-                hits.actions.push((Rect { x: right, y, width: aw, height: 1 }, i, ai));
-                right = right.saturating_sub(1);
+            if let Some(table) = item["_table_actions"].as_array().filter(|table| table.len() == 2) {
+                let left = row.x.saturating_add(table[0].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16).min(right);
+                let end = left.saturating_add(table[1].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16).min(right);
+                let actions: Vec<_> = inline_actions(item).collect();
+                let mut cursor = left;
+                let mut shown = 0;
+                for &(ai, text) in &actions {
+                    let label = format!("[{text}]");
+                    let aw = icons::width(&label);
+                    let remaining = actions.len() - shown - 1;
+                    let overflow = if remaining > 0 { icons::width(&format!("+{remaining}")).saturating_add(1) } else { 0 };
+                    if cursor.saturating_add(aw).saturating_add(overflow) > end { break; }
+                    buf.set_string(cursor, y, &label, ink(pal.style(Some("control"))));
+                    hits.actions.push((Rect::new(cursor, y, aw, 1), i, ai));
+                    cursor = cursor.saturating_add(aw).saturating_add(1);
+                    shown += 1;
+                }
+                if shown < actions.len() {
+                    let label = format!("+{}", actions.len() - shown);
+                    let aw = icons::width(&label);
+                    if cursor.saturating_add(aw) <= end {
+                        buf.set_string(cursor, y, &label, ink(pal.style(Some("control"))));
+                        hits.action_overflows.push((Rect::new(cursor, y, aw, 1), i));
+                    }
+                }
+                right = left.saturating_sub(1);
+            } else {
+                for (ai, t) in inline_actions(item).collect::<Vec<_>>().into_iter().rev() {
+                    let label = format!("[{t}]");
+                    let aw = icons::width(&label);
+                    if right < x + aw + 12 { break; }
+                    right -= aw;
+                    buf.set_string(right, y, &label, ink(pal.style(Some("control"))));
+                    hits.actions.push((Rect { x: right, y, width: aw, height: 1 }, i, ai));
+                    right = right.saturating_sub(1);
+                }
             }
             let detail = item["detail"].as_str().unwrap_or("");
             if !detail.is_empty() {
@@ -1847,6 +1910,64 @@ mod tests {
         let hits = render(&mut buf, area, &Arc::new(v), &mut state, true, &Palette::default(), &icons, None);
         assert_eq!(hits.actions.len(), 2);
         assert!(hits.actions.iter().all(|(rect, _, _)| rect.right() <= 60));
+    }
+
+    #[test]
+    fn table_action_column_aligns_prefixes_and_text_cuts_with_bounded_overflow() {
+        let items: Vec<Value> = [1, 3, 5].into_iter().map(|count| {
+            let actions: Vec<Value> = (0..count).map(|i| json!({"text":if i == 0 {"copy".to_string()} else {format!("Step {}", i + 1)},
+                "command":"fixture.action","args":{"index":i}})).collect();
+            json!({"id":format!("row-{count}"),"text":"fallback","columns":["read","the same long body text repeated for every table row and cut consistently"],"actions":actions})
+        }).collect();
+        let value = Arc::new(json!({"list_footer":false,"columns":[{"width":8},{"width":"fill","min_width":16}],"items":items}));
+        for width in [100, 48] {
+            let area = Rect::new(3, 2, width, 6);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 110, 10));
+            let mut st = State::default();
+            let hits = render(&mut buf, area, &value, &mut st, true, &Palette::default(), &Icons::default(), None);
+            let copies: Vec<Rect> = hits.actions.iter().filter(|(_, _, ai)| *ai == 0).map(|(r, _, _)| *r).collect();
+            assert_eq!(copies.len(), 3, "the first action survives for every row at width {width}");
+            assert!(copies.iter().all(|r| r.x == copies[0].x), "one shared action column at width {width}: {copies:?}");
+            let text = |y| (area.x..copies[0].x).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            assert_eq!(text(copies[0].y), text(copies[1].y));
+            assert_eq!(text(copies[0].y), text(copies[2].y));
+            for (rect, row, action) in &hits.actions {
+                let label = format!("[{}]", value["items"][*row]["actions"][*action]["text"].as_str().unwrap());
+                let painted = (rect.x..rect.right()).map(|x| buf[(x, rect.y)].symbol()).collect::<String>();
+                assert_eq!(painted, label, "action hits exactly cover their labels");
+                assert!(rect.x >= copies[0].x && rect.right() <= area.right());
+            }
+            let screen = (area.y..area.bottom()).map(|y| (area.x..area.right()).map(|x| buf[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
+            if width == 48 {
+                assert!(screen.contains("+3"), "hidden actions have a plain overflow count: {screen}");
+                assert_eq!(hits.action_overflows.len(), 2);
+                for (rect, row) in &hits.action_overflows {
+                    let visible = hits.actions.iter().filter(|(_, i, _)| i == row).count();
+                    let hidden = value["items"][*row]["actions"].as_array().unwrap().len() - visible;
+                    let painted = (rect.x..rect.right()).map(|x| buf[(x, rect.y)].symbol()).collect::<String>();
+                    assert_eq!(painted, format!("+{hidden}"));
+                    assert!(rect.x >= copies[0].x && rect.right() <= area.right());
+                    assert!(hits.actions.iter().all(|(a, _, _)| !a.intersects(*rect)));
+                }
+            } else { assert!(!screen.contains('+')); assert_eq!(hits.actions.len(), 9); assert!(hits.action_overflows.is_empty()); }
+        }
+    }
+
+    #[test]
+    fn table_action_menu_preserves_existing_equivalents_and_input_without_changing_ordinary_rows() {
+        let item = json!({"columns":["body"],"actions":[
+            {"text":"copy","command":"client.copy","args":{"text":"body"}},
+            {"text":"Edit","command":"fixture.edit","input":"New text","args":{"target":"source"}}],
+            "menu":[{"label":"Copy original","command":"client.copy","args":{"text":"body"}}]});
+        let menu = table_action_menu(&item).unwrap();
+        assert_eq!(menu["menu"].as_array().unwrap().len(), 2);
+        assert_eq!(menu["menu"][0]["label"], "Copy original");
+        assert_eq!(menu["menu"][1]["label"], "Edit");
+        assert_eq!(menu["menu"][1]["input"], "New text");
+        assert_eq!(menu["menu"][1]["args"]["target"], "source");
+        assert_eq!(item["menu"].as_array().unwrap().len(), 1, "publication is untouched");
+        let mut ordinary = item.clone(); ordinary.as_object_mut().unwrap().remove("columns");
+        assert!(table_action_menu(&ordinary).is_none(), "non-table menu policy is unchanged");
     }
 
     #[test]

@@ -2075,6 +2075,8 @@ impl App {
     }
 
     fn row_menu(&mut self, item: &Value, ctx: Value, at: Option<Position>) {
+        let table_menu = panel::table_action_menu(item);
+        let item = table_menu.as_ref().unwrap_or(item);
         let items: Vec<Item> = item["menu"].as_array().into_iter().flatten().map(Item::from_entry).filter(|i| !i.command.is_empty()).collect();
         if items.is_empty() {
             return;
@@ -3618,17 +3620,28 @@ impl App {
         }
         let cell = hits.column_actions.iter().find(|(r, _, _)| r.contains(pos)).copied();
         let inline = hits.actions.iter().find(|(r, _, _)| r.contains(pos)).copied();
-        if let Some((_, row, ai)) = cell.filter(|_| button == MouseButton::Left).or(inline) {
+        let overflow = hits.action_overflows.iter().find(|(r, _)| r.contains(pos)).copied();
+        if let Some((_, row, ai)) = cell.filter(|_| button == MouseButton::Left).or(inline).or(overflow.map(|(r, i)| (r, i, 0))) {
             // Cell and inline actions share row selection, context and the normal command/prompt path.
             let value = self.panel_value(view);
             let root = self.pstate.entry(key.to_string()).or_default();
             root.detail_focus = in_detail;
             let value = if in_detail { panel::selected_detail(&value, root).map(|(_, v)| Arc::new(v)).unwrap_or(value) } else { value };
+            let detail_owner = root.detail_for.clone();
             let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
             st.sel = row;
             // Inline buttons select their row and pane for every button, but only a left click invokes them.
             if button != MouseButton::Left { return true; }
             let st = st.clone();
+            if overflow.is_some() {
+                if let Some(row) = panel::rows(&value, &st).get(row) {
+                    ctx["row"] = json!(row.id);
+                    ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+                    if in_detail { ctx["panel_detail_owner"] = json!(detail_owner); }
+                    self.row_menu(&row.item, ctx, Some(pos));
+                }
+                return true;
+            }
             let field = if cell.is_some() { "column_actions" } else { "actions" };
             if let Some(a) = panel::rows(&value, &st).get(row).and_then(|r| r.item[field].get(ai).cloned()) {
                 if let Some(actions) = a.as_array() {
@@ -3751,7 +3764,7 @@ impl App {
             if button == MouseButton::Left { self.panel_key(key, view, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx); }
             else if button == MouseButton::Right {
                 let item = rows.get(i).map(|r| r.item.clone()).unwrap_or(Value::Null);
-                if item["menu"].is_array() { self.row_menu(&item, ctx, Some(pos)); }
+                if item["menu"].is_array() || panel::table_action_menu(&item).is_some() { self.row_menu(&item, ctx, Some(pos)); }
             }
             let st = self.pstate.entry(key.to_string()).or_default();
             if st.editing.is_none() { st.editing = Some(id); }
@@ -3763,7 +3776,7 @@ impl App {
         match button {
             MouseButton::Right => {
                 let item = rows.get(i).map(|r| r.item.clone()).unwrap_or(Value::Null);
-                if item["menu"].is_array() {
+                if item["menu"].is_array() || panel::table_action_menu(&item).is_some() {
                     self.row_menu(&item, ctx, Some(pos));
                     return true;
                 }
@@ -6555,6 +6568,40 @@ mod tests {
             app.panel_click("p", "p", at, MouseButton::Left, json!({}));
             assert!(app.quit, "plain cell keeps ordinary row activation");
         }
+    }
+
+    #[tokio::test]
+    async fn table_action_overflow_opens_the_row_menu_with_every_action() {
+        let (mut app, _) = app();
+        let actions: Vec<Value> = (0..5).map(|i| json!({"text":if i == 0 {"copy".to_string()} else {format!("Step {}",i+1)},
+            "command":if i == 4 {"client.quit"} else {"client.copy"},"args":{"text":format!("action-{i}")}})).collect();
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","list_footer":false,
+            "columns":[{"width":8},{"width":"fill","min_width":16}],
+            "items":[{"id":"source","text":"fallback","columns":["read","long table body text"],"command":"client.quit",
+                      "actions":actions,"menu":[{"label":"Existing","command":"client.copy","args":{"text":"existing"}}]}]}));
+        app.leaves = vec!["p".into()];
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(48, 12)).unwrap();
+        let mut at = None;
+        terminal.draw(|f| {
+            app.draw_view(f, "p", Rect::new(0, 0, 48, 12), true, &Palette::default(), &Icons::default());
+            for y in 0..12 { let line: String = (0..48).map(|x| f.buffer_mut()[(x,y)].symbol().to_string()).collect();
+                if let Some(x) = line.find("+3") { at = Some(Position::new(line[..x].chars().count() as u16, y)); }
+            }
+        }).unwrap();
+        let at = at.expect("overflow label must be drawn");
+        assert!(app.panel_click("p", "p", at, MouseButton::Left, json!({})));
+        assert!(!app.quit, "overflow opens the menu, never the row's command");
+        match &app.overlay {
+            Some(Overlay::Menu { items, ctx, at: anchor, mouse, .. }) => {
+                assert!(*mouse); assert_eq!(*anchor, at); assert_eq!(ctx["row"], "source");
+                assert_eq!(items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Existing","copy","Step 2","Step 3","Step 4","Step 5"]);
+                assert_eq!(items[1].args["text"], "action-0");
+            }
+            _ => panic!("overflow must open a row menu"),
+        }
+        if let Some(Overlay::Menu { sel, .. }) = app.overlay.as_mut() { *sel = 5; }
+        app.activate_overlay();
+        assert!(app.quit, "even the final hidden action remains reachable");
     }
 
     #[tokio::test]
