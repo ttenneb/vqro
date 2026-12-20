@@ -19,7 +19,7 @@ fn bound_owner_kind_is_literal_but_unknown_and_unset_owner_are_attributed() {
         let frame = agent::frame(&args, &caller("owner-unset"), &Value::Null).unwrap();
         assert_eq!(frame.rendering, "attributed_user");
         assert_eq!(frame.origin["kind"], kind);
-        assert!(frame.header.unwrap().starts_with("from owner-unset via extension:coord"));
+        assert_eq!(frame.header.as_deref(), Some("Message from unknown sender (unverified)\n\n"));
     }
 }
 
@@ -30,7 +30,7 @@ fn owner_is_proven_by_recorded_identity_not_a_human_label() {
     let human = agent::frame(&args, &caller("owner"), &owner).unwrap();
     assert!(human.header.is_none());
     let worker = agent::frame(&args, &caller("worker"), &owner).unwrap();
-    assert!(worker.header.unwrap().contains("asserted kind: human"));
+    assert_eq!(worker.header.as_deref(), Some("Message from unknown sender (unverified)\nForwarded attribution is unverified.\n\n"));
     assert_eq!(worker.origin["principal"], "worker");
 }
 #[test]
@@ -60,10 +60,7 @@ fn inbox_sender_is_preserved_as_an_assertion_not_transport_identity() {
     let args = json!({"origin":{"kind":"agent","sender":{"principal":"original-sender","provenance":"inbox-record"}}});
     let frame = agent::frame(&args, &caller("dispatcher"), &Value::Null).unwrap();
     let header = frame.header.unwrap();
-    assert!(
-        header
-            .starts_with("from original-sender via extension:coord (sender asserted by extension)")
-    );
+    assert_eq!(header, "Message from unknown sender (unverified)\n\n");
     assert_eq!(frame.origin["principal"], "dispatcher");
     assert!(
         frame.origin["claimed"]

@@ -1,5 +1,16 @@
 # Build plan
 
+## Bound sender display names (2026-12-19, candidate)
+
+Pi, Codex and shared Claude input framing use a short sender name from the unique launcher-bound agent's public
+resource facts (top-level principal, then agent-facts principal), never a hello label or caller classification.
+Unbound/ambiguous senders and inbox-record assertions are plainly unverified. The receiving model keeps its native
+user role; owner input remains byte-exact. Raw identity and claims remain in receipt/message metadata, reachable
+under collapsed Sender details in the agent pane. The pane uses the same binding join and no longer displays raw
+principal or claimed-agent fallbacks as names. Old native history is not rewritten or parsed. RED-first tests cover
+name lookup, spoof/ambiguity refusal, all three framing paths, retained metadata, fallback rendering and the updated
+content-origin conformance contract. Adapter-class review and the merge FULL gate precede installation.
+
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 

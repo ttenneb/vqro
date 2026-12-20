@@ -57,7 +57,7 @@ fn a_native_template_sharing_a_builtin_name_stays_in_the_refusal_set(){
     // but Pi would still expand "/compact", so a literal send of it must be refused.
     let mut c=Commands::default();c.observe(&json!({"commands":[{"name":"compact","source":"prompt"},{"name":"review","source":"prompt"}]}));
     let names=c.slash_names().unwrap();assert!(names.contains(&"compact".to_string()) && names.contains(&"review".to_string()));
-    let ctx=contract::Context {caps_rev:1,epoch:"e1",session:Some("s1"),owner_proven:true,images:true,literal:true,slash_names:Some(&names)};
+    let ctx=contract::Context {caps_rev:1,epoch:"e1",session:Some("s1"),owner_proven:true,sender_name:None,images:true,literal:true,slash_names:Some(&names)};
     let args=json!({"v":0,"caps_rev":1,"epoch":"e1","guard":{"session":"s1"},"mode":"start","delivery":"d1","render":["user"],
         "origin":{"principal":"p","actor":"p","kind":"human"},"content":[{"type":"text","text":"/compact now"}]});
     assert_eq!(contract::send(&args,&ctx).err().unwrap().kind,"unsupported");

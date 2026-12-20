@@ -346,7 +346,7 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
     let mut args=effect.args.clone();effect.attribution.causality.annotate(&mut args);let args=&args;
     {
         let agent=shared.agent.lock().unwrap();let current=agent.signals.current();
-        let context=contract::Context {caps_rev:agent.caps()["rev"].as_u64().unwrap(),epoch:agent.epoch(),session:if agent.session_pending{None}else{current.metadata["sessionId"].as_str()},owner_proven:false,
+        let context=contract::Context {caps_rev:agent.caps()["rev"].as_u64().unwrap(),epoch:agent.epoch(),session:if agent.session_pending{None}else{current.metadata["sessionId"].as_str()},owner_proven:false,sender_name:None,
             images:agent.caps()["agent.send"]["content"]["types"].as_array().is_some_and(|types|types.iter().any(|kind|kind=="image")),literal:true,slash_names:None};
         if let Err(error)=contract::common(args,&context){return rejected(error.kind,error.message);}
     }
@@ -364,7 +364,8 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
                 Ok(Ok(owner))=>contract::recorded_owner(&effect.attribution,&owner),_=>false,
             };
             timing.mark(vqro::send_timing::Stage::Owner);
-            let result=send(shared,&bound,effect.deadline,owner_proven,&mut timing).await;
+            let sender_name=if owner_proven{None}else{vqro::provider_client::agent::sender_name(provider,&bound,&effect.attribution,effect.deadline).await};
+            let result=send_with_sender(shared,&bound,effect.deadline,owner_proven,sender_name.as_deref(),&mut timing).await;
             timing.finish();
             result
         },
@@ -395,7 +396,7 @@ fn native_message(reply:&native::Reply)->String {reply.error.as_str().unwrap_or(
 /// both stay `admitted` (placement unknown), as does an ACK without a disposition.
 fn ack_stage(reply:&native::Reply)->&'static str {if reply.data["disposition"]=="queued" {"queued"} else {"admitted"}}
 fn record_receipt(shared:&Shared,delivery:&str,value:Value){shared.agent.lock().unwrap().receipt(delivery,value);shared.wake();}
-async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool,timing:&mut vqro::send_timing::Trace)->Result<Outcome,ProviderError> {
+async fn send_with_sender(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool,sender_name:Option<&str>,timing:&mut vqro::send_timing::Trace)->Result<Outcome,ProviderError> {
     let prepared={
         let agent=shared.agent.lock().unwrap();let current=agent.signals.current();
         if agent.configuration.pending{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","native configuration change is unresolved");}
@@ -405,7 +406,7 @@ async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool
         // runner reads live maps), and Pi reports no change: the start-up get_commands list is no proof that a
         // /name is free. The slash namespace is then unknown: every leading /name is refused (contract::send).
         let slash_names=if agent.expanders_on{None}else{agent.commands.slash_names()};
-        let context=contract::Context {caps_rev:agent.caps()["rev"].as_u64().unwrap(),epoch:agent.epoch(),session:current.metadata["sessionId"].as_str(),owner_proven,
+        let context=contract::Context {caps_rev:agent.caps()["rev"].as_u64().unwrap(),epoch:agent.epoch(),session:current.metadata["sessionId"].as_str(),owner_proven,sender_name,
             images:agent.caps()["agent.send"]["content"]["types"].as_array().is_some_and(|types|types.iter().any(|kind|kind=="image")),literal:true,
             slash_names:slash_names.as_deref()};
         let prepared=match contract::send(args,&context){Ok(prepared)=>prepared,Err(error)=>{timing.mark(vqro::send_timing::Stage::Preflight);return rejected(error.kind,error.message)}};

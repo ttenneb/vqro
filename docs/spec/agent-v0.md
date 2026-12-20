@@ -598,27 +598,38 @@ concatenated.
   guessed from request text, ids, prefixes or the workspace owner. The adapter binds these identity fields to the
   core-supplied effect attribution: any supplied value that differs is rejected **`forbidden` before any native
   write**. Caller-classified `kind` and `agent` are retained only as claims with **asserted provenance** (`claimed`
-  lists those present classification fields), rendered
-  as claimed rather than inferred or certified from a principal's spelling. Such a classification alone never
+  lists those present classification fields), retained in receipt/message metadata and available under collapsed
+  **Sender details**, never promoted to a native sender name or certified from a principal's spelling. Such a classification alone never
   proves an owner rendering is authorized. The agents extension classifies only bound identity: a unique agent
   binding takes precedence, then the configured owner principal, otherwise `unknown`; hello client names are not
   evidence. `owner` denotes that principal, not personhood. For inbox dispatch, `sender` contains the record's unchanged
   admission-time `from` fields plus `provenance: "inbox-record"`: an assertion by the coordination extension from
-  its protected record, **not a core attestation**. Show **from `<sender>` via `<actor>`**, keeping this original
-  sender distinct from the current transport identity. Asynchronous dispatch has no end-to-end core proof of
+  its protected record, **not a core attestation**. Keep that assertion distinct from the current transport
+  identity in receipt/message metadata; the native header says **unknown sender (unverified)** rather than
+  presenting an assertion as a bound agent name. Asynchronous dispatch has no end-to-end core proof of
   the original sender in v0; never invent retained callback proofs or implicit delegation to conceal that gap.
-  `quoted? {label, principal?, kind?}` is separately asserted provenance (a forwarded message's original author)
-  and is rendered as a claim, never as core identity.
+  `quoted? {label, principal?, kind?}` is separately asserted provenance (a forwarded message's original author),
+  retained in metadata, never as core identity. Non-owner native input with a quote says **Forwarded attribution
+  is unverified.**, not an asserted author name.
   Pi and Codex retain the core-bound origin in receipt metadata, never as serialized JSON metadata in model input.
   For a core-recorded current owner with kind `owner` (or legacy `human`), its native content is exactly the typed content
   (including on the default attributed route: no sender or quoted-provenance metadata block). Ownership requires
   the current valid public owner entry to match the recorded principal; unknown/unprovable ownership stays framed.
   Unknown and future kind names never by themselves refuse a send: use attributed user framing. This includes
   `OWNER_UNSET` (`owner-unset`): sends still reach the native user role with framing, retain kind `unknown`, and the
-  transcript labels them `User`, never `You` or human. No implicit owner bootstrap or identity is invented.
-  Every other sender uses the short plain-text `from <sender> via <actor>` header with labelled asserted `kind`
-  and supplied `agent` claims, and a supplied inbox sender is explicitly extension-asserted. Any quoted label is
-  plain text explicitly marked asserted. These labels do not upgrade the native user role or confer authority.
+  transcript labels them `Message from unknown sender`, never `You` or human. No implicit owner bootstrap or identity is invented.
+  Every other sender uses the short plain-text **Message from `<display name>`** header, resolved only by
+  matching the core-recorded effective principal to exactly one launcher-bound agent in public resource facts
+  (`resource.principal`, or `data.agent.principal` when the top-level binding is absent). Terminal aliases do
+  not create agent ambiguity; multiple matching agents do. Names must be nonblank single-line text of at most
+  256 UTF-8 bytes without control/format characters. Missing/ambiguous/unavailable bindings or invalid names
+  produce **Message from unknown sender (unverified)**, never a hello label or a claimed `kind`, `agent` or `sender`.
+  A supplied inbox `sender` always remains unverified. Name lookup is read-only and bounded by the existing
+  effect deadline; failure does not invent a binding or resend input. The name is a display observation, not
+  unique identity or authority. Full principal/actor/initiator and claim fields remain in receipt/message
+  metadata; the pane exposes them in collapsed **Sender details**. Native role and owner rendering are unchanged.
+  This applies to Pi, Codex and the shared Claude framing path. Native history predating this change retains
+  its old wording; renderers never parse or strip user text that resembles a former frame.
   Frame metadata is single-line text: principal/actor, claimed kind/agent, sender or sender.principal, and quoted
   label/principal/kind reject Unicode Cc, Cf, Zl and Zp characters as `invalid` before any native write. This
   validation never filters or rewrites the literal content body.

@@ -29,6 +29,7 @@ struct Core {
     auto_credit: Arc<Mutex<BTreeSet<u64>>>,
     reject_syncs: Arc<std::sync::atomic::AtomicBool>,
     owner: Arc<Mutex<Value>>,
+    sender_resources: Arc<Mutex<Value>>,
     changed: watch::Receiver<u64>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -51,6 +52,8 @@ impl Core {
         let reject = reject_syncs.clone();
         let owner = Arc::new(Mutex::new(Value::Null));
         let owner_read = owner.clone();
+        let sender_resources = Arc::new(Mutex::new(json!({"resources":[]})));
+        let resources_read = sender_resources.clone();
         let (changed, changed_rx) = watch::channel(0);
         let server = peer.clone();
         let expected_token = expected_token.to_string();
@@ -75,6 +78,7 @@ impl Core {
                                 json!({"provider":params["name"],"generation":generation,"resume_token":"resume-native",
                                     "limits":{"stream_window_bytes":262144,"max_record_bytes":1048576}})
                             }
+                            "resource.list" => resources_read.lock().unwrap().clone(),
                             "workspace.get" => {
                                 assert_eq!(params["key"], vqro::principal::OWNER_KEY);
                                 recorded
@@ -160,6 +164,7 @@ impl Core {
             auto_credit,
             reject_syncs,
             owner,
+            sender_resources,
             changed: changed_rx,
             reader,
         }
@@ -394,7 +399,7 @@ async fn owner_human_is_literal_only_after_valid_current_public_owner_read() {
             );
             assert_eq!(
                 native[0]["text"],
-                "from p:test via actor:test\nasserted kind: human"
+                "Message from unknown sender (unverified)"
             );
         }
     }
@@ -452,6 +457,7 @@ async fn provider_wire_binds_omitted_identity_and_rejects_spoofing_before_native
             .lines()
             .any(|line| serde_json::from_str::<Value>(line).unwrap()["method"] == "turn/start")
     );
+    *core.sender_resources.lock().unwrap() = json!({"resources":[{"kind":"agent","principal":"p:test","name":"Bound sender"}]});
     let mut args = send("ui-kind-only");
     args["origin"] = json!({"kind":"human"});
     let result = core
@@ -471,12 +477,12 @@ async fn provider_wire_binds_omitted_identity_and_rejects_spoofing_before_native
         .collect();
     assert_eq!(calls.len(), 1);
     let text = calls[0]["params"]["input"][0]["text"].as_str().unwrap();
-    assert_eq!(text, "from p:test via actor:test\nasserted kind: human");
+    assert_eq!(text, "Message from Bound sender");
     assert!(
         !text.contains("client:wire:99"),
         "actual author is not substituted for principal or actor"
     );
-    assert!(text.contains("asserted kind: human"));
+    assert!(!text.contains("asserted kind"));
     finish(child).await;
     core.close().await;
 }

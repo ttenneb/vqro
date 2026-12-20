@@ -39,7 +39,7 @@ pub(super) async fn observe(shared: &std::sync::Arc<super::Shared>, args: &Value
     let agent = shared.agent.lock().unwrap();
     let current = agent.signals.current();
     let context = contract::Context { caps_rev: agent.caps()["rev"].as_u64().unwrap(), epoch: agent.epoch(),
-        session: current.metadata["sessionId"].as_str(), owner_proven: false, images: false, literal: true, slash_names: None };
+        session: current.metadata["sessionId"].as_str(), owner_proven: false, sender_name: None, images: false, literal: true, slash_names: None };
     if let Err(error) = contract::common(args, &context) { return rejected(error.kind, error.message); }
     let session = agent.session.as_ref().unwrap_or(&Value::Null);
     let model = &session["model"];
@@ -63,7 +63,7 @@ pub(super) async fn dispatch(shared: &std::sync::Arc<super::Shared>, args: &Valu
         let mut agent = shared.agent.lock().unwrap();
         let current = agent.signals.current();
         let context = contract::Context { caps_rev: agent.caps()["rev"].as_u64().unwrap(), epoch: agent.epoch(),
-            session: current.metadata["sessionId"].as_str(), owner_proven: false, images: false, literal: true, slash_names: None };
+            session: current.metadata["sessionId"].as_str(), owner_proven: false, sender_name: None, images: false, literal: true, slash_names: None };
         if let Err(error) = contract::common(args, &context) { return rejected(error.kind, error.message); }
         let message = match request(args, &current.metadata, agent.state() == "idle", agent.queue.as_ref(),
                                     agent.configuration.pending || agent.session_pending) {

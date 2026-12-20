@@ -14,7 +14,6 @@ import time
 from vqro_display import plain
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")  # CSI, OSC, 2-byte escapes
-ACTORS = {"agents": "agents UI"}  # recorded actor -> how it reads in a label
 ROLE_LABEL = {"thought": "Thinking", "coordination": "Coordination", "system": "System"}
 TOOL_ICON = {"pending": "…", "running": "…", "completed": "✓", "failed": "✗", "cancelled": "⊘"}
 # Normal acknowledgement/insertion needs no label. Other stages retain evidence and uncertainty in plain words.
@@ -316,22 +315,18 @@ class Names:
         self._principals = None
 
     def by_principal(self, principal):
-        """The one resource the launcher tagged with this principal (resource.principal; an agent over its terminal),
-        or None when no single resource does."""
+        """The unique launcher-bound agent (top-level principal takes precedence over agent facts)."""
         if self._principals is None:
-            # Only a tag exactly one agent carries names it (a multi-endpoint host may tag several, or its terminal and
-            # its agent share one): an ambiguous tag names nobody, and the principal itself is shown.
             holders = {}
             for rid, r in self.resources.items():
-                tag = r.get("principal") if isinstance(r, dict) else None
-                if isinstance(tag, str) and tag != "undeclared":
+                if not isinstance(r, dict) or r.get("kind") != "agent":
+                    continue
+                data = r.get("data") if isinstance(r.get("data"), dict) else {}
+                facts = data.get("agent") if isinstance(data.get("agent"), dict) else {}
+                tag = r.get("principal") or facts.get("principal")
+                if isinstance(tag, str) and tag not in ("", "undeclared", "owner-unset"):
                     holders.setdefault(tag, []).append((rid, r))
-            self._principals = {}
-            for tag, found in holders.items():
-                agents = [h for h in found if h[1].get("kind") == "agent"]
-                pick = agents if agents else found
-                if len(pick) == 1:
-                    self._principals[tag] = pick[0]
+            self._principals = {tag: found[0] for tag, found in holders.items() if len(found) == 1}
         return self._principals.get(principal)
 
     def agent_name(self, rid):
@@ -347,27 +342,17 @@ class Names:
             return ROLE_LABEL[role], "dim" if role in ("thought", "system") else None, role
         origin = value.get("origin") if isinstance(value.get("origin"), dict) else {}
         principal = origin.get("principal")
-        known = isinstance(principal, str) and principal not in ("undeclared", "owner-unset")
+        known = isinstance(principal, str) and principal not in ("", "undeclared", "owner-unset")
         if known and self.owner is not None and principal == self.owner:
             return "You", "you", "you"  # the workspace owner's principal, as the core recorded it
-        holder = self.by_principal(principal) if known else None
-        if holder is not None:  # the core-recorded sender is a resource the launcher tagged with that principal
-            rid, r = holder
-            what = f" (agent {plain(rid)})" if r.get("kind") == "agent" else ""
-            return f"Message from {self.agent_name(rid)}{what}", "other_agent" if r.get("kind") == "agent" else "plain", "principal:" + principal
-        if origin.get("kind") == "agent" or origin.get("agent"):  # only claimed: say so
-            rid = origin.get("agent")
-            name = self.agent_name(rid) if isinstance(rid, str) else plain(str(principal or "an agent"))
-            claim = f" (claimed agent {plain(rid)})" if isinstance(rid, str) else " (claimed agent)"
-            return (f"Message from {name}{claim}", "other_agent",
-                    "agent:" + (rid if isinstance(rid, str) else str(principal)))
-        if origin.get("kind") == "human" and not known:
-            # As recorded, never inferred to be the viewer: an undeclared human, and the actor that sent it.
-            actor = origin.get("actor")
-            via = f"via {ACTORS.get(actor, plain(str(actor)))}, " if isinstance(actor, str) and actor else ""
-            return f"Human ({via}undeclared)", "bold", "human:undeclared"
-        if known:
-            return "Message from " + plain(principal), "plain", "human:" + principal
+        holder = self.by_principal(principal) if known and origin.get("sender") is None else None
+        if holder is not None:
+            name = holder[1].get("name")
+            if (isinstance(name, str) and name.strip() and len(name.encode()) <= 256
+                    and plain(name) == name and not any(c in name for c in "\n\r\u2028\u2029")):
+                return "Message from " + name, "other_agent", "principal:" + principal
+        if origin:
+            return "Message from unknown sender", "plain", "human:" + principal if known else "human:undeclared"
         return "User", "bold", "user"  # no recorded origin: nothing assumed
 
     def sender_name(self, key):
@@ -378,8 +363,8 @@ class Names:
             return self.agent_name(key[6:])
         if key.startswith("principal:"):
             holder = self.by_principal(key[10:])
-            return self.agent_name(holder[0]) if holder else plain(key[10:])
-        return {"you": "You", "user": "User (no origin)", "human:undeclared": "Human (undeclared)"}.get(key, plain(key.split(":", 1)[-1]))
+            return self.agent_name(holder[0]) if holder else "Unknown sender"
+        return {"you": "You", "user": "User (no origin)"}.get(key, "Unknown sender")
 
 
 def transform_names(names):
@@ -1728,7 +1713,12 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if key in view["hidden_senders"]:
             return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
         if value.get("role") == "user":
-            return framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
+            rendered = framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
+            if isinstance(value.get("origin"), dict):
+                metadata = {field: value[field] for field in ("origin", "quoted", "delivery") if field in value}
+                rendered.append({"id": "sender:" + eid, "text": "Sender details", "style": "dim", "expanded": False,
+                                 "children": lines(json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2), "dim")})
+            return rendered
         return framed(eid, value, body) if other else body
 
     def turn(items, boundary, latest=False):

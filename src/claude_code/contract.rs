@@ -119,6 +119,11 @@ pub fn send(
     owner: &Value,
     uuid: String,
 ) -> Result<Send, Refusal> {
+    send_with_sender(args, state, attribution, owner, uuid, None)
+}
+
+pub fn send_with_sender(args: &Value, state: &State, attribution: &Attribution,
+                        owner: &Value, uuid: String, sender_name: Option<&str>) -> Result<Send, Refusal> {
     common(args, state)?;
     if !state.ready || !state.literal_supported() {
         return Err(fail(
@@ -171,7 +176,7 @@ pub fn send(
     if state.receipts.len() >= 256 && state.receipts.keys().all(|id| state.delivery_active(id)) {
         return Err(fail("overloaded", "all retained deliveries remain active"));
     }
-    let frame = agent::frame(args, attribution, owner).map_err(|e| fail(e.kind, e.message))?;
+    let frame = agent::frame_with_sender(args, attribution, owner, sender_name).map_err(|e| fail(e.kind, e.message))?;
     // C2 already lifts these into recorded attribution. Refuse conflicts even on a fake/misbehaving peer.
     for (field, recorded) in [
         ("cause", attribution.causality.cause.clone()),

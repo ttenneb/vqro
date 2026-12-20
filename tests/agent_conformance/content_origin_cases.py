@@ -376,14 +376,17 @@ def model_origin(message, rendering, expected, supplied, *, sender=None):
     # Original content starts at this independently checked literal marker.
     # Claims planted in the input body cannot stand in for framing metadata.
     header = text.split("D17-body:", 1)[0]
-    principal = sender["principal"] if sender else expected["principal"]
-    check(framed_origin(header, principal, expected["actor"]), "native envelope omitted exact sender/current-actor frame")
+    # Native headers use only independently resolved launcher names, never origin.kind/agent/sender claims.
+    # D17's route principals are deliberately unbound; a named fixture must supply its independently read name.
+    name = expected.get('sender_name') if sender is None else None
+    expected_header = 'Message from ' + name if name else 'Message from unknown sender (unverified)'
+    actual = header.strip()
+    if supplied.get('quoted'):
+        actual = actual.replace('Forwarded attribution is unverified.', '').strip()
+    check(actual == expected_header, 'native sender header differs from bound name or unknown sender; internal claims are not display names')
     if sender:
-        check(sender_assertion(header, sender),
-              "inbox-record provenance was not labeled as this sender's extension assertion in the model frame")
-        check(expected["principal"] != principal and expected.get("initiator") != principal,
-              "dispatch identity was rewritten to the original inbox sender", component="harness")
-    model_claims(header, supplied, frame=(principal, expected['actor']), sender=sender)
+        check(expected['principal'] != sender['principal'] and expected.get('initiator') != sender['principal'],
+              'dispatch identity was rewritten to the original inbox sender', component='harness')
     return text
 
 

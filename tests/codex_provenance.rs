@@ -18,11 +18,11 @@ fn send() -> Value {
 fn bound_owner_kind_keeps_literal_user_input() {
     let mut args = send();
     args["origin"]["kind"] = json!("owner");
-    let prepared = endpoint().prepare_send_with_context(&args, vqro::codex::SendContext { owner_proven: true }).unwrap();
+    let prepared = endpoint().prepare_send_with_context(&args, vqro::codex::SendContext { owner_proven: true, ..Default::default() }).unwrap();
     assert_eq!(prepared.params["input"].as_array().unwrap().len(), 2);
     assert_eq!(prepared.params["input"][0]["text"], "first");
     // A caller's owner classification alone never bypasses attribution.
-    assert!(endpoint().prepare_send(&args).unwrap().params["input"][0]["text"].as_str().unwrap().starts_with("from p:sender via actor:sender"));
+    assert_eq!(endpoint().prepare_send(&args).unwrap().params["input"][0]["text"], "Message from unknown sender (unverified)");
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn unknown_and_future_kinds_send_as_attributed_user_including_owner_unset() {
         args["origin"] = json!({"kind":kind,"principal":"owner-unset","actor":"extension:agents"});
         args["render"] = json!(["user", "attributed_user"]);
         let prepared = endpoint().prepare_send(&args).unwrap();
-        assert_eq!(prepared.params["input"][0]["text"], format!("from owner-unset via extension:agents\nasserted kind: {kind}"));
+        assert_eq!(prepared.params["input"][0]["text"], "Message from unknown sender (unverified)");
         assert_eq!(prepared.params["input"][1]["text"], "first");
     }
 }
@@ -147,7 +147,7 @@ fn d17_plain_frame_keeps_claims_asserted_and_proved_owner_body_byte_exact() {
     let call = endpoint().prepare_send(&bound).unwrap();
     assert_eq!(
         call.params["input"][0]["text"],
-        "from p:inbox-original via extension:coord (sender asserted by extension)\nasserted kind: agent\nasserted agent: D17-asserted-agent"
+        "Message from unknown sender (unverified)"
     );
     assert_eq!(call.params["input"][1]["text"], "first");
     assert_eq!(call.params["input"][2]["text"], "second");
@@ -174,7 +174,7 @@ fn d17_plain_frame_keeps_claims_asserted_and_proved_owner_body_byte_exact() {
         args["content"] = json!([{"type":"text","text":text}]);
         let bound = vqro::codex::bind_origin(&args, &attribution).unwrap();
         let call = endpoint()
-            .prepare_send_with_context(&bound, vqro::codex::SendContext { owner_proven: true })
+            .prepare_send_with_context(&bound, vqro::codex::SendContext { owner_proven: true, ..Default::default() })
             .unwrap();
         let input = call.params["input"].as_array().unwrap();
         assert_eq!(input.len(), 1);
@@ -185,17 +185,17 @@ fn d17_plain_frame_keeps_claims_asserted_and_proved_owner_body_byte_exact() {
         let unproved = endpoint().prepare_send(&bound).unwrap();
         assert_eq!(
             unproved.params["input"][0]["text"],
-            "from human:D17-principal via extension:coord\nasserted kind: human"
+            "Message from unknown sender (unverified)"
         );
     }
     args["origin"] = json!({"kind":"agent"});
     let bound = vqro::codex::bind_origin(&args, &attribution).unwrap();
     let claimed_agent = endpoint()
-        .prepare_send_with_context(&bound, vqro::codex::SendContext { owner_proven: true })
+        .prepare_send_with_context(&bound, vqro::codex::SendContext { owner_proven: true, ..Default::default() })
         .unwrap();
     assert_eq!(
         claimed_agent.params["input"][0]["text"],
-        "from human:D17-principal via extension:coord\nasserted kind: agent"
+        "Message from unknown sender (unverified)"
     );
 }
 

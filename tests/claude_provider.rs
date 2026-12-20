@@ -84,8 +84,12 @@ impl Core {
         loop {
             let frame = self.recv().await;
             if frame["method"] == "resource.list" {
-                assert_eq!(frame["params"]["id"], "r/fixture");
-                self.reply(&frame, json!({"resources":[{"id":"r/fixture","provider":"fixture-backend","instance":"backend-instance","host":null,"state":"live","available":true}]})).await;
+                if frame["params"].get("id").is_some() {
+                    assert_eq!(frame["params"]["id"], "r/fixture");
+                    self.reply(&frame, json!({"resources":[{"id":"r/fixture","provider":"fixture-backend","instance":"backend-instance","host":null,"state":"live","available":true}]})).await;
+                } else {
+                    self.reply(&frame, json!({"resources":[{"kind":"agent","name":"Bound sender","data":{"agent":{"principal":"owner"}}}]})).await;
+                }
             } else if frame["method"] == "workspace.get" {
                 assert_eq!(frame["params"]["key"], "doc/principals/owner");
                 self.reply(&frame, json!({"value":"owner"})).await;
@@ -338,6 +342,16 @@ async fn synthetic_process_provider_vertical_slice() {
         "unknown"
     );
     assert_eq!(shared.state.lock().unwrap().input_ledger()["pending"], 0);
+    let mut named = send_args(&shared, "delivery-bound", vec![json!({"type":"text","text":"bound report"})]);
+    named["origin"] = json!({"kind":"unknown"});
+    let sent = core.invoke(&shared, &provider, &mut requests, "agent.send", named).await;
+    assert_eq!(sent["result"]["outcome"], "dispatched");
+    until(&shared, |s| s.receipt("delivery-bound")["stage"] == "completed" && s.status() == "idle").await;
+    let records = inputs(&log);
+    let named = records.iter().filter(|v| v["type"] == "user").last().unwrap();
+    assert_eq!(named["message"]["content"][0]["text"], "Message from Bound sender\n\n");
+    assert_eq!(named["message"]["content"][1]["text"], "bound report");
+    assert_eq!(shared.state.lock().unwrap().receipt("delivery-bound")["origin"]["kind"], "unknown");
     let before = inputs(&log).len();
     let duplicate = core
         .invoke(&shared, &provider, &mut requests, "agent.send", args)

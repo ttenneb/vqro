@@ -254,15 +254,14 @@ async fn c2_effect_identity_mismatch_is_forbidden_before_any_native_write(){
         let wire=json!({"jsonrpc":"2.0","id":index,"method":"effect.invoke","params":{"generation":1,"effect":format!("e{index}"),"op":"agent.send","ref":"agent","incarnation":"","args":args,"deadline_ms":2000,"principal":"p:sender","actor":"extension:coord","initiator":"p:original","cause":{"kind":"delivery","id":"original-delivery","provenance":"asserted","extra":"preserved"},"correlation":"root-only-thread"}});
         core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();let request=core.requests.as_mut().unwrap().recv().await.unwrap();let Request::Effect(effect)=request else{panic!("not an effect")};
         let result=if field.is_none(){
-            let respond_owner=async {let get=core.recv().await;assert_eq!(get["method"],"workspace.get");assert_eq!(get["params"]["key"],vqro::principal::OWNER_KEY);core.reply(&get,json!({"value":"actual-owner"})).await;};
-            let (result,())=tokio::join!(invoke(&shared,&provider,&effect),respond_owner);result.unwrap()
+            invoke_identity(&shared,&provider,&effect,&mut core,json!({"value":"actual-owner"}),json!({"resources":[]})).await
         }else{invoke(&shared,&provider,&effect).await.unwrap()};
         if field.is_some(){assert!(matches!(result,Outcome::Rejected{ref kind,..} if kind=="forbidden"));assert!(!root.path().join("ledger").exists());assert!(shared.agent.lock().unwrap().receipts.is_empty());}
         else{let Outcome::Dispatched(Some(value))=&result else{panic!("not dispatched: {result:?}")};assert_eq!(value["receipt"]["origin"]["principal"],"p:sender");assert_eq!(value["receipt"]["origin"]["actor"],"extension:coord");assert_eq!(value["receipt"]["origin"]["initiator"],"p:original");assert_eq!(value["receipt"]["origin"]["claimed"],json!(["kind","agent"]));assert_eq!(value["receipt"]["quoted"],args["quoted"]);assert_eq!(value["receipt"]["cause"],wire["params"]["cause"]);assert_eq!(value["receipt"]["correlation"],"root-only-thread");}
         effect.respond(Ok(result));let reply=core.recv().await;assert_eq!(reply["id"],index);
     }
     until(&shared,"the native receipt",|shared|shared.agent.lock().unwrap().receipts.get("d3").is_some_and(|r|r["stage"]=="admitted")).await;
-    let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();let prompts:Vec<_>=rows.iter().filter(|row|row["type"]=="prompt").collect();assert_eq!(prompts.len(),1);assert!(prompts[0]["message"].as_str().unwrap().ends_with("\n\nexact literal"));assert_eq!(prompts[0]["message"],"Quoted provenance (asserted, not the effective sender): asserted source\nfrom p:sender via extension:coord\nasserted kind: agent\nasserted agent: r99\n\nexact literal");dispose(&shared,&provider).await;
+    let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();let prompts:Vec<_>=rows.iter().filter(|row|row["type"]=="prompt").collect();assert_eq!(prompts.len(),1);assert!(prompts[0]["message"].as_str().unwrap().ends_with("\n\nexact literal"));assert_eq!(prompts[0]["message"],"Message from unknown sender (unverified)\nForwarded attribution is unverified.\n\nexact literal");dispose(&shared,&provider).await;
 }
 #[tokio::test]
 async fn injectable_frame_metadata_is_rejected_before_any_native_write(){
@@ -273,8 +272,7 @@ async fn injectable_frame_metadata_is_rejected_before_any_native_write(){
         let wire=json!({"jsonrpc":"2.0","id":index,"method":"effect.invoke","params":{"generation":1,"effect":format!("invalid-frame-{index}"),"op":"agent.send","ref":"agent","incarnation":"","args":args,"deadline_ms":2000,"principal":"p:sender","actor":"extension:coord","initiator":"p:original"}});
         core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
         let request=core.requests.as_mut().unwrap().recv().await.unwrap();let Request::Effect(effect)=request else{panic!("not an effect")};
-        let respond_owner=async{let get=core.recv().await;assert_eq!(get["method"],"workspace.get");core.reply(&get,json!({"value":"other-owner"})).await;};
-        let (result,())=tokio::join!(invoke(&shared,&provider,&effect),respond_owner);let result=result.unwrap();
+        let result=invoke_identity(&shared,&provider,&effect,&mut core,json!({"value":"other-owner"}),json!({"resources":[]})).await;
         assert!(matches!(result,Outcome::Rejected{ref kind,..} if kind=="invalid"),"{label}: {result:?}");
         assert!(!root.path().join("ledger").exists(),"{label} reached native input");
         effect.respond(Ok(result));let reply=core.recv().await;assert_eq!(reply["id"],index);
@@ -292,9 +290,8 @@ async fn owner_human_effect_reaches_native_as_exact_typed_text(){
         "args":{"v":0,"mode":"start","delivery":"owner-send","origin":{"kind":"human"},"content":[{"type":"text","text":typed}]}}});
     core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
     let Request::Effect(effect)=core.requests.as_mut().unwrap().recv().await.unwrap() else{panic!("not effect")};
-    let owner_read=async {let get=core.recv().await;assert_eq!(get["method"],"workspace.get");assert_eq!(get["params"]["key"],vqro::principal::OWNER_KEY);core.reply(&get,json!({"value":"person:alice"})).await;};
-    let (outcome,())=tokio::join!(invoke(&shared,&provider,&effect),owner_read);
-    let outcome=outcome.unwrap();assert!(matches!(outcome,Outcome::Dispatched(_)));
+    let outcome=invoke_identity(&shared,&provider,&effect,&mut core,json!({"value":"person:alice"}),json!({"resources":[]})).await;
+    assert!(matches!(outcome,Outcome::Dispatched(_)));
     until(&shared,"the native owner receipt",|shared|shared.agent.lock().unwrap().receipts.get("owner-send").is_some_and(|r|r["stage"]=="admitted")).await;
     let rows:Vec<Value>=std::fs::read_to_string(root.path().join("ledger")).unwrap().lines().map(|row|serde_json::from_str(row).unwrap()).collect();
     let prompts:Vec<_>=rows.iter().filter(|row|row["type"]=="prompt").collect();assert_eq!(prompts.len(),1);
@@ -453,8 +450,7 @@ async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:
         "args":{"v":0,"mode":mode,"delivery":format!("d{id}"),"origin":{"kind":"agent"},"content":[{"type":"text","text":text}]}}});
     core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
     let Request::Effect(effect)=core.requests.as_mut().unwrap().recv().await.unwrap() else{panic!("not effect")};
-    let owner=async{let get=core.recv().await;assert_eq!(get["method"],"workspace.get");core.reply(&get,json!({"value":"other-owner"})).await;};
-    let (outcome,())=tokio::join!(invoke(shared,provider,&effect),owner);let outcome=outcome.unwrap();
+    let outcome=invoke_identity(shared,provider,&effect,core,json!({"value":"other-owner"}),json!({"resources":[{"kind":"agent","name":"Peer worker","data":{"agent":{"principal":"p:sender"}}}]})).await;
     effect.respond(Ok(outcome.clone()));let reply=core.recv().await;assert_eq!(reply["id"],id);
     if matches!(outcome,Outcome::Dispatched(_)) {
         let delivery=format!("d{id}");
@@ -462,6 +458,28 @@ async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:
             .is_some_and(|r|!matches!(r["stage"].as_str(),Some("recorded"|"dispatched")))).await;
     }
     outcome
+}
+#[tokio::test]
+async fn native_sender_header_uses_launcher_binding_not_claimed_kind(){
+    let root=tempfile::tempdir().unwrap();let (shared,provider,mut core)=fixture(root.path(),true).await;
+    let outcome=send(&shared,&provider,&mut core,77,"start","literal report").await;
+    assert!(matches!(outcome,Outcome::Dispatched(_)));
+    let rows:Vec<Value>=std::fs::read_to_string(root.path().join("ledger")).unwrap().lines().map(|row|serde_json::from_str(row).unwrap()).collect();
+    let prompt=rows.iter().find(|row|row["type"]=="prompt").unwrap();
+    assert_eq!(prompt["message"],"Message from Peer worker\n\nliteral report");
+    let agent=shared.agent.lock().unwrap();assert_eq!(agent.receipts["d77"]["origin"]["principal"],"p:sender");drop(agent);
+    dispose(&shared,&provider).await;
+}
+async fn invoke_identity(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest,core:&mut Core,owner:Value,resources:Value)->Outcome {
+    let result=invoke(shared,provider,effect);tokio::pin!(result);
+    loop {tokio::select! {
+        result=&mut result=>return result.unwrap(),
+        get=core.recv()=>match get["method"].as_str() {
+            Some("workspace.get")=>{assert_eq!(get["params"]["key"],vqro::principal::OWNER_KEY);core.reply(&get,owner.clone()).await;},
+            Some("resource.list")=>core.reply(&get,resources.clone()).await,
+            _=>panic!("unexpected identity lookup: {get}"),
+        }
+    }}
 }
 async fn until(shared:&Arc<Shared>,what:&str,check:impl Fn(&Arc<Shared>)->bool){
     let signals=shared.agent.lock().unwrap().signals.clone();let mut signal_changes=signals.changes();

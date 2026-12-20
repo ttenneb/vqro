@@ -27,7 +27,7 @@ fn real_forwarded_metadata_drives_the_end_to_end_launch_notice_path() {
         if !owner {
             let args: Value = serde_json::from_str(stdout.lines().find_map(|line| line.strip_prefix("NATIVE_ARGS:")).unwrap()).unwrap();
             let context = contract::Context { caps_rev: 1, epoch: "epoch-r3", session: Some("session-r3"),
-                owner_proven: false, images: false, literal: true, slash_names: Some(&[]) };
+                owner_proven: false, sender_name: None, images: false, literal: true, slash_names: Some(&[]) };
             let prepared = contract::send(&args, &context).expect("typed notice must satisfy the actual Pi native contract");
             assert_eq!(prepared.mode, "start");
             assert_eq!(args["epoch"], "epoch-r3");

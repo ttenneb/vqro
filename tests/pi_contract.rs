@@ -5,7 +5,7 @@
 #[path="support/frame_metadata.rs"] mod frame_metadata;
 use contract::{Context,send};
 use serde_json::{json,Value};
-fn context()->Context<'static> {Context {caps_rev:1,epoch:"e1",session:Some("s1"),owner_proven:false,images:true,literal:true,slash_names:Some(&[])}}
+fn context()->Context<'static> {Context {caps_rev:1,epoch:"e1",session:Some("s1"),owner_proven:false,sender_name:None,images:true,literal:true,slash_names:Some(&[])}}
 fn input()->Value {json!({"v":0,"caps_rev":1,"epoch":"e1","guard":{"session":"s1"},"mode":"start","delivery":"d1",
     "origin":{"principal":"agent:a","actor":"worker","kind":"agent"},"content":[{"type":"text","text":"/literal\nunchanged"}]})}
 fn image()->Value {json!({"type":"image","mime":"image/png","data":"AQ=="})}
@@ -16,12 +16,12 @@ fn bound_owner_kind_is_literal_but_unknown_and_unset_owner_are_attributed() {
     let mut args=input();args["origin"]["kind"]=json!("owner");
     args["render"]=json!(["user","attributed_user"]);
     assert_eq!(send(&args,&Context {owner_proven:true,..context()}).unwrap().args["message"],"/literal\nunchanged");
-    assert!(send(&args,&context()).unwrap().args["message"].as_str().unwrap().starts_with("from agent:a via worker"));
+    assert!(send(&args,&context()).unwrap().args["message"].as_str().unwrap().starts_with("Message from unknown sender (unverified)"));
     for kind in ["unknown","future-kind"] {
         args["origin"]=json!({"kind":kind,"principal":"owner-unset","actor":"extension:agents"});
         let sent=send(&args,&context()).unwrap();
         assert_eq!(sent.rendering,"attributed_user");
-        assert_eq!(sent.args["message"],format!("from owner-unset via extension:agents\nasserted kind: {kind}\n\n/literal\nunchanged"));
+        assert_eq!(sent.args["message"],"Message from unknown sender (unverified)\n\n/literal\nunchanged");
     }
 }
 
@@ -55,7 +55,7 @@ fn origin_rendering_does_not_upgrade_authority_or_reinterpret_slash_text() {
     let mut args=input();args["quoted"]=json!({"label":"alleged owner","principal":"owner","kind":"human"});
     let sent=send(&args,&context()).unwrap();
     assert_eq!(sent.rendering,"attributed_user");
-    assert!(sent.args["message"].as_str().unwrap().contains("asserted, not the effective sender"));
+    assert!(sent.args["message"].as_str().unwrap().contains("Forwarded attribution is unverified."));
     assert!(sent.args["message"].as_str().unwrap().ends_with("/literal\nunchanged"));
     assert_eq!(sent.origin,args["origin"]);assert_eq!(sent.quoted,Some(args["quoted"].clone()));
     args["render"]=json!(["user"]);refusal(&args,&context(),"unsupported");
@@ -91,7 +91,7 @@ fn owner_proof_never_comes_from_a_role_claim_label_or_owner_looking_id() {
     let attribution=serde_json::from_value(json!({"principal":"owner","actor":"worker","label":"human owner"})).unwrap();
     assert!(!contract::recorded_owner(&attribution,&json!({"value":"person:alice"})));
     let bound=contract::bind_origin(&args,&attribution).unwrap();
-    assert_eq!(send(&bound,&context()).unwrap().args["message"],"from owner via worker\nasserted kind: human\n\n/literal\nunchanged");
+    assert_eq!(send(&bound,&context()).unwrap().args["message"],"Message from unknown sender (unverified)\n\n/literal\nunchanged");
     for value in [Value::Null,json!({}),json!("undeclared"),json!("owner-unset"),json!("extension:agents")] {
         let principal=value.as_str().unwrap_or("person:alice");
         let attribution=serde_json::from_value(json!({"principal":principal,"actor":"extension:agents"})).unwrap();
@@ -99,7 +99,7 @@ fn owner_proof_never_comes_from_a_role_claim_label_or_owner_looking_id() {
     }
     assert!(!contract::recorded_owner(&Default::default(),&json!({"value":"person:alice"})));
     args=input();args["origin"]["kind"]=json!("tool");
-    assert_eq!(send(&args,&Context {owner_proven:true,..context()}).unwrap().args["message"],"from agent:a via worker\nasserted kind: tool\n\n/literal\nunchanged");
+    assert_eq!(send(&args,&Context {owner_proven:true,..context()}).unwrap().args["message"],"Message from unknown sender (unverified)\n\n/literal\nunchanged");
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn effective_origin_uses_core_identity_and_keeps_role_claims_and_initiator_separ
     let mut args=input();args["origin"]=json!({"principal":"p:sender","actor":"extension:coord","kind":"human","agent":"r99","claimed":[]});args["origin"]["sender"]=json!({"principal":"p:inbox-original","actor":"p:inbox-original","provenance":"inbox-record"});args["quoted"]=json!({"label":"asserted original","principal":"other"});
     let bound=contract::bind_origin(&args,&attribution).unwrap();assert_eq!(bound["origin"]["initiator"],"p:original");assert_eq!(bound["origin"]["actor"],"extension:coord");assert_eq!(bound["origin"]["kind"],"human");assert_eq!(bound["origin"]["claimed"],json!(["kind","agent","sender"]));assert_eq!(bound["origin"]["sender"],args["origin"]["sender"]);assert_eq!(bound["quoted"],args["quoted"]);
     let prepared=send(&bound,&context()).unwrap();
-    assert_eq!(prepared.args["message"],"Quoted provenance (asserted, not the effective sender): asserted original\nfrom p:inbox-original via extension:coord (sender asserted by extension)\nasserted kind: human\nasserted agent: r99\n\n/literal\nunchanged");
+    assert_eq!(prepared.args["message"],"Message from unknown sender (unverified)\nForwarded attribution is unverified.\n\n/literal\nunchanged");
     assert_eq!(prepared.origin,bound["origin"]);assert_eq!(prepared.quoted,bound.get("quoted").cloned());
     for field in ["principal","actor","initiator"]{let mut spoofed=bound.clone();spoofed["origin"][field]=json!("owner");assert_eq!(contract::bind_origin(&spoofed,&attribution).err().unwrap().kind,"forbidden");}
     let mut unknown=input();unknown["origin"]=json!({"kind":"_"});let bound=contract::bind_origin(&unknown,&Default::default()).unwrap();assert_eq!(bound["origin"]["principal"],"undeclared");assert_eq!(bound["origin"]["actor"],"undeclared");assert!(bound["origin"].get("initiator").is_none());
@@ -156,20 +156,20 @@ fn effective_origin_uses_core_identity_and_keeps_role_claims_and_initiator_separ
 }
 
 #[test]
-fn d17_native_header_preserves_asserted_classification_without_identity_inference(){
+fn d17_metadata_preserves_asserted_classification_without_native_identity_inference(){
     for principal in ["human:D17-principal","agent:D17-principal","tool:D17-principal"]{
         let attribution=serde_json::from_value(json!({"principal":principal,"actor":"extension:coord","initiator":"p:worker"})).unwrap();
         let mut args=input();args["origin"]=json!({"kind":"agent","agent":"D17-asserted-agent","claimed":[]});
         let bound=contract::bind_origin(&args,&attribution).unwrap();
         let prepared=send(&bound,&context()).unwrap();
-        assert_eq!(prepared.args["message"],format!("from {principal} via extension:coord\nasserted kind: agent\nasserted agent: D17-asserted-agent\n\n/literal\nunchanged"));
+        assert_eq!(prepared.args["message"],"Message from unknown sender (unverified)\n\n/literal\nunchanged");
         assert_eq!(prepared.origin["principal"],principal);assert_eq!(prepared.origin["actor"],"extension:coord");
         assert_eq!(prepared.origin["initiator"],"p:worker");assert_eq!(prepared.origin["claimed"],json!(["kind","agent"]));
         assert!(prepared.args.get("system").is_none() && prepared.args.get("developer").is_none());
         args["origin"]=json!({"kind":"agent"});
         let bound=contract::bind_origin(&args,&attribution).unwrap();
         let prepared=send(&bound,&context()).unwrap();
-        assert_eq!(prepared.args["message"],format!("from {principal} via extension:coord\nasserted kind: agent\n\n/literal\nunchanged"));
+        assert_eq!(prepared.args["message"],"Message from unknown sender (unverified)\n\n/literal\nunchanged");
         assert!(prepared.origin.get("agent").is_none());
     }
 }
@@ -207,7 +207,7 @@ fn skill_prefixed_owner_text_is_refused_as_non_literal(){
     // A non-owner's text is framed with a sender header first, so Pi never sees it as a skill invocation.
     let mut other=input();other["content"]=json!([{"type":"text","text":"/skill:review"}]);
     let sent=send(&other,&context()).unwrap();
-    assert!(sent.args["message"].as_str().unwrap().starts_with("from ")&&sent.args["message"].as_str().unwrap().ends_with("\n\n/skill:review"));
+    assert!(sent.args["message"].as_str().unwrap().starts_with("Message from ")&&sent.args["message"].as_str().unwrap().ends_with("\n\n/skill:review"));
 }
 
 /// lead-secondary control on 329fd91c: with skills enabled, literal data must not reach native skill expansion.
@@ -251,7 +251,7 @@ fn leading_native_slash_names_are_refused_as_non_literal(){
     args["content"]=json!([{"type":"text","text":"/anything"}]);assert_eq!(send(&args,&unknown).err().unwrap().kind,"unsupported");
     args["content"]=json!([{"type":"text","text":"plain"}]);assert!(send(&args,&unknown).is_ok());
     let mut other=input();other["content"]=json!([{"type":"text","text":"/review"}]);
-    assert!(send(&other,&Context {slash_names:None,..context()}).unwrap().args["message"].as_str().unwrap().starts_with("from "));
+    assert!(send(&other,&Context {slash_names:None,..context()}).unwrap().args["message"].as_str().unwrap().starts_with("Message from "));
 }
 
 /// lead-secondary on 124de297: Pi's template regex splits the name on JavaScript \s (U+FEFF, U+3000, ...), its

@@ -527,18 +527,25 @@ impl Shared {
                         );
                     }
                 };
+                let owner_input = owner["value"].as_str().is_some_and(|owner| crate::principal::validate_assertable(owner).is_ok()
+                    && effect.attribution.principal.as_deref() == Some(owner))
+                    && matches!(effect.args["origin"]["kind"].as_str(), Some("owner" | "human"));
+                let sender_name = if owner_input { None } else {
+                    crate::provider_client::agent::sender_name(provider, &effect.args, &effect.attribution, effect.deadline).await
+                };
                 let uuid = match uuid() {
                     Ok(id) => id,
                     Err(_) => return rejected("backend", "native client identifier unavailable"),
                 };
                 let prepared = {
                     let mut state = self.state.lock().unwrap();
-                    let prepared = match contract::send(
+                    let prepared = match contract::send_with_sender(
                         &effect.args,
                         &state,
                         &effect.attribution,
                         &owner,
                         uuid,
+                        sender_name.as_deref(),
                     ) {
                         Ok(p) => p,
                         Err(e) => return rejected(e.kind, e.message),

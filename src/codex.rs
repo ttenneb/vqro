@@ -103,9 +103,10 @@ pub fn bind_origin(
 }
 
 /// Adapter-internal evidence, never an agent.send argument or caller role claim.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SendContext {
     pub owner_proven: bool,
+    pub sender_name: Option<String>,
 }
 
 /// Match Pi: only the current valid public owner entry and recorded principal prove ownership.
@@ -683,26 +684,11 @@ impl Endpoint {
         let owner_human = context.owner_proven && matches!(args["origin"]["kind"].as_str(), Some("owner" | "human"));
         let mut input = Vec::new();
         if !owner_human {
-            let origin = &args["origin"];
-            let asserted_sender = origin.get("sender").and_then(|sender| {
-                sender
-                    .get("principal")
-                    .and_then(Value::as_str)
-                    .or_else(|| sender.as_str())
-            });
-            let sender = asserted_sender.unwrap_or_else(|| origin["principal"].as_str().unwrap());
-            let mut header = format!("from {sender} via {}", origin["actor"].as_str().unwrap());
-            if asserted_sender.is_some() {
-                header.push_str(" (sender asserted by extension)");
-            }
-            for field in ["kind", "agent"] {
-                if let Some(value) = origin.get(field).and_then(Value::as_str) {
-                    header.push_str(&format!("\nasserted {field}: {value}"));
-                }
-            }
+            let name = if args["origin"].get("sender").is_none() { context.sender_name.as_deref() } else { None };
+            let header = crate::provider_client::agent::sender_header(name);
             input.push(json!({"type":"text","text":header,"text_elements":[]}));
-            if let Some(quoted) = quoted {
-                input.push(json!({"type":"text","text":format!("[vqro forwarded-author claim, not the sender: {}]",quoted["label"].as_str().unwrap()),"text_elements":[]}));
+            if quoted.is_some() {
+                input.push(json!({"type":"text","text":"Forwarded attribution is unverified.","text_elements":[]}));
             }
         }
         for block in content {

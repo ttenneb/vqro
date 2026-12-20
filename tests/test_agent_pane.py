@@ -172,21 +172,21 @@ class TranscriptRows(unittest.TestCase):
 
     def test_senders_come_from_the_recorded_origin_in_order(self):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
-        self.assertEqual(headers[0].split(" · ")[0], "Human (undeclared)", "as recorded, never inferred to be the viewer")
+        self.assertEqual(headers[0].split(" · ")[0], "Message from unknown sender", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
-        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi"], "thinking has no label of its own")
+        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead", "Pi"], "thinking has no label of its own")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
         published = [r.get('text') for r in all_rows(self.rows())]
         self.assertIn('Let me look.\nFirst the CI log.', published, 'whole reply is one row without a repeated label')
 
-    def test_you_only_for_the_owner_principal_and_the_actor_is_shown(self):
+    def test_you_only_for_the_owner_principal_unknown_actor_stays_in_details(self):
         names = agent_transcript.Names({}, "r2", owner="p:owner")
         own = {"kind": "human", "principal": "p:owner"}
         via = {"kind": "human", "principal": "undeclared", "actor": "agents"}
         self.assertEqual(names.sender({"role": "user", "origin": own})[0], "You")
-        self.assertEqual(names.sender({"role": "user", "origin": via})[0], "Human (via agents UI, undeclared)")
+        self.assertEqual(names.sender({"role": "user", "origin": via})[0], "Message from unknown sender")
 
     def test_senders_are_named_from_the_core_recorded_principal(self):
         """C2: the sender's principal (core-recorded) names it via the resource its launcher tagged; claims say so."""
@@ -194,22 +194,22 @@ class TranscriptRows(unittest.TestCase):
                                         "r8": {"name": "codex", "kind": "agent"}}, "r2", owner="me")
         sender = lambda origin: names.sender({"role": "user", "origin": origin})[0]
         self.assertEqual(sender({"kind": "human", "principal": "me"}), "You")
-        self.assertEqual(sender({"kind": "agent", "principal": "p:lead"}), "Message from vqro-lead (agent r7)")
-        self.assertEqual(sender({"kind": "agent", "principal": "undeclared", "agent": "r8"}), "Message from codex (claimed agent r8)")
-        self.assertEqual(sender({"kind": "human", "principal": "alice"}), "Message from alice")
-        self.assertEqual(sender({"kind": "agent", "principal": "p:lead", "agent": "r8"}), "Message from vqro-lead (agent r7)",
+        self.assertEqual(sender({"kind": "agent", "principal": "p:lead"}), "Message from vqro-lead")
+        self.assertEqual(sender({"kind": "agent", "principal": "undeclared", "agent": "r8"}), "Message from unknown sender")
+        self.assertEqual(sender({"kind": "human", "principal": "alice"}), "Message from unknown sender")
+        self.assertEqual(sender({"kind": "agent", "principal": "p:lead", "agent": "r8"}), "Message from vqro-lead",
                          "the recorded principal wins over a claimed agent id")
 
     def test_a_shared_launcher_tag_names_nobody_and_no_owner_means_no_you(self):
-        """Review P2-2 and P2-1: an ambiguous tag shows the principal; without a valid owner nobody is "You"."""
+        """Ambiguous/unbound senders stay unknown; without a valid owner nobody is You."""
         names = agent_transcript.Names({"r7": {"name": "a", "kind": "agent", "principal": "p:host"},
                                         "r8": {"name": "b", "kind": "agent", "principal": "p:host"},
                                         "r9": {"name": "term", "kind": "terminal", "principal": "p:solo"},
                                         "r10": {"name": "solo", "kind": "agent", "principal": "p:solo"}}, "r2", owner=None)
         sender = lambda origin: names.sender({"role": "user", "origin": origin})[0]
-        self.assertEqual(sender({"kind": "agent", "principal": "p:host"}), "Message from p:host (claimed agent)")
-        self.assertEqual(sender({"kind": "agent", "principal": "p:solo"}), "Message from solo (agent r10)", "an agent over its terminal")
-        self.assertEqual(sender({"kind": "human", "principal": "owner"}), "Message from owner")
+        self.assertEqual(sender({"kind": "agent", "principal": "p:host"}), "Message from unknown sender")
+        self.assertEqual(sender({"kind": "agent", "principal": "p:solo"}), "Message from solo", "an agent over its terminal")
+        self.assertEqual(sender({"kind": "human", "principal": "owner"}), "Message from unknown sender")
 
     def test_incomplete_coverage_is_always_disclosed_even_when_empty(self):
         """#67 (vqro-lead-secondary): state_only and an empty tail are never shown as complete ("No messages yet")."""
@@ -303,7 +303,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(self.rows(bare)[0]["text"], "User")
         other = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True,
                                     "origin": {"kind": "human", "principal": "alice"}}}
-        self.assertEqual(self.rows(other)[0]["text"], "Message from alice")
+        self.assertEqual(self.rows(other)[0]["text"], "Message from unknown sender")
 
     def test_semantic_styles_keep_sender_and_tool_state_meanings(self):
         names = agent_transcript.Names({"r2": {"name": "Pi", "kind": "agent"},
@@ -447,18 +447,18 @@ class TranscriptRows(unittest.TestCase):
                 ("message", "b"): {"position": 2, "role": "assistant", "final": True, "content": text("ok")}}
         rows = self.rows(long)
         texts = [r.get("text") for r in rows]
-        self.assertEqual(texts[:6], ["Message from vqro-lead (agent r7)", "point 0", "point 1", "point 2", "point 3", "5 more lines"],
+        self.assertEqual(texts[:6], ["Message from vqro-lead", "point 0", "point 1", "point 2", "point 3", "5 more lines"],
                          "clients without the frame: the same fold, on plain rows")
         names = agent_transcript.Names({"r2": {"name": "Pi"}, "r7": {"name": "vqro-lead", "kind": "agent", "principal": "p:lead"}}, "r2")
         framed = agent_transcript.rows({k: (1, v) for k, v in long.items()}, names)[0]
         self.assertEqual({k: framed[k] for k in ("type", "title", "fold", "requires")},
-                         {"type": "message", "title": "Message from vqro-lead (agent r7)", "fold": 4, "requires": ["message", "fold"]})
+                         {"type": "message", "title": "Message from vqro-lead", "fold": 4, "requires": ["message", "fold"]})
         self.assertEqual(framed["body"], "\n".join(f"point {i}" for i in range(9)))
         quoted = agent_transcript.rows({k: (1, v) for k, v in CONVERSATION.items() if k == ("message", "m3")}, names)[0]
-        self.assertEqual(quoted["title"], "Message from vqro-lead (agent r7) · quoting alice (claimed)")
-        self.assertEqual([r["text"] for r in base([quoted])], ["Message from vqro-lead (agent r7)", "quoting alice (claimed)", "Bump the lockfile too."],
+        self.assertEqual(quoted["title"], "Message from vqro-lead · quoting alice (claimed)")
+        self.assertEqual([r["text"] for r in base([quoted])], ["Message from vqro-lead", "quoting alice (claimed)", "Bump the lockfile too."],
                          "the quote never counts toward the 4 lines")
-        self.assertEqual(texts[6:8], ["", "Pi"], "a blank line between blocks")
+        self.assertEqual(texts[6:9], ["Sender details", "", "Pi"], "collapsed metadata then a blank line between blocks")
 
     def test_one_huge_tool_output_never_crowds_out_the_conversation(self):
         """Review P2-1: the rest of an output is bounded, so the panel budget keeps the older conversation."""
@@ -712,7 +712,7 @@ class ViewSettings(unittest.TestCase):
                 for i in range(2)}
         rows = base(agent_transcript.rows({k: (1, v) for k, v in long.items()}, names, None, agent_transcript.view_settings({"density": "compact"})))
         headers = [r["text"] for r in rows if str(r.get("id", "")).startswith("m:")]
-        self.assertEqual(headers, ["Human (undeclared) · " + agent_transcript.when(1_763_600_000_000)] * 2,
+        self.assertEqual(headers, ["Message from unknown sender · " + agent_transcript.when(1_763_600_000_000)] * 2,
                          "density is ignored and every message keeps its reported time")
         fold = next(r for r in rows if r.get("text") == "20 more lines")
         self.assertEqual((fold["expanded"], len(fold["children"])), (False, 20))
@@ -1243,7 +1243,7 @@ class AgentPane(unittest.TestCase):
         self.feed(snapshot(CONVERSATION))
         content = self.core.live["agents-r2"]
         self.assertTrue(content["follow"], "the pane follows new output")
-        self.assertIn("Message from vqro-lead (agent r7)", self.texts())
+        self.assertIn("Message from vqro-lead", self.texts())
         self.assertNotIn("follow", self.core.live["agents-r7"])
 
     def test_relay63_positioned_history_notice_is_above_restored_conversation(self):
@@ -1287,7 +1287,7 @@ class AgentPane(unittest.TestCase):
         self.agents.event("resource", {"id": "r2"})
         self.agents.flush_conversations()
         self.assertIsNone(self.agents.conversations["r2"].stream)
-        self.assertIn("Message from vqro-lead (agent r7)", self.texts(), "last known conversation still shown")
+        self.assertIn("Message from vqro-lead", self.texts(), "last known conversation still shown")
         del self.core.resources["r2"]
         self.agents.event("resource.removed", {"id": "r2"})
         self.assertNotIn("r2", self.agents.conversations)

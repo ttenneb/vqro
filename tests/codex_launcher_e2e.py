@@ -148,7 +148,7 @@ class CodexLaunch(E2E):
             return next((row for row in messages if row.get('method') == 'turn/start' and
                          any(block.get('text') == 'synthetic unbound hello' for block in row.get('params', {}).get('input', []))), None)
         unbound = self.wait(unbound_prompted, 'unknown-origin native admission')
-        assert unbound['params']['input'][0]['text'] == 'from p:unbound via extension:agents\nasserted kind: unknown', unbound
+        assert unbound['params']['input'][0]['text'] == 'Message from unknown sender (unverified)', unbound
         self.wait(lambda: 'synthetic launcher hello' in json.dumps(self.snapshot().get('live', {}).get('agents-' + first['agent'], {})),
                   'actual native assistant text in the agent pane')
         self.log.append({'fake_user_prompt': 'PASS', 'native_assistant_view': True, 'model_calls': 0, 'no_automatic_prompt': True,

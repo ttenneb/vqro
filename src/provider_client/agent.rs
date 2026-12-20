@@ -39,8 +39,44 @@ fn text(value: &Value, max: usize) -> Result<&str, Invalid> {
     Ok(value)
 }
 
+/// A display name from the same unique launcher binding used by agents.send; never a caller label.
+pub fn bound_sender_name(resources: &Value, principal: &str) -> Option<String> {
+    if matches!(principal, "" | "undeclared" | "owner-unset") { return None; }
+    let mut matches = resources.get("resources")?.as_array()?.iter().filter(|resource| {
+        let tag = resource.get("principal").filter(|value| !value.is_null() && value.as_str() != Some(""))
+            .unwrap_or(&resource["data"]["agent"]["principal"]);
+        resource["kind"] == "agent" && tag.as_str() == Some(principal)
+    });
+    let resource = matches.next()?;
+    if matches.next().is_some() { return None; }
+    let name = text(&resource["name"], 256).ok()?;
+    (!name.trim().is_empty()).then(|| name.to_owned())
+}
+
+/// Read-only, deadline-bound public lookup. Unavailable/ambiguous bindings remain unknown.
+pub async fn sender_name(provider: &super::Provider, args: &Value, attribution: &Attribution,
+                         deadline: tokio::time::Instant) -> Option<String> {
+    if args["origin"].get("sender").is_some() { return None; }
+    let principal = attribution.effective()?;
+    let resources = tokio::time::timeout_at(deadline, provider.call("resource.list", json!({}))).await.ok()?.ok()?;
+    bound_sender_name(&resources, principal)
+}
+
+/// Adapter-supplied name only; claims stay in metadata, never promoted to native authority.
+pub fn sender_header(name: Option<&str>) -> String {
+    match name.filter(|name| text(&json!(name), 256).is_ok() && !name.trim().is_empty()) {
+        Some(name) => format!("Message from {name}"),
+        None => "Message from unknown sender (unverified)".into(),
+    }
+}
+
 /// `owner` is the current public doc/principals/owner entry, not a caller's owner claim.
 pub fn frame(args: &Value, attribution: &Attribution, owner: &Value) -> Result<Frame, Invalid> {
+    frame_with_sender(args, attribution, owner, None)
+}
+
+pub fn frame_with_sender(args: &Value, attribution: &Attribution, owner: &Value,
+                         sender_name: Option<&str>) -> Result<Frame, Invalid> {
     let mut origin = args["origin"]
         .as_object()
         .cloned()
@@ -135,24 +171,8 @@ pub fn frame(args: &Value, attribution: &Attribution, owner: &Value) -> Result<F
     let header = if human_owner {
         None
     } else {
-        let from = sender
-            .as_deref()
-            .unwrap_or(origin["principal"].as_str().unwrap());
-        let mut header = format!("from {from} via {}", origin["actor"].as_str().unwrap());
-        if sender.is_some() {
-            header.push_str(" (sender asserted by extension)");
-        }
-        for field in ["kind", "agent"] {
-            if let Some(value) = origin.get(field).and_then(Value::as_str) {
-                header.push_str(&format!("\nasserted {field}: {value}"));
-            }
-        }
-        if let Some(quoted) = &quoted {
-            header.push_str(&format!(
-                "\nquoted provenance (asserted): {}",
-                quoted["label"].as_str().unwrap()
-            ));
-        }
+        let mut header = sender_header(if sender.is_none() { sender_name } else { None });
+        if quoted.is_some() { header.push_str("\nForwarded attribution is unverified."); }
         header.push_str("\n\n");
         Some(header)
     };

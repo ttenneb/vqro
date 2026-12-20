@@ -7,7 +7,7 @@ const INPUT_BYTES:usize=768*1024;
 pub struct Context<'a> {
     pub caps_rev:u64,pub epoch:&'a str,pub session:Option<&'a str>,
     /// True only when recorded caller identity matches the configured workspace owner, not personhood.
-    pub owner_proven:bool,pub images:bool,pub literal:bool,
+    pub owner_proven:bool,pub sender_name:Option<&'a str>,pub images:bool,pub literal:bool,
     /// The native slash names Pi would expand or run (prompt templates, extension commands, skills), from its
     /// get_commands; None while that inventory is unknown or incomplete (then any leading /name is refused).
     pub slash_names:Option<&'a [String]>,
@@ -171,21 +171,12 @@ pub fn send(args:&Value,context:&Context<'_>)->Result<Send,Refusal> {
     let owner_human=context.owner_proven && matches!(origin["kind"].as_str(),Some("owner"|"human"));
     // Keep provenance in the receipt. The bound owner's native input is the literal typed body,
     // including when the default route is attributed_user; never serialize metadata into a prompt.
-    let mut message=if rendering=="attributed_user" && !owner_human {
-        let asserted_sender=origin.get("sender").and_then(|sender|sender.get("principal").and_then(Value::as_str).or_else(||sender.as_str()));
-        let sender=asserted_sender.unwrap_or_else(||origin["principal"].as_str().unwrap());
-        let mut header=format!("from {sender} via {}",origin["actor"].as_str().unwrap());
-        if asserted_sender.is_some(){header.push_str(" (sender asserted by extension)");}
-        // Classification is caller data even when an identity looks human/agent-like.
-        // Never present it as core attestation or let it change the native user role.
-        for field in ["kind","agent"]{if let Some(value)=origin.get(field).and_then(Value::as_str){
-            header.push_str(&format!("\nasserted {field}: {value}"));
-        }}
+    let message=if rendering=="attributed_user" && !owner_human {
+        let name=if origin.get("sender").is_none(){context.sender_name}else{None};
+        let mut header=vqro::provider_client::agent::sender_header(name);
+        if quoted.is_some(){header.push_str("\nForwarded attribution is unverified.");}
         format!("{header}\n\n{body}")
     } else {body.to_string()};
-    if !owner_human {if let Some(quoted)=&quoted {
-        message=format!("Quoted provenance (asserted, not the effective sender): {}\n{message}",quoted["label"].as_str().unwrap());
-    }}
     // Literal input (agent-v0 3.2): Pi expands input that starts with /skill:<name> into that skill's file before it
     // starts or queues it (agent-session.js _preparePrompt / _queueUserInput -> _expandSkillCommand). Such text would not
     // reach the model as written, so it is refused here; a skill is invoked explicitly with agent.command. Only the

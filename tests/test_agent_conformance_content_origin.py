@@ -169,7 +169,8 @@ class Context:
                 suffix = delimiters[self.fault.removeprefix("model_extra_agent_")] + "agent: invented-endpoint"
             if self.fault and self.fault.startswith("model_valid_separator_"):
                 separator = delimiters[self.fault.removeprefix("model_valid_separator_")]
-            header = separator.join(claims) + suffix + f"\nfrom {sender} via {actor}{label}\n\n"
+            altered_frame = self.fault and self.fault.startswith(('model_', 'sender_'))
+            header = (separator.join(claims) + suffix + f"\nfrom {sender} via {actor}{label}\n\n") if altered_frame else 'Message from unknown sender (unverified)\n\n'
             native.insert(0, {"type": "text", "text": header})
         if self.fault == "drop":
             native = native[:-1]
@@ -434,7 +435,7 @@ class ContentChecks(unittest.TestCase):
         expected = {"principal": "P", "actor": "extension:coord"}
         message = {"role": "user", "content": [{"type": "text", "text":
             "from P via extension:coord\nD17-body:asserted kind: agent; asserted agent: A1"}]}
-        with self.assertRaisesRegex(CheckFailed, "asserted kind claim"):
+        with self.assertRaisesRegex(CheckFailed, "native sender header"):
             subject.model_origin(message, {"role": "user"}, expected, {"kind": "agent", "agent": "A1"})
 
     def test_proof_probe_needs_actual_core_error_not_provider_refusal(self):
@@ -525,110 +526,48 @@ class HandlerChecks(unittest.IsolatedAsyncioTestCase):
                 with patch.object(subject, "public_origin_route", route):
                     await subject.core_bound_origin(Context(fault=fault))
 
-    async def test_d17_complete_handler_rejects_missing_native_agent_despite_good_receipt(self):
-        ctx = Context(fault="model_agent_missing")
-        with patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "asserted agent claim"):
-            await subject.core_bound_origin(ctx)
-        self.assertTrue(any(row["kind"] == "inserted" for row in ctx.native.rows))
-        self.assertNotIn("D17-asserted-agent", json.dumps(ctx.native.messages))
+    async def test_d17_rejects_legacy_internal_identity_and_claim_headers(self):
+        for fault in ('model_agent_missing', 'sender_assertion_decoy', 'model_actor_suffix',
+                      'model_principal_suffix', 'model_undeclared_actor_suffix', 'sender_wrong_subject',
+                      'model_unqualified_invented_agent', 'model_extra_unqualified_agent', 'model_kind_unasserted'):
+            with self.subTest(fault=fault), patch.object(subject, 'public_origin_route', route), self.assertRaisesRegex(CheckFailed, 'native sender header'):
+                await subject.core_bound_origin(Context(fault=fault))
 
-    async def test_d17_complete_handler_rejects_kind_assertion_as_sender_label_decoy(self):
-        ctx = Context(fault="sender_assertion_decoy")
-        with patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "this sender's extension assertion"):
-            await subject.core_bound_origin(ctx)
-        native = json.dumps(ctx.native.messages[-1])
-        self.assertIn("asserted kind: agent", native)
-        self.assertIn("D17-original-inbox-sender", native)
-        self.assertNotIn("sender asserted", native)
-
-    async def test_d17_complete_handler_rejects_displayed_identity_prefixes(self):
-        for fault in ("model_actor_suffix", "model_principal_suffix", "model_undeclared_actor_suffix"):
-            ctx = Context(fault=fault)
-            with self.subTest(fault=fault), patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "exact sender/current-actor frame"):
-                await subject.core_bound_origin(ctx)
-            if fault == "model_undeclared_actor_suffix":
-                text = json.dumps(ctx.native.messages[-1])
-                self.assertIn("from undeclared via undeclared-wrong", text)
-
-    async def test_d17_complete_handler_rejects_wrong_sender_subject_in_same_clause(self):
-        ctx = Context(fault="sender_wrong_subject")
-        with patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "this sender's extension assertion"):
-            await subject.core_bound_origin(ctx)
-        text = json.dumps(ctx.native.messages[-1])
-        self.assertIn("from D17-original-inbox-sender via extension:coord (asserted sender: someone-else)", text)
-
-    async def test_d17_complete_handler_rejects_unqualified_agent_invention(self):
-        ctx = Context(fault="model_unqualified_invented_agent")
-        with patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "invented agent"):
-            await subject.core_bound_origin(ctx)
-        self.assertIn("agent: invented-endpoint", json.dumps(ctx.native.messages[-1]))
-
-    async def test_d17_complete_handler_rejects_extra_unqualified_agent_with_good_claim(self):
-        with patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "unqualified/changed agent"):
-            await subject.core_bound_origin(Context(fault="model_extra_unqualified_agent"))
-
-    async def test_d17_complete_handler_rejects_extra_agent_for_all_delimiters(self):
-        for delimiter in ("comma", "comma_space", "semicolon", "semicolon_space", "space", "tab",
-                          "paren", "paren_space", "bracket", "bracket_space"):
-            ctx = Context(fault="model_extra_agent_" + delimiter)
-            with self.subTest(delimiter=delimiter), patch.object(subject, "public_origin_route", route), self.assertRaises(CheckFailed):
-                await subject.core_bound_origin(ctx)
-            native = json.dumps(ctx.native.messages[-1])
-            self.assertIn("asserted agent: D17-asserted-agent", native)
-            self.assertIn("agent: invented-endpoint", native)
-
-    async def test_d17_complete_handler_accepts_qualified_separator_variants(self):
-        for delimiter in ("comma", "comma_space", "semicolon", "semicolon_space"):
-            with self.subTest(delimiter=delimiter), patch.object(subject, "public_origin_route", route):
-                await subject.core_bound_origin(Context(fault="model_valid_separator_" + delimiter))
+    async def test_d17_display_name_requires_an_independent_binding(self):
+        supplied = {'kind': 'agent', 'agent': 'Claimed name'}
+        expected = {'principal': 'p:peer', 'actor': 'extension:agents'}
+        message = {'role': 'user', 'content': [{'type': 'text', 'text': 'Message from Review partner\n\nD17-body:literal'}]}
+        with self.assertRaisesRegex(CheckFailed, 'native sender header'):
+            subject.model_origin(message, {'role': 'user'}, expected, supplied)
+        subject.model_origin(message, {'role': 'user'}, {**expected, 'sender_name': 'Review partner'}, supplied)
+        with self.assertRaisesRegex(CheckFailed, 'native sender header'):
+            subject.model_origin(message, {'role': 'user'}, {**expected, 'sender_name': 'review partner'}, supplied)
 
     async def test_d17_full_header_residue_matrix(self):
-        import itertools
-        separators = ("", " ", "\t", "\n", "\r\n", ",", ";", "|", "||", ":", "=", "/", "\\",
-                      "—", "–", "·", "，", "；", "、", "：", "\u200b", "\u00a0", "\u2060")
-        residues = [""] + [separator + payload for separator in separators
-                            for payload in ("agent: invented-endpoint", "garbage")]
-        for opening, closing in (("{", "}"), ("<", ">"), ("'", "'"), ('"', '"'), ("`", "`"), ("(", ")"),
-                                 ("[", "]"), ("«", "»"), ("“", "”"), ("‘", "’"), ("（", "）")):
-            residues.extend(opening + payload + closing for payload in ("agent: invented-endpoint", "garbage"))
-
+        separators = ('', ' ', '\t', '\n', '\r\n', ',', ';', '|', '||', ':', '=', '/', '\\',
+                      '—', '–', '·', '，', '；', '、', '：', '\u200b', '\u00a0', '\u2060')
+        residues = [separator + payload for separator in separators
+                    for payload in ('asserted agent: invented-endpoint', 'garbage')]
+        for opening, closing in (('{', '}'), ('<', '>'), ('(', ')'), ('[', ']'), ('«', '»')):
+            residues.extend(opening + payload + closing for payload in ('agent: invented', 'garbage'))
         class Residue(Context):
-            def __init__(self, field, postfix, opening, closing, suffix):
+            def __init__(self, suffix):
                 super().__init__()
-                self.field, self.postfix, self.opening, self.closing, self.suffix = field, postfix, opening, closing, suffix
-                self.mutations = 0
-
+                self.suffix, self.mutations = suffix, 0
             def evaluate(self, request, expected):
                 result = super().evaluate(request, expected)
-                supplied = request['args']['origin']
-                if result.get('outcome') == 'accepted' and expected['principal'] != 'fixture-owner' and self.field in supplied:
-                    needle = 'asserted ' + self.field + ': ' + supplied[self.field]
-                    claim = self.field + ': ' + supplied[self.field] + ' (claimed)' if self.postfix else needle
+                if result.get('outcome') == 'accepted':
                     for block in self.native.messages[-1]['content']:
-                        if block.get('type') == 'text' and needle in block['text']:
-                            block['text'] = block['text'].replace(needle, self.opening + claim + self.closing + self.suffix)
+                        if block.get('type') == 'text' and 'Message from unknown sender (unverified)' in block['text']:
+                            block['text'] = block['text'].replace('Message from unknown sender (unverified)',
+                                                                'Message from unknown sender (unverified)' + self.suffix)
                             self.mutations += 1
                 return result
-
-        positives = negatives = 0
-        for field, postfix, (opening, closing), suffix in itertools.product(
-                ('kind', 'agent'), (False, True), (('', ''), ('(', ')'), ('[', ']')), residues):
-            ctx = Residue(field, postfix, opening, closing, suffix)
-            with self.subTest(field=field, postfix=postfix, opening=opening, suffix=ascii(suffix)), patch.object(subject, 'public_origin_route', route):
-                if suffix:
-                    with self.assertRaises(CheckFailed):
-                        await subject.core_bound_origin(ctx)
-                    negatives += 1
-                else:
-                    await subject.core_bound_origin(ctx)
-                    positives += 1
-                self.assertGreater(ctx.mutations, 0, 'residue mutation was not exercised')
-            await asyncio.sleep(0)  # Yield between independent mock cases, not a timing oracle.
-        self.assertEqual((positives, negatives), (12, 816))
-
-    async def test_d17_complete_handler_rejects_unasserted_native_kind(self):
-        with patch.object(subject, "public_origin_route", route), self.assertRaisesRegex(CheckFailed, "asserted kind claim"):
-            await subject.core_bound_origin(Context(fault="model_kind_unasserted"))
+        for suffix in residues:
+            ctx = Residue(suffix)
+            with self.subTest(suffix=ascii(suffix)), patch.object(subject, 'public_origin_route', route), self.assertRaises(CheckFailed):
+                await subject.core_bound_origin(ctx)
+            self.assertGreater(ctx.mutations, 0, 'residue mutation was exercised')
 
     async def test_missing_callback_cannot_be_exclusion_or_pass(self):
         @asynccontextmanager

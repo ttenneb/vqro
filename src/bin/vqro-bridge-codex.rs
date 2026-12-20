@@ -375,6 +375,9 @@ async fn serve(
                                     Ok(Ok(owner))=>vqro::codex::recorded_owner(&request.attribution,&owner),_=>false,
                                 };
                             }
+                            if request.op=="agent.send" && !context.owner_proven {
+                                context.sender_name=vqro::provider_client::agent::sender_name(&connection,&args,&request.attribution,request.deadline).await;
+                            }
                             if connection.is_closed(){request.respond(Err(ProviderError::new("unavailable","originating core connection closed; no native effect started")));return;}
                             let result=runtime.invoke_with_context(request.r#ref.as_deref().unwrap_or(""),&request.incarnation,&request.op,args,request.deadline,context).await;
                             // An upsert notification can arrive before a response but commit after
