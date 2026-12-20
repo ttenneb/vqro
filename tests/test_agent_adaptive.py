@@ -69,6 +69,13 @@ class AdaptiveAgent(unittest.TestCase):
         inspect = next(item for item in tool['menu'] if item.get('command') == 'agents.tools')
         self.assertEqual(inspect['args'], {'resource': 'r2', 'selected_resource': 'r2', 'run': 'tool'})
 
+    def test_startup_fallback_uses_the_actual_versioned_client_feature(self):
+        self.values['startup', 'current'] = {'runtime': {'name': 'Pi'}, 'skills': [], 'commands': [], 'extensions': []}
+        self.fixture.feed(source.snapshot(self.values))
+        rows = [row for row in self.panel()['items'] if row.get('id', '').startswith('startup:')]
+        self.assertTrue(rows)
+        self.assertTrue(all(row.get('requires_absent') == ['adaptive_panel@1'] for row in rows))
+
     def test_tool_source_keeps_verbatim_recent_lines_not_only_the_old_inspection_preview(self):
         output = '\n'.join('verbatim output line ' + str(index) for index in range(600)) + '\nLAST RETAINED LINE'
         self.values['tool', 'tool']['content'] = source.text(output)

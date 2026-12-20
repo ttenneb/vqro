@@ -1743,7 +1743,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         # Full startup inventories remain in the ordinary pane menu/popups. They are not
         # a second transcript, nor mandatory rows in every small occurrence.
         for row in startup:
-            row["requires_absent"] = row.get("requires_absent", []) + ["adaptive_panel"]
+            row["requires_absent"] = row.get("requires_absent", []) + ["adaptive_panel@1"]
     # Reserve room for the existing coverage/earlier-conversation notices and separators.
     budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
