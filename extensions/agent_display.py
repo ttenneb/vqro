@@ -100,6 +100,12 @@ class Publisher:
                 self._send(view, None)
                 self.flexible.discard(view)
                 return None
+            incoming = charge(view, content)
+            accepted = self.sizes.get(view)
+            if accepted is not None and incoming <= accepted:
+                # Match core admission: an existing value's non-growing refresh
+                # needs no new reservation, even when competitors fill the cap.
+                return self._refresh(view, content, ordinary)
             with self.ext.cache_lock:
                 live = dict(self.ext.live)
                 targets = set(self.targets())
@@ -114,12 +120,13 @@ class Publisher:
             # reservation invented here.
             other = sum(charge(key, value) for key, value in live.items() if key not in values)
             capacity = min(DISPLAY_BYTES, max(0, LIVE_BYTES - RACE_HEADROOM - other))
-            incoming = charge(view, content)
             fixed = sum(incoming if key == view else self.sizes[key] for key in values if key not in flexible)
             floors = {key: self.minimums.get(key, PANEL_RESERVE) for key in slots}
             if view in flexible:
                 floors[view] = max(PANEL_RESERVE, charge(view, skeleton(content)))
             if fixed + sum(floors.values()) > capacity:
+                if ordinary and accepted is not None:
+                    return self._refresh(view, fit(view, content, accepted), ordinary)
                 raise VqroError('agent display budget is full; complete controls/questions cannot be truncated', 'overloaded')
             extra = (capacity - fixed - sum(floors.values())) // max(1, len(slots))
             desired = {}
@@ -137,16 +144,34 @@ class Publisher:
             self.flexible = flexible
             for key in order:
                 if self.values.get(key) is not desired[key] and self.values.get(key) != desired[key]:
-                    self._send(key, desired[key])
+                    try:
+                        self._send(key, desired[key])
+                    except VqroError as error:
+                        if key == view and ordinary and accepted is not None and error.kind == 'too_large':
+                            # Filtered live caches cannot reserve competitors' space.
+                            # A known admission refusal made no write; publish the
+                            # latest source within this view's accepted charge instead.
+                            return self._refresh(view, fit(view, content, accepted), ordinary)
+                        raise
             return self.values[view]
+
+    def _refresh(self, view, content, ordinary):
+        if ordinary:
+            self.flexible.add(view)
+        else:
+            self.flexible.discard(view)
+        if self.values.get(view) != content:
+            self._send(view, content)
+        return self.values[view]
 
     def _send(self, view, content):
         try:
             self.ext.publish(view, content)
-        except Exception:
-            # The core may have applied a publication whose reply was lost. A
-            # subsequent fresh snapshot is the only authority for its byte charge.
-            self.uncertain.add(view)
+        except Exception as error:
+            # too_large is a known pre-admission refusal. Other failures may have
+            # lost an applied reply and require a fresh read, never blind replay.
+            if not isinstance(error, VqroError) or error.kind != 'too_large':
+                self.uncertain.add(view)
             raise
         if content is None:
             self.values.pop(view, None)

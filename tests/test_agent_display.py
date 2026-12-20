@@ -128,6 +128,70 @@ class DisplayBudget(unittest.TestCase):
         self.assertNotIn('agent-0', self.publisher.values)
         self.assertNotIn('agent-0', self.publisher.flexible)
 
+    def fill_external_capacity(self):
+        remaining = display.LIVE_BYTES - sum(display.charge(key, value) for key, value in self.core.live.items())
+        index = 0
+        while remaining > 100:
+            key = 'external-' + str(index)
+            wrapper = display.charge(key, {'text': ''})
+            count = min(display.VALUE_BYTES - wrapper, remaining - wrapper)
+            if count < 0:
+                break
+            self.core.publish(key, {'text': 'x' * count})
+            remaining = display.LIVE_BYTES - sum(display.charge(key, value) for key, value in self.core.live.items())
+            index += 1
+
+    def test_equal_smaller_and_growing_refresh_use_the_previously_admitted_charge_near_cap(self):
+        self.targets.add('agent')
+        self.publisher.publish('agent', panel('first' * 200), ordinary=True)
+        accepted = self.publisher.sizes['agent']
+        self.fill_external_capacity()
+        self.publisher.publish('agent', panel('later' * 200), ordinary=True)
+        self.assertIn('later', str(self.core.live['agent']))
+        self.assertEqual(self.publisher.sizes['agent'], accepted)
+        self.publisher.publish('agent', panel('small' * 100), ordinary=True)
+        smaller = self.publisher.sizes['agent']
+        self.assertLess(smaller, accepted)
+        self.fill_external_capacity()
+        self.publisher.publish('agent', panel('LATEST ' + 'large ' * 10000), ordinary=True)
+        self.assertLessEqual(self.publisher.sizes['agent'], smaller)
+        self.assertIn(display.GAP, self.core.live['agent']['items'])
+        self.assertIn('large', str(self.core.live['agent']))
+        with self.assertRaises(VqroError):
+            self.publisher.publish('new-unadmitted', panel('new'), ordinary=True)
+
+    def test_filtered_live_cache_growth_refusal_uses_latest_accepted_size_fallback(self):
+        outer = self
+        rejected = []
+
+        class Filtered:
+            cache_lock = outer.core.cache_lock
+
+            @property
+            def live(self):
+                return {key: value for key, value in outer.core.live.items() if not key.startswith('external-')}
+
+            def publish(self, view, content):
+                try:
+                    outer.core.publish(view, content)
+                except AssertionError:
+                    rejected.append(view)
+                    raise VqroError('known core pre-admission refusal', 'too_large')
+
+            def fresh(self):
+                outer.core.fresh()
+
+        publisher = display.Publisher(Filtered(), lambda: {'agent'}, lambda *_: None)
+        publisher.publish('agent', panel('first' * 200), ordinary=True)
+        accepted = publisher.sizes['agent']
+        self.fill_external_capacity()
+        publisher.publish('agent', panel(('large ' * 10000) + 'LATEST'), ordinary=True)
+        self.assertEqual(rejected, ['agent'])
+        self.assertLessEqual(publisher.sizes['agent'], accepted)
+        self.assertIn('LATEST', str(self.core.live['agent']))
+        self.assertIn(display.GAP, self.core.live['agent']['items'])
+        self.assertFalse(publisher.uncertain, 'a known admission refusal is not an unknown write')
+
     def test_uncertain_publication_is_read_before_the_next_write_not_replayed(self):
         self.targets.add('agent')
         self.core.fail_after_write = True
