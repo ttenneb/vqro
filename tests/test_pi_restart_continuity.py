@@ -61,14 +61,20 @@ class PiContinuityPipelineTests(unittest.TestCase):
 
     def test_cancel_during_owner_authorization_compacts_the_late_positive_intent(self):
         invoke = self.ext.invoke
+        owner_callback = copy.deepcopy(self.ext.caller())
         ticket = None
         def cancel_at_reply(name, args):
             answer = invoke(name, args)
             if name == 'coordination.notice.restart.prepare':
                 self.assertEqual(self.flow.cancel({'ticket': ticket})['state'], 'cancelled')
+                # The late cleanup has only its own verified launcher identity,
+                # not the original owner's callback authority.
+                self.ext.caller_record = {'actor': 'extension:pi', 'principal': 'extension:pi',
+                                          'initiator': 'extension:pi'}
             return answer
         self.ext.invoke = cancel_at_reply
         for _ in range(70):
+            self.ext.caller_record = copy.deepcopy(owner_callback)
             ticket = self.prepare()['ticket']
             with self.assertRaises(VqroError):
                 self.flow.continuity.authorize({'ticket': ticket})
@@ -94,11 +100,29 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.coordination = coord_fixture.CoordinationService(self.coord_ext)
         self.coordination.engine.lifecycle_sweep()
         self.assertEqual(self.coordination.engine.restart_continuity.get(intent, 'restart-intents/')['state'], 'prepared')
+        self.ext.resources.pop('r1')
+        self.ext.providers[self.source['provider']].update(connected=False, synced=False)
+        self.coordination.engine.lifecycle_sweep()
+        self.assertEqual(self.coordination.engine.restart_continuity.get(intent, 'restart-intents/')['state'], 'prepared')
+        self.ext.resources['r1'] = self.source
         self.source['state'], self.native['lifecycle'] = 'finished', 'ended'
         self.coordination.engine.lifecycle_sweep()
         row = self.coordination.engine.store.view()['restart-intents/' + intent]['value']
         self.assertEqual(row['state'], 'cancelled')
         self.assertNotIn('pin', row)
+        self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in self.ext.calls))
+
+    def test_prior_core_unreserved_intent_compacts_without_ending_the_live_source(self):
+        ticket = self.prepare()['ticket']
+        self.flow.continuity.authorize({'ticket': ticket})
+        intent = self.flow.tickets[ticket]['continuity_intent']
+        self.coord_ext.epoch = 'later-core'
+        self.coordination = coord_fixture.CoordinationService(self.coord_ext)
+        self.coordination.engine.lifecycle_sweep()
+        row = self.coordination.engine.store.view()['restart-intents/' + intent]['value']
+        self.assertEqual(row['state'], 'cancelled')
+        self.assertNotIn('pin', row)
+        self.assertEqual(self.native['lifecycle'], 'live')
         self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in self.ext.calls))
 
     def test_normal_restart_activates_original_incoming_relation_without_new_receipt(self):

@@ -104,6 +104,8 @@ class RestartContinuity:
         Reclaim leaves first; subsequent sweeps can reclaim their predecessors.
         """
         newest = max((row.get('version', 0) for row in work.rows.values()), default=0) + 1
+        reserved_intents = {row['value'].get('intent') for key, row in self._rows(work).items()
+                            if key.startswith(RESERVATIONS)}
         # Older persisted cancellations left the intent marked consumed. A
         # protected cancelled reservation is the positive no-effect evidence;
         # never infer this transition from a missing record or elapsed time.
@@ -111,7 +113,17 @@ class RestartContinuity:
             if len(work.changes) >= budget:
                 return
             value = row['value']
-            if key.startswith(INTENTS) and value.get('state') == 'consumed':
+            if (key.startswith(INTENTS) and value.get('state') == 'prepared'
+                    and value.get('intent') not in reserved_intents
+                    and (isinstance(value.get('core_epoch'), str) and value['core_epoch'] != self.engine.core_epoch
+                         or resources is not None and self.engine.launch_notices.retired_proof(
+                             resources, value['source'], providers))):
+                # Prepared is positive unconsumed state: reserve atomically
+                # changes it. Only positive source end or a retired core epoch
+                # invalidates a lost launcher's unreserved metadata, never time
+                # or an absent/uncertain reservation for a consumed intent.
+                work.put(key, self.compact_cancelled(value, work.version(key) or newest))
+            elif key.startswith(INTENTS) and value.get('state') == 'consumed':
                 reservation = work.get(RESERVATIONS + value.get('reservation', ''))
                 if reservation and reservation.get('state') == 'cancelled':
                     work.put(key, self.compact_cancelled(value, reservation.get('final_order',

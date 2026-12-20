@@ -47,9 +47,15 @@ class PiRestartContinuity:
             raise VqroError('Protected restart authorization did not match the confirmed source; nothing stopped.', 'indeterminate')
         with self.flow.lock:
             saved = self.flow.tickets.get(ticket)
-            if saved is None or saved['state'] != 'prepared':
-                raise VqroError('Restart cancelled while authorization was recorded; nothing stopped.', 'conflict')
-            saved['continuity_intent'] = answer['intent']
+            retained = saved is not None and saved['state'] == 'prepared'
+            if retained:
+                saved['continuity_intent'] = answer['intent']
+        if not retained:
+            # The late reply positively identifies unconsumed metadata. Cancel
+            # it as the verified launcher (no owner grant needed), outside the
+            # ticket lock. Never reserve, stop or reconstruct a lost ticket.
+            self.operation('cancel', {'intent': answer['intent']})
+            raise VqroError('Restart cancelled while authorization was recorded; nothing stopped.', 'conflict')
         return {'state': 'authorized', 'ticket': ticket}
 
     def reserve(self, plan):
