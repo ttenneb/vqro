@@ -366,8 +366,8 @@ def parent_notice(ext, resource):
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
 VIEW_PANE = "doc/agents/view/"  # + rid: standalone presentation preferences (Stack bindings resolve locally)
 VIEW_PROFILE = "agent-view"
-VIEW_AXES = {"tools": ["summary", "show"], "thinking": ["show", "hide"], "history": ["show", "hide"]}
-VIEW_AXIS_DEFAULTS = {"tools": "summary", "thinking": "hide", "history": "show"}
+VIEW_AXES = {"tools": ["summary", "show"], "thinking": ["show", "hide"]}
+VIEW_AXIS_DEFAULTS = {"tools": "summary", "thinking": "hide"}
 PROFILE_ADOPTION_PASSES = 4
 PROFILE_ADOPTION_DOCS = 128
 PROFILE_ADOPTION_BYTES = 128 * 1024
@@ -375,9 +375,7 @@ PROFILE_ADOPTION_BYTES = 128 * 1024
 
 def view_axes(view):
     """Translate legacy standalone labels; Stack records use only the public axes."""
-    return {**{axis: view[axis] for axis in ("tools", "thinking") if view.get(axis) in VIEW_AXES[axis]},
-            **({"history": {"shown": "show", "hidden": "hide"}[view["history_label"]]}
-               if view.get("history_label") in ("shown", "hidden") else {})}
+    return {axis: view[axis] for axis in VIEW_AXES if view.get(axis) in VIEW_AXES[axis]}
 
 
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
@@ -1062,7 +1060,7 @@ class Agents:
             return
         self.profile_adoption_noted = True
         text = ('optional view preference adoption limited (' + label(str(reason), 80)
-                + '); remaining legacy preferences use global view defaults until explicitly edited.')
+                + '); remaining legacy preferences may use global defaults until explicitly edited. Removed history labels stay ignored.')
         try:
             print('agents: ' + text, file=sys.stderr, flush=True)
         except Exception:
@@ -1077,10 +1075,71 @@ class Agents:
         if self.profile_adoption_disabled:
             return
         try:
+            self._drop_history_preferences()
             self._adopt_view_profile_passes()
         except Exception as error:
             self.profile_adoption_disabled = True
             self.profile_adoption_note(getattr(error, 'kind', type(error).__name__))
+
+    def profile_store(self):
+        if self.profile_offers is None:
+            store = OperationalStore(self.ext.vqro.call, domain='agents', requested_bytes=512 * 1024)
+            store.register()
+            self.profile_offers = store
+        return self.profile_offers
+
+    def _drop_history_preferences(self):
+        """One-time undoable cleanup; one protected cursor, no replay after Undo/unknown."""
+        def cleaned(value):
+            if not isinstance(value, dict):
+                return value
+            out = {key: item for key, item in value.items() if key not in ('history', 'history_label')}
+            for field in ('values', 'view'):
+                if isinstance(out.get(field), dict):
+                    out[field] = {key: item for key, item in out[field].items() if key not in ('history', 'history_label')}
+            return out
+
+        with self.ext.cache_lock:
+            entries = dict(self.ext.entries)
+        pending = sorted((key, entry, cleaned(entry.get('value'))) for key, entry in entries.items()
+                         if (key == VIEW_DEFAULTS or key.startswith(VIEW_PANE) or key.startswith('doc/collections/profiles/'))
+                         and cleaned(entry.get('value')) != entry.get('value'))
+        if not pending:
+            return
+        store, claim = self.profile_store(), 'history-axis-removal/v1'
+        previous = store.get(claim)
+        state = previous.get('value', {}) if previous else {}
+        if state.get('complete') is True:
+            return
+        if state and (state.get('state') not in ('offered', 'done') or not isinstance(state.get('through'), str)):
+            raise ValueError('invalid history removal cursor')
+        pending = [item for item in pending if item[0] > state.get('through', '')]
+        while pending:
+            ops, size = [], 2
+            for key, entry, value in pending:
+                op = {'op': 'set', 'key': key, 'value': value, 'expect': entry['version']}
+                cost = encoded_size(op) + 1
+                # One large existing document is processed alone, never silently skipped.
+                if ops and (len(ops) >= PROFILE_ADOPTION_DOCS or size + cost > PROFILE_ADOPTION_BYTES):
+                    break
+                ops.append(op)
+                size += cost
+            through = ops[-1]['key']
+            cut = [(op['key'], op['expect']) for op in ops]
+            digest = hashlib.sha256(json.dumps(cut, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            state = {'state': 'offered', 'through': through, 'digest': digest, 'covered': len(ops)}
+            store.apply([{'op': 'set', 'key': claim, 'value': state,
+                          'expect': previous['version'] if previous else 0}], note='agents: offer history preference removal')
+            self.ext.apply(ops, 'agents: remove retired History label preferences')
+            previous = store.get(claim)
+            state = {**state, 'state': 'done'}
+            store.apply([{'op': 'set', 'key': claim, 'value': state, 'expect': previous['version']}],
+                        note='agents: history preference removal batch finished')
+            previous = store.get(claim)
+            pending = pending[len(ops):]
+        # A frontier includes offered-but-unconfirmed ranges. Never replay them.
+        store.apply([{'op': 'set', 'key': claim, 'value': {**state, 'complete': True},
+                      'expect': previous['version'] if previous else 0}], note='agents: history preference removal finished')
 
     def _adopt_view_profile_passes(self):
         # Every pass claims an ordered key range BEFORE its undoable workspace
@@ -1108,11 +1167,7 @@ class Agents:
                 candidates.append((token, key, entry, mapped))
         if not candidates:
             return
-        if self.profile_offers is None:
-            store = OperationalStore(self.ext.vqro.call, domain='agents', requested_bytes=512 * 1024)
-            store.register()
-            self.profile_offers = store
-        offered = self.profile_offers.view()
+        offered = self.profile_store().view()
         prefix, frontier, used = 'view-profile-pass/', '', set()
         for claim, row in offered.items():
             if claim.startswith(prefix):
@@ -1163,8 +1218,6 @@ class Agents:
         def legacy_axes(record):
             values = record.get('values') if isinstance(record, dict) and isinstance(record.get('values'), dict) else {}
             out = {axis: value for axis, value in values.items() if axis in ('tools', 'thinking')}
-            if values.get('history') in ('show', 'hide'):
-                out['history_label'] = 'shown' if values['history'] == 'show' else 'hidden'
             return out
 
         return agent_transcript.view_settings({'thinking': 'hide'},
@@ -1232,7 +1285,7 @@ class Agents:
 
     def set_view(self, args):
         """agents.view {resource, set, value}: one view setting of this agent pane (a workspace setting, so it is
-        undoable). `set` is thinking|tools|system (show|summary|hide), history_label (shown|hidden),
+        undoable). `set` is thinking|tools|system (show|summary|hide),
         density, sender (toggles that sender),
         summary (toggles a summary field), or defaults (this pane's settings become the default for new panes)."""
         if self.stack_view_context(args):
@@ -1247,8 +1300,6 @@ class Agents:
             modes = VIEW_AXES.get(what, agent_transcript.MODES)
             change = {what: modes[(modes.index(current[what]) + 1) % len(modes)] if current[what] in modes else modes[0]}
         elif what in agent_transcript.KINDS and value in agent_transcript.MODES:
-            change = {what: value}
-        elif what == "history_label" and value in ("shown", "hidden"):
             change = {what: value}
         elif what == "density" and value in ("detailed", "compact"):
             change = {"density": value}  # old cached controls may write it; rendering ignores it
@@ -1292,8 +1343,6 @@ class Agents:
             *[row(f"{kind.capitalize()}: {view[kind]}", kind,
                   [{"label": mode, "value": mode} for mode in VIEW_AXES[kind]] if kind in VIEW_AXES else modes)
               for kind in agent_transcript.KINDS],
-            row(f"History label: {view['history_label']}", "history_label",
-                [{"label": v, "value": v} for v in ("shown", "hidden")]),
             row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
                 [{"label": ("hidden: " if key in hidden else "shown: ") + name, "value": key} for key, name in seen.items()]
                 or [{"label": "no senders yet", "value": ""}]),
@@ -1630,15 +1679,9 @@ class Agents:
             notes = []
             if c.incompatible or c.rejections:
                 notes.append({"type": "text", "style": "warn", "text": incompatible_note(c)})
-            if c.view.dropped:
-                notes.append({"type": "text", "style": "dim", "text":
-                              f"older history not shown: {c.view.dropped} items dropped to stay within the view limit"})
-            if c.view.state_dropped:
-                notes.append({'type': 'text', 'style': 'dim', 'text':
-                              f"Control details not shown: {c.view.state_dropped} items exceeded the view limit."})
-            if c.view.window['unshown']:
-                notes.append({'type': 'text', 'style': 'dim', 'text':
-                              f"{c.view.window['unshown']} items not shown: their scope/attribution envelopes cannot fit the view limit"})
+            if c.view.dropped or c.view.window['unshown'] or any(
+                    key in c.view.window['timeline'] for key in c.view.window['clipped']):
+                notes.append(dict(agent_transcript.HISTORY_GAP))
             if c.view.epoch is None:
                 return [dict(row, **({"essential": True} if row.get('style') in ('warn', 'error') else
                                      {"group": agent_transcript.COVERAGE_GROUP})) if presentation else row for row in notes] + [
@@ -1651,11 +1694,6 @@ class Agents:
             elif not c.view.inventory_complete:
                 notes.append({'type': 'text', 'style': 'warn', 'text':
                               'Some agent controls are unavailable because their details did not fit. Refresh history to try again.',
-                              **refresh})
-            if c.view.coverage != 'all_retained' and not any(kind in ('message', 'tool') and isinstance(value, dict)
-                    and value.get('child') is None for (kind, _), (_, value) in c.view.entities.items()):
-                notes.append({'type': 'text', 'style': 'dim', 'text':
-                              'No conversation messages are available from this agent. Refresh history; if it stays empty, restore its saved session.',
                               **refresh})
             session = agent_facts(r).get("session") if isinstance(agent_facts(r).get("session"), dict) else {}
             live = agent_transcript.notice_rows(c.notices, names.agent_name(r["id"]))
@@ -1670,9 +1708,18 @@ class Agents:
                                                 session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1],
                                                 presentation=presentation) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
+            gap_seen, unique = False, []
+            for row in out:
+                if row.get('id') == agent_transcript.HISTORY_GAP['id']:
+                    if gap_seen:
+                        continue
+                    gap_seen = True
+                unique.append(row)
+            out = unique
         if c.stream is None and r.get("available") is not False and not c.incompatible:  # stopped: the note says so
             out.append({"type": "text", "style": "dim", "text": "Reconnecting to the conversation…"})
-        return out or [{"type": "text", "style": "dim", "text": "No messages yet."}]  # complete coverage only: rows() discloses others
+        return out or [{"type": "text", "style": "dim", "text":
+                        "No messages yet." if c.view.coverage == 'all_retained' else "No messages available."}]
 
     def provider_caps(self, resource):
         caps = self.ext.providers.get(resource.get("provider"), {}).get("capabilities", {})
@@ -2507,8 +2554,7 @@ class Agents:
 
     def queue_panel(self, r):
         return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
-                               'items': [{'type': 'text', 'style': 'dim', 'text': 'earlier sends before the restart are not shown'},
-                                         {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
+                               'items': [                                         {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
                                          *self.send_queue.rows(r['id'], self.modes(r))]})
 
     def show_send_queue(self, args):
@@ -3120,10 +3166,6 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
-        history_gap = {'id': 'send-history-gap', 'type': 'text', 'style': 'dim',
-                       'group': agent_transcript.COVERAGE_GROUP,
-                       'text': 'earlier sends before the restart are not shown'}
-        content['items'].insert(0, history_gap)
         settled = self.send_queue.rows(r['id'], self.modes(r), section='settled')
         first_pin = next((i for i, row in enumerate(content['items']) if row.get('pin') == 'bottom'), len(content['items']))
         content['items'][first_pin:first_pin] = settled
@@ -3189,16 +3231,15 @@ class Agents:
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
         if size > bound:  # reserve the disclosure before dropping oldest rows; keep input context intact
-            disclosure = {"type": "text", "style": "dim", "group": agent_transcript.COVERAGE_GROUP,
-                       "text": "Bounded agent panel: some provider output omitted."}
-            protected = {id(content['items'][0]), id(history_gap)}
-            if conversation:
-                protected.add(id(conversation[0]))  # the transcript's own history-scope disclosure
-            protected.update(id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('essential')
-                             or row.get('group') == agent_transcript.COVERAGE_GROUP)
+            disclosure = dict(agent_transcript.HISTORY_GAP)
+            protected = {id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('essential')
+                         or row.get('style') in ('warn', 'error') or row.get('group') == agent_transcript.COVERAGE_GROUP}
             size += len(json.dumps(disclosure, ensure_ascii=False).encode()) + 2
             kept = [disclosure]
             for row in content['items']:
+                if row.get('id') == agent_transcript.HISTORY_GAP['id']:
+                    size -= len(json.dumps(row, ensure_ascii=False).encode()) + 2
+                    continue
                 if size > bound and id(row) not in protected:
                     size -= len(json.dumps(row, ensure_ascii=False).encode()) + 2  # default JSON list separator
                 else:

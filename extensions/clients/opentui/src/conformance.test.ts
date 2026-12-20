@@ -43,6 +43,17 @@ test("panels", async () => {
   }
 });
 
+test("real agent source has ordinary You messages and no retired history axis", async () => {
+  const panel = await fixture("agent-adaptive.json");
+  expect(Object.keys(panel.presentation.axes).sort()).toEqual(["thinking", "tools"]);
+  const rows = m.rows(panel, 0, "", {}, m.BASE_FEATURES);
+  expect(rows.find(row => row.id === "m:question")?.item.text).toBe("You");
+  const enhanced = m.rows(panel, 0, "", {}, [...m.BASE_FEATURES, "message", "card", "fold"]);
+  expect(enhanced.find(row => row.id === "m:question")?.item.title).toBe("You");
+  expect(JSON.stringify(panel)).not.toContain("retained history");
+  expect(rows.filter(row => row.id === "conversation-gap")).toHaveLength(0);
+});
+
 test("optional group-local tables retain readable tree fallback", () => {
   const panel = {items: [
     {type: "text", text: "Pi · 14:00"},

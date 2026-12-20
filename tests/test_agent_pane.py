@@ -211,13 +211,10 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(sender({"kind": "agent", "principal": "p:solo"}), "Message from solo [r10]", "an agent over its terminal")
         self.assertEqual(sender({"kind": "human", "principal": "owner"}), "Message from unknown sender")
 
-    def test_incomplete_coverage_is_always_disclosed_even_when_empty(self):
-        """#67 (vqro-lead-secondary): state_only and an empty tail are never shown as complete ("No messages yet")."""
+    def test_unknown_coverage_does_not_invent_missing_messages(self):
         names = agent_transcript.Names({}, "r2")
-        self.assertEqual([r["text"] for r in agent_transcript.rows({}, names, "state_only")],
-                         ["The agent sent only its current state, not its conversation."])
-        self.assertEqual([r["text"] for r in agent_transcript.rows({}, names, "tail")], ["No messages in the recent history this agent reported."])
-        self.assertEqual(agent_transcript.rows({}, names, "all_retained"), [], "complete and empty: the pane says No messages yet")
+        for coverage in ('state_only', 'tail', 'all_retained'):
+            self.assertEqual(agent_transcript.rows({}, names, coverage), [])
 
     def test_unfinished_originless_user_after_reply_is_not_a_typing_row(self):
         entities = {
@@ -250,12 +247,14 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(texts[-1], "Working")
         self.assertFalse(any(r.get('id') == 'm:m1' for r in self.rows(empty)))
 
-    def test_historical_extra_is_labelled_without_dimming_normal_messages(self):
+    def test_historical_extra_has_no_tag_or_different_brightness(self):
         names = agent_transcript.Names({}, "r2")
         value = {"role": "assistant", "content": text("past answer"), "historical": True,
                  "history_label": "Claude transcript history (extra)"}
         rows = agent_transcript.message_rows("old", value, names, {})
-        self.assertIn("Claude transcript history (extra)", rows[0]["text"])
+        self.assertNotIn("Claude transcript history (extra)", rows[0]["text"])
+        untagged = {key: item for key, item in value.items() if key not in ('historical', 'history_label')}
+        self.assertEqual(rows, agent_transcript.message_rows('old', untagged, names, {}))
         self.assertEqual(rows[0]['style'], 'agent')
         self.assertTrue(all(row.get('style') == 'plain' for row in rows[1:]))
         for role in ('thought', 'system'):
@@ -298,9 +297,9 @@ class TranscriptRows(unittest.TestCase):
             if stage != "rejected":
                 self.assertNotIn("not delivered", row["text"], "only a definite rejection says not delivered")
 
-    def test_no_origin_is_never_you_and_another_human_is_named(self):
+    def test_native_user_is_you_but_recorded_other_human_stays_distinct(self):
         bare = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True}}
-        self.assertEqual(self.rows(bare)[0]["text"], "User")
+        self.assertEqual(self.rows(bare)[0]["text"], "You")
         other = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True,
                                     "origin": {"kind": "human", "principal": "alice"}}}
         self.assertEqual(self.rows(other)[0]["text"], "Message from unknown sender")
@@ -313,7 +312,8 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(names.sender({"role": "user", "origin": {"principal": "owner"}})[1], "you")
         self.assertEqual(names.sender({"role": "user", "origin": {"principal": "p:peer"}})[1], "other_agent")
         self.assertEqual(names.sender({"role": "user", "origin": {"principal": "alice"}})[1], "plain")
-        self.assertNotEqual(names.sender({"role": "user"})[1], "you", "no origin is not proof it was you")
+        self.assertEqual(names.sender({"role": "user"})[1], "you")
+        self.assertEqual(names.sender({"role": "user"})[2], "user", 'presentation does not invent a recorded principal')
         for status, style in (("completed", "ok"), ("failed", "error"), ("running", "info")):
             row = agent_transcript.tool_row("t", {"title": "read", "status": status,
                                                    "locations": [{"path": "/work/a.rs"}]})
@@ -634,12 +634,11 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual([c['text'] for c in thinking['children']], ['┊ first', '┊ second', '┊ third'])
         self.assertIn('done', [r.get('text') for r in all_rows(self.rows(pi))])
 
-    def test_tail_coverage_says_so_and_the_budget_keeps_the_newest(self):
-        note = {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported."}
-        self.assertEqual(self.rows(coverage="tail")[0], note, "declared tail: disclosed, neutral, never shown complete")
+    def test_only_known_budget_loss_is_disclosed_and_newest_is_kept(self):
+        self.assertEqual(self.rows(coverage='tail'), self.rows(coverage='all_retained'))
         later = {k: dict(v, position=v.get("position", 0) + 5) if k[0] != "receipt" else v for k, v in CONVERSATION.items()}
-        self.assertEqual(self.rows(later, coverage="tail")[0], note, "positions are no evidence of a cut: same words")
-        self.assertNotEqual(self.rows(later, coverage="all_retained")[0].get("style"), "dim", "complete: no note")
+        self.assertEqual(self.rows(later, coverage='tail'), self.rows(later, coverage='all_retained'),
+                         'positions and unknown completeness are not evidence of a cut')
 
         count = agent_transcript.BUDGET // 2000 + 100  # overflow the current pane budget, not a historical constant
         many = {("message", f"m{i}"): {"position": i, "role": "assistant", "content": text(f"{i} " + "x" * 2000), "final": True}
@@ -763,15 +762,12 @@ class AgentPane(unittest.TestCase):
         self.agents.later = lambda delay, rid: self.timers.append((delay, rid))
         self.agents.flush_conversations()
 
-    def test_relay100_empty_reported_history_has_plain_guidance_and_a_read_only_refresh(self):
+    def test_empty_unknown_history_does_not_invent_a_gap_and_refresh_stays_read_only(self):
         self.feed(snapshot({('notice', 'history'): {'text': 'Showing reported history'}}, coverage='tail'))
         rows = self.agents.conversation_rows(self.core.resources['r2'])
         recovery = next((row for row in rows if 'No conversation messages' in row.get('text', '')), None)
-        self.assertIsNotNone(recovery, rows)
-        self.assertIn('saved session', recovery['text'])
-        action = next(action for action in recovery['actions'] if action['text'] == 'Refresh history')
-        self.assertEqual(recovery.get('command'), action['command'], 'clients without action suffixes can activate the row')
-        self.assertEqual(recovery.get('args'), action['args'])
+        self.assertIsNone(recovery, rows)
+        action = {'command': 'agents.refresh_history', 'args': {'resource': 'r2'}}
         c = self.agents.conversations['r2']
         old_stream, old_generation = c.stream, c.generation
         old_sink = self.core.sinks[old_stream]
@@ -1328,7 +1324,7 @@ class AgentPane(unittest.TestCase):
 
     def test_an_empty_state_only_pane_says_so_instead_of_no_messages(self):
         self.feed(snapshot({}, coverage="state_only"))
-        self.assertIn("The agent sent only its current state, not its conversation.", self.texts())
+        self.assertIn("No messages available.", self.texts())
         self.assertNotIn("No messages yet.", self.texts())
 
     def test_a_closed_stream_reattaches_and_an_unavailable_agent_keeps_its_last_state(self):
@@ -1390,7 +1386,7 @@ class AgentPane(unittest.TestCase):
         thinking = next(c for c in toolbar if c.get("text") == "Thinking: hide")
         self.core.handlers["agents.view"](dict(thinking["args"], value="hide"))
         self.assertEqual(self.core.value("doc/agents/view/r2"), {"thinking": "hide",
-                         "values": {"tools": "summary", "thinking": "hide", "history": "show"}})
+                         "values": {"tools": "summary", "thinking": "hide"}})
         senders = next(c for c in toolbar if c.get("text") == "Senders: all")
         self.assertIn("principal:p:lead", [o["value"] for o in senders["options"]])
         self.core.handlers["agents.view"](dict(senders["args"], value="principal:p:lead"))
@@ -1465,7 +1461,7 @@ class AgentPane(unittest.TestCase):
         self.assertFalse(any(row.get('id') == 'gear' for row in items), 'one shared menu, no per-child settings row')
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
-        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "History label: shown", "Senders: all",
+        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
                                                          "Summary: time, tokens, tools",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Delivery details", agents_module.RETENTION_NOTE, "Message queue…",
@@ -1660,7 +1656,7 @@ class AgentPane(unittest.TestCase):
         self.agents.flush_conversations()
         attaches = len(self.attaches())
         self.feed(snapshot(many))
-        note = 'older history not shown: 1 items dropped to stay within the view limit'
+        note = 'Earlier messages not shown'
         self.assertEqual(self.texts().count(note), 1)
         c = self.agents.conversations['r2']
         stream = c.stream
@@ -1683,7 +1679,8 @@ class AgentPane(unittest.TestCase):
             self.feed(line({'op': 'put', 'seq': 10 + i, 'kind': 'message', 'id': f'live{i}', 'rev': 1,
                             'value': {'position': 1 + i, 'role': 'assistant', 'content': text(f'LIVE {i}'), 'final': True}}))
             self.assertIn(f'LIVE {i}', self.texts())
-        self.assertEqual(sum(value.startswith('Control details not shown:') for value in self.texts()), 1)
+        self.assertEqual(self.texts().count('Earlier messages not shown'), 1)
+        self.assertTrue(any('controls are unavailable' in value for value in self.texts()))
         self.assertEqual(c.stream, stream)
         self.assertFalse(c.view.broken)
         self.feed(snapshot({('_inventory', 'new'): {'commands': []}, ('message', 'cut'): {

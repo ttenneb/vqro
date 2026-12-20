@@ -51,7 +51,7 @@ class QueueReview(queue_tests.SendQueueTests):
     def test_panel_overflow_reserves_its_warning_and_keeps_disclosures_and_input(self):
         from agent_panel_limit import encoded, fill
         import agent_transcript
-        notice = {'type': 'text', 'style': 'dim', 'text': 'Showing the recent history this agent reported.'}
+        notice = dict(agent_transcript.HISTORY_GAP)
         for overflow in (1, 4096):
             with self.subTest(overflow=overflow):
                 bottom = self.agents.bottom_rows(self.resource)
@@ -65,10 +65,10 @@ class QueueReview(queue_tests.SendQueueTests):
                         fill(bottom, overflow)
                     panel = self.agents.panel(self.resource)
                     self.assertLessEqual(encoded(panel), bound)
-                    self.assertEqual(panel['items'][0]['text'], 'Bounded agent panel: some provider output omitted.')
+                    self.assertEqual(panel['items'][0]['text'], 'Earlier messages not shown')
                     self.assertTrue(any(row.get('type') == 'composer' for row in panel['items']))
                     self.assertTrue(any(row.get('text') == notice['text'] for row in panel['items']))
-                    self.assertTrue(any(row.get('id') == 'send-history-gap' for row in panel['items']))
+                    self.assertEqual(sum(row.get('id') == agent_transcript.HISTORY_GAP['id'] for row in panel['items']), 1)
 
     def test_acknowledged_command_with_unknown_state_evidence_is_not_reported_handled(self):
         record = self.agents.send_queue.admit(self.resource, '/new_session', 'start')
@@ -174,7 +174,7 @@ class QueueReview(queue_tests.SendQueueTests):
         from agents import Agents
         replacement = Agents(self.core)
         panel = replacement.panel(self.resource)
-        self.assertTrue(any(r.get('text') == 'earlier sends before the restart are not shown' for r in panel['items']))
+        self.assertFalse(any(r.get('text') == 'earlier sends before the restart are not shown' for r in panel['items']))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
         self.assertFalse(any(r.get('id', '').startswith('send:') for r in panel['items']))
 

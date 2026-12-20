@@ -126,7 +126,7 @@ def main():
             profile = converted["profiles"]["agent-view"]
             assert profile == "doc/collections/profiles/" + converted["id"]
             assert client.call("workspace.get", {"key": profile})["value"] == {
-                "values": {"tools": "summary", "thinking": "hide", "history": "show"}}
+                "values": {"tools": "summary", "thinking": "hide"}}
             undo_exact({"source": source}, ["layout/source", profile])
             assert client.call("workspace.get", {"key": profile}) is None
             stale = client.call("command.invoke", {"name": "tabs.convert_to_stack", "args": {"context": ctx}}, ok=False)

@@ -4,43 +4,38 @@
   "search": true,
   "items": [
     {
-      "id": "send-history-gap",
-      "type": "text",
-      "style": "dim",
-      "group": "agent-coverage",
-      "text": "earlier sends before the restart are not shown"
-    },
-    {
-      "type": "text",
-      "style": "dim",
-      "text": "Showing the recent history this agent reported.",
-      "group": "agent-coverage"
-    },
-    {
-      "type": "text",
-      "focusable": true,
+      "type": "message",
       "id": "m:question",
-      "text": "User · retained history",
-      "style": "bold",
-      "copy": "Please inspect",
-      "presentation": {
-        "when": {
-          "history": [
-            "show"
-          ]
-        },
-        "otherwise": {
-          "text": "User"
-        }
-      },
-      "group": "agent-output"
-    },
-    {
-      "type": "text",
-      "wrap": true,
+      "text": "You",
+      "title": "You",
+      "body": "Please inspect",
+      "look": "card",
+      "fold": 40,
       "focusable": true,
-      "text": "Please inspect",
-      "style": "plain",
+      "copy": "Please inspect",
+      "style": "you",
+      "requires": [
+        "message",
+        "card",
+        "fold"
+      ],
+      "fallback": [
+        {
+          "type": "text",
+          "focusable": true,
+          "id": "m:question",
+          "text": "You",
+          "style": "you",
+          "copy": "Please inspect"
+        },
+        {
+          "type": "text",
+          "wrap": true,
+          "focusable": true,
+          "text": "Please inspect",
+          "style": "plain"
+        }
+      ],
       "group": "agent-output"
     },
     {
@@ -290,16 +285,11 @@
       "thinking": [
         "show",
         "hide"
-      ],
-      "history": [
-        "show",
-        "hide"
       ]
     },
     "defaults": {
       "tools": "summary",
-      "thinking": "hide",
-      "history": "show"
+      "thinking": "hide"
     },
     "settings": "doc/settings/agents"
   }

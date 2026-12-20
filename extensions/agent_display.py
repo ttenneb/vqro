@@ -14,8 +14,7 @@ DISPLAY_BYTES = 6 * 1024 * 1024  # leave at least 2 MiB for other publishers
 RACE_HEADROOM = 512 * 1024
 PANEL_RESERVE = 4096
 VALUE_BYTES = 1024 * 1024
-GAP = {'id': 'display-window-gap', 'type': 'text', 'style': 'dim', 'group': agent_transcript.COVERAGE_GROUP,
-       'text': 'Some retained output is not published (display budget); retained history is unchanged.'}
+GAP = dict(agent_transcript.HISTORY_GAP)
 
 
 def charge(view, content):

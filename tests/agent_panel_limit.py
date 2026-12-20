@@ -43,8 +43,8 @@ def maximal_panel():
     conversation = transcript.rows(entities, transcript.Names(core.resources, 'r2'), 'tail')
     assert transcript.BUDGET - 16 * 1024 < encoded(conversation) <= transcript.BUDGET, (encoded(conversation), transcript.BUDGET)
     rendered = json.dumps(conversation, ensure_ascii=False)
-    assert 'earlier conversation not shown here (pane limit)' in rendered, rendered[:500]
-    assert 'Showing the recent history this agent reported' in rendered
+    assert 'Earlier messages not shown' in rendered, rendered[:500]
+    assert sum(row.get('id') == transcript.HISTORY_GAP['id'] for row in conversation) == 1
     assert 'MESSAGE-0399' in rendered and 'MESSAGE-0000' not in rendered
     bottom = []
     with patch.object(agents, 'conversation_rows', return_value=conversation), \
@@ -54,13 +54,12 @@ def maximal_panel():
         fill(bottom, bound - encoded(panel))
         panel = copy.deepcopy(agents.panel(resource))
         assert encoded(panel) == bound
-        # The wrapper's current over-budget handling drops old rows with its own warning.
+        # Wrapper clipping shares the transcript's one short gap notice.
         bottom[-1]['text'] += 'x'
         trimmed = agents.panel(resource)
         assert encoded(trimmed) <= bound
-        assert trimmed['items'][0]['text'] == 'Bounded agent panel: some provider output omitted.'
-        assert any(row.get('id') == 'send-history-gap' for row in trimmed['items'])
-        assert 'Showing the recent history this agent reported' in json.dumps(trimmed, ensure_ascii=False)
+        assert trimmed['items'][0]['text'] == 'Earlier messages not shown'
+        assert sum(row.get('id') == transcript.HISTORY_GAP['id'] for row in trimmed['items']) == 1
     # Binding notices are appended after panel budgeting. The public bind primitive allows 4 KiB.
     notices = [{'type': 'text', 'text': ''}]
     notices[0]['text'] = 'n' * (4096 - encoded(notices))

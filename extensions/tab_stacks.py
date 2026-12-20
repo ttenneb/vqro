@@ -5,7 +5,7 @@ import uuid
 from vqro_ext import VqroError
 from vqro_command_args import context_fields, node_at
 
-AGENT_PROFILE_DEFAULTS = {"tools": "summary", "thinking": "hide", "history": "show"}
+AGENT_PROFILE_DEFAULTS = {"tools": "summary", "thinking": "hide"}
 
 
 def identifier(value):

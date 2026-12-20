@@ -5,8 +5,8 @@ never receives window dimensions or publishes a resource at one window's size.
 Graphical clients select optional `adaptive_panel` and `presentation_profile` hints
 locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 
-- Profile `agent-view`: `tools=summary|show`, `thinking=show|hide`,
-  `history=show|hide`; declaration defaults are fixed Summary, Hide, Show.
+- Profile `agent-view`: `tools=summary|show`, `thinking=show|hide`;
+  declaration defaults are fixed Summary, Hide. History labels are retired (relay-104).
   Standalone preferences use `doc/agents/view/<resource>.values`, or
   `doc/settings/agents.values` when no own axis profile exists. Optional adoption
   adds `values` while preserving old fields and inherited axes. It has at most
@@ -33,7 +33,8 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
   with the existing numeric `fold:1` hint. Compact fitting does not reset the profile.
   The existing retained-window pager remains available without a duplicate Activity
   transcript. Thinking remains authorized declared material even when an occurrence
-  hides it. History labels are display-only alternatives on the same header.
+  hides it. Restored and live messages use identical rows, without a history tag;
+  native user messages display `You`, retaining their original provenance identity key.
 - `adaptive` selects below 18 body rows or 72 columns, with the `agent-output` group
   and the collections preference `expanded_tail_lines` (default 10, valid 1–100).
   The client budgets **rendered lines**, preserves manual scrolling and supplies
@@ -57,6 +58,27 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 - Frame status always uses `●` plus explicit text: running accent,
   idle/available/settled ok, needs answer warn, unavailable/error error, ended dim.
   Clients colour only the dot, not the title or textual state. Settled is not done.
+
+## Retired history preference migration (relay-104)
+
+Before ordinary publication/adoption, an optional one-time cleanup drops `history`
+and `history_label` at the record and `values`/`view` levels in `doc/agents/view/*`,
+`doc/settings/agents`, and `doc/collections/profiles/*`. Other fields are preserved.
+One protected `history-axis-removal/v1` cursor offers each ordered key/version cut
+BEFORE its undoable workspace transaction. An offered range is never replayed,
+including after an uncertain result or Undo/restart. The cursor is marked complete
+when finished; no per-document claims or four-pass truncation of this cleanup.
+Batches cover at most 128 documents and normally 128 KiB; a larger existing valid
+document is processed alone instead of silently skipped. Claim/write failures are
+nonfatal and reported once; retired values are ignored even if cleanup cannot run.
+
+Only proven local omissions produce one shared `Earlier messages not shown` row.
+Item-window, pane and aggregate publication gaps use the same ID and are deduplicated.
+`tail` includes unknown completeness, and `state_only` does not prove prior messages
+exist, so neither flag alone invents a gap. Complete conversation has no history
+notice. Native coverage/provenance metadata remains available, but is not a UI axis.
+Actual control/stream safety warnings and read-only Refresh history recovery remain;
+always-on send-ledger restart disclaimers are removed.
 
 ## Evidence and limits
 

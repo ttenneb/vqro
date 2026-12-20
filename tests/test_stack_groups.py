@@ -73,7 +73,7 @@ class StackGroups(unittest.TestCase):
         result = self.root()
         key = "doc/collections/profiles/" + result["id"]
         self.assertEqual(result["profiles"]["agent-view"], key)
-        self.assertEqual(self.core.value(key), {"values": {"tools": "summary", "thinking": "hide", "history": "show"}})
+        self.assertEqual(self.core.value(key), {"values": {"tools": "summary", "thinking": "hide"}})
         ops = self.core.transactions[0][1]
         self.assertEqual({o["key"] for o in ops}, {"layout/main", key})
         self.assertEqual(next(o["expect"] for o in ops if o["key"] == key), 0)

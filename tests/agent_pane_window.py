@@ -148,7 +148,7 @@ ext.run()
             with observer.cv:
                 return json.dumps(observer.last.get(view, {}))
         outcome = await until(lambda: ('frozen' if 'stopped updating' in text() else
-                                      'window' if 'older history not shown:' in text() else None), 35)
+                                      'window' if 'Earlier messages not shown' in text() else None), 35)
         if outcome == 'frozen':
             result = {'outcome': 'frozen', 'opens': fixture.opens, 'panel': observer.last.get(view)}
             (root / 'receipt.json').write_text(json.dumps(result, indent=2))
@@ -157,7 +157,7 @@ ext.run()
         await until(lambda: 'WINDOW LIVE FENCE 4' in text())
         panel = observer.last[view]
         shown = text()
-        assert shown.count('older history not shown:') == 1, shown[:500]
+        assert shown.count('Earlier messages not shown') == 1, shown[:500]
         assert fixture.opens == 1, fixture.opens
         assert 'stopped updating' not in shown
         assert len(json.dumps(panel, ensure_ascii=False).encode()) < 1024 * 1024

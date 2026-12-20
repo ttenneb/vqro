@@ -14,8 +14,8 @@ MEMBERS = 'doc/collections/annotations/'
 RESTORES = 'doc/agent-restore/views/'
 SETTINGS = 'doc/settings/collections'
 PROFILE = 'agent-view'
-PROFILE_DEFAULTS = {'tools': 'summary', 'thinking': 'hide', 'history': 'show'}
-PROFILE_AXES = {'tools': ('summary', 'show'), 'thinking': ('show', 'hide'), 'history': ('show', 'hide')}
+PROFILE_DEFAULTS = {'tools': 'summary', 'thinking': 'hide'}
+PROFILE_AXES = {'tools': ('summary', 'show'), 'thinking': ('show', 'hide')}
 MAX_MEMBERS = 1024
 
 

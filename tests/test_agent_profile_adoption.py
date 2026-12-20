@@ -13,7 +13,7 @@ class ProfileAdoption(unittest.TestCase):
     def test_one_undoable_adoption_preserves_fields_and_precedes_publication(self):
         core = FakeCore()
         old = {
-            agents.VIEW_DEFAULTS: {'view': {'tools': 'show', 'thinking': 'show', 'history_label': 'hidden'}, 'future': 'keep'},
+            agents.VIEW_DEFAULTS: {'view': {'tools': 'show', 'thinking': 'show'}, 'future': 'keep'},
             agents.VIEW_PANE + 'r2': {'thinking': 'hide', 'future': {'keep': True}},
             agents.VIEW_PANE + 'r7': {'tools': 'summary', 'values': {'tools': 'show'}, 'future': 'keep'},
             agents.VIEW_PANE + 'future': {'thinking': 'show', 'values': None},
@@ -26,7 +26,7 @@ class ProfileAdoption(unittest.TestCase):
         def publish(view, content):
             published.append(view)
             self.assertEqual(core.value(agents.VIEW_PANE + 'r2')['values'],
-                             {'tools': 'show', 'thinking': 'hide', 'history': 'hide'})
+                             {'tools': 'show', 'thinking': 'hide'})
             original(view, content)
 
         core.publish = publish
@@ -48,7 +48,7 @@ class ProfileAdoption(unittest.TestCase):
         self.assertEqual(app.presentation_of('r7')['defaults'], agents.VIEW_AXIS_DEFAULTS)
         self.assertEqual(app.presentation_of('r2')['settings'], agents.VIEW_PANE + 'r2')
         self.assertEqual(app.presentation_of('new')['settings'], agents.VIEW_DEFAULTS)
-        self.assertEqual(app.view_of('new')['history_label'], 'hidden')
+        self.assertNotIn('history_label', app.view_of('new'))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in core.calls))
         # Ordinary transaction Undo can restore both exact old records together.
         core.apply([{'op': 'set', 'key': key, 'value': old[key], 'expect': core.version(key)}
@@ -66,18 +66,18 @@ class ProfileAdoption(unittest.TestCase):
     def test_nonaxis_own_record_keeps_inherited_global_axes(self):
         core = FakeCore()
         core.entries[agents.VIEW_DEFAULTS] = {'version': 3, 'value': {'view': {
-            'tools': 'show', 'thinking': 'show', 'history_label': 'hidden'}}}
+            'tools': 'show', 'thinking': 'show'}}}
         key = agents.VIEW_PANE + 'r2'
         old = {'system': 'hide', 'density': 'compact'}
         core.entries[key] = {'version': 3, 'value': copy.deepcopy(old)}
         app = agents.Agents(core)
         selected = core.value(app.presentation_of('r2')['settings'])
         self.assertEqual({**app.presentation_of('r2')['defaults'], **selected.get('values', {})},
-                         {'tools': 'show', 'thinking': 'show', 'history': 'hide'})
+                         {'tools': 'show', 'thinking': 'show'})
         self.assertEqual(app.presentation_of('r2')['settings'], agents.VIEW_DEFAULTS)
         self.assertEqual(core.value(key), old, 'non-axis preferences are not copied or rewritten')
         core.apply([{'op': 'set', 'key': agents.VIEW_DEFAULTS, 'value': {'values': {
-            'tools': 'summary', 'thinking': 'hide', 'history': 'show'}}, 'expect': core.version(agents.VIEW_DEFAULTS)}],
+            'tools': 'summary', 'thinking': 'hide'}}, 'expect': core.version(agents.VIEW_DEFAULTS)}],
             'fixture defaults edit')
         selected = core.value(app.presentation_of('r2')['settings'])
         self.assertEqual(selected['values'], agents.VIEW_AXIS_DEFAULTS, 'no frozen copy masks later global defaults')
@@ -142,7 +142,7 @@ class ProfileAdoption(unittest.TestCase):
             app = agents.Agents(core)
             app.migrate_view_profiles()
         offered = core.operational_stores['agents'].snapshot()
-        self.assertLessEqual(len(offered), 4)
+        self.assertLessEqual(len(offered), 5, 'four legacy-adoption passes plus one retired-axis cursor')
         self.assertLessEqual(sum('values' in core.value(agents.VIEW_PANE + 'r' + str(index).zfill(4))
                                  for index in range(1024)), 512)
         self.assertNotIn('values', core.value(agents.VIEW_PANE + 'r1023'))
@@ -247,12 +247,12 @@ class ProfileAdoption(unittest.TestCase):
             'profiles': {'agent-view': 'doc/collections/profiles/s'},
             'tabs': [{'id': 'child', 'title': 'Agent', 'node': {'view': 'agents-r7'}}]}}
         explicit = copy.deepcopy(core.entries['doc/collections/profiles/s'])
-        for setting, value in (('tools', 'show'), ('thinking', 'show'), ('history_label', 'hidden')):
+        for setting, value in (('tools', 'show'), ('thinking', 'show')):
             app.set_view({'resource': 'r2', 'set': setting, 'value': value})
         app.set_view({'resource': 'r2', 'set': 'defaults'})
         self.assertIsNone(core.value(agents.VIEW_PANE + 'r7'))
         self.assertEqual(app.presentation_of('r7')['settings'], agents.VIEW_DEFAULTS)
-        self.assertEqual(core.value(agents.VIEW_DEFAULTS)['values'], {'tools': 'show', 'thinking': 'show', 'history': 'hide'})
+        self.assertEqual(core.value(agents.VIEW_DEFAULTS)['values'], {'tools': 'show', 'thinking': 'show'})
         self.assertEqual(app.view_of('r7')['tools'], 'show')
         self.assertEqual(app.view_of('r7')['thinking'], 'show')
         self.assertEqual(core.entries['doc/collections/profiles/s'], explicit)

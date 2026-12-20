@@ -474,7 +474,7 @@ class Collections:
                     ops.append({'op': 'set', 'key': key, 'value': root, 'expect': version})
                 self.commit(ops, 'collections: all agent children presentation only', extra=[(key, version)])
             context = {'layout': key[7:], 'layout_version': self.ext.version(key), 'stack_id': stack['id'], 'stack_path': path}
-            labels = {'tools': 'Tool calls', 'thinking': 'Thinking text', 'history': 'History labels'}
+            labels = {'tools': 'Tool calls', 'thinking': 'Thinking text'}
             items = [{'type': 'text', 'text': 'All agent children · presentation only. Current and future descendants inherit.'}]
             for axis, values in PROFILE_AXES.items():
                 for value in values:

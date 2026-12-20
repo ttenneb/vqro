@@ -27,6 +27,18 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_real_agent_source_has_you_without_a_history_setting_or_notice(self):
+        import json
+        with open(os.path.join(ROOT, 'tests/fixtures/client/agent-adaptive.json'), encoding='utf-8') as stream:
+            panel = json.load(stream)
+        self.assertEqual(set(panel['presentation']['axes']), {'tools', 'thinking'})
+        c = client(panel)
+        output = '\n'.join(c.view_lines('p'))
+        self.assertIn('You', output)
+        self.assertNotIn('retained history', output)
+        self.assertNotIn('Earlier messages not shown', output)
+        self.assertNotIn('History label', output)
+
     def test_real_queue_actions_are_listed_and_activated_by_the_text_client(self):
         from test_agent_send_queue import SendQueueTests
         fixture = SendQueueTests(); fixture.setUp()

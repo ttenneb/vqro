@@ -173,8 +173,8 @@ class SendQueueTests(unittest.TestCase):
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
         self.assertEqual(self.queue(), [])
         self.assertIn(reply['delivery'], str(saved))
-        self.assertTrue(any(row.get('text') == 'earlier sends before the restart are not shown'
-                            for row in self.core.live['agents-r2']['items']))
+        self.assertFalse(any(row.get('text') == 'earlier sends before the restart are not shown'
+                             for row in self.core.live['agents-r2']['items']))
         self.resource['data']['agent']['epoch'] = 'e2'
         recovered.publish_panel(self.resource)
         self.assertEqual(self.queue(), [])

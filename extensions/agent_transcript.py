@@ -41,6 +41,8 @@ PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed seve
 # Preserve coverage when publishing without making it mandatory pre-submit context.
 # A normal group keeps these notices outside the locally fitted output tail.
 COVERAGE_GROUP = "agent-coverage"
+HISTORY_GAP = {"id": "conversation-gap", "type": "text", "style": "dim",
+               "group": COVERAGE_GROUP, "text": "Earlier messages not shown"}
 BUDGET = 960 * 1024  # encoded conversation bytes; +32 KiB panel wrapper stays below the core's 1 MiB live cap
 FOLD_LINES = 40  # long messages always fold after this many lines
 
@@ -50,7 +52,7 @@ KINDS = ("thinking", "tools", "system")
 MODES = ("show", "summary", "hide")
 SUMMARY_FIELDS = ("time", "tokens", "tools", "lines", "words", "files")
 DEFAULT_VIEW = {"thinking": "show", "tools": "summary", "system": "show", "summary": ["time", "tokens", "tools"],
-                "hidden_senders": [], "history_label": "shown"}
+                "hidden_senders": []}
 
 
 def view_settings(*layers):
@@ -62,8 +64,6 @@ def view_settings(*layers):
         for kind in KINDS:
             if layer.get(kind) in MODES:
                 out[kind] = layer[kind]
-        if layer.get("history_label") in ("shown", "hidden"):
-            out["history_label"] = layer["history_label"]
         if isinstance(layer.get("summary"), list):
             out["summary"] = [f for f in SUMMARY_FIELDS if f in layer["summary"]]
         if isinstance(layer.get("hidden_senders"), list):
@@ -391,7 +391,7 @@ class Names:
                 return "Message from " + label, "other_agent", "principal:" + principal
         if origin:
             return "Message from unknown sender", "plain", "human:" + principal if known else "human:undeclared"
-        return "User", "bold", "user"  # no recorded origin: nothing assumed
+        return "You", "you", "user"  # presentation only; keep the unrecorded-origin identity key
 
     def sender_name(self, key):
         """A short name for a sender key, for the senders filter."""
@@ -402,7 +402,7 @@ class Names:
         if key.startswith("principal:"):
             holder = self.by_principal(key[10:])
             return (sender_label(holder[1], holder[0]) if holder else None) or "Unknown sender"
-        return {"you": "You", "user": "User (no origin)"}.get(key, "Unknown sender")
+        return {"you": "You", "user": "You"}.get(key, "Unknown sender")
 
 
 def transform_names(names):
@@ -412,22 +412,9 @@ def transform_names(names):
     return "extensions (unknown which)"
 
 
-def history_presentation(row, value, names):
-    """History labels are a display-only axis; retain the same row/copy/action identity."""
-    if value.get("historical") is True:
-        sender = names.sender(value)[0]
-        history = clip(plain(str(value.get("history_label") or "history")), 128)
-        prefix = sender + " · " + history
-        row["presentation"] = {"when": {"history": ["show"]},
-                               "otherwise": {"text": sender + row["text"][len(prefix):]}}
-
-
-def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",), history_label="shown"):
+def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",)):
     sender, style, _ = names.sender(value)
-    historical = value.get("historical") is True
     head = [sender]
-    if historical and history_label != "hidden":
-        head.append(clip(plain(str(value.get("history_label") or "history")), 128))
     if show_time and when(value.get("at_ms")):
         head.append(when(value["at_ms"]))
     delivery = value.get("delivery")
@@ -498,7 +485,7 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
 
 def reply_block(eid, value, names, receipts, view):
     """One whole-text inline fold; preserve heterogeneous/native non-text rendering as a disclosure."""
-    rendered = message_rows(eid, value, names, receipts, True, None, "hide", view["summary"], view["history_label"])
+    rendered = message_rows(eid, value, names, receipts, True, None, "hide", view["summary"])
     head, body = rendered[0], rendered[1:]
     content = value.get("content") if isinstance(value.get("content"), list) else []
     source = next((preview_body(block) for block in content if isinstance(block, dict)
@@ -1738,7 +1725,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     # The ordinary adaptive pane declares authorized source material ONCE, independent of
     # any occurrence's axes. Other read-only tables keep their existing projection.
     if presentation:
-        view = dict(view, tools="show", thinking="show", history_label="shown")
+        view = dict(view, tools="show", thinking="show")
     if pager is not None:
         pager.begin()
     startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent, pager)
@@ -1774,16 +1761,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         label_, _, key = names.sender(value)
         other = value.get("role") not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
         body = message_rows(eid, value, names, receipts, True, OTHER_FOLD if other else FOLD_LINES,
-                            "hide", view["summary"], view["history_label"])
-        if presentation:
-            history_presentation(body[0], value, names)
+                            "hide", view["summary"])
         if key in view["hidden_senders"]:
             return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
-        if presentation and value.get("historical") is True:
-            # Message cards have a separate title field, which display-only text
-            # summaries cannot replace. Keep this header an ordinary row so the
-            # history axis applies equally to user and assistant history labels.
-            return body
         if value.get("role") == "user":
             rendered = framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
             if isinstance(value.get("origin"), dict):
@@ -1873,8 +1853,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
                    and content_rows(value.get("content"))]
         first_reply = replies[0] if replies else {}
-        carrier = first_reply or next((value for _, kind, _, value in items if kind == "tool" or
-                                      kind == "message" and value.get("role") in ("assistant", "thought")), {})
         started = False
 
         def flush_hidden():
@@ -1887,14 +1865,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             if started:
                 return
             started = True
-            header_value = {"role": "assistant", "at_ms": first_reply.get("at_ms"),
-                            "historical": carrier.get("historical"), "history_label": carrier.get("history_label")}
-            header = message_rows("turn:" + boundary, header_value, names, {}, thinking="hide", history_label=view["history_label"])[0]
+            header_value = {"role": "assistant", "at_ms": first_reply.get("at_ms")}
+            header = message_rows("turn:" + boundary, header_value, names, {}, thinking="hide")[0]
             header["id"] = "turn:" + boundary
             if presentation:
-                history_presentation(header, header_value, names)
-                if header_value.get("historical") is not True:
-                    header["compact"] = "omit"
+                header["compact"] = "omit"
             if result:
                 result.append({"type": "text", "text": ""})
             result.append(header)
@@ -2037,7 +2012,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     for block in reversed(blocks):
         # A synthetic parent gives a whole block the same oldest/newest recursive
         # allocation as every visible wrapper; no rendering mode needs its own cap.
-        bounded = budget_row({"children": block}, budget)
+        unbounded = {"children": block}
+        bounded = budget_row(unbounded, budget)
+        if bounded is not unbounded:
+            dropped = dropped or 1
         block = bounded.get("children", [bounded])
         cost = len(json.dumps(block, ensure_ascii=False).encode())
         if out and size + cost > budget:
@@ -2060,19 +2038,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     while len(shown) > 1 and len(json.dumps(shown, ensure_ascii=False).encode()) > budget:
         del shown[:max(1, len(shown) // 8)]  # one block larger than the budget: keep its newest rows
         dropped = dropped or 1
+    # `tail` includes unknown completeness; it alone is not evidence of missing
+    # messages. Disclose an actual local omission once, never tag restored rows.
     if dropped:
-        shown.insert(0, {"type": "text", "style": "dim", "text": "… earlier conversation not shown here (pane limit)",
-                         **({"group": COVERAGE_GROUP} if presentation else {})})
-    # Coverage is decided from what the agent DECLARED (agent-v0 §4): a tail or state-only snapshot is never shown as
-    # complete, in neutral words. Nothing here claims history was cut: positions are not evidence of that.
-    timeline = any(isinstance(v, dict) and type(v.get("position")) is int for (_, _), (_, v) in entities.items())
-    if coverage == "state_only":
-        shown.insert(0, {"type": "text", "style": "dim", "text": "The agent sent only its current state, not its conversation.",
-                         **({"group": COVERAGE_GROUP} if presentation else {})})
-    elif coverage == "tail":
-        shown.insert(0, {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported." if timeline
-                         else "No messages in the recent history this agent reported.",
-                         **({"group": COVERAGE_GROUP} if presentation else {})})
+        shown.insert(0, dict(HISTORY_GAP))
     if pager is not None:
         pager.finish()
     result = startup + shown + ([working] if working else [])

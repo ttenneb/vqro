@@ -196,7 +196,7 @@ class TurnProjection(unittest.TestCase):
         self.assertEqual(sum(r.get('id') == 'g:a' for r in after), 1)
         self.values['message', 'one'].update(historical=True, history_label='restored')
         header = next(r for r in self.rows() if r.get('id', '').startswith('turn:'))
-        self.assertIn('restored', header['text'])
+        self.assertNotIn('restored', header['text'])
         self.assertNotIn('restored', next(r for r in self.rows(history_label='hidden') if r.get('id', '').startswith('turn:'))['text'])
         self.assertEqual(next(r for r in self.rows() if r.get('id') == 'm:one')['style'], 'plain')
 

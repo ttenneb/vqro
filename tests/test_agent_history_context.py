@@ -21,10 +21,10 @@ class HistoryContext(unittest.TestCase):
         self.fixture.feed(source.snapshot(source.CONVERSATION, coverage='tail'))
 
     def test_scrolling_past_coverage_does_not_hide_required_submit_context(self):
+        self.app.conversations['r2'].view.window['dropped'] = 1
         panel = self.app.panel(self.resource)
-        info = [row for row in panel['items'] if row.get('id') == 'send-history-gap'
-                or 'recent history' in row.get('text', '')]
-        self.assertGreaterEqual(len(info), 2)
+        info = [row for row in panel['items'] if row.get('id') == agent_transcript.HISTORY_GAP['id']]
+        self.assertEqual(len(info), 1)
         self.assertTrue(all(not row.get('essential') and row.get('style') not in ('warn', 'error') for row in info))
         required = [row for row in panel['items'] if row.get('essential')]
         self.assertEqual([row['type'] for row in required], ['composer'],
@@ -40,9 +40,8 @@ class HistoryContext(unittest.TestCase):
     def test_history_loss_counters_are_not_submit_requirements(self):
         self.app.conversations['r2'].view.window.update(dropped=3, state_dropped=2, unshown=1)
         rows = self.app.conversation_rows(self.resource, presentation=True)
-        counters = [row for row in rows if any(text in row.get('text', '') for text in
-                    ('older history not shown:', 'Control details not shown:', 'scope/attribution envelopes'))]
-        self.assertEqual(len(counters), 3)
+        counters = [row for row in rows if row.get('id') == agent_transcript.HISTORY_GAP['id']]
+        self.assertEqual(len(counters), 1)
         for row in counters:
             self.assertFalse(row.get('essential'))
             self.assertEqual(row['group'], agent_transcript.COVERAGE_GROUP)
@@ -50,18 +49,15 @@ class HistoryContext(unittest.TestCase):
 
     def test_empty_history_refresh_guidance_is_informational(self):
         self.fixture.feed(source.snapshot({}, coverage='tail'))
-        row = next(row for row in self.app.panel(self.resource)['items']
-                   if row.get('text', '').startswith('No conversation messages'))
-        self.assertFalse(row.get('essential'))
-        self.assertEqual(row['style'], 'dim')
-        self.assertEqual(row['command'], 'agents.refresh_history')
+        rows = self.app.panel(self.resource)['items']
+        self.assertFalse(any(row.get('id') == agent_transcript.HISTORY_GAP['id'] for row in rows))
+        self.assertIn('agents.refresh_history', self.core.handlers)
 
     def test_scope_only_transcript_notes_are_not_submit_requirements(self):
         names = agent_transcript.Names(self.core.resources, 'r2')
         for coverage in ('tail', 'state_only'):
             rows = agent_transcript.rows({}, names, coverage=coverage, presentation=True)
-            self.assertTrue(rows)
-            self.assertFalse(any(row.get('essential') for row in rows))
+            self.assertEqual(rows, [], 'unknown scope is not proof of an actual gap')
 
     def test_readonly_tool_paging_is_not_submit_context(self):
         values = {('tool', 't' + str(index)): {'position': index, 'title': 'bash', 'status': 'completed',
@@ -72,7 +68,7 @@ class HistoryContext(unittest.TestCase):
 
     def test_display_gap_is_retained_without_becoming_input_context(self):
         fitted = agent_display.fit('example', display_panel('output ' * 10000), 5000)
-        gap = next(row for row in fitted['items'] if row.get('id') == 'display-window-gap')
+        gap = next(row for row in fitted['items'] if row.get('id') == agent_display.GAP['id'])
         self.assertFalse(gap.get('essential'))
         self.assertTrue(agent_display.necessary(gap), 'publication retention is separate from submit visibility')
 
@@ -80,7 +76,7 @@ class HistoryContext(unittest.TestCase):
         rows = [{'type': 'text', 'text': 'Coverage'}, {'type': 'text', 'text': 'x' * (2 * 1024 * 1024)}]
         with mock.patch.object(self.app, 'conversation_rows', return_value=rows):
             panel = self.app.panel(self.resource)
-        gap = next(row for row in panel['items'] if row.get('text', '').startswith('Bounded agent panel:'))
+        gap = next(row for row in panel['items'] if row.get('id') == agent_transcript.HISTORY_GAP['id'])
         self.assertFalse(gap.get('essential'))
         self.assertEqual(gap['style'], 'dim')
 

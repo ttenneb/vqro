@@ -40,9 +40,8 @@ class AdaptiveAgent(unittest.TestCase):
         self.assertEqual(panel['adaptive'], {'below_rows': 18, 'below_cols': 72, 'tail_rows': 10, 'tail_group': 'agent-output'})
         self.assertEqual(panel['presentation']['profile'], 'agent-view')
         self.assertEqual(panel['presentation']['settings'], agents.VIEW_DEFAULTS)
-        self.assertEqual(panel['presentation']['axes'], {'tools': ['summary', 'show'], 'thinking': ['show', 'hide'],
-                                                        'history': ['show', 'hide']})
-        self.assertEqual(panel['presentation']['defaults'], {'tools': 'summary', 'thinking': 'hide', 'history': 'show'})
+        self.assertEqual(panel['presentation']['axes'], {'tools': ['summary', 'show'], 'thinking': ['show', 'hide']})
+        self.assertEqual(panel['presentation']['defaults'], {'tools': 'summary', 'thinking': 'hide'})
         rows = list(source.all_rows(panel['items']))
         composers = [row for row in rows if row.get('type') == 'composer']
         self.assertEqual(len(composers), 1)
@@ -98,7 +97,7 @@ class AdaptiveAgent(unittest.TestCase):
             if row.get('style') in ('warn', 'error'):
                 self.assertTrue(row.get('essential'), row)
                 self.assertNotEqual(row.get('compact'), 'omit')
-            elif row.get('id') == 'send-history-gap' or 'recent history' in row.get('text', ''):
+            elif row.get('id') == source.agent_transcript.HISTORY_GAP['id']:
                 self.assertFalse(row.get('essential'), row)
                 self.assertEqual(row.get('group'), 'agent-coverage')
         self.assertFalse(any(control.get('command') == 'agents.pane' for control in composer.get('controls', [])))
@@ -140,29 +139,27 @@ class AdaptiveAgent(unittest.TestCase):
             self.assertEqual(self.core.calls, [('collections.agent_view', {'context': context or {}})])
             self.assertIsNone(self.core.value(agents.VIEW_PANE + 'r2'))
 
-    def test_standalone_record_uses_the_same_axis_names_and_preserves_legacy_fields(self):
-        self.app.set_view({'resource': 'r2', 'set': 'history_label', 'value': 'hidden'})
+    def test_standalone_record_has_only_the_retained_axes(self):
+        self.app.set_view({'resource': 'r2', 'set': 'thinking', 'value': 'show'})
         saved = self.core.value(agents.VIEW_PANE + 'r2')
-        self.assertEqual(saved['values'], {'tools': 'summary', 'thinking': 'hide', 'history': 'hide'})
-        self.assertEqual(saved['history_label'], 'hidden')
-        self.assertEqual(self.app.view_of('r2')['history_label'], 'hidden')
-        self.assertEqual(self.panel()['presentation']['defaults']['history'], 'show', 'declaration defaults stay fixed')
+        self.assertEqual(saved['values'], {'tools': 'summary', 'thinking': 'show'})
+        self.assertNotIn('history_label', self.app.view_of('r2'))
         self.assertEqual(self.panel()['presentation']['settings'], agents.VIEW_PANE + 'r2')
 
-    def test_historical_user_header_uses_the_same_display_only_axis(self):
-        row = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')
-        self.assertEqual(row['type'], 'text', 'a separate message-card title must not mask the axis')
-        self.assertIn('retained history', row['text'])
-        self.assertEqual(row['presentation']['otherwise']['text'], 'User')
+    def test_restored_user_has_the_same_card_as_live_user(self):
+        restored = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')
+        self.values['message', 'question'].pop('historical')
+        self.values['message', 'question'].pop('history_label')
+        self.fixture.feed(source.snapshot(self.values, coverage='tail'))
+        live = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')
+        self.assertEqual(restored, live)
+        self.assertEqual(live['title'], 'You')
 
-    def test_history_show_hide_is_not_overridden_by_compact_fitting(self):
+    def test_restored_turn_uses_the_same_source_and_compact_annotation_as_live(self):
+        before = self.panel()
         self.values['message', 'reply'].update(historical=True, history_label='retained history')
-        self.fixture.feed(source.snapshot(self.values))
-        row = next(row for row in self.panel()['items'] if row.get('id', '').startswith('turn:'))
-        self.assertIn('retained history', row['text'])
-        self.assertEqual(row['presentation']['when'], {'history': ['show']})
-        self.assertNotIn('retained history', row['presentation']['otherwise']['text'])
-        self.assertNotIn('compact', row)
+        self.fixture.feed(source.snapshot(self.values, coverage='tail'))
+        self.assertEqual(self.panel(), before)
 
     def test_invalid_occurrence_path_refuses_instead_of_editing_standalone(self):
         self.core.entries['layout/test'] = {'version': 3, 'value': {'view': 'agents-r2'}}

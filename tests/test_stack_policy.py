@@ -426,8 +426,9 @@ class StackPolicyTests(unittest.TestCase):
         self.service.agent_view(dict(args, axis='thinking', value='show', expect=self.core.version(key)))
         self.assertEqual(self.core.value(key)['values'], dict(PROFILE_DEFAULTS, thinking='show'))
         self.assertEqual(self.stack()['tabs'][0]['size'], {'cells': 14})
-        with self.assertRaises(VqroError):
-            self.service.agent_view(dict(args, axis='model', value='new', expect=1))
+        for axis, value in (('model', 'new'), ('history', 'show')):
+            with self.assertRaises(VqroError):
+                self.service.agent_view(dict(args, axis=axis, value=value, expect=self.core.version(key)))
         self.assertFalse(any(method.startswith('agent.') for method, _ in self.core.calls))
 
     def test_unarchive_last_child_never_leaves_an_empty_nested_stack(self):
