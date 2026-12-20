@@ -450,7 +450,8 @@ class RestartContinuityTests(unittest.TestCase):
         self.assertEqual(self.service.bootstrap_state, 'ready')
         for child, host, initiator in [('r5', 'r15', 'p:owner'), ('r6', 'r16', 'p:lead'),
                                        ('r7', 'r17', 'p:child')]:
-            self.ext.resources[host] = dict(self.ext.resources['r10'], id=host, incarnation='host-' + host)
+            self.ext.resources[host] = dict(self.ext.resources['r10'], id=host, incarnation='host-' + host,
+                                            principal='p:new-' + child)
             self.ext.resources[child] = existing.endpoint(child, 'p:new-' + child, host)
             self.ext.providers['pi-' + child] = {'role': 'runtime', 'software': {'name': 'vqro-bridge-pi'},
                                                'connected': True, 'synced': True, 'generation': 1}
