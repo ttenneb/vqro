@@ -1,5 +1,16 @@
 # Build plan
 
+## Typed partial launch setup evidence (2026-12-21, candidate)
+
+Diagnostics-only follow-up27 preserves a closed setup substep/category in partial result/progress metadata,
+including the original restart-record conflict rather than only the shared guard's synthetic unavailable.
+The existing short notice and all setup, reservation, write, retry, cancellation and no-replay behavior remain
+unchanged. A single unthresholded best-effort launch.result observation uses the existing bounded emitter and
+existing log enums, so a sub-second failure still points to its qualified attempt; exact substep/category is
+result/Details data, not a new core vocabulary. RED controls include the real adopter-wins restore-record CAS
+interleaving, all categories, cancellation, uncertain ACK and unknown-exception inverses, failed/absent logging,
+and zero promotion or repeated effects. CAS promotion stays deferred until an actual occurrence supplies proof.
+
 ## Owner reopens a closed saved Pi pane (2026-12-21, candidate)
 
 The stopped r276 retained its restore record but had no resource, host, pane or layout placement. Direct

@@ -527,13 +527,27 @@ class Launches:
             self.wake.set()
 
     def complete(self, record, resource, *, deferred):
+        from agent_launch_timing import setup_step, setup_problem, typed_problem, error_category, failed
+        returned = False
         try:
             with phase(self.ext, 'setup', record['host']['id']):
                 answer = record['complete'](resource, deferred=deferred)
+            returned = True
+            setup_step(record, 'record_confirm')
             if record['cancel'].is_set() or not answer.get('setup_confirmed', True):
                 raise VqroError('setup confirmation unavailable', 'unavailable')
             record['stage'] = 'set_up'
         except Exception as error:
+            # Report the original observed cause, not the synthetic unavailable
+            # used by the existing confirmation guard. This adds no retry/claim.
+            previous = record['progress'].get('setup_diagnostic')
+            if record['cancel'].is_set():
+                problem = setup_problem(record, 'cancelled')
+            elif returned and isinstance(previous, dict):
+                problem = typed_problem(previous.get('step'), previous.get('category'))
+                record['progress']['setup_diagnostic'] = problem
+            else:
+                problem = setup_problem(record, 'record_unconfirmed' if returned else error_category(error))
             record['stage'] = 'partial'
             answer = {'host': record['host']['id'], 'agent': resource['id'], 'outcome': record['outcome'],
                       'ready': False, 'setup_confirmed': False, 'state': 'partial',
@@ -543,6 +557,9 @@ class Launches:
             with self.changed:
                 self._archive(record, answer)
             self.wake.set()
+            if not record.get('failure_observed'):
+                record['failure_observed'] = True  # lossy offer, never a logging retry
+                failed(self.ext, problem, record['host']['id'])
             if not isinstance(error, VqroError) or error.kind not in ('timeout', 'unavailable', 'disconnected'):
                 raise
             return answer

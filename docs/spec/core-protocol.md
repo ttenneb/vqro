@@ -271,6 +271,25 @@ qualified by the core epoch and hashed normally at recorder admission. Thus a nu
 stage duration bracket the stall. Nested commands in other connections remain separate observations, not
 an inferred complete call graph. Missing records mean unknown.
 
+Partial launch setup also exposes optional `setup_diagnostic: {step, category}` in the launch result and
+archived progress/Details data, without changing the existing user-visible notice. Steps are the closed set
+`route|show|restart_metadata|launch_notice_setup|record_confirm|notify|unknown`; categories are
+`cancelled|record_unconfirmed|conflict_rejected|rpc_unavailable|timeout|unknown`. A step identifies the setup
+substep or its checkpoint boundary, not proof an RPC was sent. `record_unconfirmed` means an aggregate or
+declared setup confirmation is false without a more precise observed error. A caught restart-metadata CAS
+conflict remains `restart_metadata/conflict_rejected` instead of becoming the shared guard's synthetic
+`unavailable`; contradictory/uncertain conflict outcomes project to `unknown`. These fields report evidence,
+never authorize retry, CAS promotion, receipt reconstruction or native effect replay.
+
+Each failed setup attempt makes one unthresholded best-effort `launch.result` offer through the same bounded
+emitter, including failures below one second. It uses existing enums only: `stage:setup`, `outcome:unconfirmed`,
+and standard `error_kind` (`conflict`, `unavailable`, `timeout`, or `unknown`), with the observed host and the
+command's qualified request parent when available. Cancelled/unconfirmed records project to `unavailable`;
+this log category alone is not evidence a particular RPC failed. The exact pair stays in result/Details;
+a future need for it directly in logs requires an additive enum-vocabulary decision. No arbitrary exception
+prose, paths, references, argv or payloads enter this diagnostic. Logging absence, loss or failure never
+changes the launch outcome; later Finish/status reads do not repeat the offer or any setup effect.
+
 ## Workspace (vqro-owned state, D15)
 
 | Method | Params | Result |

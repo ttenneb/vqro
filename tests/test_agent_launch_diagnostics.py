@@ -93,6 +93,16 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(answer['setup_diagnostic'], {'step':'record_confirm','category':'cancelled'})
         self.assertEqual(answer['notice'], NOTICE)
 
+    def test_cancellation_during_a_step_does_not_turn_into_a_timeout_cause(self):
+        manager,record=self.facade(None)
+        def callback(*_,**__):
+            record['cancel'].set()
+            raise VqroError('private','timeout')
+        record['complete']=callback
+        answer=manager.complete(record,{'id':'agent'},deferred=False)
+        self.assertEqual(answer['setup_diagnostic'],{'step':'restart_metadata','category':'cancelled'})
+        self.assertEqual(answer['notice'],NOTICE.replace('(unavailable)','(timeout)'))
+
     def test_subsecond_failure_offers_one_existing_schema_event(self):
         self.complete_error('unavailable', 'rpc_unavailable')
         events = [row for row in self.events if row['kind']=='launch.result']
@@ -168,6 +178,19 @@ class AdopterConflictTests(unittest.TestCase):
                     answer=self.start(ext,**args)
                 self.assertEqual(answer['setup_diagnostic'],{'step':step,'category':'rpc_unavailable'})
                 self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
+
+    def test_final_notification_failure_is_attributed_without_new_effects(self):
+        ext=self.core()
+        original=ext.notify
+        def notify(text,style=None):
+            if 'set up (observed)' in text:raise VqroError('PRIVATE','unavailable')
+            return original(text,style)
+        with patch.object(ext,'notify',side_effect=notify):
+            answer=self.start(ext)
+        self.assertEqual(answer['notice'],NOTICE)
+        self.assertEqual(answer['setup_diagnostic'],{'step':'notify','category':'rpc_unavailable'})
+        self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
+        self.assertIsNotNone(ext.value(PREFIX+'agents-r2'))
 
     def test_adopted_or_written_readback_never_authorizes_retry_of_unknown_ack(self):
         import agent_restore

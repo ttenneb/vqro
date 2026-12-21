@@ -301,15 +301,20 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             raise VqroError('setup callback budget expired or host became unavailable', 'timeout')
 
     def complete(resource, *, deferred):
+        from agent_launch_timing import setup_step, setup_problem, error_category
+        setup_step(record, 'route')
         checkpoint()
         placement_result = {}
         record_confirmed = True
         route = initialize_route(resource['id'])
         if route is not None:
             record['progress']['request_route'] = copy.deepcopy(route)
+            if route.get('confirmed') is False:
+                setup_problem(record, 'record_unconfirmed')
         if setup_fields is not None:
             record['progress'].update(copy.deepcopy(setup_fields()))
         checkpoint()
+        setup_step(record, 'show')
         try:
             shown = (None if helpers else show_agent(resource['id']) if show_agent
                      else ext.invoke('agents.show', dict(presentation, resource=resource['id'])))
@@ -324,6 +329,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         checkpoint()
         # Persist only observed launches, using THIS authenticated command caller.
         # Recording failure must never replay spawn, routing or native session setup.
+        setup_step(record, 'restart_metadata')
         try:
             from agent_restore import record_launch
             if show_agent is None:
@@ -352,8 +358,12 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                             raise
         except VqroError as error:
             record_confirmed = False
+            setup_problem(record, error_category(error))
+            setup_step(record, 'notify')
             ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
+            setup_step(record, 'restart_metadata')
         checkpoint()
+        setup_step(record, 'launch_notice_setup')
         if restart_notice is not None:
             notice_setup = {'notices': copy.deepcopy(restart_notice)}
         elif deferred:
@@ -365,6 +375,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             notice_setup = finish_launch(ext, resource, result)
         membership = None
         if helpers:
+            setup_step(record, 'show')
             try:
                 if not record_confirmed:
                     raise VqroError('exact launch record unconfirmed', 'unavailable')
@@ -376,6 +387,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                 shown = membership_failed(ext, resource['id'], error)
                 membership = shown['membership']
         checkpoint()
+        setup_step(record, 'record_confirm')
         answer = {'outcome': result['outcome'], 'host': host, 'agent': resource['id'], 'ready': True,
                   **notice_setup, 'client': dict((shown or {}).get('client') or {})}
         if not answer['client'].get('popup'):
@@ -395,9 +407,11 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         import agent_launch_wait as waiting
         record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session') if key in answer})
         if record.get('setup_deadline', deadline) - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
+            setup_step(record, 'notify')
             # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
             ext.notify(resource['id'] + (' started.' if answer['setup_confirmed']
                        else ' started; setup unconfirmed.'), 'ok' if answer['setup_confirmed'] else 'warn')
+        setup_step(record, 'record_confirm')
         return answer
 
     def known_error(observed_host):
