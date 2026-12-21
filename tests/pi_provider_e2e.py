@@ -995,19 +995,46 @@ class E2E:
                          'agents_extension': self.args.agents_extension})
 
     def cleanup(self):
-        self.stop_ui()
-        self.stop()
-        if live(self.hc_process):
-            for terminal in self.hc('ls', '--all')['terminals']:
-                if terminal['state'] == 'live':
-                    self.hc('kill', terminal['address'])
-                self.hc('rm', terminal['address'])
-            assert not self.hc('ls', '--all')['terminals']
-            self.hc('server', 'stop')
-            self.wait(lambda: not live(self.hc_process), 'private hc exit', timeout=4)
-        self.wait(lambda: all(not live(p) for p in self.tracked if p), 'owned children exit', timeout=5)
-        assert not Path(self.env['HC_SOCKET']).exists(), 'private HC socket still exists after stop'
-        self.log.append({'cleanup': 'PASS', 'tracked': self.tracked, 'hc': self.hc_process})
+        errors = []
+        def attempt(stage, action):
+            # Like upgrade teardown, finish all independent stages even if a
+            # prior stop/reap raises (including interruption). Never hide failure.
+            try:
+                return action()
+            except BaseException as error:
+                errors.append({'stage': stage, 'error': repr(error)})
+                return None
+
+        attempt('UI stop', self.stop_ui)
+        attempt('serve stop', self.stop)
+        # Preserve the original private process identity guard: an absent backend
+        # must not be auto-started by a cleanup status/terminal command.
+        if attempt('private backend identity', lambda: live(self.hc_process)):
+            def terminals():
+                for terminal in self.hc('ls', '--all')['terminals']:
+                    if terminal['state'] == 'live':
+                        attempt('terminal kill', lambda t=terminal: self.hc('kill', t['address']))
+                    attempt('terminal removal', lambda t=terminal: self.hc('rm', t['address']))
+            attempt('terminal cleanup', terminals)
+            def empty():
+                assert not self.hc('ls', '--all')['terminals'], 'private terminals remain'
+            attempt('terminal verification', empty)
+            attempt('private backend stop', lambda: self.hc('server', 'stop'))
+            attempt('private backend exit', lambda: self.wait(
+                lambda: not live(self.hc_process), 'private hc exit', timeout=4))
+        # If the first forced reap timed out, backend teardown still ran and the
+        # owned Popen gets one final bounded reap, never a replayed native effect.
+        if self.core is not None:
+            attempt('serve final reap', lambda: self.core.wait(timeout=3))
+        attempt('owned children exit', lambda: self.wait(
+            lambda: all(not live(p) for p in self.tracked if p), 'owned children exit', timeout=5))
+        def socket_gone():
+            assert not Path(self.env['HC_SOCKET']).exists(), 'private HC socket still exists after stop'
+        attempt('socket verification', socket_gone)
+        self.log.append({'cleanup': 'FAIL' if errors else 'PASS', 'tracked': self.tracked,
+                         'hc': self.hc_process, **({'errors': errors} if errors else {})})
+        if errors:
+            raise RuntimeError('private cleanup failed: ' + json.dumps(errors))
 
 
 def main():
@@ -1042,7 +1069,8 @@ def main():
         root = Path(tempfile.mkdtemp(prefix='ep-', dir=args.scratch_parent))
         (root/'.private-e2e').touch()
         (root/'home').mkdir()
-        command = ['/usr/bin/unshare', '-Urn', python(), str(Path(__file__).resolve()), '--run',
+        command = ['/usr/bin/unshare', '-Urnpmf', '--kill-child=KILL', '--mount-proc',
+                   python(), str(Path(__file__).resolve()), '--run',
                    '--vqro', str(args.vqro), '--hc', str(args.hc), '--isolated-root', str(root),
                    '--parent-net', os.readlink('/proc/self/ns/net')]
         if args.real_pi_metadata:
