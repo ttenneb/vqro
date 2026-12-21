@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -56,6 +57,22 @@ class ManifestDepsLint(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             rc = check_manifest_deps.main(["--extensions", os.path.join(check_manifest_deps.ROOT, "extensions")])
         self.assertEqual(rc, 0, out.getvalue())
+
+    def test_relay105_quick_manifest_step_checks_mapped_agents_queue_sources(self):
+        root = Path(check_manifest_deps.ROOT)
+        with patch.object(check_manifest_deps, 'EXT', str(root / 'extensions')):
+            mapped = check_manifest_deps.checkout_inputs()
+        self.assertEqual(mapped['agent_send_queue.py'], str(root / 'extensions/agent_send_queue.py'))
+        manifest_path = root / 'extensions/manifests/agents.json'
+        self.assertEqual(mapped['manifests/agents.json'], str(manifest_path))
+        manifest = json.loads(manifest_path.read_text())
+        self.assertIn('command/agents.table_page', manifest['provides'])
+        self.assertIn('command/test.unit.show', check_manifest_deps.entries(manifest, 'works_with'))
+        # This is the script/default invocation used by scripts/check.sh quick, not a synthetic manifest fixture.
+        result = subprocess.run([sys.executable, '-B', 'scripts/check_manifest_deps.py'], cwd=root,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('every cross-extension use declared', result.stdout)
 
     def test_installer_receipts_are_explicit_shared_conventions(self):
         reads = "keys = ('doc/vqro/extension-install', 'doc/vqro/extension-release')\n"
