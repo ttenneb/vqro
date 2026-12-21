@@ -297,6 +297,55 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(result['state'], 'resumed', result)
         self.assertEqual(len(self.base.launches), 1)
 
+    def test_production_handoff_uses_managed_thread_without_owner_callback(self):
+        self.policy.asynchronous = True
+        main_thread = threading.get_ident()
+        self.ext.caller = lambda: {'principal': 'p:owner'} if threading.get_ident() == main_thread else None
+        finished = threading.Event()
+        seen = []
+        worker = self.policy.reopen_worker
+        invoke = self.ext.invoke
+        def record(name, payload):
+            if name == 'pi.restore':
+                seen.append((threading.get_ident(), self.ext.caller()))
+            return invoke(name, payload)
+        self.ext.invoke = record
+        def wrapped(*args):
+            try:
+                return worker(*args)
+            finally:
+                finished.set()
+        self.policy.reopen_worker = wrapped
+        _, args = self.prepare()
+        answer = self.policy.reopen_confirm(args)
+        self.assertEqual(answer['state'], 'starting')
+        self.assertTrue(finished.wait(5))
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0][0], main_thread)
+        self.assertIsNone(seen[0][1])
+        self.assertEqual(self.attempts.get(self.view)['state'], 'resumed')
+
+    def test_owner_revocation_after_handoff_prevents_managed_native_dispatch(self):
+        self.policy.asynchronous = True
+        ready, proceed, finished = threading.Event(), threading.Event(), threading.Event()
+        worker = self.policy.reopen_worker
+        def wrapped(*args):
+            ready.set()
+            try:
+                self.assertTrue(proceed.wait(5))
+                return worker(*args)
+            finally:
+                finished.set()
+        self.policy.reopen_worker = wrapped
+        _, args = self.prepare()
+        self.policy.reopen_confirm(args)
+        self.assertTrue(ready.wait(5))
+        self.ext.entries['doc/principals/owner'] = {'version': 4, 'value': 'p:other'}
+        proceed.set()
+        self.assertTrue(finished.wait(5))
+        self.assertFalse(self.base.launches)
+        self.assertTrue(self.attempts.get(self.view)['reopen_token'])
+
     def test_unknown_native_ack_cannot_be_released_by_new_epoch_record_version_or_superseded_view(self):
         _, args = self.prepare()
         invoke = self.ext.invoke
