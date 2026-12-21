@@ -5,25 +5,29 @@ history gap, rather than reconstructing executable work or promising publication
 """
 import copy
 import json
+import time
 import uuid
 
 from vqro_display import plain
 from vqro_ext import VqroError
+from agent_transcript import TablePager, when
 
 MAX_ENTRIES = 32
 MAX_BYTES = 256 * 1024
 MUTABLE_RESERVE = 4096  # stage/mode, <=128-byte operation, <=300-character error, choice revision, echo flag
 MAX_PRUNED_BYTES = 4096
-PINNED_ENTRIES = 2
+QUEUE_TABLE_BYTES = 16 * 1024
+QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'sortable': True},
+                 {'width': 7, 'sortable': True}]
 RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript message (no expiry timer); '
                   f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
                   'Restart clears this live history; unresolved sends are never automatically resent.')
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
-CAPTIONS = {'recorded': 'Queued / sending', 'dispatched': 'Sending — not yet confirmed',
-            'admitted': 'Accepted by agent — not yet seen in conversation', 'accepted': 'Accepted by agent — not yet seen in conversation',
+CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending',
+            'admitted': 'Accepted', 'accepted': 'Accepted',
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
-            'supplied': 'Provided as context', 'unknown': 'Outcome unknown — not resent',
-            'rejected': 'Failed', 'choosing': 'Choose how to send', 'cancelled': 'Cancelled — not sent'}
+            'supplied': 'Provided as context', 'unknown': 'Not confirmed',
+            'rejected': 'Failed', 'choosing': 'Waiting', 'cancelled': 'Cancelled'}
 MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome'))
 
 
@@ -65,7 +69,8 @@ class SendQueue:
                   'mode': mode or 'auto', 'epoch': facts.get('epoch'),
                   'session': (facts.get('session') or {}).get('id'), 'incarnation': resource.get('incarnation'),
                   'caps_rev': revision if type(revision) is int and 0 <= revision < 2 ** 64 else None,
-                  'panel': panel or 'agents-' + resource['id'], 'composer': composer, 'stage': 'recorded'}
+                  'panel': panel or 'agents-' + resource['id'], 'composer': composer, 'stage': 'recorded',
+                  'created_ms': time.time_ns() // 1_000_000}
         while len(self.records) >= MAX_ENTRIES or self.admission_bytes(record) > MAX_BYTES:
             old = next((key for key, value in self.records.items() if value['stage'] in SETTLED), None)
             if old is None:
@@ -203,9 +208,8 @@ class SendQueue:
                                  {'type': 'chips', 'chips': [dict(action)]}]}]})
         return rows
 
-    def rows(self, rid, modes, section='all'):
-        # Retain bounded bookkeeping, not a second Delivered row below the native conversation.
-        # Only exact, current-target native linkage sets echoed; receipt success alone does not.
+    def rows(self, rid, modes, section='all', pager=None):
+        # Receipt delivery stays visible until exact native linkage supplies the conversation row.
         records = [r for r in self.records.values() if r['resource'] == rid and not r.get('echoed')]
         rows = []
         if section == 'settled':
@@ -214,33 +218,55 @@ class SendQueue:
                 rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
                              'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
         elif section == 'pinned':
-            records = [r for r in records if r['stage'] not in SETTLED]
-            omitted = max(0, len(records) - PINNED_ENTRIES)
-            records = records[-PINNED_ENTRIES:]
-            if omitted:
-                rows.append({'id': 'send-queue-more', 'pin': 'bottom', 'text': f'{omitted} more queued · show message queue',
-                             'command': 'agents.send_queue', 'args': {'resource': rid}})
+            records = [r for r in records if r['stage'] not in ('cancelled', 'handled', 'supplied')]
         for record in records:
             stage, delivery = record['stage'], record['delivery']
-            caption = CAPTIONS.get(stage, 'Waiting at boundary' if record['mode'] == 'boundary' else
-                                    'Waiting for the current turn' if record['mode'] == 'settle' else 'Queued by agent')
+            caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
             args = {'resource': rid, 'delivery': delivery}
-            actions = []
-            if stage == 'choosing':
-                actions += [{'text': name.capitalize(), 'command': 'agents.send_choose',
-                             'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
-                actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
+            actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}]
             if self.retryable(record):
-                actions.append({'text': 'Retry', 'command': 'agents.send_retry', 'args': args})
-            if stage in ('choosing', 'rejected', 'unknown', 'cancelled'):
-                actions.append({'text': 'Edit', 'command': 'agents.send_edit', 'args': args})
-            preview = '' if record.get('echoed') else plain(record['text']).replace('\n', ' ')[:300]
+                actions.append({'text': 'Send again…', 'command': 'agents.send_retry', 'args': args})
+            choices = []
+            if stage == 'choosing':
+                choices = [{'text': name.capitalize(), 'command': 'agents.send_choose',
+                            'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
+                actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
+            preview = plain(record['text']).replace('\n', ' ')[:300]
+            style = ('ok' if stage in ('inserted', 'read', 'completed', 'handled') else
+                     'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
+            detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
+                      {'type': 'text', 'style': 'dim', 'wrap': True,
+                       'text': 'Edit loads a copy into the input; the original send is unchanged.'}]
+            if stage in ('admitted', 'accepted'):
+                detail.append({'type': 'text', 'style': 'dim', 'text': 'Accepted by agent; not yet seen in conversation.'})
+            if stage == 'unknown':
+                detail.append({'type': 'text', 'style': 'dim', 'text': 'The message may have arrived. It was not automatically sent again.'})
+            if record.get('error'):
+                detail.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': record['error']})
+            if when(record.get('created_ms')):
+                detail.append({'type': 'text', 'style': 'dim', 'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
+            if choices:
+                detail.append({'type': 'chips', 'text': 'Send option', 'chips': choices})
+            detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
+                           'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
             rows.append({'type': 'text', 'id': 'send:' + delivery, 'wrap': False,
-                         **({'pin': 'bottom'} if section == 'pinned' else {}),
-                         'text': caption + (': ' + record['error'] if record.get('error') else '') + (' · ' + preview if preview else ''),
-                         'style': 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
-                                  'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim',
-                         'actions': actions, 'expanded': True,
-                         'children': [{'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
-                                       'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)}] if actions else []})
-        return rows
+                         'text': caption + ' · ' + preview,
+                         'columns': [caption, preview, when(record.get('created_ms')) or '—'],
+                         'column_styles': [style, None, 'dim'],
+                         'column_sort': [caption, preview, record.get('created_ms')],
+                         'style': style, 'actions': actions,
+                         'menu': [{'label': action['text'], **action} for action in actions + choices],
+                         'expanded': False, 'children': detail})
+        if section != 'pinned' or not rows:
+            return rows
+        pager = pager or TablePager(rid)
+        pager.begin()
+        children = pager.window('send-queue', rows, QUEUE_TABLE_BYTES, 'messages')
+        pager.finish()
+        unconfirmed = sum(r['stage'] == 'unknown' for r in records)
+        return [{'id': 'send-queue', 'pin': 'bottom', 'text': f'Queue · {len(records)}' +
+                 (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
+                 'child_table': {'columns': QUEUE_COLUMNS, 'max_width': 128},
+                 'children': [{'id': 'send-queue-header', 'text': 'State · Message · Time · Action',
+                               'columns': ['State', 'Message', 'Time'], 'detail': 'Action',
+                               'style': 'heading', 'focusable': False, 'table_header': True}] + children}]

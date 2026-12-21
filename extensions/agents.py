@@ -776,6 +776,7 @@ class Agents:
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
         self.open_requests = set()
         self.open_send_queues = set()
+        self.queue_pages = {}  # (resource, view) -> existing TablePager, independent of transcript epochs
         self.compose_refusals = {}  # rid -> bounded command name + inventory/caps fence, never draft/arguments
         self.open_children = {}  # parent resource -> selected native child scope (read-only popup)
         self.open_settings = set()
@@ -911,6 +912,9 @@ class Agents:
         """Follow the resources: a conversation for every agent with an item stream; a gone agent's is dropped, an
         unavailable one's stream is closed but its last state is kept (shown as stale)."""
         self.open_send_queues.intersection_update(self.ext.resources)
+        self.queue_pages = {key: pager for key, pager in self.queue_pages.items()
+                            if key[0] in self.ext.resources and (key[1] == view(key[0]) or
+                                (self.ext.value('view/' + key[1]) or {}).get('resource') == key[0])}
         for r in list(self.ext.resources.values()):
             if self.streams_items(r):
                 bounds = self.provider_caps(r)["items.stream"]
@@ -1708,11 +1712,13 @@ class Agents:
         encoded = json.dumps(target, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
         return 'compose:' + hashlib.sha256(encoded).hexdigest()
 
-    def bottom_rows(self, r):
+    def bottom_rows(self, r, target=None):
         """Pinned under the conversation (feature `pin`; otherwise simply last): what the runtime holds, what waits
         for you, the composer. The facts line follows."""
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
-        rows = self.send_queue.status_rows(rid) + self.send_queue.rows(rid, self.modes(r), section='pinned')
+        target = target or view(rid)
+        pager = self.queue_pages.setdefault((rid, target), agent_transcript.TablePager(rid, target))
+        rows = self.send_queue.status_rows(rid) + self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager)
         queue = agent_facts(r).get('queue')
         if isinstance(queue, list) and queue:
             count = len(queue)
@@ -1773,6 +1779,20 @@ class Agents:
         if not isinstance(group, str) or not group or len(group) > 512 or direction not in ("prev", "next", "latest"):
             raise VqroError("table page needs a group and prev, next or latest direction", "invalid")
         with self.lock:
+            if group == 'send-queue':
+                target = args.get('view', view(r['id']))
+                if not isinstance(target, str):
+                    raise VqroError('the queue view is no longer available', 'invalid')
+                if target != view(r['id']):
+                    binding = self.ext.value('view/' + target) or {}
+                    if binding.get('agent_binding') is not True or binding.get('resource') != r['id']:
+                        raise VqroError('the queue view is no longer bound to this agent', 'conflict')
+                pager = self.queue_pages.get((r['id'], target))
+                if pager is None or group not in pager.state:
+                    raise VqroError('the queue is no longer in this view', 'not_found')
+                pager.move(group, direction)
+                self.publish_panel(r)
+                return {}
             conversation = self.conversations.get(r["id"])
             if conversation is None:
                 raise VqroError("the conversation is no longer retained", "not_found")
@@ -2757,8 +2777,8 @@ class Agents:
 
     def send_edit(self, args):
         r, record = self.queued_submission(args)
-        if record['stage'] not in ('rejected', 'unknown', 'choosing', 'cancelled'):
-            raise VqroError('this entry changed; nothing was sent or changed', 'stale')
+        if record.get('echoed'):
+            raise VqroError('this message is now in the conversation; the queue entry changed', 'stale')
         if record['composer'] != self.composer_row_id(r, self.invocation_inventory(r)[3]):
             raise VqroError('the original input target changed; retained text is copy-only', 'stale')
         target = record['panel']
@@ -3286,7 +3306,7 @@ class Agents:
         if conversation is not None:
             # The agent's own item stream: the conversation is drawn here (agent pane, K3 phase 2).
             content = {"title": title, "follow": True, "search": True,
-                       "items": [*conversation, *self.bottom_rows(r),
+                       "items": [*conversation, *self.bottom_rows(r, target),
                 dict(agent_transcript.facts_footer(agent_facts(r), plain(str(r.get("name") or r["id"]))), compact="omit")]}
         elif sources:
             # Keep controls/warnings here, but never copy a provider's transcript into another
@@ -3307,15 +3327,10 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
-        settled = self.send_queue.rows(r['id'], self.modes(r), section='settled')
-        first_pin = next((i for i, row in enumerate(content['items']) if row.get('pin') == 'bottom'), len(content['items']))
-        content['items'][first_pin:first_pin] = settled
         if conversation is None:
-            content['items'].extend(self.send_queue.rows(r['id'], self.modes(r), section='pinned'))
-        if conversation is None:
-            # Waiting is agent state, not a transcript feature; keep it visible
-            # for runtimes without an item stream or with an embedded view too.
-            content['items'].extend(row for row in self.bottom_rows(r) if row.get('id') == 'waiting')
+            # Queue and waiting are agent state, independent of native transcript support.
+            content['items'].extend(row for row in self.bottom_rows(r, target)
+                                    if row.get('id') in ('send-queue', 'waiting') or row.get('display_hint') == 'status')
         details = data(r)
         failure = details.get("failure")
         if isinstance(failure, dict) and isinstance(failure.get("message"), str) and failure["message"]:

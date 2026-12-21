@@ -46,6 +46,66 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertFalse(any(row.get('display_hint') == 'status' for row in rows))
         self.assertTrue(any('[vqro-testing] Tests failed' in row.get('text', '') for row in rows))
 
+    def test_queue_is_one_folded_child_table_above_input_with_every_unmatched_message(self):
+        for stage in ('recorded', 'choosing', 'admitted', 'unknown', 'rejected'):
+            record = self.agents.send_queue.admit(self.resource, 'private ' + stage, 'start')
+            record['composer'] = self.agents.composer_row_id(self.resource, self.agents.invocation_inventory(self.resource)[3])
+            self.agents.send_queue.update(record, stage)
+        self.agents.publish_panel(self.resource)
+        items = self.core.live['agents-r2']['items']
+        groups = [row for row in items if row.get('id') == 'send-queue']
+        self.assertEqual(len(groups), 1)
+        group = groups[0]
+        self.assertEqual(group['text'], 'Queue · 5 · 1 not confirmed')
+        self.assertFalse(group['expanded'])
+        self.assertEqual(group['pin'], 'bottom')
+        self.assertIn('child_table', group)
+        self.assertLess(items.index(group), next(i for i, row in enumerate(items) if row.get('type') == 'composer'))
+        header, *rows = group['children']
+        self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
+        self.assertEqual(header['detail'].strip(), 'Action')
+        self.assertEqual(len(rows), 5, 'the previous two-row pin cap must not hide messages')
+        for row in rows:
+            self.assertIn('Edit', [action['text'] for action in row['actions']])
+            self.assertFalse(row['expanded'])
+            self.assertNotIn('private', row['columns'][0])
+            self.assertRegex(row['columns'][2], r'^\d{2}:\d{2}$')
+        self.assertEqual(rows[1]['columns'][0], 'Waiting')
+        self.assertIn('Send again…', [action['text'] for action in rows[-1]['actions']])
+        for row in rows:
+            edited = self.agents.send_edit(row['actions'][0]['args'])
+            self.assertEqual(edited['client']['composer']['action'], 'edit')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
+    def test_queue_pages_use_existing_pager_with_view_fences_and_no_hidden_rows(self):
+        for index in range(24):
+            record = self.agents.send_queue.admit(self.resource, f'private {index} ' + 'x' * 280, 'start')
+            self.agents.send_queue.update(record, 'admitted')
+        self.core.apply([{'op': 'set', 'key': 'view/queue-alias',
+                          'value': {'owner': 'agents', 'kind': 'panel'}}], 'private queue alias')
+        self.agents.bind({'view': 'queue-alias', 'resource': 'r2'})
+        self.agents.publish_panel(self.resource)
+        canonical = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
+        seen = set()
+        for _ in range(24):
+            group = next(row for row in self.core.live['queue-alias']['items'] if row.get('id') == 'send-queue')
+            page = [row for row in group['children'] if row.get('id', '').startswith('send:')]
+            self.assertFalse(seen & {row['id'] for row in page})
+            seen.update(row['id'] for row in page)
+            footer = next(row for row in group['children'] if row.get('id') == 'pager:send-queue')
+            previous = next((action for action in footer['chips'] if action.get('args', {}).get('direction') == 'prev'), None)
+            if previous is None:
+                break
+            self.assertEqual(previous['args']['view'], 'queue-alias')
+            self.agents.table_page(previous['args'])
+        self.assertEqual(len(seen), 24)
+        self.assertEqual(canonical, next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue'))
+        self.core.entries['view/queue-alias']['value']['resource'] = 'other'
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError):
+            self.agents.table_page({'resource': 'r2', 'view': 'queue-alias', 'group': 'send-queue', 'direction': 'latest'})
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):
             record = self.agents.send_queue.admit(self.resource, 'private send fixture', 'start')

@@ -25,13 +25,14 @@ class SendQueueTests(unittest.TestCase):
         return dict(row['args'], text=text, mode='auto', **extra)
 
     def queue(self):
-        return [r for r in self.core.live['agents-r2']['items'] if r.get('id', '').startswith('send:')]
+        return [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
+                for row in group['children'] if row.get('id', '').startswith('send:')]
 
     def test_relay100_unmatched_acceptance_uses_plain_words_without_claiming_delivery(self):
         record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')
         self.agents.send_queue.update(record, 'admitted')
         self.agents.publish_panel(self.resource)
-        shown = self.queue()[0]['text']
+        shown = str(self.queue()[0])
         self.assertIn('not yet seen in conversation', shown)
         self.assertNotIn('placement unconfirmed', shown)
         self.assertNotIn('Delivered', shown)
@@ -114,7 +115,7 @@ class SendQueueTests(unittest.TestCase):
             reply = self.agents.compose(self.args())
         delivery = reply['delivery']
         before = self.queue()[0]
-        self.assertIn('Outcome unknown', before['text'])
+        self.assertIn('Not confirmed', before['text'])
         self.assertNotIn('notice', reply)
         self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'receipt', 'id': delivery, 'rev': 1,
                              'value': {'delivery': delivery, 'stage': 'inserted'}}))
@@ -131,7 +132,7 @@ class SendQueueTests(unittest.TestCase):
             first = self.agents.compose(self.args())
         row = self.queue()[0]
         self.assertIn('Failed', row['text'])
-        self.assertEqual([a['text'] for a in row['actions']], ['Retry', 'Edit'])
+        self.assertEqual([a['text'] for a in row['actions']], ['Edit', 'Send again…'])
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
         self.assertEqual(edited['client']['composer']['text'], 'private queue fixture')
@@ -154,9 +155,9 @@ class SendQueueTests(unittest.TestCase):
         reply = self.agents.compose(self.args())
         delivery = reply['delivery']
         row = self.queue()[0]
-        self.assertIn('Choose how', row['text'])
+        self.assertIn('Waiting', row['text'])
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
-        choice = next(action for action in row['actions'] if action.get('args', {}).get('mode') == 'boundary')['args']
+        choice = next(action for action in row['menu'] if action.get('args', {}).get('mode') == 'boundary')['args']
         self.core.handlers['agents.send_choose'](choice)
         self.assertEqual(len(self.queue()), 1)
         native = [a for m, a in self.core.calls if m == 'resource.invoke']
@@ -244,7 +245,7 @@ class SendQueueTests(unittest.TestCase):
     def test_unknown_or_failed_entry_keeps_controls_until_exact_late_message_replaces_it(self):
         # Retry is offered only while native admission is NOT known (relay-97): a rejected send, or an unknown one
         # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
-        for stage, native, expected in (('unknown', 'indeterminate', ['Retry', 'Edit']), ('rejected', 'rejected', ['Retry', 'Edit']),
+        for stage, native, expected in (('unknown', 'indeterminate', ['Edit', 'Send again…']), ('rejected', 'rejected', ['Edit', 'Send again…']),
                                         ('unknown', 'accepted', ['Edit'])):
             with self.subTest(stage=stage, native=native):
                 self.setUp()
