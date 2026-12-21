@@ -686,7 +686,7 @@ impl Agent {
                 retained["_record_omitted"]=json!(true);retained["_record_bytes"]=json!(bytes);
                 let note=json!({"type":"text","_display_note":true,"text":format!("{} KB in Pi (oversized native record)",bytes.div_ceil(1024))});
                 let kind=record["record_type"].as_str().unwrap_or("");
-                if kind.starts_with("message_") && retained["message"].is_object(){
+                if kind.starts_with("message_") && matches!(retained["message"]["role"].as_str(),Some("user"|"assistant"|"system"|"thought"|"toolResult"|"custom")){
                     let message=&mut retained["message"];
                     if !message["content"].is_array(){message["content"]=json!([]);}
                     message["content"].as_array_mut().unwrap().push(note);

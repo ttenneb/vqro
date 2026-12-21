@@ -74,6 +74,23 @@ impl Codec for PiCodec {
 mod relay114_tests {
     use super::*;
     #[test]
+    fn relay114_display_preview_does_not_publish_partial_images_or_tool_calls(){
+        for content in [format!(r#"[{{"type":"image","data":"{}"}}]"#,"A".repeat(MAX_RECORD+2048)),
+                        format!(r#"[{{"type":"toolCall","id":"call-7","arguments":{{"command":"{}"}}}}]"#,"x".repeat(MAX_RECORD+2048))]{
+            let wire=format!(r#"{{"type":"message_end","message":{{"role":"assistant","content":{content}}}}}"#);
+            let omitted=PiCodec.oversized_record(&wire.as_bytes()[..MAX_RECORD],wire.len() as u64).unwrap();
+            let parts=omitted.record["retained"]["message"]["content"].as_array();
+            assert!(parts.is_none_or(|parts|parts.iter().all(|part|matches!(part["type"].as_str(),Some("text"|"thinking"|"thought")))),
+                "repaired display data is never a tool-call identity or binary attachment");
+        }
+    }
+    #[test]
+    fn relay114_plain_string_body_keeps_a_text_beginning(){
+        let wire=format!(r#"{{"type":"message_end","message":{{"role":"assistant","content":"{}"}}}}"#,"beginning ".repeat(MAX_RECORD/4));
+        let omitted=PiCodec.oversized_record(&wire.as_bytes()[..MAX_RECORD],wire.len() as u64).unwrap();
+        assert!(omitted.record["retained"]["message"]["content"][0]["text"].as_str().is_some_and(|text|text.starts_with("beginning ")));
+    }
+    #[test]
     fn relay114_prefix_preserves_tool_identity_and_bounded_preview_not_unseen_flags(){
         let wire=format!(r#"{{"type":"tool_execution_end","toolCallId":"call-7","toolName":"read","result":{{"content":[{{"type":"text","text":"{}"}}]}},"isError":false}}"#, "x".repeat(MAX_RECORD+2048));
         let omitted=PiCodec.oversized_record(&wire.as_bytes()[..MAX_RECORD],wire.len() as u64).unwrap();

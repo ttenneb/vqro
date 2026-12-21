@@ -71,6 +71,18 @@ fn display_prefix(prefix:&[u8],record_bytes:u64)->Option<Value>{
     None
 }
 
+fn text_preview(source:&Value)->Option<Value>{
+    if let Some(text)=source.as_str(){return Some(json!([{"type":"text","text":text}]));}
+    let parts:Vec<_>=source.as_array()?.iter().filter_map(|part|{
+        let kind=part["type"].as_str()?;
+        let field=match kind{"text"|"thought"=>"text","thinking"=>"thinking",_=>return None};
+        let text=part[field].as_str()?;
+        // Repair is display text only: never a partial image or tool-call object/id.
+        let mut value=json!({"type":kind});value[field]=json!(text);Some(value)
+    }).collect();
+    (!parts.is_empty()).then_some(Value::Array(parts))
+}
+
 pub fn project(prefix:&[u8],kind:Option<&str>,bytes:u64)->Value{
     let mut retained=json!({});
     let _=Headers{value:&mut retained,nested:true}.deserialize(&mut serde_json::Deserializer::from_slice(prefix));
@@ -81,9 +93,9 @@ pub fn project(prefix:&[u8],kind:Option<&str>,bytes:u64)->Value{
             let (source,destination)=if kind.is_some_and(|kind|kind.starts_with("message_")) {
                 (&display["message"]["content"],"message")
             }else{(display.get("result").or_else(||display.get("partialResult")).unwrap_or(&Value::Null).get("content").unwrap_or(&Value::Null),"result")};
-            if source.is_array() || source.is_string(){
+            if let Some(content)=text_preview(source){
                 if !retained[destination].is_object(){retained[destination]=json!({});}
-                retained[destination]["content"]=source.clone();
+                retained[destination]["content"]=content;
             }
         }
     }

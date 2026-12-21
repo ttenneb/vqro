@@ -45,7 +45,9 @@ legacy terminal status handling remains unchanged.
 The Pi codec preserves the known original type, complete small scalar fields, and total record bytes. Selected
 message/tool bodies get a bounded beginning plus a counted **more in Pi** marker. Metadata is parsed independently
 from complete original-prefix tokens. Closing a cut string is used only to obtain a display preview, never ids,
-flags, stop reasons, native replies or lifecycle authority. The parser scans only the already bounded prefix;
+flags, stop reasons, native replies or lifecycle authority. Repaired content is limited to text/thinking parts,
+never a partial image or tool-call object/id; plain-string bodies become ordinary text parts. An unobserved
+message role does not create an attributed message. The parser scans only the already bounded prefix;
 it does not buffer, parse or reconstruct the discarded suffix.
 
 The projection is bounded by the existing prefix limit, a 16 KiB display-prefix copy, a fixed scalar whitelist
