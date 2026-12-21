@@ -43,7 +43,7 @@ class Contract:
                         for name, strings in env.items():
                             for string in strings:
                                 scope.bind(ast.Name(id=name), ast.Constant(value=string))
-        self.declarations, self.popups = [], []
+        self.declarations, self.popups, self.unresolved = [], [], set()
         for scope in self.scopes:
             for node in self.local_nodes(scope.node):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'contribute' and node.args:
@@ -55,10 +55,14 @@ class Contract:
                     if isinstance(fields.get('op'), ast.Constant) and fields['op'].value == 'set' and 'key' in fields:
                         self.declarations.extend((key[5:], scope) for key in self.strings(fields['key'], scope) if key.startswith('view/'))
                     popup = fields.get('popup')
-                    if isinstance(popup, ast.Dict) and getattr(scope.node, 'name', '') != 'confirm_popup':
-                        for key, view in zip(popup.keys, popup.values):
-                            if isinstance(key, ast.Constant) and key.value == 'view':
-                                self.popups.extend((name, scope, node.lineno) for name in self.strings(view, scope))
+                    if popup is not None and not isinstance(popup, ast.Constant) and getattr(scope.node, 'name', '') != 'confirm_popup':
+                        for expression, owner in self.dictionaries(popup, scope):
+                            if expression is None:
+                                self.unresolved.add(f'{scope.filename}:{node.lineno}: unresolved popup {ast.unparse(popup)}')
+                                continue
+                            for key, view in zip(expression.keys, expression.values):
+                                if isinstance(key, ast.Constant) and key.value == 'view':
+                                    self.popups.extend((name, owner, node.lineno) for name in self.strings(view, owner))
                 if isinstance(node, ast.Call) and ((isinstance(node.func, ast.Name) and node.func.id == 'confirm_popup')
                         or isinstance(node.func, ast.Attribute) and node.func.attr == 'confirm_popup') and len(node.args) > 1:
                     self.popups.extend((name, scope, node.lineno) for name in self.strings(node.args[1], scope))
@@ -170,6 +174,40 @@ class Contract:
                 out[target.id] = self.strings(row, scope, row_env)
             yield out
 
+    def dictionaries(self, node, scope, seen=frozenset()):
+        token = (id(node), id(scope))
+        if token in seen:
+            yield None, scope
+            return
+        seen = seen | {token}
+        if isinstance(node, ast.Dict):
+            yield node, scope
+            return
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            values = self.lookup(name, scope)
+            if values:
+                for value, owner in values:
+                    yield from self.dictionaries(value, owner, seen)
+                return
+        if isinstance(node, ast.IfExp):
+            yield from self.dictionaries(node.body, scope, seen)
+            yield from self.dictionaries(node.orelse, scope, seen)
+            return
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == 'dict' and not node.args and all(keyword.arg for keyword in node.keywords):
+                yield ast.Dict(keys=[ast.Constant(value=keyword.arg) for keyword in node.keywords],
+                               values=[keyword.value for keyword in node.keywords]), scope
+                return
+            returns = [(statement.value, function) for function in self.functions.get(node.func.id, [])
+                       if function.filename == scope.filename for statement in self.local_nodes(function.node)
+                       if isinstance(statement, ast.Return) and statement.value]
+            if returns:
+                for value, owner in returns:
+                    yield from self.dictionaries(value, owner, seen)
+                return
+        yield None, scope
+
     def keys(self, node, scope, env=None, seen=frozenset()):
         env = env or {}
         token = (id(node), id(scope))
@@ -228,7 +266,7 @@ class Contract:
         return match(0, 0)
 
     def failures(self):
-        failures = set()
+        failures = set(self.unresolved)
         def literal_prefix(template):
             return re.sub(r'\{[^}]*\}', '', template)
         for name, owner, line in self.popups:
@@ -259,6 +297,18 @@ class PopupContractTests(unittest.TestCase):
                 self.assertIn('agents-{rid}', '\n'.join(Contract({'new.py': declaration + emitter}).failures()))
         covering = "def setup(ext, rid):\n ext.contribute({'view/agents-' + rid: {'kind': 'panel'}})\n"
         self.assertEqual(Contract({'new.py': covering + emitter}).failures(), [])
+
+    def test_aliased_popup_dictionaries_cannot_hide_undeclared_targets(self):
+        for code in (
+            "def show():\n popup = {'view': 'brand-new-popup'}\n return {'client': {'popup': popup}}\n",
+            "def show():\n original = {'view': 'brand-new-popup'}\n popup = original\n client = {'popup': popup}\n return {'client': client}\n",
+        ):
+            with self.subTest(code=code):
+                self.assertIn('brand-new-popup', '\n'.join(Contract({'new.py': code}).failures()))
+                declaration = "ext.contribute({'view/brand-new-popup': {'kind': 'panel'}})\n"
+                self.assertEqual(Contract({'new.py': declaration + code}).failures(), [])
+        unresolved = "def show(popup):\n return {'client': {'popup': popup}}\n"
+        self.assertIn('unresolved popup', '\n'.join(Contract({'new.py': unresolved}).failures()))
 
     def test_new_untested_popup_is_rejected(self):
         code = "def new_command(ext):\n return {'client': {'popup': {'view': 'new-untested-popup'}}}\n"
