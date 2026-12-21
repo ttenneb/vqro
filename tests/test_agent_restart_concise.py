@@ -120,6 +120,30 @@ class ConciseRestart(unittest.TestCase):
                     [{'type':'text','text':'Restart details: '+reason}]))
                 self.assertIn(plain,items[0]['text'])
 
+    def test_known_pre_stop_refusal_catalogue_has_a_plain_reason(self):
+        from agent_restart_text import refusal_text
+        reasons=[
+            'Arming accepts only its prepared ticket.',
+            'Human confirmation accepts only this prepared agent ticket.',
+            'This per-agent confirmation requires the selected older agent to be reported idle.',
+            'Owned send admission is unconfirmed; nothing stopped.',
+            'More than 128 agents; select an agent individually. Nothing restarted.',
+            'Confirm the disclosed missing-safe-restart-check risk for this run.',
+            'recorded account binding unavailable or changed',
+            'recorded credential reference changed',
+            'recorded Pi configuration unavailable',
+            'recorded backend cannot spawn required bridge environment',
+            'only the verified admitted Pi launcher may continue this restart',
+            'restart intent requires the live owner callback, direct or verified Pi forwarding',
+            'notice restart continuity supports Pi first',
+            'source principal is not evidenced',
+            'source changed from the owner-confirmed restart selection',
+        ]
+        for reason in reasons:
+            with self.subTest(reason=reason):self.assertIsNotNone(refusal_text(reason))
+        self.assertIsNone(refusal_text('a genuinely new refusal not yet classified'))
+        self.assertIsNone(refusal_text(None))
+
     def test_recovery_card_tolerates_missing_presentation_state_without_inventing_success(self):
         from agent_restart_text import compact_panel
         panel=compact_panel({'job':'partial','agents':[{'resource':'r1','finish_host':'host'}]},
