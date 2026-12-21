@@ -209,7 +209,7 @@ class SendQueue:
             count = sum(record['resource'] == rid and not record.get('echoed') and record['stage'] == stage
                         for record in self.records.values())
             if count:
-                rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'display_hint': 'status',
+                rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
                              'text': f'{count} send' + ('s' if count != 1 else '') + ' ' + words,
                              'short': short, 'style': style, 'command': action['command'], 'args': action['args'],
                              'actions': [dict(action)], 'expanded': False,
@@ -262,7 +262,7 @@ class SendQueue:
             if actions:
                 detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
-            rows.append({'type': 'text', 'id': 'send:' + delivery, 'wrap': False,
+            rows.append({'type': 'text', 'id': 'send:' + delivery, 'wrap': False, 'focusable': True,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],
                          'column_styles': [style, None, 'dim'],
@@ -283,6 +283,6 @@ class SendQueue:
         return [{'id': 'send-queue', 'pin': 'bottom', 'text': f'Queue · {len(records)}' +
                  (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
                  'child_table': {'columns': QUEUE_COLUMNS, 'max_width': 128},
-                 'children': [{'id': 'send-queue-header', 'text': 'State · Message · Time · Action',
+                 'children': [{'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time · Action',
                                'columns': ['State', 'Message', 'Time'], 'detail': 'Action',
                                'style': 'heading', 'focusable': False, 'table_header': True}] + children}]

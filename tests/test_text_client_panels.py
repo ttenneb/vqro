@@ -3,6 +3,7 @@ import os
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "extensions", "clients"))
@@ -43,14 +44,25 @@ class TextPanels(unittest.TestCase):
     def test_real_queue_actions_are_listed_and_activated_by_the_text_client(self):
         from test_agent_send_queue import SendQueueTests
         fixture = SendQueueTests(); fixture.setUp()
-        for stage, labels in [('rejected', ('Retry', 'Edit')), ('unknown', ('Retry', 'Edit')),
-                              ('choosing', ('Start', 'Boundary', 'Cancel', 'Edit'))]:
+        for stage, labels in [('rejected', ('Edit', 'Send again…')), ('unknown', ('Edit', 'Send again…')),
+                              ('choosing', ('Start', 'Boundary', 'Edit', 'Cancel'))]:
             with self.subTest(stage=stage):
                 record = fixture.agents.send_queue.admit(fixture.resource, 'text action fixture', 'auto')
                 fixture.agents.send_queue.update(record, stage)
                 panel = fixture.agents.panel(fixture.resource)
                 c = client(panel)
                 lines = '\n'.join(c.view_lines('p'))
+                self.assertIn('Queue ·', lines)
+                self.assertNotIn('text action fixture', lines, 'Queue starts folded')
+                group = next(i for i, row in enumerate(c.listed, 1) if row['item'].get('id') == 'send-queue')
+                lines = '\n'.join(c.handle(f'expand {group}'))
+                self.assertIn('text action fixture', lines)
+                number, detail = next((i, row) for i, row in enumerate(c.listed, 1)
+                                      if row['item'].get('id') == 'send:' + record['delivery'])
+                self.assertTrue(detail['has_children'], 'every queue row retains collapsed Details')
+                self.assertFalse(detail['expanded'])
+                lines = '\n'.join(c.handle(f'expand {number}'))
+                self.assertIn('original send is unchanged', lines)
                 for label in labels:
                     self.assertIn(label, lines)
                 chips = [(i, row) for i, row in enumerate(c.listed, 1) if row['item'].get('type') == 'chips'
@@ -61,6 +73,22 @@ class TextPanels(unittest.TestCase):
                 number, _row = chips[-1]
                 self.assertEqual(c.handle(f'do {number}.1'), ['activated'])
                 self.assertTrue(calls[0][0].startswith('agents.send_'))
+
+    def test_status_action_is_reachable_by_clients_without_status_chips(self):
+        from test_agent_send_queue import SendQueueTests
+        fixture = SendQueueTests(); fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        record = fixture.agents.send_queue.admit(fixture.resource, 'private status fixture', 'auto')
+        fixture.agents.send_queue.update(record, 'unknown')
+        c = client({'items': fixture.agents.send_queue.status_rows('r2')})
+        old_features = [feature for feature in text.FEATURES if feature not in ('status_chip@1', 'vqro.status_chip@1')]
+        with patch.object(text, 'FEATURES', old_features):
+            self.assertIn('1 send not confirmed', '\n'.join(c.view_lines('p')))
+            self.assertEqual(len(c.listed), 1, 'inline status must remain keyboard-focusable')
+            calls = []
+            c.invoke = lambda name, args, ctx: calls.append((name, args)) or ['activated']
+            self.assertEqual(c.handle('do 1'), ['activated'])
+            self.assertEqual(calls, [('agents.send_queue', {'resource': 'r2'})])
 
     def test_review_hidden_history_occurrence_never_mutates_another_draft(self):
         from test_text_client_stack import stack_client

@@ -1412,7 +1412,7 @@ def status_rows(entities, resource):
         return []
     headline, short, style = display
     action = {'text': 'Open testing', 'label': 'Open testing', 'style': 'control', 'command': 'test.unit.show', 'args': {}}
-    return [{'id': f'agents:{resource}:testing', 'type': 'text', 'text': headline, 'short': short,
+    return [{'id': f'agents:{resource}:testing', 'type': 'text', 'focusable': True, 'text': headline, 'short': short,
              'style': style, 'display_hint': 'status', 'command': action['command'], 'args': {}, 'actions': [action],
              'expanded': False, 'children': (lines(preview_body(value), 'dim', ENTITY_LINES) if value.get('text') else
                                              content_rows(value.get('content'), 'dim', ENTITY_LINES)) +

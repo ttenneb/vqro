@@ -204,7 +204,7 @@ def compact_panel(job, items, *, confirmation=False):
         if not any(row.get('command') == 'agents.restart.report' for row in controls):
             controls.append({'text': 'Full diagnostics', 'command': 'agents.restart.report',
                              'args': {'job': job.get('job'), 'details': True}})
-        item = {'id': 'agents:' + single['resource'] + ':restart', 'type': 'text', 'display_hint': 'status',
+        item = {'id': 'agents:' + single['resource'] + ':restart', 'type': 'text', 'focusable': True, 'display_hint': 'status',
                 'text': headline, 'short': 'Pane unconfirmed' if single.get('resumed') else
                                          'Restart stopped' if stopped else 'Restart unconf.',
                 'style': 'error' if stopped and not single.get('resumed') else 'warn',
