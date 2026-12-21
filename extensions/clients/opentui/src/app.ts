@@ -2386,11 +2386,12 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     const boxed = m.kind(rows[end].item) === "composer";
     const composer = rows.findIndex((row, i) => i >= end && m.kind(row.item) === "composer");
     const wanted = heights.slice(end).reduce((n, h) => n + h, boxed ? 0 : 1);
-    const minimum = composer >= 0 ? (boxed ? 4 : 5) : 2;
+    const compactComposer=composer>=0&&rows[composer].item._compact_composer===true;
+    const minimum = composer >= 0 ? (compactComposer?3:boxed ? 4 : 5) : 2;
     const by = bottom - Math.min(bottom - y, wanted, Math.max(minimum, Math.floor((bottom - y) / 2)));
     if (!boxed) text(buf, area.x, by, "─".repeat(area.w), p.color("border"));
     for (let i = end, yy = by + (boxed ? 0 : 1); i < rows.length && yy < bottom; i++) {
-      const limit = composer >= 0 && i < composer ? bottom - 4 : bottom;
+      const limit = composer >= 0 && i < composer ? bottom - (compactComposer?2:4) : bottom;
       if (yy < limit) yy += line(i, yy, limit);
     }
     bottom = by;
@@ -2836,6 +2837,7 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   }
   if(Array.isArray(it._table_actions)) {
     const left=Math.min(end-1,r.x+it._table_actions[0]),limit=Math.min(end-1,left+it._table_actions[1]);
+    if(typeof it._table_action_header==="string")text(buf,left,r.y,fit(it._table_action_header,Math.max(0,limit-left)),fg,bg,attr);
     const actions=table.inlineActions(it);let cursor=left,shown=0;
     for(const [index,label] of actions) {
       const t=`[${label}]`,remaining=actions.length-shown-1,reserve=remaining?width(`+${remaining}`)+1:0;

@@ -1,0 +1,17 @@
+{
+  "kind":"panel","title":"Pinned child tables","follow":true,
+  "adaptive":{"below_cols":72,"below_rows":18,"tail_rows":10,"tail_group":"output"},
+  "items":[
+    {"id":"body","type":"text","text":"Conversation remains above the input.","group":"output","wrap":true},
+    {"id":"group","text":"Queue · 2","pin":"bottom","expanded":false,
+      "child_table":{"columns":[{"width":16,"sortable":true},{"width":"fill","min_width":8,"sortable":true},{"width":7,"priority":1,"sortable":true}],"max_width":128},
+      "children":[
+        {"id":"head","type":"text","text":"State · Message · Time · Action","columns":["State","Message","Time"],"detail":"Action","style":"heading","focusable":false,"table_header":true},
+        {"id":"first","type":"text","text":"Not confirmed · Keep the existing tests.","wrap":false,"focusable":true,"expanded":false,"columns":["Not confirmed","Keep the existing tests.","17:20"],"column_styles":["warn",null,"dim"],
+          "actions":[{"text":"Edit","command":"fixture.edit"},{"text":"Send again…","command":"fixture.retry","options_title":"Send again: “Keep the existing tests.”?","options":[{"label":"Don't send again","value":false},{"label":"Send again anyway (may duplicate)","value":true}]}],
+          "children":[{"type":"text","text":"Keep the existing tests.","wrap":true},{"type":"chips","requires_absent":["actions"],"chips":[{"text":"Edit","command":"fixture.edit"}]}]},
+        {"id":"second","type":"text","text":"Waiting · Check the build receipt.","wrap":false,"focusable":true,"expanded":false,"columns":["Waiting","Check the build receipt.","17:20"],"column_styles":["dim",null,"dim"],"actions":[{"text":"Edit","command":"fixture.edit"},{"text":"Cancel","command":"fixture.cancel"}],"children":[{"type":"text","text":"Full message details.","wrap":true}]}
+      ]},
+    {"id":"input","type":"composer","text":"Message","placeholder":"Message…","prefill":"Retained draft.","command":"fixture.send","pin":"bottom","autofocus":true,"rows":1}
+  ]
+}

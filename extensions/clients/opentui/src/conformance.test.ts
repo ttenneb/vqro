@@ -150,6 +150,33 @@ test("modal and menu expose close and selection hints without background glyphs"
   }
 });
 
+test("pinned text child tables keep folded controls in compact layouts", async () => {
+  mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("child-table-text-pinned.json"),a=new App({requestRender(){}} as any,{} as any,"unused");
+  const writes:string[]=[];
+  drawValue(a,{drawText(s:string){writes.push(s);},fillRect(){}} as any,{x:0,y:0,w:38,h:30},"p",value,false);
+  expect(writes.some(s=>s.includes("Queue · 2"))).toBe(true);
+  expect(a.rowSurfaces.get("p")?.has("group")).toBe(true);
+  expect(a.rowSurfaces.get("p")?.get("input")?.h).toBeGreaterThanOrEqual(2);
+});
+
+test("pinned text child tables align their expanders and keep actions", async () => {
+  mockRenderer();const {App,drawValue}=await import("./app"),fixtureValue=await fixture("child-table-text-pinned.json");
+  for(const w of [80,40]) {
+    const value=structuredClone(fixtureValue),a=new App({requestRender(){}} as any,{} as any,"unused");
+    const writes:{s:string,x:number,y:number}[]=[],buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
+    const draw=()=>{writes.length=0;drawValue(a,buf as any,{x:0,y:0,w:w-2,h:30},"p",value,false);};
+    draw();
+    expect(writes.some(v=>v.s.includes("Queue · 2")),`${w}: folded bottom-pinned control remains visible`).toBe(true);
+    expect(a.rowSurfaces.get("p")?.has("group")).toBe(true);
+    a.state("p").open.group=true;draw();
+    const head=writes.find(v=>v.s.includes("State"))!,body=writes.find(v=>v.s.includes("Not confirmed"))!;
+    expect(head).toBeDefined();expect(body).toBeDefined();
+    expect(head.x+head.s.indexOf("State")).toBe(body.x+body.s.indexOf("Not confirmed"));
+    if(w===80)expect(writes.some(v=>v.s==="[Edit]")).toBe(true);
+    else {expect(writes.some(v=>v.s.includes("Keep th"))).toBe(true);expect(writes.some(v=>v.s.includes("17:20"))).toBe(false);}
+  }
+});
+
 test("shared child table fixture has Rust cell positions, palette roles and group-local sorting", async () => {
   mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("child-table-parity.json");
   const a=new App({requestRender(){}} as any,{} as any,"unused");

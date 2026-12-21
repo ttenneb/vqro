@@ -2509,8 +2509,10 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   detail and badges. `max_width` bounds the entire child row, including its indent and actions, to keep actions
   adjacent to a compact table in a wide pane; it is clamped to available width. Absent/invalid bounds use available
   width. Empty/invalid schemas are ignored; unknown fields are ignored. Headers are ordinary child rows with
-  column cells (not automatically inserted), so they scroll and fold with their group. IDs and action semantics
-  are unchanged. This is an **optional rendering enhancement**: retain readable row `text`, and do not add it to
+  column cells (not automatically inserted), so they scroll and fold with their group. A `table_header` row's
+  `detail`, when supplied, labels the allocated inline-action region. Table cells and inline actions are rendered
+  for ordinary rows and `text` rows alike; text disclosure markers participate in the shared column prefix.
+  Published row types, ids, copy and activation semantics are unchanged. This is an **optional rendering enhancement**: retain readable row `text`, and do not add it to
   panel `requires` unless the panel genuinely cannot function without alignment. A panel whose table is essential
   can declare `child_table` in `requires` using the usual required-feature guard.
   **Client coverage:** Rust TUI and OpenTUI render it, including per-cell styles and ordinary sibling pager

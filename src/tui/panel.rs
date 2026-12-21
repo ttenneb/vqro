@@ -857,7 +857,8 @@ pub(super) fn table_action_menu(item: &Value) -> Option<Value> {
 
 /// Cells before a row's text: indent, expander, checkbox and icon, as `draw_row` lays them out.
 fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
-    if matches!(kind(&r.item), "text" | "header") { return (r.depth * 2) as u16; }
+    if kind(&r.item)=="text" {return (r.depth*2) as u16+2*u16::from(r.has_children||inline_fold(&r.item));}
+    if kind(&r.item)=="header" {return (r.depth*2) as u16;}
     let mut x = (r.depth * 2) as u16 + 2 * (r.has_children || r.depth > 0) as u16;
     if kind(&r.item) == "toggle" { x += 4; } else if r.depth == 0 && !r.has_children { x += 1; }
     if let Some(icon) = icons.resolve(&r.item["icon"]) { let icon: String = icon.chars().take(2).collect(); x += icons.cell(&icon).1 + 1; }
@@ -866,8 +867,8 @@ fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
 
 /// Cells after a row's text that every row's columns leave room for: its right-aligned detail and first badge
 /// (further badges, rarer, take room from that row's own cells).
-fn suffix_width(item: &Value) -> u16 {
-    let detail = item["detail"].as_str().map(|d| icons::width(d) + 1).unwrap_or(0);
+fn suffix_width(item: &Value, action_header:bool) -> u16 {
+    let detail = if action_header {0}else{item["detail"].as_str().map(|d| icons::width(d) + 1).unwrap_or(0)};
     let badge = item["badges"].get(0).and_then(|b| b["text"].as_str().map(|t| icons::width(t) + 3 + if b["spinner"] == true { 2 } else { 0 })).unwrap_or(0);
     detail.saturating_add(badge).saturating_add(1)
 }
@@ -875,7 +876,9 @@ fn suffix_width(item: &Value) -> u16 {
 fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> ColumnLayout {
     let data: Vec<&Flat> = rows.iter().filter(|r| r.item["columns"].is_array()).collect();
     let start = data.iter().map(|r| prefix_width(r, icons)).max().unwrap_or(1);
-    let reserve = data.iter().map(|r| suffix_width(&r.item)).max().unwrap_or(1);
+    let wanted = data.iter().map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
+        n.saturating_add(icons::width(text).saturating_add(3)))).max().unwrap_or(0);
+    let reserve = data.iter().map(|r| suffix_width(&r.item,wanted>0&&r.item["table_header"]==true)).max().unwrap_or(1);
     let owned: Vec<Flat> = data.iter().map(|r| (*r).clone()).collect();
     let available = width.saturating_sub(start.saturating_add(reserve)) as usize;
     let baseline = column_widths(spec, &owned, available);
@@ -883,8 +886,6 @@ fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> Co
     let minimum = spec.iter().zip(&baseline).map(|(c, &w)| if c["width"] == "fill" {
         (c["min_width"].as_u64().unwrap_or(12).min(usize::MAX as u64) as usize).min(w)
     } else { w }).sum::<usize>().saturating_add(baseline.iter().filter(|&&w| w > 0).count().saturating_sub(1));
-    let wanted = data.iter().map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
-        n.saturating_add(icons::width(text).saturating_add(3)))).max().unwrap_or(0);
     let action_width = (wanted as usize).min(available.saturating_sub(minimum));
     let widths = column_widths(spec, &owned, available.saturating_sub(action_width));
     let action_start = (start as usize).saturating_add(widths.iter().sum::<usize>())
@@ -986,7 +987,10 @@ impl ColumnLayout {
         // Client-internal padded column extent: after_text suffixes align even when the last cell is short.
         out.item["_column_extent"] = Value::from(lead + self.widths.iter().sum::<usize>()
             + self.widths.iter().filter(|&&w| w > 0).count().saturating_sub(1));
-        if let Some((left, width)) = self.actions { out.item["_table_actions"] = serde_json::json!([left, width]); }
+        if let Some((left, width)) = self.actions {
+            out.item["_table_actions"] = serde_json::json!([left, width]);
+            if r.item["table_header"]==true {if let Some(label)=r.item["detail"].as_str(){out.item["_table_action_header"]=Value::String(label.trim_end().to_string());out.item["detail"]=Value::Null;}}
+        }
         // `column_styles` (parallel to `columns`): a semantic style per cell, drawn over the row's text; clients
         // without it draw the cells in the row's style.
         let styled: Vec<Value> = r.item["column_styles"].as_array().into_iter().flatten().zip(&spans)
@@ -1456,8 +1460,8 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             hits.rows.push((row, i));
         }
         "separator" => buf.set_string(row.x, y, "─".repeat(w), pal.border(false)),
-        "header" => buf.set_string(row.x + indent, y, truncate(text, w.saturating_sub(indent as usize)), pal.style(Some("heading")).add_modifier(Modifier::BOLD)),
-        "text" if item["format"]=="markdown" => {
+        "header" if !item["_table_action_header"].is_string() => buf.set_string(row.x + indent, y, truncate(text, w.saturating_sub(indent as usize)), pal.style(Some("heading")).add_modifier(Modifier::BOLD)),
+        "text" if item["format"]=="markdown" && !item["_child_table_width"].is_number() => {
             // Formatted text (feature markdown): the shared layout, styled through the palette.
             let base=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{Style::new().fg(pal.text)};
             if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
@@ -1475,7 +1479,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 }
             }
         },
-        "text" => {
+        "text" if !item["_child_table_width"].is_number() => {
             let style=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{pal.style(Some("muted"))};
             if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
             let layout = text_layout(r, row.width);
@@ -1494,24 +1498,28 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             let ink = |s: Style| base.patch(s).patch(base);
             buf.set_string(row.x, y, " ".repeat(w), base);
             let mut x = row.x + indent;
-            if r.has_children {
-                buf.set_string(x, y, if r.expanded { "▾ " } else { "▸ " }, ink(pal.style(Some("control"))));
-                hits.expanders.push((Rect { x, y, width: 2, height: 1 }, i));
-            } else if r.depth > 0 {
+            let plain_cells=matches!(k,"text"|"header");
+            let expander=r.has_children&&k!="header";
+            if expander {
+                // Text disclosure paint/hits are recorded by draw_row after the cells.
+                if k!="text" {buf.set_string(x, y, if r.expanded { "▾ " } else { "▸ " }, ink(pal.style(Some("control"))));
+                    hits.expanders.push((Rect { x, y, width: 2, height: 1 }, i));}
+            } else if r.depth > 0 && !plain_cells {
                 buf.set_string(x, y, "  ", base);
             }
-            x += 2 * (r.has_children || r.depth > 0) as u16;
+            x += 2 * (expander || r.depth > 0 && !plain_cells) as u16;
+            let body_style=if k=="header"{pal.style(Some("heading")).add_modifier(Modifier::BOLD)}else if k=="text"&&!item["style"].is_string(){pal.style(Some("muted"))}else{text_style(item,pal)};
             if k == "toggle" {
                 let on = item["checked"] == true;
                 hits.toggles.push((Rect{x,y,width:4.min(row.right().saturating_sub(x)),height:1},i));
                 buf.set_string(x, y, if on { "[x] " } else { "[ ] " }, ink(pal.style(Some(if on { "ok" } else { "dim" }))));
                 x += 4;
-            } else if r.depth == 0 && !r.has_children {
+            } else if r.depth == 0 && !r.has_children && !plain_cells {
                 x += 1;
             }
             // An icon says what the row is; its style can carry state (e.g. an agent working). It
             // fills the set's icon column, so text lines up across 1- and 2-cell glyphs.
-            if let Some(icon) = icons.resolve(&item["icon"]) {
+            if let Some(icon) = icons.resolve(&item["icon"]).filter(|_|!plain_cells) {
                 let icon: String = icon.chars().take(2).collect();
                 let (cell, cells) = icons.cell(&icon);
                 buf.set_string(x, y, &cell, ink(pal.style(item["icon_style"].as_str().or(Some("muted")))));
@@ -1535,6 +1543,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             if let Some(table) = item["_table_actions"].as_array().filter(|table| table.len() == 2) {
                 let left = row.x.saturating_add(table[0].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16).min(right);
                 let end = left.saturating_add(table[1].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16).min(right);
+                if let Some(label)=item["_table_action_header"].as_str(){buf.set_string(left,y,truncate(label,end.saturating_sub(left) as usize),ink(body_style));}
                 let actions: Vec<_> = inline_actions(item).collect();
                 let mut cursor = left;
                 let mut shown = 0;
@@ -1600,7 +1609,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 placed.push((bx, t.clone(), *s, *spinner));
                 bx = bx.saturating_sub(1);
             }
-            buf.set_string(x, y, truncate(text, room_for_text(bx)), ink(text_style(item, pal)));
+            buf.set_string(x, y, truncate(text, room_for_text(bx)), ink(body_style));
             // Cells with their own style (`column_styles`, laid out by `ColumnLayout::apply`), within the text's room.
             for c in item["_cell_styles"].as_array().into_iter().flatten() {
                 let (Some(off), Some(cw), Some(name)) = (c[0].as_u64(), c[1].as_u64(), c[2].as_str()) else { continue };
@@ -2124,6 +2133,24 @@ mod tests {
             "children":[{"text":"ordinary","columns":["not a header"]}]}]}));
         let hits = render(&mut buf, area, &v, &mut State::default(), false, &Palette::default(), &Icons::default(), None);
         assert!(hits.column_sorts.is_empty());
+    }
+
+    #[test]
+    fn child_table_text_rows_keep_actions_styles_headers_and_narrow_preview() {
+        let fixture:Value=serde_json::from_str(include_str!("../../tests/fixtures/client/child-table-text-pinned.json")).unwrap();
+        for width in [80,40] {
+            let v=fixture.clone();
+            let area=Rect::new(0,0,width-2,30);let mut buf=Buffer::empty(area);
+            let mut state=State::default();state.open.insert("group".into(),true);
+            let hits=render(&mut buf,area,&Arc::new(v),&mut state,false,&Palette::default(),&Icons::default(),None);
+            let lines:Vec<String>=(0..area.height).map(|y|(0..area.width).map(|x|buf[(x,y)].symbol()).collect::<String>()).collect();
+            let find=|word:&str|lines.iter().enumerate().find_map(|(y,l)|l.find(word).map(|x|(icons::width(&l[..x]),y as u16))).unwrap_or_else(||panic!("missing {word}: {lines:?}"));
+            assert!(lines.iter().any(|l|l.contains("Action")),"text header detail remains visible: {lines:?}");
+            assert_eq!(find("State").0,find("Not confirmed").0,"expander is included in shared prefix");
+            assert_eq!(buf[find("Not confirmed")].fg,Palette::default().warn);
+            if width==80 {assert!(hits.actions.len()>=4,"inline actions on non-wrapped text table rows: {lines:?}");assert!(lines.iter().any(|l|l.contains("[Edit]")&&l.contains("[Send again…]")));}
+            else {assert!(lines.iter().any(|l|l.contains("Keep th")),"declared preview minimum survives: {lines:?}");assert!(!lines.iter().any(|l|l.contains("17:20")),"low-priority time drops before preview");}
+        }
     }
 
     #[test]
