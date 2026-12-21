@@ -86,6 +86,40 @@ class ConciseRestart(unittest.TestCase):
                 self.assertEqual(items[0]['style'],'warn')
                 self.assertEqual(sum(bool(row.get('command')) for row in items),1)
 
+    def test_semantic_field_refusal_names_the_request_error_not_current_session(self):
+        invoke=self.f.ext.invoke
+        def refuse(name,args):
+            if name=='pi.restart.prepare':
+                raise VqroError('restart command has unexpected or missing semantic fields','invalid')
+            return invoke(name,args)
+        self.f.ext.invoke=refuse
+        self.f.flow.prepare({'resource':'r1'})
+        items=self.compact(self.f.ext.live['agents-restart-confirm'])
+        self.assertIn("the restart request wasn't understood",items[0]['text'])
+        self.assertNotIn('current session details',str(items))
+
+    def test_confirmation_details_use_plain_short_safety_text_not_protocol_internals(self):
+        self.f.flow.prepare({'resource':'r1'})
+        items=self.compact(self.f.ext.live['agents-restart-confirm'])
+        details=next(row for row in items if row.get('text')=='Details')
+        body=str(details['children'])
+        for jargon in ('Protected launch-notice','attested same-session','resource.invoke','native guarded'):
+            self.assertNotIn(jargon,body)
+        self.assertIn('No earlier input',body)
+        self.assertIn('cancel',body.lower())
+
+    def test_known_runtime_and_stale_confirmation_refusals_are_specific(self):
+        from agent_restart_text import compact_panel
+        cases=[('Native restart for this runtime is not supported yet.',"this type of agent doesn't support restart"),
+               ('Restart ticket is absent, cancelled or already attempted; never replay.','restart confirmation expired'),
+               ('Restart configuration or pane changed; nothing stopped.','settings or pane changed'),
+               ('Native session/account/model or endpoint changed; nothing stopped.','conversation or settings changed')]
+        for reason,plain in cases:
+            with self.subTest(reason=reason):
+                items=self.compact(compact_panel({'job':'fixture','agents':[{'resource':'r1','state':'skipped','reason':reason}]},
+                    [{'type':'text','text':'Restart details: '+reason}]))
+                self.assertIn(plain,items[0]['text'])
+
     def test_recovery_card_tolerates_missing_presentation_state_without_inventing_success(self):
         from agent_restart_text import compact_panel
         panel=compact_panel({'job':'partial','agents':[{'resource':'r1','finish_host':'host'}]},
