@@ -29,6 +29,7 @@ mod stack_input;
 mod clip_buffer;
 #[cfg(test)] mod stack_tests;
 #[cfg(test)] mod relay102_tests;
+#[cfg(test)] mod feature_tests;
 #[cfg(test)] mod tiny_notice_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
@@ -1689,8 +1690,8 @@ impl App {
             let value = if drawable { self.panel_source(&view) } else { Arc::new(Value::Null) };
             if let Some(state) = self.pstate.get_mut(&key) {
                 if !drawable { state.release_presentation(); }
-                state.resync_lazy(&value);
-                if let Some(notice) = state.retire_composers(&value).last() { self.composer_closed = Some(notice.clone()); }
+                state.resync_lazy_for(&value, panel::SUPPORTED);
+                if let Some(notice) = state.retire_composers_for(&value, panel::SUPPORTED).last() { self.composer_closed = Some(notice.clone()); }
             }
         }
     }

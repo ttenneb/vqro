@@ -449,7 +449,7 @@ impl App {
                 self.retired_inputs.insert(key.clone());
                 self.message="Removed occurrence: draft/outcome retained locally; recovery menu can copy it, never resend".into();
                 let state = self.pstate.get_mut(&key).unwrap();
-                state.retire_composers(&Value::Null);
+                state.retire_composers_for(&Value::Null, panel::SUPPORTED);
                 state.release_presentation();
             } else {
                 let plain = self.occurrences[&key].view == key
@@ -1683,14 +1683,18 @@ impl App {
                         .as_str()
                         .map(String::from)
                         .unwrap_or_else(|| format!("{prefix}{index}"));
-                    if item["essential"] == true
-                        || matches!(item["style"].as_str(), Some("warn" | "error"))
-                        || item["type"] == "composer" && composer == Some(id.as_str())
-                    {
-                        out.insert(id.clone());
-                    }
-                    if let Some(children) = item["children"].as_array() {
-                        walk(children, &format!("{id}/"), out, composer);
+                    // Use the same conditional/fallback projection as the paint:
+                    // a warning inside an absent stand-in is not visible input context.
+                    for (item, id) in panel::expand(item, &id, panel::SUPPORTED) {
+                        if item["essential"] == true
+                            || matches!(item["style"].as_str(), Some("warn" | "error"))
+                            || item["type"] == "composer" && composer == Some(id.as_str())
+                        {
+                            out.insert(id.clone());
+                        }
+                        if let Some(children) = item["children"].as_array() {
+                            walk(children, &format!("{id}/"), out, composer);
+                        }
                     }
                 }
             }

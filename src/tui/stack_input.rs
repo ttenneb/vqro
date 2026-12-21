@@ -299,12 +299,17 @@ pub(super) fn signature(value: &Value) -> Value {
                 let kept: Vec<_> = items
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, item)| {
+                    .flat_map(|(i, item)| {
                         let child = item["id"]
                             .as_str()
                             .map(String::from)
                             .unwrap_or_else(|| format!("{prefix}{i}"));
-                        node(item, &format!("{id}/{child}"))
+                        // Hidden stand-ins and unused fallback controls cannot be
+                        // required input context when the renderer never draws them.
+                        super::panel::expand(item, &child, super::panel::SUPPORTED)
+                            .into_iter()
+                            .filter_map(|(item, child)| node(&item, &format!("{id}/{child}")))
+                            .collect::<Vec<_>>()
                     })
                     .collect();
                 if !kept.is_empty() {
@@ -322,11 +327,10 @@ pub(super) fn signature(value: &Value) -> Value {
                 nested.insert("pages".into(), Value::Array(kept));
             }
         }
-        for field in ["detail_panel", "fallback"] {
-            if value[field].is_object() {
-                if let Some(v) = node(&value[field], &format!("{id}/{field}")) {
-                    nested.insert(field.into(), v);
-                }
+        let detail = &value["detail_panel"];
+        if detail.is_object() && super::panel::missing(detail).is_empty() {
+            if let Some(v) = node(detail, &format!("{id}/detail_panel")) {
+                nested.insert("detail_panel".into(), v);
             }
         }
         if !own && nested.is_empty() {

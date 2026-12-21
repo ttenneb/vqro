@@ -64,7 +64,7 @@ pub struct State {
 
 /// Only fields that affect flattening belong to this cache key. Selection/scroll/chips do not.
 pub(crate) struct Prepared {
-    value: Arc<Value>, page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) total:usize,
+    value: Arc<Value>, features: &'static [&'static str], page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) total:usize,
 }
 impl State {
     /// Presentation data is disposable; keep drafts, expansion and scroll choices independently.
@@ -100,9 +100,13 @@ impl State {
 
     /// Reconcile declaration lifetime, not visibility: filters, folds, pages and owner selection never retire a send.
     pub fn retire_composers(&mut self, value: &Value) -> Vec<String> {
+        self.retire_composers_for(value, SUPPORTED)
+    }
+
+    pub fn retire_composers_for(&mut self, value: &Value, features: &[&str]) -> Vec<String> {
         if self.composers.is_empty() && self.detail_composers.is_empty()
             && self.detail.as_ref().is_none_or(|st| st.composers.is_empty()) { return Vec::new(); }
-        let (rows, owners) = declared_composers(value);
+        let (rows, owners) = declared_composers(value, features);
         let mut notices = Vec::new();
         fn retain(composers: &mut HashMap<String, super::composer::Composer>, rows: &HashSet<String>, owner:Option<&str>,retired:&mut Vec<RetiredComposer>,notices: &mut Vec<String>) {
             composers.retain(|id, c| {
@@ -132,35 +136,48 @@ impl State {
     /// publication, not during flattening: optimistic opening must survive until the response arrives.
     /// Closures on every page count, even if that page (or its detail owner) is not selected now.
     pub fn resync_lazy(&mut self, value: &Value) {
+        self.resync_lazy_for(value, SUPPORTED);
+    }
+
+    pub fn resync_lazy_for(&mut self, value: &Value, features: &[&str]) {
         self.keep_page(value);
-        fn walk(items: &[Value], prefix: &str, st: &mut State) {
-            for (item, id) in shown(items, prefix, SUPPORTED) {
+        fn walk(items: &[Value], prefix: &str, st: &mut State, features: &[&str]) {
+            for (item, id) in shown(items, prefix, features) {
                 if item["on_toggle"].is_object() && item["expanded"] == false {
                     st.open.remove(&id);
                 }
                 if id == st.detail_for {
-                    if let Some(detail) = st.detail.as_deref_mut() { detail.resync_lazy(&item["detail_panel"]); }
+                    if let Some(detail) = st.detail.as_deref_mut() { detail.resync_lazy_for(&item["detail_panel"], features); }
                 }
-                if let Some(children) = item["children"].as_array() { walk(children, &format!("{id}/"), st); }
+                if let Some(children) = item["children"].as_array() { walk(children, &format!("{id}/"), st, features); }
             }
         }
         if let Some(pages) = value["pages"].as_array() {
             for page in pages {
-                if let Some(items) = page["items"].as_array() { walk(items, "", self); }
+                if let Some(items) = page["items"].as_array() { walk(items, "", self, features); }
             }
         } else if let Some(items) = value["items"].as_array() {
-            walk(items, "", self);
+            walk(items, "", self, features);
         }
         // prepare checks content identity and every flattening input. Retain the predecessor
         // until then so unchanged row bodies keep their layouts across live publications.
     }
 
     pub(crate) fn prepare(&mut self, value: &Arc<Value>) -> Arc<Prepared> {
+        self.prepare_with(value, SUPPORTED)
+    }
+
+    pub(crate) fn prepare_for(&mut self, value: &Arc<Value>, features: &'static [&'static str]) -> Arc<Prepared> {
+        if features == SUPPORTED { return self.prepare(value); }
+        self.prepare_with(value, features)
+    }
+
+    fn prepare_with(&mut self, value: &Arc<Value>, features: &'static [&'static str]) -> Arc<Prepared> {
         self.keep_page(value);
         if let Some(cache) = &self.prepared {
-            if Arc::ptr_eq(&cache.value,value) && cache.page==self.page && cache.filter==self.filter && cache.open==self.open && cache.facets==self.facets && cache.sort==self.sort && cache.column_sort==self.column_sort && cache.child_column_sorts==self.child_column_sorts { return cache.clone(); }
+            if Arc::ptr_eq(&cache.value,value) && cache.features == features && cache.page==self.page && cache.filter==self.filter && cache.open==self.open && cache.facets==self.facets && cache.sort==self.sort && cache.column_sort==self.column_sort && cache.child_column_sorts==self.child_column_sorts { return cache.clone(); }
         }
-        let mut shown=rows(value,self);
+        let mut shown=rows_for(value,self,features);
         if let Some(previous) = &self.prepared {
             let by_id: HashMap<_, _> = previous.rows.iter().map(|r| (r.id.as_str(), r)).collect();
             for row in &mut shown {
@@ -171,8 +188,8 @@ impl State {
                 }
             }
         }
-        let total=if self.filter.is_empty()&&self.facets.is_empty(){shown.iter().filter(|r|selectable(&r.item)).count()}else{let mut unfiltered=self.clone();unfiltered.filter.clear();unfiltered.facets.clear();rows(value,&unfiltered).iter().filter(|r|selectable(&r.item)).count()};
-        let prepared=Arc::new(Prepared { value:value.clone(),page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),rows:shown,total });
+        let total=if self.filter.is_empty()&&self.facets.is_empty(){shown.iter().filter(|r|selectable(&r.item)).count()}else{let mut unfiltered=self.clone();unfiltered.filter.clear();unfiltered.facets.clear();rows_for(value,&unfiltered,features).iter().filter(|r|selectable(&r.item)).count()};
+        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),rows:shown,total });
         self.prepared=Some(prepared.clone()); prepared
     }
 }
@@ -481,7 +498,10 @@ fn table_sort(v: &Value, st: &State, features: &[&str], group: Option<(&Value, &
 
 /// Click a sortable column: ascending, descending, then given order. Keep selection on the same row id.
 pub fn cycle_column_sort(v: &Value, st: &mut State, group: Option<&str>, column: usize) {
-    let before = rows(v, st);
+    cycle_column_sort_for(v, st, group, column, SUPPORTED);
+}
+pub fn cycle_column_sort_for(v: &Value, st: &mut State, group: Option<&str>, column: usize, features: &[&str]) {
+    let before = rows_for(v, st, features);
     let spec = match group {
         Some(id) => before.iter().find(|r| r.id == id).and_then(|r| child_columns(&r.item)),
         None => declared(v, st, "columns"),
@@ -499,7 +519,7 @@ pub fn cycle_column_sort(v: &Value, st: &mut State, group: Option<&str>, column:
         None => st.column_sort = next,
     }
     st.sort = None;
-    let after = rows(v, st);
+    let after = rows_for(v, st, features);
     if let Some(id) = selected { if let Some(i) = after.iter().position(|r| r.id == id) { st.sel = i; } }
     // Reordering must not look like new content to a following conversation.
     st.follow_end = after.iter().rposition(|r| selectable(&r.item) && !r.pinned && !r.bottom);
@@ -559,11 +579,14 @@ pub fn facet_counts(v: &Value, st: &State, features: &[&str]) -> Vec<FacetCount>
 
 /// `client.panel {action: "facet", key, value?}`: choose a value (None: All). Unknown keys are ignored.
 pub fn choose_facet(v: &Value, st: &mut State, key: &str, value: Option<&str>) {
+    choose_facet_for(v, st, key, value, SUPPORTED);
+}
+pub fn choose_facet_for(v: &Value, st: &mut State, key: &str, value: Option<&str>, features: &[&str]) {
     if !declared(v, st, "facets").into_iter().flatten().any(|f| f["key"] == key) { return; }
-    let selected = option(v, st, "compact_facets").as_bool().filter(|v| *v).and_then(|_| rows(v, st).get(st.sel).map(|r| r.id.clone()));
+    let selected = option(v, st, "compact_facets").as_bool().filter(|v| *v).and_then(|_| rows_for(v, st, features).get(st.sel).map(|r| r.id.clone()));
     match value { Some(w) => { st.facets.insert(key.to_string(), w.to_string()); } None => { st.facets.remove(key); } }
     st.sel = 0; st.top = 0;
-    retain_selection(v, st, selected.as_deref());
+    retain_selection_for(v, st, selected.as_deref(), features);
 }
 
 /// The facet key `f` cycles: the first declared facet, All -> each value in order -> All.
@@ -571,28 +594,34 @@ pub fn cycle_facet(v: &Value, st: &mut State, features: &[&str]) {
     let Some(first) = facet_counts(v, st, features).into_iter().next() else { return };
     let at = first.chosen.as_ref().and_then(|c| first.values.iter().position(|(x, _, _)| x == c));
     let next = match at { None => first.values.first(), Some(i) => first.values.get(i + 1) }.map(|(x, _, _)| x.clone());
-    choose_facet(v, st, &first.key, next.as_deref());
+    choose_facet_for(v, st, &first.key, next.as_deref(), features);
 }
 
 /// `client.panel {action: "sort", key?}`: sort by that entry of `sorts` (no key: the given order).
 pub fn choose_sort(v: &Value, st: &mut State, key: Option<&str>) {
+    choose_sort_for(v, st, key, SUPPORTED);
+}
+pub fn choose_sort_for(v: &Value, st: &mut State, key: Option<&str>, features: &[&str]) {
     st.sort_initialized.insert(sort_page(v, st));
-    let selected = (option(v, st, "compact_facets") == true).then(|| rows(v, st).get(st.sel).map(|r| r.id.clone())).flatten();
+    let selected = (option(v, st, "compact_facets") == true).then(|| rows_for(v, st, features).get(st.sel).map(|r| r.id.clone())).flatten();
     st.column_sort = None;
     st.child_column_sorts.clear();
     st.sort = key.and_then(|k| declared(v, st, "sorts")?.iter().position(|s| s["key"] == k));
-    if option(v, st, "compact_facets") == true { retain_selection(v, st, selected.as_deref()); }
+    if option(v, st, "compact_facets") == true { retain_selection_for(v, st, selected.as_deref(), features); }
 }
 
 /// The sort key `s` cycles: given order -> each entry of `sorts` -> given order.
 pub fn cycle_sort(v: &Value, st: &mut State) {
+    cycle_sort_for(v, st, SUPPORTED);
+}
+pub fn cycle_sort_for(v: &Value, st: &mut State, features: &[&str]) {
     st.sort_initialized.insert(sort_page(v, st));
-    let selected = (option(v, st, "compact_facets") == true).then(|| rows(v, st).get(st.sel).map(|r| r.id.clone())).flatten();
+    let selected = (option(v, st, "compact_facets") == true).then(|| rows_for(v, st, features).get(st.sel).map(|r| r.id.clone())).flatten();
     let n = declared(v, st, "sorts").map(|s| s.len()).unwrap_or(0);
     st.column_sort = None;
     st.child_column_sorts.clear();
     st.sort = match st.sort { None if n > 0 => Some(0), Some(i) if i + 1 < n => Some(i + 1), _ => None };
-    if option(v, st, "compact_facets") == true { retain_selection(v, st, selected.as_deref()); }
+    if option(v, st, "compact_facets") == true { retain_selection_for(v, st, selected.as_deref(), features); }
 }
 
 /// The label of the sort in effect (`given` for the given order), for the client's line.
@@ -721,12 +750,15 @@ pub fn search(v: &Value, st: &State, query: &str, features: &[&str]) -> Vec<(Str
 /// Reveal an id anywhere in this panel, opening ancestors and selecting its visible row. Unknown ids leave
 /// state untouched. Return notices for any page/filter/facet changes needed to make the target visible.
 pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
-    fn find(items: &[Value], prefix: &str, target: &str, path: &[String]) -> Option<(Vec<String>, Value)> {
-        for (item, id) in shown(items, prefix, SUPPORTED) {
+    reveal_for(v, st, target, SUPPORTED)
+}
+pub fn reveal_for(v: &Value, st: &mut State, target: &str, features: &[&str]) -> Option<Vec<String>> {
+    fn find(items: &[Value], prefix: &str, target: &str, path: &[String], features: &[&str]) -> Option<(Vec<String>, Value)> {
+        for (item, id) in shown(items, prefix, features) {
             if id == target { return Some((path.to_vec(), item)); }
             if let Some(children) = item["children"].as_array() {
                 let mut path = path.to_vec(); path.push(id.clone());
-                if let Some(found) = find(children, &format!("{id}/"), target, &path) { return Some(found); }
+                if let Some(found) = find(children, &format!("{id}/"), target, &path, features) { return Some(found); }
             }
         }
         None
@@ -737,21 +769,21 @@ pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
     // Prefer the current page when ids are repeated across pages.
     for page in std::iter::once(st.page.min(pages.saturating_sub(1))).chain((0..pages).filter(|p| *p != st.page)) {
         next.page = page;
-        if let Some(path) = find(page_items(v, &next), "", target, &[]) { found = Some((page, path)); break; }
+        if let Some(path) = find(page_items(v, &next), "", target, &[], features) { found = Some((page, path)); break; }
     }
     let (page, (path, item)) = found?;
     next.page = page;
     for id in path { next.open.insert(id, true); }
     let mut changes = Vec::new();
     if page != st.page { changes.push("page changed".to_string()); }
-    let visible = |state: &State| rows(v, state).iter().any(|r| r.id == target);
+    let visible = |state: &State| rows_for(v, state, features).iter().any(|r| r.id == target);
     if !visible(&next) {
         // A group's independent probes can match different descendants while their conjunction hides it.
         // Use the target's own predicates: if it passes, its ancestor chain passes through this same row.
         if !next.filter.is_empty() && !matches(&item, &next.filter.to_lowercase()) {
             next.filter.clear(); changes.push("filter cleared".into());
         }
-        for (key, want) in chosen_facets(v, &next, SUPPORTED) {
+        for (key, want) in chosen_facets(v, &next, features) {
             if !has_facet(&item, &key, &want) {
                 next.facets.remove(&key); changes.push(format!("facet {key} cleared"));
             }
@@ -760,12 +792,12 @@ pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
         if !visible(&next) && !next.filter.is_empty() {
             next.filter.clear(); changes.push("filter cleared".into());
         }
-        for (key, _) in chosen_facets(v, &next, SUPPORTED) {
+        for (key, _) in chosen_facets(v, &next, features) {
             if visible(&next) { break; }
             next.facets.remove(&key); changes.push(format!("facet {key} cleared"));
         }
     }
-    let rows = rows(v, &next);
+    let rows = rows_for(v, &next, features);
     next.sel = rows.iter().position(|r| r.id == target)?;
     let text = rows[next.sel].item["text"].as_str().unwrap_or(target);
     let notices = changes.into_iter().map(|c| format!("{c} to show {text}")).collect();
@@ -778,16 +810,19 @@ pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
 
 /// Ids of every row with children on the current page (for expand/collapse all).
 pub fn parent_ids(v: &Value, st: &State) -> Vec<String> {
+    parent_ids_for(v, st, SUPPORTED)
+}
+pub fn parent_ids_for(v: &Value, st: &State, features: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    fn walk(items: &[Value], prefix: &str, out: &mut Vec<String>) {
-        for (item, id) in shown(items, prefix, SUPPORTED) {
+    fn walk(items: &[Value], prefix: &str, out: &mut Vec<String>, features: &[&str]) {
+        for (item, id) in shown(items, prefix, features) {
             if let Some(c) = item["children"].as_array().filter(|c| !c.is_empty()) {
                 out.push(id.clone());
-                walk(c, &format!("{id}/"), out);
+                walk(c, &format!("{id}/"), out, features);
             }
         }
     }
-    walk(page_items(v, st), "", &mut out);
+    walk(page_items(v, st), "", &mut out, features);
     out
 }
 
@@ -802,15 +837,21 @@ pub fn option<'a>(v: &'a Value, st: &State, field: &str) -> &'a Value {
 
 /// Preserve a visible identity after client-local filtering/sorting; otherwise choose the first visible row.
 pub fn retain_selection(v: &Value, st: &mut State, id: Option<&str>) {
-    let visible = rows(v, st);
+    retain_selection_for(v, st, id, SUPPORTED);
+}
+pub fn retain_selection_for(v: &Value, st: &mut State, id: Option<&str>, features: &[&str]) {
+    let visible = rows_for(v, st, features);
     st.sel = id.and_then(|id| visible.iter().position(|r| r.id == id)).unwrap_or_else(|| first(&visible));
 }
 
 /// Ordinary menu contributions used by compact facet controls and keyboard actions alike.
 pub fn compact_menus(v: &Value, st: &State) -> Vec<Value> {
+    compact_menus_for(v, st, SUPPORTED)
+}
+pub fn compact_menus_for(v: &Value, st: &State, features: &[&str]) -> Vec<Value> {
     if option(v, st, "compact_facets") != true { return Vec::new(); }
     let mut menus = Vec::new();
-    for facet in facet_counts(v, st, SUPPORTED) {
+    for facet in facet_counts(v, st, features) {
         let shown = facet.chosen.as_ref().and_then(|chosen| facet.values.iter().find(|(value,_,_)| value == chosen).map(|(_,label,_)| label.as_str())).unwrap_or("All");
         let mut items = vec![serde_json::json!({"label":"All","command":"client.panel","args":{"action":"facet","key":facet.key,"value":null}})];
         for (value, label, _) in &facet.values {
@@ -828,11 +869,15 @@ pub fn compact_menus(v: &Value, st: &State) -> Vec<Value> {
 
 fn page_value<'a>(v:&'a Value,st:&State)->&'a Value {v["pages"].as_array().and_then(|p|p.get(st.page.min(p.len().saturating_sub(1)))).unwrap_or(v)}
 /// Enhancement requirements live inside list_detail; the ordinary items are the older-client fallback.
-pub fn list_detail(v:&Value,st:&State)->bool {let cfg=page_value(v,st).get("list_detail").unwrap_or(&v["list_detail"]);cfg==true || cfg.is_object() && missing(cfg).is_empty()}
+pub fn list_detail(v:&Value,st:&State)->bool { list_detail_for(v,st,SUPPORTED) }
+pub fn list_detail_for(v:&Value,st:&State,features:&[&str])->bool {let cfg=page_value(v,st).get("list_detail").unwrap_or(&v["list_detail"]);cfg==true || cfg.is_object() && missing_for(cfg,features).is_empty()}
 pub fn selected_detail(v:&Arc<Value>,st:&State)->Option<(String,Value)> {
-    if !list_detail(v,st){return None;}
+    selected_detail_for(v,st,SUPPORTED)
+}
+pub fn selected_detail_for(v:&Arc<Value>,st:&State,features:&[&str])->Option<(String,Value)> {
+    if !list_detail_for(v,st,features){return None;}
     let fallback;
-    let rows=if let Some(cache)=st.prepared.as_ref().filter(|p|Arc::ptr_eq(&p.value,v)&&p.page==st.page&&p.filter==st.filter&&p.open==st.open){&cache.rows}else{fallback=self::rows(v,st);&fallback};
+    let rows=if let Some(cache)=st.prepared.as_ref().filter(|p|Arc::ptr_eq(&p.value,v)&&p.features == features&&p.page==st.page&&p.filter==st.filter&&p.open==st.open){&cache.rows}else{fallback=rows_for(v,st,features);&fallback};
     let at=if rows.get(st.sel).is_some_and(|r|selectable(&r.item)){st.sel}else{first(rows)};
     let row=rows.get(at)?;row.item["detail_panel"].is_object().then(||(row.id.clone(),row.item["detail_panel"].clone()))
 }
@@ -849,22 +894,22 @@ pub fn sync_detail(st:&mut State,id:&str) {
 }
 
 /// Declared composer identities on all pages and below collapsed/filtered rows, with owner-qualified details.
-fn declared_composers(value: &Value) -> (HashSet<String>, HashMap<String, HashSet<String>>) {
-    fn item(item: Value, id: String, rows: &mut HashSet<String>, details: &mut HashMap<String, HashSet<String>>) {
+fn declared_composers(value: &Value, features: &[&str]) -> (HashSet<String>, HashMap<String, HashSet<String>>) {
+    fn item(item: Value, id: String, rows: &mut HashSet<String>, details: &mut HashMap<String, HashSet<String>>, features: &[&str]) {
         if kind(&item) == "composer" { rows.insert(id.clone()); }
-        if item["detail_panel"].is_object() { details.insert(id.clone(), declared_composers(&item["detail_panel"]).0); }
-        walk(item["children"].as_array().map(Vec::as_slice).unwrap_or(&[]), &format!("{id}/"), rows, details);
+        if item["detail_panel"].is_object() { details.insert(id.clone(), declared_composers(&item["detail_panel"], features).0); }
+        walk(item["children"].as_array().map(Vec::as_slice).unwrap_or(&[]), &format!("{id}/"), rows, details, features);
     }
-    fn walk(items: &[Value], prefix: &str, rows: &mut HashSet<String>, details: &mut HashMap<String, HashSet<String>>) {
-        for (row, id) in shown(items, prefix, SUPPORTED) { item(row, id, rows, details); }
+    fn walk(items: &[Value], prefix: &str, rows: &mut HashSet<String>, details: &mut HashMap<String, HashSet<String>>, features: &[&str]) {
+        for (row, id) in shown(items, prefix, features) { item(row, id, rows, details, features); }
     }
     let mut rows = HashSet::new(); let mut details = HashMap::new();
-    for (row, id) in shown(value["toolbar"].as_array().map(Vec::as_slice).unwrap_or(&[]), "toolbar/", SUPPORTED) {
-        item(row, id, &mut rows, &mut details);
+    for (row, id) in shown(value["toolbar"].as_array().map(Vec::as_slice).unwrap_or(&[]), "toolbar/", features) {
+        item(row, id, &mut rows, &mut details, features);
     }
     if let Some(pages) = value["pages"].as_array() {
-        for page in pages { walk(page["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details); }
-    } else { walk(value["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details); }
+        for page in pages { walk(page["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details, features); }
+    } else { walk(value["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details, features); }
     (rows, details)
 }
 

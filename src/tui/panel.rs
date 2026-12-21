@@ -49,6 +49,21 @@ const fn supported_features() -> [&'static str; crate::ui_model::panel::SUPPORTE
 }
 pub const SUPPORTED:&[&str]=&supported_features();
 
+// Keep projection and navigation on the same features this renderer advertises.
+// Model defaults intentionally remain unchanged for other clients.
+pub fn rows(v: &Value, st: &State) -> Vec<Flat> { rows_for(v, st, SUPPORTED) }
+pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
+pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> { reveal_for(v, st, target, SUPPORTED) }
+pub fn parent_ids(v: &Value, st: &State) -> Vec<String> { parent_ids_for(v, st, SUPPORTED) }
+pub fn retain_selection(v: &Value, st: &mut State, id: Option<&str>) { retain_selection_for(v, st, id, SUPPORTED); }
+pub fn choose_facet(v: &Value, st: &mut State, key: &str, value: Option<&str>) { choose_facet_for(v, st, key, value, SUPPORTED); }
+pub fn choose_sort(v: &Value, st: &mut State, key: Option<&str>) { choose_sort_for(v, st, key, SUPPORTED); }
+pub fn cycle_sort(v: &Value, st: &mut State) { cycle_sort_for(v, st, SUPPORTED); }
+pub fn cycle_column_sort(v: &Value, st: &mut State, group: Option<&str>, column: usize) { cycle_column_sort_for(v, st, group, column, SUPPORTED); }
+pub fn compact_menus(v: &Value, st: &State) -> Vec<Value> { compact_menus_for(v, st, SUPPORTED) }
+pub fn list_detail(v: &Value, st: &State) -> bool { list_detail_for(v, st, SUPPORTED) }
+pub fn selected_detail(v: &Arc<Value>, st: &State) -> Option<(String, Value)> { selected_detail_for(v, st, SUPPORTED) }
+
 pub(super) const PANE_TOO_SMALL: &str = "Pane too small — zoom to use";
 
 #[derive(Default)]
@@ -458,7 +473,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
     }
 
     if list_detail(v,st) {
-        let all=st.prepare(v);st.sel=st.sel.min(all.rows.len().saturating_sub(1));
+        let all=st.prepare_for(v, SUPPORTED);st.sel=st.sel.min(all.rows.len().saturating_sub(1));
         if !all.rows.get(st.sel).is_some_and(|r|selectable(&r.item)){st.sel=first(&all.rows);}
         let selected=selected_detail(v,st);
         let wide=area.width>=96;
@@ -486,7 +501,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
         }
     } else { render_list(buf,area,v,st,focused,pal,icons,&mut hits,false,key_labels); }
     if let Some(header) = compact_header_area {
-        let prepared = st.prepare(v);
+        let prepared = st.prepare_for(v, SUPPORTED);
         let result = |r: &&Flat| selectable(&r.item) && !r.pinned && !r.bottom;
         let n = prepared.rows.iter().filter(result).count();
         let mut unfiltered = st.clone(); unfiltered.filter.clear(); unfiltered.facets.clear();
@@ -507,7 +522,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
 fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused:bool,pal:&Palette,icons:&Icons,hits:&mut Hits,indicator:bool,key_labels:Option<&str>) {
     if area.width<2 || area.height==0{return;}
     let show_footer = indicator && option(v, st, "list_footer") != false;
-    let prepared = st.prepare(v);
+    let prepared = st.prepare_for(v, SUPPORTED);
     let rows = &prepared.rows;
     // Autofocus can mark a fresh composer as editing before any key has created
     // its draft. Materialize it here so its rules, cursor and hints agree.
@@ -1593,7 +1608,7 @@ mod tests {
                     let mut updated = (*value).clone();
                     updated["items"][478]["body"] = json!(format!("Running {tick}"));
                     value = Arc::new(updated);
-                    state.resync_lazy(&value);
+                    state.resync_lazy_for(&value, SUPPORTED);
                 }
                 state.top = state.top.saturating_sub(3);
                 BODY_LAYOUTS.with(|n| n.set(0));
@@ -1625,7 +1640,7 @@ mod tests {
                     let mut updated = (*value).clone();
                     updated["items"][478]["body"] = json!(format!("Running {tick}"));
                     value = Arc::new(updated);
-                    state.resync_lazy(&value);
+                    state.resync_lazy_for(&value, SUPPORTED);
                 }
                 state.top = state.top.saturating_sub(3);
                 BODY_LAYOUTS.with(|n| n.set(0));
@@ -2190,7 +2205,7 @@ mod tests {
     fn ordinary_panels_do_not_allocate_child_table_rows() {
         for v in [json!({"items":[{"text":"ordinary"}]}),
                   json!({"items":[{"text":"ignored", "child_table":17}]})] {
-            let rows = crate::ui_model::panel::rows(&v, &State::default());
+            let rows = super::rows(&v, &State::default());
             assert!(child_tables(&rows, 100, &Icons::default(), &State::default()).is_none());
         }
     }
@@ -2250,7 +2265,7 @@ mod tests {
                 let hits = render(&mut buffer, area, &value, &mut state, true, &Palette::default(), &icons, None);
                 let screen = (0..area.height).map(|y| (0..width).map(|x| buffer[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
                 assert!(screen.contains("visible-target"), "width={width}, toolbar={toolbar}, wanted={wanted}: {screen}");
-                assert!(hits.rows.iter().any(|(_, i)| state.prepare(&value).rows[*i].id == "t1"), "tool remains clickable");
+                assert!(hits.rows.iter().any(|(_, i)| state.prepare_for(&value, SUPPORTED).rows[*i].id == "t1"), "tool remains clickable");
             }
         }
     }
@@ -2345,9 +2360,9 @@ mod tests {
             {"id":"a","text":"alpha","facets":{"a":"off","b":"runtime","c":"Agents"},"sort":{"name":"alpha"}}]});
         let mut st=State::default();
         assert_eq!(compact_layout(&v,&st,80).iter().map(|c|c.1).collect::<Vec<_>>(),vec![0,0,1,1]);
-        choose_sort(&v,&mut st,Some("name")); assert_eq!(crate::ui_model::panel::rows(&v,&st)[st.sel].id,"b");
-        choose_facet(&v,&mut st,"b",Some("runtime")); assert_eq!(crate::ui_model::panel::rows(&v,&st)[st.sel].id,"b");
-        choose_facet(&v,&mut st,"a",Some("off")); assert_eq!(crate::ui_model::panel::rows(&v,&st)[st.sel].id,"a");
+        choose_sort(&v,&mut st,Some("name")); assert_eq!(super::rows(&v,&st)[st.sel].id,"b");
+        choose_facet(&v,&mut st,"b",Some("runtime")); assert_eq!(super::rows(&v,&st)[st.sel].id,"b");
+        choose_facet(&v,&mut st,"a",Some("off")); assert_eq!(super::rows(&v,&st)[st.sel].id,"a");
         let mut legacy=v.clone();legacy["compact_facets"]=serde_json::json!("future");
         assert!(compact_layout(&legacy,&st,80).is_empty());
         assert!(!facet_chips(&legacy,&st,80,&Palette::default()).is_empty());
