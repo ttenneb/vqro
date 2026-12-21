@@ -183,7 +183,7 @@ class AdopterConflictTests(unittest.TestCase):
         ext=self.core()
         original=ext.notify
         def notify(text,style=None):
-            if 'set up (observed)' in text:raise VqroError('PRIVATE','unavailable')
+            if text.endswith(' started.'):raise VqroError('PRIVATE','unavailable')
             return original(text,style)
         with patch.object(ext,'notify',side_effect=notify):
             answer=self.start(ext)
