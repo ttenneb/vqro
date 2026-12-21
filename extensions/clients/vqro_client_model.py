@@ -375,6 +375,22 @@ def page_items(value, page=0):
     return value.get("items") or []
 
 
+def is_status(item):
+    return isinstance(item, dict) and item.get('display_hint') == 'status'
+
+
+def status_action(item):
+    action = (item.get('actions') or [{}])[0]
+    if isinstance(action.get('command'), str):
+        return dict(action, text=action.get('label') or action.get('text') or 'Open')
+    return dict(item, text='Open') if isinstance(item.get('command'), str) else None
+
+
+def status_items(value, page=0):
+    items = [i for i in page_items(value, page) if is_status(i)]
+    return sorted(reversed(items), key=lambda i: 0 if i.get('style') == 'error' else 1)
+
+
 def rows(value, page=0, filter="", open=None, features=BASE_FEATURES, facets=None, sort=None):
     """Visible rows after toolbar, pages, element fallbacks, facets and filtering, sort, tree expansion and pin:
     dicts {item, depth, id, parent, has_children, expanded, pinned}. `open` is the user's expansion by row id,
@@ -400,7 +416,8 @@ def rows(value, page=0, filter="", open=None, features=BASE_FEATURES, facets=Non
     for item, rid in _shown(value.get("toolbar") or [], "toolbar/", features):
         out.append({"item": item, "depth": 0, "id": rid, "parent": None, "has_children": False, "expanded": False,
                     "pinned": True, "bottom": False})
-    top = _shown(page_items(value, page), "", features)
+    top = [(i, rid) for i, rid in _shown(page_items(value, page), "", features)
+           if not ('status_chip@1' in features and is_status(i))]
     pin = "pin" in features  # pin: "bottom" rows (feature pin) come last, never filtered out
     for item, rid in _sorted([pr for pr in top if not (pin and pr[0].get("pin") == "bottom")], by):
         one(item, rid, 0, None, f, False)

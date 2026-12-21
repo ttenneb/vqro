@@ -1,0 +1,11 @@
+{
+  "panel": {"title":"Pi", "items":[
+    {"id":"reply", "text":"Hello"},
+    {"id":"older", "display_hint":"status", "text":"Tests unavailable", "short":"Tests unavail.", "style":"warn", "command":"testing.show", "actions":[{"label":"Open testing", "command":"testing.show"}], "children":[{"type":"text", "text":"Evidence"}]},
+    {"id":"failed", "display_hint":"status", "text":"Send failed", "style":"error", "command":"queue.show"},
+    {"id":"newer", "display_hint":"status", "text":"Send not confirmed", "short":"Send unconfirmed", "style":"warn", "command":"queue.show"}
+  ]},
+  "order":["failed","newer","older"],
+  "inline":["reply"],
+  "legacy":["reply","older","failed","newer"]
+}

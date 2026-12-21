@@ -3,6 +3,38 @@
 // shared fixtures tests/fixtures/client/*.json (src/conformance.test.ts). Nothing here imports OpenTUI.
 
 export type Json = any;
+export const isStatus = (item: Json): boolean => item?.display_hint === "status";
+export function statusItems(value: Json, page = 0): Json[] {
+  return pageItems(value,page).filter(isStatus).slice().reverse().sort((a,b)=>(a.style==="error"?0:1)-(b.style==="error"?0:1));
+}
+export function statusLabel(item: Json, extra: number, cells: number, glyph: string, width: (s:string)=>number): string {
+  const suffix=extra>0?` +${extra}`:"";
+  const plain=(s:string)=>s.replace(/^[⚠✗]\s*/,"");
+  let text=`${glyph} ${plain(item.text??"")}`;
+  if(width(text)+width(suffix)>cells && typeof item.short==="string" && item.short.length>0 && [...item.short].length<=16)text=`${glyph} ${plain(item.short)}`;
+  if(width(text)+width(suffix)<=cells)text+=suffix;
+  if(width(text)<=cells)return text;
+  let out="";for(const {segment} of new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(text)){if(width(out+segment)+1>cells)break;out+=segment;}
+  return cells>0?out+"…":"";
+}
+export function inlineStatus(value: Json): Json {
+  const clear=(items:Json[])=>items.map(item=>{if(!isStatus(item))return item;const {display_hint,...row}=item;return row;});
+  return {...value,...(Array.isArray(value.items)?{items:clear(value.items)}:{}),...(Array.isArray(value.pages)?{pages:value.pages.map((p:Json)=>({...p,items:clear(p.items??[])}))}:{})};
+}
+export function statusAction(item: Json): Json | null {
+  const action=item.actions?.[0];
+  return typeof action?.command==="string"?{...action,text:action.label??action.text??"Open"}:typeof item.command==="string"?{...item,text:"Open"}:null;
+}
+export function statusPanel(items: Json[]): Json {
+  return {kind:"panel",title:"Problems",items:items.flatMap((item,n)=>{
+    const {children}=item,id=item.id??`status/${n}`,declared=statusAction(item);
+    const {display_hint,children:_,actions,...action}=declared??{};
+    return [{id:`${id}/headline`,type:"text",text:item.text,style:item.style},
+      ...(declared?[{...action,id,text:`[${declared.text}]`,style:"control"}]:[]),
+      ...(children?.length?[{id:`${id}/details`,text:"Details",children,expanded:false}]:[])];
+  })};
+}
+
 export const BASE_FEATURES = ["items", "pages", "tree", "toolbar", "badges", "description", "menu", "input", "options", "select", "chips", "icon", "wrap"];
 export const BUILTIN = "builtin:";
 export const SAFE_MODE_VIEW = "@vqro-safe-mode";
@@ -379,7 +411,7 @@ export function rows(value: Json, page = 0, filter = "", open: Record<string, bo
     out.push({ item, depth: 0, id, parent: null, has_children: false, expanded: false, pinned: true, bottom: false }));
   // pin: "bottom" rows (feature pin) come last and are never filtered out; without the feature they stay in place.
   const pin = features.includes("pin");
-  const top = shownRows(pageItems(value, page), "", features);
+  const top = shownRows(pageItems(value, page), "", features).filter(([item])=>!(features.includes("status_chip@1")&&isStatus(item)));
   for (const [item, rid] of order(top.filter(([item]) => !(pin && item.pin === "bottom")))) one(item, rid, 0, null, f, false);
   for (const [item, rid] of top) if (pin && item.pin === "bottom") one(item, rid, 0, null, "", true);
   return out;

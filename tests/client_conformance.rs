@@ -36,6 +36,25 @@ fn workspace(snapshot: &Value) -> Workspace {
 }
 
 #[test]
+fn status_chip_lifts_only_for_capable_clients() {
+    let (_, f) = fixture("status-chip.json");
+    let p = &f["panel"];
+    assert_eq!(json!(panel::status_items(p, &panel::State::default()).iter().map(|i| i["id"].clone()).collect::<Vec<_>>()), f["order"]);
+    for (features, key) in [(panel::SUPPORTED, "inline"), (panel::BASE_FEATURES, "legacy")] {
+        assert_eq!(json!(panel::rows_for(p, &panel::State::default(), features).iter().map(|r| &r.id).collect::<Vec<_>>()), f[key]);
+    }
+    let popup = panel::status_panel(&panel::status_items(p, &panel::State::default()));
+    let rendered = panel::rows(&popup, &panel::State::default());
+    assert!(rendered.iter().any(|r|r.item["text"]=="[Open testing]"));
+    assert!(rendered.iter().filter(|r|r.item["text"]=="Details").all(|r|r.has_children&&!r.expanded));
+    assert_eq!(panel::rows(&panel::inline_status(p), &panel::State::default()).len(), 4);
+    let warning = &p["items"][1];
+    assert_eq!(panel::status_label(warning, 2, 40, "⚠"), "⚠ Tests unavailable +2");
+    assert_eq!(panel::status_label(warning, 2, 19, "⚠"), "⚠ Tests unavail. +2");
+    assert_eq!(panel::status_label(warning, 2, 16, "⚠"), "⚠ Tests unavail.");
+}
+
+#[test]
 fn panels_flatten_like_the_model() {
     check("panels.json", |case| {
         let s = &case["state"];

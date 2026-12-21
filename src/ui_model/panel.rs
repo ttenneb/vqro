@@ -213,7 +213,7 @@ pub struct Flat {
 
 
 /// Panel features this client renders. A panel may list what it needs in `requires`.
-pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice", "spinner", "compact_header", "compact_facets", "list_footer"];
+pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice", "spinner", "compact_header", "compact_facets", "list_footer", "status_chip@1"];
 
 /// Features a panel needs that this client lacks.
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
@@ -227,6 +227,75 @@ pub fn missing_for(v: &Value, features: &[&str]) -> Vec<String> {
 
 /// Panel features every `base` client renders (D29). Others are optional and need a fallback in content.
 pub const BASE_FEATURES: &[&str] = &["items", "pages", "tree", "toolbar", "badges", "description", "menu", "input", "options", "select", "chips", "icon", "wrap"];
+
+/// Status is an optional presentation hint: unsupported clients retain the ordinary row.
+pub fn is_status(item: &Value) -> bool { item["display_hint"] == "status" }
+
+/// Last declared first within a severity. Producers append newer conditions; ids replace in place.
+pub fn status_items(v: &Value, st: &State) -> Vec<Value> {
+    let mut items: Vec<_> = page_items(v, st).iter().filter(|i| is_status(i)).cloned().collect();
+    items.reverse();
+    items.sort_by_key(|i| if i["style"] == "error" { 0 } else { 1 });
+    items
+}
+
+/// Fit the condition before its supplementary count. Width is terminal cells, excluding brackets.
+pub fn status_label(item: &Value, extra: usize, width: usize, glyph: &str) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let without_glyph = |s: &str| s.trim_start_matches(['⚠', '✗']).trim_start().to_string();
+    let headline = without_glyph(item["text"].as_str().unwrap_or(""));
+    let suffix = if extra > 0 { format!(" +{extra}") } else { String::new() };
+    let mut text = format!("{glyph} {headline}");
+    if text.width() + suffix.width() > width {
+        if let Some(short) = item["short"].as_str().filter(|s| !s.is_empty() && s.chars().count() <= 16) { text = format!("{glyph} {}", without_glyph(short)); }
+    }
+    if text.width() + suffix.width() <= width { text.push_str(&suffix); }
+    // Graphemes stay intact (including variation selectors and joined emoji).
+    use unicode_segmentation::UnicodeSegmentation;
+    if text.width() > width {
+        let mut out = String::new();
+        for g in text.graphemes(true) { if out.width() + g.width() + 1 > width { break; } out.push_str(g); }
+        if width > 0 { out.push('…'); } text = out;
+    }
+    text
+}
+
+/// If no title control can be painted, retain the ordinary inline rows rather than hiding the condition.
+pub fn inline_status(v: &Value) -> Value {
+    let mut value = v.clone();
+    fn clear(items: &mut Value) { if let Some(items) = items.as_array_mut() { for item in items { if is_status(item) { item.as_object_mut().unwrap().remove("display_hint"); } } } }
+    clear(&mut value["items"]);
+    if let Some(pages) = value["pages"].as_array_mut() { for page in pages { clear(&mut page["items"]); } }
+    value
+}
+
+/// The optional labelled action reuses ordinary row `actions`; command/args remains the inline fallback.
+pub fn status_action(item: &Value) -> Option<Value> {
+    if let Some(action) = item["actions"].as_array().and_then(|a|a.first()).filter(|a|a["command"].is_string()) {
+        let mut action = action.clone();
+        action["text"] = action.get("label").or_else(||action.get("text")).cloned().unwrap_or_else(||serde_json::json!("Open"));
+        return Some(action);
+    }
+    item["command"].is_string().then(|| { let mut action=item.clone(); action["text"]=serde_json::json!("Open"); action })
+}
+
+/// A client-local popup uses the existing panel renderer, actions and collapsed Details.
+pub fn status_panel(items: &[Value]) -> Value {
+    let mut rows = Vec::new();
+    for (n, item) in items.iter().enumerate() {
+        let id = item["id"].as_str().map(String::from).unwrap_or_else(||format!("status/{n}"));
+        rows.push(serde_json::json!({"id":format!("{id}/headline"),"type":"text","text":item["text"],"style":item["style"]}));
+        if let Some(mut action) = status_action(item) {
+            let obj = action.as_object_mut().unwrap(); obj.remove("children"); obj.remove("display_hint"); obj.remove("actions");
+            action["id"] = serde_json::json!(id); action["text"] = serde_json::json!(format!("[{}]",action["text"].as_str().unwrap_or("Open"))); action["style"] = serde_json::json!("control");
+            rows.push(action);
+        }
+        if let Some(children) = item["children"].as_array().filter(|a|!a.is_empty()) {
+            rows.push(serde_json::json!({"id":format!("{id}/details"),"text":"Details","children":children,"expanded":false}));
+        }
+    }
+    serde_json::json!({"kind":"panel","title":"Problems","items":rows})
+}
 
 pub fn kind(item: &Value) -> &str {
     item["type"].as_str().unwrap_or("item")
@@ -711,7 +780,9 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
         out.push(Flat { item, body: Arc::default(), body_bound: true, depth: 0, id, parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
     }
     let pin = features.contains(&"pin");
-    let (bottom, list): (Vec<_>, Vec<_>) = shown(page_items(v, st), "", features).into_iter().partition(|(item, _)| pin && item["pin"] == "bottom");
+    let (bottom, list): (Vec<_>, Vec<_>) = shown(page_items(v, st), "", features).into_iter()
+        .filter(|(item, _)| !(features.contains(&"status_chip@1") && is_status(item)))
+        .partition(|(item, _)| pin && item["pin"] == "bottom");
     for (item, id) in column_sorted(sorted(list, &by), table_sort(v, st, features, None)) { one(item, id, 0, None, &c, &f, false, &mut out); }
     for (item, id) in bottom { one(item, id, 0, None, &c, "", true, &mut out); }
     out
