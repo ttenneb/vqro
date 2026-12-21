@@ -184,6 +184,25 @@ class SendQueue:
     def export(self, rid):
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]
 
+    def status_rows(self, rid):
+        """One ordinary status item per unresolved condition; old clients keep it inline."""
+        rows = []
+        action = {'text': 'Open queue', 'style': 'control', 'command': 'agents.send_queue', 'args': {'resource': rid}}
+        for stage, words, short, style in (
+                ('unknown', 'not confirmed', 'Send unconfirmed', 'warn'),
+                ('rejected', 'failed', '⚠ Send failed', 'error')):
+            count = sum(record['resource'] == rid and not record.get('echoed') and record['stage'] == stage
+                        for record in self.records.values())
+            if count:
+                rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'display_hint': 'status',
+                             'text': f'{count} send' + ('s' if count != 1 else '') + ' ' + words,
+                             'short': short, 'style': style, 'command': action['command'], 'args': action['args'],
+                             'actions': [dict(action)], 'expanded': False,
+                             'children': [{'text': 'Details', 'expanded': False, 'children': [
+                                 {'type': 'text', 'style': 'dim', 'text': 'No message was automatically sent again.'},
+                                 {'type': 'chips', 'chips': [dict(action)]}]}]})
+        return rows
+
     def rows(self, rid, modes, section='all'):
         # Retain bounded bookkeeping, not a second Delivered row below the native conversation.
         # Only exact, current-target native linkage sets echoed; receipt success alone does not.

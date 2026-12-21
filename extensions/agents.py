@@ -1712,7 +1712,7 @@ class Agents:
         """Pinned under the conversation (feature `pin`; otherwise simply last): what the runtime holds, what waits
         for you, the composer. The facts line follows."""
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
-        rows = self.send_queue.rows(rid, self.modes(r), section='pinned')
+        rows = self.send_queue.status_rows(rid) + self.send_queue.rows(rid, self.modes(r), section='pinned')
         queue = agent_facts(r).get('queue')
         if isinstance(queue, list) and queue:
             count = len(queue)
