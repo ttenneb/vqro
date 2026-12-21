@@ -187,6 +187,12 @@ class PiRestartContinuity:
                                   model=copy.deepcopy(expected['session']['model']))
         elif binding_conflicts(plan['record'].get('account'), account_observation(source)):
             raise VqroError('Verified current account binding is absent from this older attempt; inspect the running agent.', 'indeterminate')
+        if journal.get('purpose') == 'manual_account':
+            for name in ('manual_account','expected_model','expected_account_observation'):
+                if not isinstance(journal.get(name), dict):
+                    raise VqroError('Protected manual account expectations are incomplete; inspect the running agent.', 'indeterminate')
+                plan[name] = copy.deepcopy(journal[name])
+            plan['record']['model'] = copy.deepcopy(plan['expected_model'])
         already_bound = ((binding or {}).get('value',{}).get('resource') == live[0]['id']
                          and (restored or {}).get('value',{}).get('resource') == live[0]['id'])
         result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],

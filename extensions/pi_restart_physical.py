@@ -25,10 +25,13 @@ class PhysicalRestarts:
         return key, answer['entry']
 
     def write(self, key, version, value, note):
+        epoch = value.get('core_epoch')
+        if not isinstance(epoch, str) or not epoch or epoch != self.ext.epoch:
+            raise VqroError('Physical restart belongs to another core epoch; nothing dispatched.', 'conflict')
         answer = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
             {'op': 'set', 'key': key, 'expect': version, 'value': value}], 'note': note})
         next_version = next((row.get('version') for row in answer.get('changes', []) if row.get('key') == key), None)
-        if type(next_version) is not int or next_version <= version:
+        if type(next_version) is not int or next_version <= version or self.ext.epoch != epoch:
             raise VqroError('Physical restart CAS acknowledgement is unconfirmed; nothing dispatched.', 'indeterminate')
         return {'key': key, 'version': next_version, 'value': copy.deepcopy(value)}
 
@@ -36,7 +39,7 @@ class PhysicalRestarts:
         key, entry = self.read(value['source'])
         if entry is not None and (entry.get('value') or {}).get('state') != 'rejected':
             raise VqroError('This physical Pi source is already claimed; inspect it, never replay.', 'conflict')
-        return self.write(key, entry['version'] if entry else 0, dict(value, state='claimed'),
+        return self.write(key, entry['version'] if entry else 0, dict(value, state='claimed', core_epoch=self.ext.epoch),
                           'pi: claim physical restart source before authorization')
 
     def dispatch(self, acknowledged, **updates):
@@ -59,7 +62,7 @@ class PhysicalRestarts:
     def consume_account_launch(self, source, token):
         """Keep the existing positive-exit/unused account-slot recovery, never stop again."""
         key, entry = self.read(source)
-        if entry is None:
+        if entry is None or entry['value'].get('state') == 'rejected':
             # Pre-upgrade account recovery has no physical journal yet. Caller
             # already proved successful old exit and validated its UNUSED slot.
             acknowledged = self.claim({'purpose': 'error_account', 'ticket': 'account:' + token,

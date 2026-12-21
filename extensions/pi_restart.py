@@ -149,13 +149,7 @@ class PiRestarts:
         if host.get('provider') != record.get('provider'):
             raise VqroError('Recorded execution backend changed; nothing stopped.', 'conflict')
         # Reject a bad configuration BEFORE stop. Reuse reboot restore's native argv and account checks.
-        params = resume_parameters(self.ext, effective, observed_model=model)
-        separator = len(params['argv']) - 1 - params['argv'][::-1].index('--')
-        launcher = params['argv'][:separator]
-        from agent_launch import pi_launch_argv
-        selector = model['id'] if effective.get('account') else model['native']['provider'] + '/' + model['id']
-        native_argv = pi_launch_argv(params['argv'][separator + 1:], {'model': selector, 'thinking': model['effort']})
-        params['argv'] = [*launcher, '--', *native_argv]
+        params = self.parameters(effective, model)
         open_pane = view not in {item for key,row in self.ext.entries.items() if key.startswith('layout/')
                                  for item in views_in(row.get('value') or {})}
         with self.lock:
@@ -169,13 +163,43 @@ class PiRestarts:
                                     'view': view, 'open_pane':open_pane, 'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
+        from accounts_manual import prepare as account_prepare
+        source_effective = effective
+        try:
+            if args.get('target_account') is not None:
+                plan, source = self.current(ticket)
+                source = self.refresh_unknown_queue(ticket, plan, source)
+            effective, manual, choices, revision = account_prepare(self.ext, source, source_effective,
+                args.get('target_account'), args.get('_account_revision'))
+            if manual:
+                params = self.parameters(effective, model)
+                with self.lock:
+                    saved = self.tickets.get(ticket)
+                    if saved is None or saved['state'] != 'prepared':
+                        raise VqroError('Account preview was cancelled; nothing dispatched.', 'conflict')
+                    saved.update(record=effective, params=params, **manual)
+        except Exception:
+            self.cancel({'ticket': ticket})
+            raise
         return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) and not legacy else 'waiting',
                 'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
-                'current_model': copy.deepcopy(model), 'current_account': (effective.get('account') or {}).get('account'),
-                'values_changed': [key for key in ('model', 'account') if record.get(key) != effective.get(key)],
+                'current_model': copy.deepcopy(model), 'current_account': (source_effective.get('account') or {}).get('account'),
+                'account_choices': choices, 'account_revision': revision,
+                **({'restart_account': manual['manual_account']} if manual else {}),
+                'values_changed': list(dict.fromkeys([key for key in ('model', 'account') if record.get(key) != source_effective.get(key)]
+                                                     + (['account'] if manual else []))),
                 **({'legacy_notice':LEGACY_NOTICE,'human_available':idle(source)} if legacy else {}),
                 **({'risk': EXTERNAL_RISK} if external else {}),
                 **({'launcher_notice': CUSTOM_GUARD_NOTE} if external and custom else {})}
+
+    def parameters(self, record, model):
+        params = resume_parameters(self.ext, record, observed_model=model)
+        separator = len(params['argv']) - 1 - params['argv'][::-1].index('--')
+        from agent_launch import pi_launch_argv
+        selector = model['id'] if record.get('account') else model['native']['provider'] + '/' + model['id']
+        params['argv'] = [*params['argv'][:separator], '--', *pi_launch_argv(params['argv'][separator + 1:],
+                         {'model': selector, 'thinking': model['effort']})]
+        return params
 
     def current(self, ticket):
         owner = self.owner(waiting=True)
@@ -184,6 +208,8 @@ class PiRestarts:
             if plan is None or plan['state'] != 'prepared':
                 raise VqroError('Restart ticket is absent, cancelled or already attempted; never replay.', 'conflict')
             plan = copy.deepcopy(plan)
+        if plan['core_epoch'] != self.ext.epoch:
+            raise VqroError('Restart belongs to another core epoch; nothing dispatched.', 'conflict')
         if owner != plan['owner']:
             raise VqroError('Workspace owner changed; restart cancelled.', 'conflict')
         for key, expected in plan['entries'].items():
@@ -362,7 +388,10 @@ class PiRestarts:
                  'open_pane': plan.get('open_pane', False),
                  'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
                  'effective_account': effective_account,
-                 'effective_account_observation': account_observation({'data': {'agent': {'account': source.get('account')}}}),
+                 'effective_account_observation': copy.deepcopy(plan.get('expected_account_observation')) if plan.get('manual_account')
+                     else account_observation({'data': {'agent': {'account': source.get('account')}}}),
+                 **({name: copy.deepcopy(plan[name]) for name in ('manual_account','expected_model','expected_account_observation')}
+                    if plan.get('manual_account') else {}),
                  'binding_version': plan['entries']['view/' + plan['view']]['version'],
                  'restore_version': plan['entries'][PREFIX + plan['view']]['version']}
         return self.physical.claim(value)
@@ -437,7 +466,8 @@ class PiRestarts:
             raise VqroError('Replacement startup is unconfirmed; inspect the host, never replay.', 'indeterminate')
         native = facts(source)
         session = native['session']
-        model = session['model']
+        model = plan['expected_model'] if plan.get('manual_account') else session['model']
+        expected_account = plan['expected_account_observation'] if plan.get('manual_account') else account_observation(source)
         resumed = self.resource(answer['agent'])
         actual = facts(resumed)
         actual_session = actual.get('session') or {}
@@ -451,7 +481,8 @@ class PiRestarts:
                 or (actual_session.get('native') or {}).get('file') != (session.get('native') or {}).get('file')
                 or actual.get('epoch') in (None, '', native['epoch'])
                 or actual.get('tool_principal') != native['tool_principal']
-                or account_observation(resumed) != account_observation(source)
+                or account_observation(resumed) != expected_account
+                or actual_session.get('cwd') != session.get('cwd')
                 or resumed.get('host') != answer['host'] or provider.get('role') != 'runtime'
                 or provider.get('host') != answer['host']):
             raise VqroError('Replacement session/account/model/thinking readback did not match; no input sent.', 'indeterminate')

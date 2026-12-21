@@ -39,6 +39,7 @@ class AgentRestarts:
         ext.command('agents.restart', 'Restart agent…')(self.single)
         ext.command('agents.restart_all', 'Restart all agents…')(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
+        ext.command('agents.restart.account', 'Preview this idle Pi restart with a registered subscription alias')(self.select_account)
         ext.command('agents.restart.confirm_idle', 'Restart this one older agent on my human idle confirmation')(self.confirm_idle)
         ext.command('agents.restart.cancel', 'Cancel waiting agent restarts')(self.cancel)
         ext.command('agents.restart.report', 'Show the per-agent restart report')(self.report)
@@ -149,6 +150,8 @@ class AgentRestarts:
 
     def prepare(self, args):
         owner = self.owner()
+        if args.get('target_account') is not None and not args.get('resource'):
+            raise VqroError('Account choice is available for one idle Pi only, never bulk.', 'unsupported')
         self.ext.fresh()
         resources = [row for row in self.ext.resources.values() if row.get('kind') == 'agent'
                      and (not args.get('resource') or row['id'] == args['resource'])]
@@ -167,7 +170,9 @@ class AgentRestarts:
                 if record.get('runtime') != 'pi':
                     raise VqroError('Native restart for this runtime is not supported yet.', 'unsupported')
                 plan = self.ext.invoke('pi.restart.prepare', {'resource': rid, 'view': view, 'allow_older': True, 'allow_legacy':True,
-                                                           'reservation': row['reservation']})
+                                                           'reservation': row['reservation'],
+                                                           **({'target_account':args['target_account'],'_account_revision':args.get('_account_revision')}
+                                                              if args.get('target_account') is not None else {})})
                 row.update(plan, view=view, state='waiting', readiness=plan['state'])
             except Exception as error:
                 row['reason'] = str(error)
@@ -176,6 +181,9 @@ class AgentRestarts:
                     row['reason_code'] = failure.get('restart_reason')
                     row['launch_account_name'] = failure.get('launch_account_name')
                 self.release(rid, row['reservation'])
+            if not args.get('resource'):
+                row.pop('account_choices', None)
+                row.pop('account_revision', None)
             rows.append(row)
         with self.lock:
             # Keep completed reports bounded; never evict a live job or its tickets.
@@ -217,6 +225,29 @@ class AgentRestarts:
         items.append({'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
         self.ext.publish('agents-restart-confirm', compact_panel(self.jobs[job_id], items, confirmation=True))
         return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100}}}
+
+    def select_account(self, args):
+        owner = self.owner()
+        with self.lock:
+            job = self.jobs.get(args.get('job'))
+            if job is None or job['owner'] != owner or job['state'] != 'confirm' or len(job['agents']) != 1:
+                raise VqroError('This account preview is stale or not a single-agent confirmation.', 'conflict')
+            row = job['agents'][0]
+            options = {option['value'] for option in row.get('account_choices') or []}
+            if (row.get('state') != 'waiting' or row.get('path') != 'native guarded' or not options
+                    or type(args.get('_account_revision')) is not int
+                    or args['_account_revision'] != row.get('account_revision')
+                    or args.get('value') not in options | {'_current'}):
+                raise VqroError('Account choice changed or is unsupported; reopen this agent restart.', 'stale')
+            job['state'] = 'retargeting'  # stale button cannot confirm either account
+            row.update(state='skipped', reason='Unstarted preview replaced by an explicit account selection.')
+        self.cancel_unstarted(row)
+        with self.lock:
+            job['state'] = 'cancelled'
+            if self.reservations.get(row['resource']) == row['reservation'] or row.get('stop_requested'):
+                raise VqroError('Old preview cancellation is unconfirmed; no new account prepared.', 'indeterminate')
+        target = {} if args['value'] == '_current' else {'target_account':args['value'], '_account_revision':args['_account_revision']}
+        return self.prepare({'resource':row['resource'], 'view':row['view'], **target})
 
     def confirm(self, args):
         owner = self.owner()

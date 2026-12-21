@@ -10,8 +10,14 @@ per-agent controls and cancellation/recovery alternatives remain in Details; the
 agent's response. If the current account cannot be confirmed, the popup says so honestly with no primary action;
 Details explains that you can keep using the agent, or switch back to its launch account before trying Restart again.
 That retry still needs positive account evidence; it is never a promise of safety or an inferred credential binding.
-A dedicated owner-confirmed idle-account picker is a separate follow-up. Missing-guard confirmations keep the
-concurrent-input risk in their headline, including mixed bulk selections.
+For **one idle, native-guarded Pi**, the Account selector offers distinct registered subscription aliases for its
+**current base provider**. Select B, then explicitly choose **Restart with account B**. Selection only replaces an
+unstarted preview; the old button becomes stale. Current model ID/API/thinking are preserved, while the selected
+native account alias changes only after owner confirmation. **Keep current account** is the ordinary same-account
+restart, not a shared-login target or fallback. API-key/shared-login targets, other runtimes, cross-provider/model
+changes and bulk account selection are not offered. Manual choice is independent of error/AUTO overflow policy;
+credential restrictions and the unverified-source refusal above remain. No error episode or new turn is fabricated.
+Missing-guard confirmations keep the concurrent-input risk in their headline, including mixed bulk selections.
 
 Pi resumes the same native conversation/history, configured account context, observed model and thinking level in
 the original pane. Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
@@ -26,7 +32,9 @@ that current selection. A current named account is accepted only through the exi
 reference and current catalog/credential checks; an unverified account change is reported without guessing
 credentials or offering an account action that requires an unrelated error episode. The launch record is not rewritten merely by preparing a restart. The protected
 attempt journal retains the verified effective account's public binding references (never credentials), so
-launcher-loss Finish cannot revert to the old launch account. Finish revalidates that binding against the current
+launcher-loss Finish cannot revert to the old launch account. An explicit account restart stores source A and
+expected successor B separately, with B's alias/model and opaque reference expectations protected before dispatch.
+Ordinary restart still demands the same account. Finish revalidates the saved binding against the current
 catalog without replaying launch setup. Successful readback saves a native-parameter interpretation hint for
 future restore; it changes argv selection only, never skips account revision/reference or session checks.
 
@@ -34,6 +42,12 @@ An idle status with an unknown queue is not proof of an empty queue. If the brid
 inspection makes one bounded read per ticket and waits for the runtime to positively publish the current empty
 queue. Busy, missing, stale or unconfirmed readback never earns idle authority, and vqro never writes `queue:[]`
 itself. The native shutdown guard and positive-exit/no-replay fences still apply.
+
+Ordinary, manual-account and Pi error-account cutover/resume share one protected **physical source** journal.
+The live owner claims before notice authorization; a worker must separately receive the once-only dispatch CAS
+acknowledgement. Lost claim/dispatch replies send nothing and remain fenced across launcher loss, not released by
+a timeout or a fresh click. The existing error guard/policy remains independent. Its explicit post-stop recovery
+still requires positive old exit and an unused protected launch slot; it never repeats the stop.
 
 ## If restart is not finished
 

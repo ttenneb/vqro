@@ -116,7 +116,12 @@ def compact_panel(job, items, *, confirmation=False):
                 style = 'warn'
             elif single.get('values_changed'):
                 style = 'warn'
-            if primary and name and single.get('path') not in (EXTERNAL_PATH, LEGACY_PATH):
+            if primary and single.get('restart_account'):
+                account = label(single['restart_account']['label'], 64)
+                primary = dict(primary, text='Restart with account ' + account)
+                headline = 'Restart ' + single['resource'] + ' with account ' + account + suffix + '?'
+                style = 'warn'
+            elif primary and name and single.get('path') not in (EXTERNAL_PATH, LEGACY_PATH):
                 primary = dict(primary, text='Restart with ' + str(name))
         else:
             headline = 'Restart ' + str(len(waiting)) + ' agents?'
@@ -181,6 +186,11 @@ def compact_panel(job, items, *, confirmation=False):
             row = dict(row, text='Full diagnostics')
         details.append(row)
     result = [{'type': 'text', 'style': style, 'text': headline}]
+    if confirmation and single and single.get('state') == 'waiting' and single.get('account_choices'):
+        result.append({'type':'select','text':'Account (same current model/provider)',
+            'value':(single.get('restart_account') or {}).get('id','_current'),
+            'options':[{'label':'Keep current account','value':'_current'}, *single['account_choices']],
+            'command':'agents.restart.account','args':{'job':job['job'],'_account_revision':single['account_revision']}})
     if primary:
         result.append(primary)
     result.append({'id': 'restart-details-' + str(job.get('job', 'current')), 'text': 'Details',

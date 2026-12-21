@@ -38,6 +38,10 @@
       "destination": "accounts_keychain_helper.py"
     },
     {
+      "source": "extensions/accounts_manual.py",
+      "destination": "accounts_manual.py"
+    },
+    {
       "source": "extensions/accounts_pi.py",
       "destination": "accounts_pi.py"
     },

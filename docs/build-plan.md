@@ -47,6 +47,17 @@ reproduces stale debug/release main and bridge outputs without the guard, then v
 That control found package-scoped cleaning leaves release outputs unless `--release` is explicit; both profiles
 are now cleaned for every workspace member on a checkout switch. No vqro build or gate/install run.
 
+## Explicit idle Pi account choice (2026-12-21, candidate)
+
+Single native-guarded Pi confirmations can select a registered subscription alias of the current base provider,
+then one live owner **Restart with account X** action preserves current model/API/thinking and exact session/pane.
+The source account is not overwritten as evidence; target expectations are separately journaled for readback,
+launcher-loss Finish and future restore. Unverified source credentials still refuse. No shared/API-key target,
+cross-provider/model change, other runtime or bulk account selection is implied; no input/new turn is replayed.
+Ordinary/manual/error-account restart producers share one physical-source claim/dispatch CAS. Claim precedes
+notice authorization; unknown ACK sends nothing. Existing positive-exit/unused-slot error recovery remains fenced.
+RED tests precede implementation; targeted/native qualification and independent review are still required.
+
 ## Keep Pi conversation through private UI churn (2026-12-20, candidate)
 
 Fire-and-forget status/widget/title/editor publications previously minted fresh private `_ui` entities and

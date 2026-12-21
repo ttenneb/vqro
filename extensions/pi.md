@@ -45,8 +45,15 @@ automatic restart, login, input replay or model call. See `docs/research/pi-mode
 
 ## Confirmed in-place session restart
 
+A single native-guarded idle Pi preview returns `account_choices` / `account_revision`. An explicit
+`target_account` plus exact `_account_revision` prepares only a distinct registered subscription alias of the
+current base provider, never a model/API/thinking change, shared-login/API-key target or fallback. Manual policy
+is in `accounts_manual`; it never classifies an error or authorizes AUTO. Source binding checks run first and
+cannot be overridden. The target remains a preview until the live owner claims it through normal authorization.
+Protected source A and expected B readback are separate; Finish/future restore keep the validated B references.
+
 The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation, waiting/cancellation and reports.
-`pi.restart.prepare {resource,view,allow_older?,allow_legacy?}` validates exact native/restore/configuration/account evidence and
+`pi.restart.prepare {resource,view,allow_older?,allow_legacy?,target_account?,_account_revision?}` validates exact native/restore/configuration/account evidence and
 returns a process-local ticket with an exclusive source reservation. The current `allow_older` / `older_confirmed`
 field spellings select the explicitly risk-confirmed **missing-native-guard** fallback; they never infer runtime age.
 `pi.restart.authorize {ticket}` first CAS-claims Pi's protected physical-source journal, then records notice intent

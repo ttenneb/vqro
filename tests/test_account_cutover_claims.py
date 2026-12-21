@@ -22,16 +22,17 @@ class Core(FakeCore):
     def call(self, method, params=None):
         params = params or {}
         if params.get('domain') == 'pi-restart':
-            if method == 'operational.get':
-                return {'epoch':self.epoch, 'entry':copy.deepcopy(self.physical_entries.get(params['key']))}
-            if method == 'operational.apply':
-                changes=[]
-                for op in params['ops']:
-                    old=self.physical_entries.get(op['key'], {})
-                    if op['expect'] != old.get('version', 0):raise VqroError('conflict','conflict')
-                    self.physical_entries[op['key']]={'version':op['expect']+1,'value':copy.deepcopy(op['value'])}
-                    changes.append({'key':op['key'],'version':op['expect']+1})
-                return {'changes':changes}
+            with self.cache_lock:
+                if method == 'operational.get':
+                    return {'epoch':self.epoch, 'entry':copy.deepcopy(self.physical_entries.get(params['key']))}
+                if method == 'operational.apply':
+                    changes=[]
+                    for op in params['ops']:
+                        old=self.physical_entries.get(op['key'], {})
+                        if op['expect'] != old.get('version', 0):raise VqroError('conflict','conflict')
+                        self.physical_entries[op['key']]={'version':op['expect']+1,'value':copy.deepcopy(op['value'])}
+                        changes.append({'key':op['key'],'version':op['expect']+1})
+                    return {'changes':changes}
         if method == 'operational.register': return {}
         if method == 'operational.get': return {'entry': copy.deepcopy(self.op_entry)}
         if method == 'operational.apply':

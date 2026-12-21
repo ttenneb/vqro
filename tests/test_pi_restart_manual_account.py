@@ -98,6 +98,70 @@ class ManualAccount(unittest.TestCase):
         with patch('pi_restart.launch',side_effect=wrong):result=case.flow.restart({'ticket':prepared['ticket']})
         self.assertFalse(result.get('bound'));self.assertFalse(result.get('resumed'))
 
+    def test_null_queue_requires_one_positive_native_publication_before_target_preview(self):
+        for publish in (False, True):
+            with self.subTest(publish=publish):
+                case=self.fixture();case.native['queue']=None
+                case.native['commands'].append({'name':'get_state'})
+                call=case.ext.call
+                def native(method,args):
+                    answer=call(method,args)
+                    if method=='resource.invoke' and args['args'].get('name')=='get_state' and publish:
+                        case.native['queue']=[]
+                    return answer
+                case.ext.call=native
+                if publish:
+                    result=self.prepare(case);self.assertEqual(result['state'],'ready')
+                    case.flow.inspect({'ticket':result['ticket']})
+                else:
+                    with self.assertRaises(VqroError):self.prepare(case)
+                reads=[args for name,args in case.ext.calls if name=='resource.invoke']
+                self.assertEqual(len(reads),1)
+                self.assertEqual(reads[0]['args']['name'],'get_state')
+                self.assertFalse(case.operational)
+
+    def test_catalogue_and_current_value_drift_refuse_before_native_dispatch(self):
+        for change in ('catalogue','model','owner'):
+            with self.subTest(change=change):
+                case=self.fixture();prepared=self.prepare(case)
+                if change=='catalogue':case.ext.entries['doc/settings/accounts']['version']+=1
+                elif change=='model':case.native['session']['model']['effort']='low'
+                else:case.ext.entries['doc/principals/owner']['version']+=1
+                with self.assertRaises(VqroError):case.flow.restart({'ticket':prepared['ticket']})
+                self.assertFalse(any(name=='resource.invoke' for name,_ in case.ext.calls))
+
+    def test_fresh_launcher_finish_and_future_restore_keep_selected_b_not_source_a(self):
+        import test_pi_restart_continuity as continuity
+        from pi_restart import PiRestarts
+        from pi_restore import resume_parameters
+        f=continuity.PiContinuityPipelineTests();f.setUp();self.addCleanup(f.doCleanups)
+        a={'id':'a','label':'A','runtime':'pi','kind':'subscription','provider':'fake-provider','native_provider':'alias-a'}
+        b=dict(a,id='b',label='B',native_provider='alias-b')
+        f.ext.entries['doc/settings/accounts']={'version':7,'value':{'accounts':[a,b]}}
+        f.native['account']={'id':'a','provider':'fake-provider','native_provider':'alias-a'}
+        f.native['session']['model']['native']['provider']='alias-a'
+        f.record.update(account={'account':'a','ref':{'native_provider':'alias-a'},'revision':7},
+                        session=copy.deepcopy(f.native['session']),model=copy.deepcopy(f.native['session']['model']))
+        f.delayed=True;launch=f.launch
+        def named(ext,params,**kwargs):
+            answer=launch(ext,params,**kwargs)
+            n=ext.resources['r2']['data']['agent']
+            n['account']={'id':'b','provider':'fake-provider','native_provider':'alias-b'}
+            n['session']['model']['native']['provider']='alias-b'
+            return answer
+        ticket=f.flow.prepare({'resource':'r1','view':'pane','target_account':'b','_account_revision':7})['ticket']
+        with patch('pi_restart.launch',side_effect=named):first=f.flow.restart({'ticket':ticket})
+        self.assertEqual(first['state'],'pending',first)
+        f.flow=PiRestarts(f.pi)
+        finished=f.flow.finish({'reservation':first['notices']['reservation']})
+        self.assertEqual(finished['state'],'restarted',finished)
+        saved=f.ext.value('doc/agent-restore/views/pane')
+        self.assertEqual(saved['account']['account'],'b')
+        params=resume_parameters(f.ext,saved)
+        self.assertEqual(json.loads(params['env']['VQRO_PI_ACCOUNT'])['id'],'b')
+        self.assertEqual(params['argv'][params['argv'].index('--thinking')+1],'high')
+        self.assertEqual(sum(name=='fake.launch' for name,_ in f.ext.calls),1)
+
     def test_popup_has_selector_one_named_account_button_and_collapsed_details(self):
         row={'resource':'old','state':'waiting','path':'native guarded','current_model':{'id':'custom','effort':'high'},
              'restart_account':{'id':'b','label':'B'},'account_choices':[{'label':'B','value':'b'}],'account_revision':7}

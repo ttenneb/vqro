@@ -100,6 +100,42 @@ class PhysicalFence(unittest.TestCase):
         with patch('pi.launch') as launch, self.assertRaises(VqroError):frontend.resume({'_claim':token})
         launch.assert_not_called()
 
+    def test_competing_producers_have_one_atomic_physical_source_winner(self):
+        import threading
+        case=self.ordinary();barrier=threading.Barrier(3);call=case.ext.call
+        won=[];lost=[]
+        def raced(method,args):
+            if method=='operational.apply' and args['ops'][0]['value'].get('state')=='claimed':
+                barrier.wait(timeout=3)
+            with case.ext.cache_lock:return call(method,args)
+        case.ext.call=raced
+        def claim(purpose):
+            try:won.append(case.flow.physical.claim({'source':identity(case.source),'ticket':purpose,'purpose':purpose}))
+            except VqroError as error:lost.append(error.kind)
+        threads=[threading.Thread(target=claim,args=(kind,)) for kind in ('ordinary','manual_account','error_account')]
+        for thread in threads:thread.start()
+        for thread in threads:thread.join(timeout=4)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(len(won),1);self.assertEqual(lost,['conflict','conflict'])
+        self.assertFalse(any(name=='resource.invoke' for name,_ in case.ext.calls))
+
+    def test_core_epoch_change_refuses_a_previously_authorized_ticket(self):
+        case=self.ordinary();ticket=case.prepare()['ticket']
+        case.flow.continuity.authorize({'ticket':ticket})
+        case.ext.epoch='another-core'
+        with self.assertRaises(VqroError):case.execute(ticket)
+        self.assertFalse(any(name in ('resource.invoke','fake.launch') for name,_ in case.ext.calls))
+
+    def test_positive_legacy_recovery_can_claim_a_rejected_no_effect_source(self):
+        core,journal,frontend,token=error_resume.ResumeConsumption().fixture(automatic=False)
+        source=identity(core.resources['r1']);key=PiRestarts.attempt_key(source)
+        core.physical_entries[key]={'version':1,'value':{'state':'rejected','source':source}}
+        with patch('pi.launch',return_value={'outcome':'observed','agent':'new','host':'new-host'}) as launch:
+            frontend.resume({'_claim':token})
+        self.assertEqual(launch.call_count,1)
+        self.assertTrue(core.physical_entries[key]['value']['launch_claimed'])
+        self.assertEqual(journal.lookup(token)['resume_launch']['state'],'observed')
+
     def error_case(self):
         core, journal, frontend, token = error_resume.ResumeConsumption().fixture(automatic=False)
         core.epoch = 'physical-core'
