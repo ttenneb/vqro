@@ -48,7 +48,11 @@ Existing shadow-shaped records are repaired only with positive retained transact
    `agents: adopt standalone presentation profile values`.
 2. That transaction's `before` has no generic `values`; all preserved fields match its result.
 3. The legacy Thinking Summary was filtered to generic Hide, or legacy Tools Hide to generic
-   Summary. These are the two values excluded by the old Stack-only profile.
+   Summary. These are the two values excluded by the old Stack-only profile. A pane with no
+   own field may also have inherited that value: recover it only when the same retained
+   adoption transaction proves the global before-value and the global's current version still
+   traces to that adoption. Fence that global version in the pane repair transaction. If this
+   inherited cut cannot be proved, count the conflict in Details without overriding it.
 4. The only permissible intervening writes are exact, authenticated, non-revert History-label
    cleanup transactions whose before/result differ solely by those retired labels.
 

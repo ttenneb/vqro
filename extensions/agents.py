@@ -1094,8 +1094,11 @@ class Agents:
 
     def _repair_view_profile_shadows(self):
         with self.ext.cache_lock:
+            defaults_entry = self.ext.entries.get(VIEW_DEFAULTS)
+            defaults = defaults_entry.get('value') if defaults_entry else None
             candidates = {key: entry for key, entry in self.ext.entries.items()
-                          if (key == VIEW_DEFAULTS or key.startswith(VIEW_PANE)) and shadow_axes(key, entry.get('value'))}
+                          if (key == VIEW_DEFAULTS or key.startswith(VIEW_PANE)) and
+                          shadow_axes(key, entry.get('value'), defaults)}
         self.unrepaired_view_modes = len(candidates)
         if not candidates:
             return
@@ -1105,7 +1108,7 @@ class Agents:
             return  # retained history is optional evidence, never permission to guess
         store = self.profile_store()
         for key, entry in sorted(candidates.items()):
-            restored = proven_shadow(key, entry, history)
+            restored = proven_shadow(key, entry, history, defaults_entry)
             if not restored:
                 continue
             claim = 'view-mode-shadow/v1/' + hashlib.sha256(key.encode()).hexdigest()
@@ -1117,7 +1120,9 @@ class Agents:
                 continue
             store.apply([{'op': 'set', 'key': claim, 'value': {'key': key, 'version': entry['version']}, 'expect': 0}],
                         note='agents: offer proven view-mode shadow repair')
-            self.ext.apply([op], 'agents: restore transaction-proven legacy view modes')
+            inherited = key != VIEW_DEFAULTS and any(axis not in entry['value'] for axis in restored)
+            fences = [{'key': VIEW_DEFAULTS, 'expect': defaults_entry['version']}] if inherited else None
+            self.ext.apply([op], 'agents: restore transaction-proven legacy view modes', preconditions=fences)
             self.unrepaired_view_modes -= 1
 
     def _drop_history_preferences(self):

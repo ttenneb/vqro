@@ -179,6 +179,63 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         self.assertEqual(app.view_of('r2')['thinking'], 'summary')
         self.assertEqual(panel['view_modes']['values']['thinking'], 'summary')
 
+    def test_proven_inherited_summary_is_restored_in_the_pane_not_only_globally(self):
+        core = FakeCore()
+        global_key, pane_key = agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'
+        before = {global_key: {'view': {'thinking': 'summary', 'tools': 'summary'}}, pane_key: {'tools': 'summary'}}
+        values = {'thinking': 'hide', 'tools': 'summary'}
+        for key, legacy in before.items():
+            core.entries[key] = {'version': 7, 'value': {**legacy, 'values': dict(values)}}
+        core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+                         'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': legacy}}
+                                     for key, legacy in before.items()]}]
+        app = agents.Agents(core)
+        self.assertEqual(core.value(global_key)['values']['thinking'], 'summary')
+        self.assertEqual(app.view_of('r2')['thinking'], 'summary')
+        self.assertEqual(app.unrepaired_view_modes, 0)
+
+    def test_inherited_repair_fences_a_concurrent_global_choice(self):
+        import contextlib
+        import io
+        core = FakeCore()
+        global_key, pane_key = agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'
+        before = {global_key: {'view': {'thinking': 'summary', 'tools': 'summary'}}, pane_key: {'tools': 'summary'}}
+        for key, legacy in before.items():
+            core.entries[key] = {'version': 7, 'value': {**legacy, 'values': {'thinking': 'hide', 'tools': 'summary'}}}
+        core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+                         'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': legacy}}
+                                     for key, legacy in before.items()]}]
+        original = core.apply
+        fences = []
+
+        def concurrent(ops, note, **kwargs):
+            if note == 'agents: restore transaction-proven legacy view modes' and ops[0]['key'] == pane_key:
+                fences.extend(kwargs.get('preconditions') or [])
+                core.entries[global_key]['version'] += 1
+                core.entries[global_key]['value']['view']['thinking'] = 'hide'
+            return original(ops, note, **kwargs)
+
+        core.apply = concurrent
+        with contextlib.redirect_stderr(io.StringIO()):
+            app = agents.Agents(core)
+        self.assertEqual(fences, [{'key': global_key, 'expect': 7}])
+        self.assertEqual(app.view_of('r2')['thinking'], 'hide')
+        self.assertEqual(core.version(pane_key), 7, 'conflicting global choice prevents the pane write')
+        core.apply = original
+        with contextlib.redirect_stderr(io.StringIO()):
+            agents.Agents(core)
+        self.assertEqual(core.value(pane_key)['values']['thinking'], 'hide', 'offered repair never replays')
+
+    def test_unproven_inherited_summary_shadow_is_counted_without_overriding_hide(self):
+        core = FakeCore()
+        core.entries[agents.VIEW_DEFAULTS] = {'version': 7, 'value': {'view': {'thinking': 'summary'},
+                                                                  'values': {'thinking': 'summary', 'tools': 'summary'}}}
+        core.entries[agents.VIEW_PANE + 'r2'] = {'version': 7, 'value': {'tools': 'summary',
+                                               'values': {'thinking': 'hide', 'tools': 'summary'}}}
+        app = agents.Agents(core)
+        self.assertEqual(app.view_of('r2')['thinking'], 'hide')
+        self.assertEqual(app.unrepaired_view_modes, 1)
+
     def test_unproven_adoption_shape_keeps_the_visible_choice_and_reports_it(self):
         core, app, panel = self.start(adopted=True, proof=False)
         self.assertEqual(app.view_of('r2')['thinking'], 'hide')
