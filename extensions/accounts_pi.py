@@ -215,17 +215,31 @@ class PiCutover:
         if self.prepare(args)!=plan:
             raise VqroError('Pi error/session/runtime changed after claim','stale')
         source=self.source(args);self.claimed(args,source,plan)
+        physical=self.ext.invoke('pi.resume.claim',{'_claim':args['_claim']})
+        if not isinstance(physical,dict) or physical.get('claimed') is not True:
+            raise VqroError('Physical Pi source claim unconfirmed; nothing stopped','indeterminate')
+        try:
+            # Each handoff can block while policy, catalogue or native facts
+            # change. Sample them AFTER it, not only before the first claim.
+            if self.prepare(args)!=plan:raise VqroError('Pi preparation changed during physical claim','stale')
+            source=self.source(args);self.claimed(args,source,plan)
+            dispatched=self.ext.invoke('pi.resume.dispatch',{'_claim':args['_claim']})
+            if not isinstance(dispatched,dict) or dispatched.get('dispatched') is not True:
+                raise VqroError('Physical Pi dispatch acknowledgement unconfirmed; nothing stopped','indeterminate')
+            if self.prepare(args)!=plan:raise VqroError('Pi preparation changed during dispatch handoff','stale')
+            source=self.source(args);self.claimed(args,source,plan)
+        except Exception:
+            # This catch ends BEFORE any native invocation. Only our managed
+            # effect actor can attest that positive no-effect fact. Unknown
+            # claim/dispatch receipts have no local handle and remain fenced.
+            try:self.ext.invoke('pi.resume.reject',{'_claim':args['_claim']})
+            except Exception:pass
+            raise
         native=policy.facts(source);model=native['session']['model'];record=error_record(source)
         request={'v':0,'caps_rev':native['caps']['rev'],'epoch':native['epoch'],
                  'guard':{'session':native['session']['id']},'name':COMMAND,
                  'args':json.dumps({'session':native['session']['id'],'provider':model['native']['provider'],
                                     'model':model['id'],'error_timestamp':record['timestamp'],'file':history_file(native)},separators=(',',':'))}
-        physical=self.ext.invoke('pi.resume.claim',{'_claim':args['_claim']})
-        if not isinstance(physical,dict) or physical.get('claimed') is not True:
-            raise VqroError('Physical Pi source claim unconfirmed; nothing stopped','indeterminate')
-        dispatched=self.ext.invoke('pi.resume.dispatch',{'_claim':args['_claim']})
-        if not isinstance(dispatched,dict) or dispatched.get('dispatched') is not True:
-            raise VqroError('Physical Pi dispatch acknowledgement unconfirmed; nothing stopped','indeterminate')
         progress.update(stop_requested=True,session=native['session']['id'])
         stopped=self.ext.vqro.call('resource.invoke',{'resource':source['id'],'op':'agent.command','args':request})
         if not isinstance(stopped,dict) or stopped.get('outcome') not in ('accepted','observed','dispatched'):

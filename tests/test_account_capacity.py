@@ -54,6 +54,8 @@ class Core(FakeCore):
         super().__init__('accounts');self.op_entry=None;self.launches=[];self.op_version=0
         self.fail_register=False;self.fail_claim_after=False;self.fail_launch=False
         self.resumes=[];self.stops=[];self.sends=[]
+        from pi_restart_physical import PhysicalRestarts
+        self.epoch='fixture-core';self.physical_entries={};self.physical=PhysicalRestarts(self);self.physical_claims={}
     def call(self, method, params):
         if method=='resource.invoke' and params.get('op')=='agent.command':
             self.calls.append((method,copy.deepcopy(params)))
@@ -78,6 +80,13 @@ class Core(FakeCore):
             return {'outcome':'accepted'}
         if not method.startswith('operational.'): return super().call(method,params)
         self.calls.append((method,copy.deepcopy(params)))
+        if params.get('domain')=='pi-restart':
+            if method=='operational.get':return {'epoch':self.epoch,'entry':copy.deepcopy(self.physical_entries.get(params['key']))}
+            if method=='operational.apply':
+                op=params['ops'][0];old=self.physical_entries.get(op['key'],{})
+                if op['expect']!=old.get('version',0):raise VqroError('changed','conflict')
+                self.physical_entries[op['key']]={'version':op['expect']+1,'value':copy.deepcopy(op['value'])}
+                return {'changes':[{'key':op['key'],'version':op['expect']+1}]}
         if method=='operational.register':
             if self.fail_register: raise VqroError('not available','unsupported')
             return {'domain':'accounts'}
@@ -95,6 +104,16 @@ class Core(FakeCore):
             self.calls.append((name,copy.deepcopy(args)))
             return self.handlers[name](args)
         if name=='pi.resume.prepare':return {'prepared':True}
+        if name in ('pi.resume.claim','pi.resume.dispatch','pi.resume.reject'):
+            from agent_restart_watch import identity
+            token=args['_claim'];claim=self.handlers['accounts.claim.read']({'claim':token})
+            if name=='pi.resume.claim':
+                self.physical_claims[token]=self.physical.claim({'purpose':'error_account','ticket':'account:'+token,
+                    'account_claim':token,'source':identity(self.resources[claim['resource']])})
+                return {'claimed':True}
+            if name=='pi.resume.dispatch':
+                self.physical_claims[token]=self.physical.dispatch(self.physical_claims[token]);return {'dispatched':True}
+            self.physical.reject_account_dispatch(self.physical_claims[token]);return {'rejected':True}
         if name=='pi.resume':
             # Real Pi preparation/restart and common claims/authority are not mocked.
             # Fake only the public native exit/start boundary; never open history.
@@ -107,6 +126,8 @@ class Core(FakeCore):
             if revision!=claim['_account_revision'] or source.get('exit')!={'code':0,'success':True} \
                     or source['available'] is not False or source['data']['agent']['lifecycle']!='ended':
                 raise VqroError('native exit or account changed','stale')
+            from agent_restart_watch import identity
+            self.physical.consume_account_launch(identity(source), args['_claim'])
             self.resumes.append(copy.deepcopy(args))
             if self.fail_launch:raise VqroError('unknown native restart outcome','indeterminate')
             rid='resumed-'+str(len(self.resumes));row=copy.deepcopy(source)
@@ -280,7 +301,11 @@ class CapacityPolicy(unittest.TestCase):
         self.assertFalse(any(op['key'].startswith('doc/accounts/blocked') for txn in self.core.transactions for op in txn))
         registrations=[params for method,params in self.core.calls if method=='operational.register']
         self.assertTrue(registrations)
-        self.assertTrue(all(row=={'name':'accounts','bytes':128*1024} for row in registrations))
+        # The policy fixture now includes the real Pi-owned physical CAS too;
+        # Accounts still declares exactly its existing bounded policy domain.
+        self.assertIn({'name':'accounts','bytes':128*1024},registrations)
+        self.assertIn({'name':'pi-restart'},registrations)
+        self.assertTrue(all(row in ({'name':'accounts','bytes':128*1024},{'name':'pi-restart'}) for row in registrations))
 
     def test_automatic_runtime_ambiguity_and_resume_configuration_fail_before_claim(self):
         self.settings(blocked='auto_restart');self.blocked();self.core.resources['target']=resource('target',self.b,10)

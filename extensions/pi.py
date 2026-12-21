@@ -39,7 +39,7 @@ class Pi:
         from agent_launch_wait import install
         install(ext)
         self.ext = ext
-        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None)(self.guarded(fn))
         def initialize():
@@ -225,8 +225,24 @@ class Pi:
             if not acknowledged or acknowledged['value']['source'] != context['source']:
                 raise VqroError('Acknowledged exact physical account claim is required.', 'conflict')
             self.resume_claims[token] = None  # lost consumption ACK never permits retry
-        self.restarts.physical.dispatch(acknowledged)
+        dispatched = self.restarts.physical.dispatch(acknowledged)
+        with self.restarts.lock:
+            self.resume_claims[token] = dispatched
         return {'dispatched':True}
+
+    def reject_resume(self,args):
+        args = command_payload(args)
+        caller = self.ext.caller() or {}
+        if not isinstance(args, dict) or set(args) != {'_claim'} or caller.get('actor') != 'extension:accounts':
+            raise VqroError('Only the managed account stop producer may report its own pre-effect refusal.', 'forbidden')
+        token = args['_claim']
+        with self.restarts.lock:
+            acknowledged = self.resume_claims.get(token)
+            if not acknowledged or acknowledged['value'].get('account_claim') != token:
+                raise VqroError('Account source/dispatch acknowledgement is unknown; keep its fence.', 'indeterminate')
+            self.resume_claims[token] = None
+        self.restarts.physical.reject_account_dispatch(acknowledged)
+        return {'rejected':True}
 
     def resume(self,args):
         """Finish one admitted restart only after confirmed graceful old exit."""

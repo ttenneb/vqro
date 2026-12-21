@@ -154,6 +154,11 @@ class PiPrepare(unittest.TestCase):
             if name=='pi.resume.prepare':return {'prepared':True}
             if name=='pi.resume.claim':return physical_frontend.claim_resume(args)
             if name=='pi.resume.dispatch':return physical_frontend.dispatch_resume(args)
+            if name=='pi.resume.reject':
+                caller=self.core.caller_record
+                self.core.caller_record=dict(caller,actor='extension:accounts')
+                try:return physical_frontend.reject_resume(args)
+                finally:self.core.caller_record=caller
             if name=='pi.resume':
                 self.resumes.append(copy.deepcopy(args))
                 new=copy.deepcopy(self.row);new.update(id='r2',host='terminal-2',provider='pi-new',available=True)

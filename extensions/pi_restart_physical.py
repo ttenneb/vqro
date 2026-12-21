@@ -59,6 +59,16 @@ class PhysicalRestarts:
         return self.write(key, entry['version'], dict(entry['value'], state='rejected'),
                           'pi: acknowledged cancellation before physical dispatch')
 
+    def reject_account_dispatch(self, acknowledged):
+        """Only the managed stop producer may attest no native call was made."""
+        key, entry = self.read(acknowledged['value']['source'])
+        if (entry is None or entry['version'] != acknowledged['version'] or entry['value'] != acknowledged['value']
+                or entry['value'].get('purpose') != 'error_account'
+                or entry['value'].get('state') not in ('claimed', 'attempted')):
+            raise VqroError('Account dispatch is uncertain or changed; its physical fence stays held.', 'indeterminate')
+        return self.write(key, entry['version'], dict(entry['value'], state='rejected'),
+                          'pi: managed account producer confirms refusal before any native stop')
+
     def consume_account_launch(self, source, token):
         """Keep the existing positive-exit/unused account-slot recovery, never stop again."""
         key, entry = self.read(source)

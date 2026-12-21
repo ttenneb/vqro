@@ -61,7 +61,9 @@ in the live owner callback, before dispatching any waiting worker; direct owner 
 The journal stores scoped expectations, not a reusable caller callback. Dispatch separately consumes the acknowledged
 claim once; a lost claim/consumption reply sends nothing and never licenses a retry after launcher loss. Existing
 Pi error-account cutover/resume shares this source key. Verified Pi later reserves that source's exact current
-incoming/outgoing protected notice set immediately before stop.
+incoming/outgoing protected notice set immediately before stop. Owner/settings/catalogue/source checks repeat
+AFTER reservation and protected stop admission, before any native effect; a known refusal cancels that exact hold
+and rejects its physical claim. An unknown claim/dispatch receipt is not treated as a known refusal.
 `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
 `pi.restart.cancel {ticket}` cancels an unstarted ticket/intent. `pi.restart {ticket,older_confirmed?}` consumes one
 attempt, observes old native exit, invokes the shared launch path once, checks the new session/account/model/

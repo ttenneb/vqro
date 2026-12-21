@@ -202,12 +202,16 @@ class PiRestarts:
         return params
 
     def current(self, ticket):
-        owner = self.owner(waiting=True)
+        self.owner(waiting=True)
         with self.lock:
             plan = self.tickets.get(ticket)
             if plan is None or plan['state'] != 'prepared':
                 raise VqroError('Restart ticket is absent, cancelled or already attempted; never replay.', 'conflict')
             plan = copy.deepcopy(plan)
+        return plan, self.revalidate(plan)
+
+    def revalidate(self, plan):
+        owner = self.owner(waiting=True)
         if plan['core_epoch'] != self.ext.epoch:
             raise VqroError('Restart belongs to another core epoch; nothing dispatched.', 'conflict')
         if owner != plan['owner']:
@@ -218,7 +222,7 @@ class PiRestarts:
         source = self.resource(plan['source']['id'])
         if identity(source) != plan['source']:
             raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
-        return plan, source
+        return source
 
     def arm(self,args):
         if set(args)!={'ticket'}: raise VqroError('Arming accepts only its prepared ticket.','invalid')
@@ -649,8 +653,8 @@ class PiRestarts:
                     raise VqroError('This attempt did not confirm ownership of closed local admission; nothing stopped.', 'unavailable')
             result['notices'] = self.reserve_continuity(plan, fence)
             # The fence write can wait. Recheck the pinned state and idle after it.
-            source = self.resource(source['id'])
-            if identity(source) != plan['source'] or plan['path'] != EXTERNAL_PATH and not idle(source):
+            source = self.revalidate(plan)
+            if plan['path'] != EXTERNAL_PATH and not idle(source):
                 raise VqroError('Pi changed before native stop; nothing stopped.', 'busy')
             native = facts(source)
             session = native['session']
@@ -675,6 +679,12 @@ class PiRestarts:
             request = {'session': session['id'], 'file': session['native']['file'],
                        'provider': model['native']['provider'], 'model': model['id'], 'thinking': model['effort']}
             self.continuity.stop_admitted(plan)
+            # Authorization/reservation are blocking handoffs, not leases through
+            # native input. Recheck owner, settings, catalogue and source AFTER
+            # the final handoff, while this producer still proves no stop sent.
+            source = self.revalidate(plan)
+            if plan['path'] != EXTERNAL_PATH and not idle(source):
+                raise VqroError('Pi changed during stop admission; nothing stopped.', 'busy')
             result['stop_requested'] = True
             wire = {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']}}
             if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):

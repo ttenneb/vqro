@@ -18,7 +18,7 @@ class ResumeConsumption(unittest.TestCase):
         core.entries=copy.deepcopy(setup.core.entries)
         core.resources=copy.deepcopy(setup.core.resources)
         core.providers=copy.deepcopy(setup.core.providers)
-        core.caller_record={'principal':'extension:accounts'} if automatic else {'principal':'owner','initiator':'owner'}
+        core.caller_record={'actor':'extension:accounts','principal':'extension:accounts','initiator':'extension:accounts'} if automatic else {'actor':'extension:accounts','principal':'owner','initiator':'owner'}
         journal=Cutovers(core)
         callback=PiCutover(core)
         source=core.resources['r1']
@@ -32,6 +32,7 @@ class ResumeConsumption(unittest.TestCase):
             if name=='pi.resume.prepare':return frontend.prepare_resume(args)
             if name=='pi.resume.claim':return frontend.claim_resume(args)
             if name=='pi.resume.dispatch':return frontend.dispatch_resume(args)
+            if name=='pi.resume.reject':return frontend.reject_resume(args)
             if name=='accounts.claim.read':return journal.lookup(args['claim'])
             if name=='accounts.claim.resume.validate':return journal.validate_resume(args['claim'],recovery=args.get('recovery') is True)
             if name=='accounts.claim.resume.consume':return journal.consume_resume(args['claim'],recovery=args.get('recovery') is True)

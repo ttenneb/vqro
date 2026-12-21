@@ -57,6 +57,35 @@ class HandoffGuards(unittest.TestCase):
                 self.assertTrue(all(row['value']['state']=='rejected' for row in case.operational.values()))
                 self.assertEqual(result['notices']['state'],'cancelled')
 
+    def test_pre_effect_rejection_is_not_a_public_owner_override(self):
+        core,journal,frontend,token=errors.ResumeConsumption().fixture(automatic=False)
+        source=core.resources['r1'];source.update(available=True);source.pop('exit')
+        source['data']['agent']['lifecycle']='live'
+        frontend.claim_resume({'_claim':token});frontend.dispatch_resume({'_claim':token})
+        managed=dict(core.caller_record)
+        core.caller_record={'actor':'owner','principal':'owner','initiator':'owner'}
+        with self.assertRaises(VqroError):frontend.reject_resume({'_claim':token})
+        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'attempted')
+        core.caller_record=managed
+        self.assertTrue(frontend.reject_resume({'_claim':token})['rejected'])
+        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'rejected')
+
+    def test_unknown_dispatch_receipt_cannot_be_released_as_a_known_refusal(self):
+        core,journal,frontend,token=errors.ResumeConsumption().fixture(automatic=False)
+        source=core.resources['r1'];source.update(available=True);source.pop('exit')
+        source['data']['agent']['lifecycle']='live'
+        frontend.claim_resume({'_claim':token});call=core.call
+        def lost(method,args=None):
+            answer=call(method,args)
+            if method=='operational.apply' and args.get('domain')=='pi-restart':
+                raise VqroError('dispatch ACK lost','indeterminate')
+            return answer
+        core.call=lost
+        with self.assertRaises(VqroError):frontend.dispatch_resume({'_claim':token})
+        core.call=call
+        with self.assertRaises(VqroError):frontend.reject_resume({'_claim':token})
+        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'attempted')
+
     def test_unchanged_manual_and_error_control_paths_still_work(self):
         helper=manual.ManualAccount()
         helper.test_account_b_is_frozen_in_owner_claim_and_exact_successor_record();self.addCleanup(helper.doCleanups)
