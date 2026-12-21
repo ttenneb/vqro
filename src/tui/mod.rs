@@ -4784,7 +4784,7 @@ impl App {
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .title(Span::styled(format!(" {title} "), pal.style(Some("heading")).add_modifier(Modifier::BOLD)))
                 .title_bottom(Line::from(Span::styled(
-                    self.key_labels(if w < 60 {" Enter select · Esc close "}else if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "}else if panel::page_titles(&v).is_empty() { " ↑↓ move · Enter select · / filter · Esc close " } else { " ↑↓ move · Tab page · Enter select · / filter · Esc close " }),
+                    if w < 60 {" Enter select · Esc close "}else if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "}else if panel::page_titles(&v).is_empty() { " ↑↓ move · Enter select · / filter · Esc close " } else { " ↑↓ move · Tab page · Enter select · / filter · Esc close " },
                     pal.style(Some("dim")),
                 )).right_aligned())
                 .border_style(pal.border(true));
