@@ -49,6 +49,7 @@ if sys.argv[1]=='clean' and os.environ.get('FAIL_CLEAN'): sys.exit(9)
         result = self.build(); self.assertEqual(result.returncode, 0, result.stderr)
         commands = self.commands()
         self.assertIn(['clean', '-p', 'vqro', '-p', 'helper'], commands)
+        self.assertIn(['clean', '-p', 'vqro', '-p', 'helper', '--release'], commands)
         self.assertLess(next(i for i, row in enumerate(commands) if row[0] == 'clean'),
                         next(i for i, row in enumerate(commands) if row[0] == 'build'))
         self.assertNotIn('dependency', commands[1])

@@ -20,7 +20,11 @@ A missing, corrupt or different-checkout marker triggers package-scoped cleaning
 before building, under the caller's existing target lock. Same-checkout builds remain warm even when HEAD
 changes; HEAD is diagnostic, not a cold-build policy. Failed cleaning or marker publication fails the build
 step rather than trusting ambiguous artifacts. RED-first tests use fake Cargo and private targets to exercise
-the actual build function, workspace-member selection, warm builds and safe defaults. No gate/install run.
+the actual build function, workspace-member selection, warm builds and safe defaults. A real Cargo regression
+uses two worktrees of a tiny dependency-free workspace and deliberately older second-checkout sources. It
+reproduces stale debug/release main and bridge outputs without the guard, then verifies both rebuild after it.
+That control found package-scoped cleaning leaves release outputs unless `--release` is explicit; both profiles
+are now cleaned for every workspace member on a checkout switch. No vqro build or gate/install run.
 
 ## Keep Pi conversation through private UI churn (2026-12-20, candidate)
 

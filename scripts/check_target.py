@@ -42,7 +42,10 @@ def prepare(checkout, target):
         for package in packages:
             command += ['-p', package]
         print('check: target checkout changed or unproven; cleaning workspace packages', flush=True)
-        subprocess.run(command, cwd=checkout, env=cargo_env, check=True)
+        # Package-scoped Cargo cleaning defaults to debug: release executables
+        # otherwise survive a checkout switch and can still be falsely fresh.
+        for profile in ([], ['--release']):
+            subprocess.run(command + profile, cwd=checkout, env=cargo_env, check=True)
     # Publish only after a successful clean (or a verified same-checkout warm build).
     # A failed marker write fails the build step; it must not silently disable the guard.
     temporary = None
