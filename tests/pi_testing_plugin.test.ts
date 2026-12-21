@@ -59,6 +59,10 @@ describe("model-free Pi testing policy", () => {
     expect(testingStatus(status("a", 0, { unit: { state: "fail", current: false } }))).toEqual({ id: "testing", state: "out_of_date" });
     expect(testingStatus(status("a", 0, { unit: { state: "pending" } }))).toEqual({ id: "testing", state: "unavailable" });
     expect(testingStatus(status(), "newer read failed")).toEqual({ id: "testing", state: "unavailable" });
+    expect(testingStatus(status("a", 0, { unit: { state: "fail", current: true },
+      integration: { state: "stale", current: false } }))).toEqual({ id: "testing", state: "failed" });
+    expect(testingStatus(status("a", 0, { unit: { state: "missing", current: false } }))).toEqual({ id: "testing", state: "unavailable" });
+    expect(testingStatus(status("a", 0, { integration: { state: "skipped", current: false } }))).toEqual({ id: "testing", state: "ok" });
   });
   test("relay105 settle exposes status changes and clears a recovered condition without inference", async () => {
     const f = fixture();

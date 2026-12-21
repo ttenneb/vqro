@@ -189,8 +189,8 @@ function summary(status?: Status, error?: string): string {
 export function testingStatus(status?: Status, error?: string): { id: string; state: "out_of_date" | "unavailable" | "failed" | "ok" } {
   const suites = status ? [status.unit, status.integration] : [];
   const state = error || !status ? "unavailable"
-    : suites.some(result => result.state === "stale" || result.current === false) ? "out_of_date"
     : suites.some(result => result.state === "fail" && result.current === true) ? "failed"
+    : suites.some(result => result.state === "stale" || ["pass", "fail"].includes(result.state) && result.current === false) ? "out_of_date"
     : status.unit.state === "pass" && status.unit.current === true &&
       (status.integration.state === "pass" && status.integration.current === true || status.integration.state === "skipped") ? "ok"
     : "unavailable";
