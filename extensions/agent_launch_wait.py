@@ -138,17 +138,19 @@ class Launches:
         self.removals = collections.deque(maxlen=JOURNAL_LIMIT)
         self.work_generation = 0
         self.wake = threading.Event()
+        self.snapshot_wake = threading.Event()
         ext.command(self.command, 'Finish your observed launch (host); never spawn or send a prompt')(self.finish)
         ext.on_event(self.event)
-        # Snapshot hooks run before replacement under cache_lock. Only set the
-        # worker Event here: waiters acquire changed -> cache_lock, never reverse.
-        # reconcile() reads the installed cache after cache_lock is released, then
-        # releases that lock before notifying changed (before any of its RPCs).
-        ext.on_snapshot(lambda _: self.wake.set())
+        # Snapshot hooks hold cache_lock: only signal an Event, never changed.
+        # The RPC-free notifier is independent of potentially busy locator RPCs.
+        ext.on_snapshot(lambda _: self.snapshot_wake.set())
         # The idle worker holds no strong reference to an abandoned test facade.
         weakref.finalize(self, self.wake.set)
+        weakref.finalize(self, self.snapshot_wake.set)
         threading.Thread(target=self._worker, args=(weakref.ref(self), self.wake), daemon=True,
                          name='launch-locators-' + ext.name).start()
+        threading.Thread(target=self._snapshot_notifier, args=(weakref.ref(self), self.snapshot_wake), daemon=True,
+                         name='launch-snapshots-' + ext.name).start()
         self.wake.set()  # reconcile previous-lifetime rows using positive facts only
 
     @staticmethod
@@ -166,6 +168,26 @@ class Launches:
                 # provider or index event provides the next reconciliation chance.
                 log = getattr(manager.ext, 'log', lambda *_: None)
                 log('launch locator reconciliation unconfirmed:', getattr(error, 'kind', 'extension'))
+            finally:
+                del manager
+
+    @staticmethod
+    def _snapshot_notifier(reference, wake):
+        while True:
+            wake.wait()
+            wake.clear()
+            manager = reference()
+            if manager is None:
+                return
+            try:
+                # Hooks precede installation under cache_lock. Wait for that
+                # install, release cache_lock, THEN acquire changed: never reverse
+                # the waiter's changed -> cache_lock order. No RPC or setup here.
+                with manager.ext.cache_lock:
+                    pass
+                with manager.changed:
+                    manager.changed.notify_all()
+                manager.wake.set()  # best-effort locator reconciliation, separately
             finally:
                 del manager
 
@@ -476,7 +498,6 @@ class Launches:
                 'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host, 'launcher': self.ext.name}}}
 
     def wait(self, record):
-        waited = False
         try:
             with rpc_budget(self.ext, record['deadline']):
                 with phase(self.ext, 'registration', record['host']['id']), self.changed:
@@ -487,20 +508,16 @@ class Launches:
                                 report=record['deadline'] - time.monotonic() > REPLY_MARGIN + 1)
                         remaining = record['deadline'] - REPLY_MARGIN - time.monotonic()
                         left = remaining - SETUP_RESERVE
-                        # state() reads the current cache, independent of the locator
-                        # worker (which may be waiting for an RPC). An admitted wait
-                        # still owns its setup reserve at the cutoff: consume cached
-                        # readiness before returning starting, even without a signal.
-                        # A callback arriving short of the reserve cannot start a new
-                        # sequence, nor can an admitted but expired callback do so.
-                        if state == 'ready' and remaining > 0 and (left > 0 or waited):
+                        # Check current cached readiness, but never spend the setup
+                        # reserve: even a previously admitted waiter may wake late.
+                        # Equality is allowed; any smaller budget remains finishable.
+                        if state == 'ready' and left >= 0:
                             record['cancel'].clear()
                             record['setup_deadline'] = record['deadline']
                             record['stage'] = 'setting_up'
                             break
                         if left <= 0 or (state == 'unknown' and record['observation_error']):
                             return self.starting(record, registered=state == 'ready', unknown=state == 'unknown')
-                        waited = True
                         self.changed.wait(left)
                 with rpc_budget(self.ext, record['deadline'], record['cancel']):
                     return self.complete(record, resource, deferred=False)

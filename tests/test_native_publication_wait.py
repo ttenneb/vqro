@@ -168,7 +168,7 @@ class PublicationTests(unittest.TestCase):
         if errors:
             raise errors[0]
 
-    def test_registration_cutoff_checks_snapshot_while_locator_rpc_is_busy(self):
+    def test_registration_snapshot_wakes_while_locator_rpc_is_busy(self):
         for available in (True, False):
             with self.subTest(available=available):
                 core = EventCore()
@@ -190,6 +190,9 @@ class PublicationTests(unittest.TestCase):
                 core.apply = apply
                 completions = []
                 def complete(resource, *, deferred):
+                    self.assertFalse(release.is_set(), 'setup must not depend on the locator reply')
+                    self.assertGreaterEqual(record['deadline'] - time.monotonic(),
+                                            agent_launch_wait.SETUP_RESERVE + agent_launch_wait.REPLY_MARGIN)
                     completions.append(resource['id'])
                     return {'ready': True, 'agent': resource['id'], 'host': 'r1'}
                 record = manager.add(core.host, complete, lambda *args, **kw: self.fail('host is live'),
@@ -197,13 +200,16 @@ class PublicationTests(unittest.TestCase):
                                      deadline=time.monotonic() + agent_launch_wait.SETUP_RESERVE + .6,
                                      outcome='observed')
                 # Intentionally do NOT wait for index_published: hold that very
-                # RPC so the best-effort snapshot worker cannot notify changed.
+                # RPC so only the independent notifier can wake us in time.
                 self.assertTrue(blocked.wait(2), 'locator worker did not start its RPC')
                 admitted = threading.Event()
                 original_wait = manager.changed.wait
+                notifications = []
                 def wait(timeout=None):
                     admitted.set()
-                    return original_wait(timeout)
+                    notified = original_wait(timeout)
+                    notifications.append(notified)
+                    return notified
                 errors = []
                 def publisher():
                     try:
@@ -232,6 +238,8 @@ class PublicationTests(unittest.TestCase):
                     raise errors[0]
                 self.assertEqual(result['ready'], available, result)
                 self.assertEqual(completions, ['r2'] if available else [])
+                if available:
+                    self.assertIn(True, notifications, 'snapshot must notify before the strict cutoff')
                 if not available:
                     self.assertEqual(result['state'], 'starting')
                 self.assertEqual(sum(m == 'resource.list' for m, _ in core.calls), 0)

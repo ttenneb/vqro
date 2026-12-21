@@ -114,6 +114,52 @@ class LaunchReviewTests(unittest.TestCase):
         self.assertIn('NOT set up yet', answer['notice'])
         self.assertEqual(self.setup_effects(), [])
 
+    def test_late_wake_cannot_start_setup_without_strict_reserve(self):
+        now = [0.0]
+        self.core.command_deadline = lambda **_: 30.0
+        clock = types.SimpleNamespace(monotonic=lambda: now[0])
+        def late_wait(timeout=None):
+            self.core.register_agent()
+            now[0] = 29.5
+            return False
+        with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock), \
+             patch.object(self.core._agent_launches.changed, 'wait', side_effect=late_wait):
+            answer = self.core.handlers['codex.new']({})
+        self.assertFalse(answer['ready'])
+        self.assertEqual(answer['state'], 'starting')
+        self.assertIn('agent registered', answer['notice'])
+        self.assertEqual(self.setup_effects(), [])
+
+    def test_wake_just_below_setup_reserve_remains_finishable(self):
+        now = [0.0]
+        self.core.command_deadline = lambda **_: 30.0
+        clock = types.SimpleNamespace(monotonic=lambda: now[0])
+        def late_wait(timeout=None):
+            self.core.register_agent()
+            now[0] = 30.0 - launch_wait.REPLY_MARGIN - launch_wait.SETUP_RESERVE + .001
+            return False
+        with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock), \
+             patch.object(self.core._agent_launches.changed, 'wait', side_effect=late_wait):
+            answer = self.core.handlers['codex.new']({})
+        self.assertFalse(answer['ready'])
+        self.assertEqual(answer['state'], 'starting')
+        self.assertEqual(answer['finish_launch']['command'], 'agents.finish_launch')
+        self.assertEqual(self.setup_effects(), [])
+
+    def test_setup_reserve_allows_exact_boundary_after_wait(self):
+        now = [0.0]
+        self.core.command_deadline = lambda **_: 30.0
+        clock = types.SimpleNamespace(monotonic=lambda: now[0])
+        def boundary_wait(timeout=None):
+            self.core.register_agent()
+            now[0] = 30.0 - launch_wait.REPLY_MARGIN - launch_wait.SETUP_RESERVE
+            return False
+        with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock), \
+             patch.object(self.core._agent_launches.changed, 'wait', side_effect=boundary_wait):
+            answer = self.core.handlers['codex.new']({})
+        self.assertTrue(answer['ready'], answer)
+        self.assertTrue(self.setup_effects())
+
     def test_waiting_callback_cannot_start_setup_after_its_deadline(self):
         now = [0.0]
         self.core.command_deadline = lambda **_: 30.0
