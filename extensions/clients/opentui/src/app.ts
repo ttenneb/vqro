@@ -1799,7 +1799,7 @@ export class Screen extends Renderable {
       if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
       if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(detail.rows[hit.i].item.column_actions[hit.column], ctx, e); return; }
       if (hit.chip !== undefined) st.chip = hit.chip;
-      if (e.button === 0) a.valueKey(`${key}#detail`, dv.value, "Enter", ctx);
+      if (e.button === 0) this.pointerEnter(`${key}#detail`, dv.value, row, hit, ctx);
       return;
     }
     const listed = a.listed.get(key);
@@ -1819,19 +1819,26 @@ export class Screen extends Renderable {
     if (hit.chip !== undefined) st.chip = hit.chip;
     else if (m.kind(row.item) === "composer") st.chip = 0;  // the text area: click to type
     const toggle = m.kind(row.item) === "toggle" && e.x <= hit.x + 4;
-    // A composer: a click on a control or Send acts on it, never as a key for the draft being typed (that would
-    // send it); a click on the text while typing just keeps typing.
-    if (m.kind(row.item) === "composer" && st.editing) {
-      if (hit.chip === undefined) return;
-      const typing = st.editing;
-      st.editing = null;
-      if (e.button === 0) a.panelKey(key, _view, "Enter", ctx);
-      if (!st.editing) { st.editing = typing; st.chip = 0; }
-      return;
-    }
     if (hit.chip !== undefined || toggle || !row.item.detail_panel) {
       if (e.button === 2 && Array.isArray(row.item.menu)) a.openOver({ kind: "menu", title: row.item.text ?? "", items: row.item.menu, ctx, sel: 0 });
-      else if (e.button === 0) a.panelKey(key, _view, "Enter", ctx);
+      else if (e.button === 0) this.pointerEnter(key, a.effectiveValue(key, _view), row, hit, ctx);
+    }
+  }
+
+  /** Pointer activation belongs to the painted target, not the keyboard's currently editing composer.
+   * Like Rust's panel_click, keep typing after a choice/action and preserve scroll after a row click.
+   * Dispatch directly to this value so a root/detail composer's focus cannot redirect the click. */
+  private pointerEnter(key: string, value: Json, row: m.Row, hit: RowHit, ctx: Json) {
+    const a = this.app, st = a.state(key), typing = st.editing;
+    if (typing && m.kind(row.item) === "composer" && hit.chip === undefined) return;
+    st.editing = null;
+    try { a.valueKey(key, value, "Enter", ctx); }
+    finally {
+      if (typing && !st.editing) {
+        st.editing = typing;
+        if (hit.chip !== undefined) st.chip = 0;
+      }
+      if (typing && hit.chip === undefined && m.kind(row.item) !== "composer") st.manual = true;
     }
   }
 

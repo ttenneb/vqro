@@ -1069,6 +1069,49 @@ test("composer renderer grows, scrolls, draws graphemes and maps wrapped clicks 
   }
 });
 
+test("pointer pager while composing invokes table_page, never send, and retains the editing draft", async () => {
+  await pointerWhileComposing({id:"pager",type:"chips",chips:[{text:"‹ Prev",command:"agents.table_page",args:{direction:"prev"}},{text:"Next ›",command:"agents.table_page",args:{direction:"next"}}]}, "agents.table_page", true);
+});
+
+test("a click on any non-composer target never sends", async () => {
+  for(const surface of ["root","detail","popup"]) {
+    await pointerWhileComposing({id:"pager",type:"chips",chips:[{text:"‹ Prev",command:"agents.table_page"}]},"agents.table_page",true,surface);
+    await pointerWhileComposing({id:"toolbar",type:"chips",chips:[{text:"Tools",command:"fixture.tools"}]},"fixture.tools",true,surface,true);
+    await pointerWhileComposing({id:"button",text:"[Run]",command:"fixture.button"},"fixture.button",false,surface);
+    for(const chip of [false,true])
+      await pointerWhileComposing(chip?{id:"action",type:"chips",chips:[{text:"Inspect",command:"fixture.inspect"}]}:{id:"action",text:"Inspect",command:"fixture.inspect"},"fixture.inspect",chip,surface);
+    await pointerWhileComposing({id:"action",text:"Inspect",columns:["Inspect"],column_actions:[{text:"Inspect",command:"fixture.inspect"}]},"fixture.inspect",false,surface);
+  }
+});
+
+async function pointerWhileComposing(action:any,command:string,chip:boolean,surface="root",toolbar=false) {
+  mockRenderer();const {App,Screen}=await import("./app");
+  const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const value={...(action.columns?{columns:[{width:"fill"}]}:{}),...(toolbar?{toolbar:[action]}:{}),items:[...(toolbar?[]:[action]),{id:"c",type:"composer",command:"fixture.send",clear_on_submit:true,pin:"bottom",prefill:"Only a private draft."}]};
+  a.ws.entries.set("view/p",surface==="detail"?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:value}]}:{kind:"panel",...value});
+  const root=surface==="popup"?"@popup":"p",key=surface==="detail"?"p#detail":root;
+  if(surface==="popup")a.overlay={kind:"popup",view:"p",ctx:{}} as any;
+  if(surface==="detail"){a.state(root).detailFocus=true;a.selectedDetail(root,a.panelValue("p"));}
+  const st=a.state(key),rows=m.rows(value,0,"",{},["composer","chips"]),composer=a.composerOf(st,rows.find(r=>r.id==="c")!);
+  st.editing="c";st.sel=rows.findIndex(r=>r.id==="c");
+  const leaf={view:"p",key:root,rect:{x:0,y:0,w:100,h:30},inner:{x:1,y:1,w:98,h:28},path:[]};a.leaves=[leaf];
+  (screen as any).pane({drawText(){},fillRect(){}},leaf,0);
+  const listed=a.listed.get(key)!;
+  const hit=listed.hits.find(h=>listed.rows[h.i]?.id===action.id&&(action.columns?h.column===0:chip?h.chip===0:h.chip===undefined))!;
+  expect(hit).toBeDefined();
+  const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  try {
+    (screen as any).click(root,"p",{button:0,x:hit.x,y:hit.y},{});
+    expect(calls.map(c=>c[1].name),surface).toEqual([command]);
+    expect(composer.editor.string()).toBe("Only a private draft.");expect(st.editing).toBe("c");
+    if(chip)expect(st.chip).toBe(0);
+    else if(!action.columns)expect(st.manual).toBe(true);
+    // Keyboard Enter still submits the retained draft, even though the pointer selected another row.
+    a.valueKey(key,value,"Enter",{panel:root,panel_view:"p"});
+    expect(calls.map(c=>c[1].name)).toEqual([command,"fixture.send"]);
+  } finally {a.spinner.finish();}
+}
+
 test("tab navigation defers only the active index transaction", async () => {
   mockRenderer();
   const { App } = await import("./app");
