@@ -167,7 +167,13 @@ fn omitted_native_frame_is_visible_and_does_not_claim_completion(){
     assert_eq!(agent.state(),"idle");
     let notices=rows(&agent,"notice");assert_eq!(notices.len(),1);
     let text=notices[0]["text"].as_str().unwrap();
-    assert!(text.contains("1200000"));assert!(text.contains("omitted"));assert!(text.contains("Pi"));
+    assert!(text.len()<=60);assert!(!text.contains("1200000"));
+    assert_eq!(notices[0]["display_hint"],"status");
+    assert_eq!(notices[0]["native"]["bytes"],1200000);
+    assert_eq!(notices[0]["native"]["limit"],1048576);
+    let panel=agent.transcript();assert_eq!(panel["items"][0]["display_hint"],"status");
+    assert!(panel["items"][0]["children"][0]["text"].as_str().unwrap().contains("1200000"));
+    assert_eq!(panel["items"][0]["children"][0]["style"],"dim");
     assert!(agent.incomplete.contains("items"));
     assert!(rows(&agent,"settled").is_empty());bounded(&agent);
 }

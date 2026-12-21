@@ -45,7 +45,7 @@ struct Args {
     #[arg(long)] account_extension:Option<std::path::PathBuf>,
     #[arg(last=true,required=true)] native:Vec<String>,
 }
-struct Shared {agent:Mutex<Agent>,fallback:panel::Fallback,connected:std::sync::atomic::AtomicBool,native:OnceLock<Native>,starts:OnceLock<Starts>,changed:Notify,metadata_refresh:Notify,cwd:String,provider_name:String,instance:String,ui_slots:Arc<tokio::sync::Semaphore>}
+struct Shared {agent:Mutex<Agent>,fallback:panel::Fallback,connected:std::sync::atomic::AtomicBool,native:OnceLock<Native>,starts:OnceLock<Starts>,changed:Notify,metadata_refresh:Notify,activity_refresh:std::sync::atomic::AtomicBool,activity_refreshing:std::sync::atomic::AtomicBool,cwd:String,provider_name:String,instance:String,ui_slots:Arc<tokio::sync::Semaphore>}
 impl Shared {
     fn facts(&self,name:&str)->Value {self.agent.lock().unwrap().facts(name,&self.cwd)}
     fn wake(&self) {self.changed.notify_waiters();}
@@ -138,7 +138,7 @@ async fn run()->Result<std::process::ExitCode> {
     agent.account=launcher_account::parse(account_raw.as_deref()).map_err(anyhow::Error::msg)?;
     agent.account_model_provider=agent.account.as_ref().map(|_|expected_alias.clone().unwrap_or_default());
     agent.testing_plugin=testing_plugin;
-    let shared=Arc::new(Shared {agent:Mutex::new(agent),fallback:panel::Fallback::tty(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),cwd:cwd.to_string_lossy().into_owned(),provider_name:name.clone(),instance:instance.clone(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
+    let shared=Arc::new(Shared {agent:Mutex::new(agent),fallback:panel::Fallback::tty(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),activity_refresh:std::sync::atomic::AtomicBool::new(false),activity_refreshing:std::sync::atomic::AtomicBool::new(false),cwd:cwd.to_string_lossy().into_owned(),provider_name:name.clone(),instance:instance.clone(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
     shared.agent.lock().unwrap().expanders_on=expanders_on;
     let weak=Arc::downgrade(&shared);
     let native_failures=termination::Failures::default();let observed_failures=native_failures.clone();
@@ -148,7 +148,16 @@ async fn run()->Result<std::process::ExitCode> {
             if let native::Event::ProtocolError(_)=&event {eprintln!("Pi native transport failed; see exit classification");}
             let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);
             drop(agent);shared.wake();drive_ui_cancels(&shared);
-            if matches!(&event,native::Event::Record(record) if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end"|"native_record_omitted")) || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true)){shared.metadata_refresh.notify_one();}
+            if let native::Event::Record(record)=&event{
+                if record["type"]=="native_record_omitted"{
+                    // A refresh's own oversized/unclassified reply must not create a read loop.
+                    let may_be_reply=record["record_type"].as_str().is_none_or(|kind|kind=="response");
+                    if !may_be_reply || !shared.activity_refreshing.load(std::sync::atomic::Ordering::Relaxed){
+                        shared.activity_refresh.store(true,std::sync::atomic::Ordering::Relaxed);shared.metadata_refresh.notify_one();
+                    }
+                }else if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end"))
+                    || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true){shared.metadata_refresh.notify_one();}
+            }
         }
     })).await {
         Ok(native)=>native,
@@ -278,8 +287,14 @@ async fn run()->Result<std::process::ExitCode> {
 async fn refresh_usage(shared:Arc<Shared>,native:Native){
     loop{
         tokio::select!{_=native.exited()=>break,_=shared.metadata_refresh.notified()=>{}}
+        shared.activity_refreshing.store(true,std::sync::atomic::Ordering::Relaxed);
+        if shared.activity_refresh.swap(false,std::sync::atomic::Ordering::Relaxed){
+            // One bounded, coalesced native read, never an input/effect retry.
+            let _=native.call("get_state",json!({}),Duration::from_secs(3)).await;
+        }
         let (epoch,revision)={let agent=shared.agent.lock().unwrap();(agent.epoch().to_owned(),agent.usage_revision())};
         let reply=native.call("get_session_stats",json!({}),Duration::from_secs(3)).await;
+        shared.activity_refreshing.store(false,std::sync::atomic::Ordering::Relaxed);
         let data=reply.as_ref().ok().filter(|reply|reply.success).map(|reply|&reply.data);
         shared.agent.lock().unwrap().usage_result(&epoch,revision,data);shared.wake();
     }

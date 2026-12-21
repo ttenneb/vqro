@@ -17,6 +17,9 @@ if '--version' in sys.argv:
 
 for line in sys.stdin:
     command = json.loads(line)
+    if '--trace-file' in sys.argv:
+        with open(sys.argv[sys.argv.index('--trace-file') + 1], 'a', encoding='utf-8') as trace:
+            trace.write(json.dumps({'type': command.get('type'), 'id': command.get('id')}) + '\n')
     kind = command['type']
     data = {}
     if kind == 'get_state':
@@ -29,6 +32,12 @@ for line in sys.stdin:
             messages.append(message)
             emit({'type': 'message_end', 'message': message})
         emit({'type': 'agent_end', 'messages': messages, 'willRetry': False})
+        if '--repeat-tool-message' in sys.argv:
+            emit({'type': 'tool_execution_start', 'toolCallId': 'repeated-tool', 'toolName': 'read', 'args': {}})
+            emit({'type': 'tool_execution_end', 'toolCallId': 'repeated-tool', 'toolName': 'read', 'isError': False,
+                  'result': {'content': [{'type': 'text', 'text': 'Already complete output'}]}})
+            emit({'type': 'message_end', 'message': {'role': 'toolResult', 'toolCallId': 'repeated-tool', 'toolName': 'read',
+                  'content': [{'type': 'text', 'text': 'repeated-' * 200000}], 'isError': False}})
         emit({'type': 'agent_settled', 'aborted': False})
         data = {'commands': []}
     elif kind == 'prompt' and command.get('message') == 'oversized-ack':

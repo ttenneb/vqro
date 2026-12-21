@@ -176,9 +176,9 @@ impl Agent {
         bound(caps).as_object().unwrap().clone()
     }
     pub fn facts(&self,provider:&str,cwd:&str)->Value {
-        let phase=match self.state() {"running"=>"working","requires_action"=>"blocked","idle" if self.completion.as_ref().is_some_and(|c|c["reason"]=="error")=>"error","idle"=>"idle",_=>"working"};
+        let phase=match self.state() {"running"=>Some("working"),"requires_action"=>Some("blocked"),"idle" if self.completion.as_ref().is_some_and(|c|c["reason"]=="error")=>Some("error"),"idle"=>Some("idle"),_=>None};
         let mut facts=json!({"ref":"agent","incarnation":"","kind":"agent","state":if self.exit.is_some(){"finished"}else{"live"},"name":"Pi","cwd":cwd,"exit":self.exit.as_ref().map(|exit|json!({"code":exit.code,"success":exit.success})),
-            "status":{"state":phase,"app":"pi"},
+            "status":phase.map(|phase|json!({"state":phase,"app":"pi"})),
             "data":{"agent":{"v":0,"state":self.state(),"lifecycle":if self.exit.is_some(){"ended"}else{"live"},
                 "availability":if self.exit.is_some(){None}else{self.availability.as_ref()},
                 // agent-v0 7: extensions may transform input, but Pi's command inventory does not report hooks.
@@ -646,8 +646,72 @@ impl Agent {
             if let Some(seen)=seen {value["seen_ms"]=seen;}
             if let Some(duration)=duration {value["duration_ms"]=duration;}
         }
+        if record["_record_omitted"]==true{
+            value["incomplete"]=if record.get("isError").is_none(){json!(["content","result_status"])}else{json!(["content"])};
+            value["native"]["record_bytes"]=record["_record_bytes"].clone();
+            if !value["content"].is_array(){value["content"]=json!([{"type":"text","text":format!("{} bytes in Pi",record["_record_bytes"])}]);}
+        }
         self.store("tool",&id,value,true);
         if matches!(status,"completed"|"failed"|"cancelled"){self.tools.remove(native);}
+    }
+    fn annotate_retained_tool_message(&mut self,message:&Value,bytes:u64)->bool{
+        let Some(native)=message["toolCallId"].as_str() else{return false;};
+        let matches:Vec<_>=self.history.iter().filter(|(kind,_)|kind=="tool").filter_map(|(_,id)|
+            self.journal.entity("tool",id).filter(|(_,value)|value["native"]["toolCallId"]==native
+                && message["toolName"].as_str().is_none_or(|name|value["title"]==name))
+                .map(|(_,value)|(id.clone(),value.clone()))).take(2).collect();
+        if matches.is_empty(){return false;}
+        // Never replace an existing fuller result or known completion with a repeated prefix.
+        // Ambiguous reused native ids are not guessed, nor turned into another call.
+        if matches.len()==1{
+            let (id,mut value)=matches.into_iter().next().unwrap();
+            if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES-128{content::fit(&mut value,ENTITY_BYTES-128);}
+            if !value["native"].is_object(){value["native"]=json!({"toolCallId":native});}
+            value["native"]["record_bytes"]=json!(bytes);
+            if !value["incomplete"].is_array(){value["incomplete"]=json!([]);}
+            let incomplete=value["incomplete"].as_array_mut().unwrap();
+            if !incomplete.iter().any(|field|field=="native_record"){incomplete.push(json!("native_record"));}
+            self.store("tool",&id,value,true);
+        }
+        true
+    }
+    fn omitted_record(&mut self,record:&Value){
+        self.incomplete.insert("native".into());self.incomplete.insert("items".into());
+        let known=super::native::omission_keeps_activity(record);
+        if !known{self.run=None;}
+        self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
+        let bytes=record["bytes"].as_u64().unwrap_or(0);
+        if known {
+            if let Some(mut retained)=record.get("retained").filter(|value|value.is_object()).cloned(){
+                retained["_record_omitted"]=json!(true);retained["_record_bytes"]=json!(bytes);
+                let note=json!({"type":"text","_display_note":true,"text":format!("{} KB in Pi (oversized native record)",bytes.div_ceil(1024))});
+                let kind=record["record_type"].as_str().unwrap_or("");
+                if kind.starts_with("message_") && retained["message"].is_object(){
+                    let message=&mut retained["message"];
+                    if !message["content"].is_array(){message["content"]=json!([]);}
+                    message["content"].as_array_mut().unwrap().push(note);
+                    message["_stream_refused"]=json!(true);message["native_record_bytes"]=json!(bytes);
+                    if message["role"]=="toolResult"{
+                        if !self.annotate_retained_tool_message(message,bytes){
+                            let mut tool=json!({"type":"tool_execution_end","toolCallId":message["toolCallId"],"toolName":message["toolName"],
+                                "result":{"content":message["content"]},"_record_omitted":true,"_record_bytes":bytes});
+                            if let Some(error)=message.get("isError"){tool["isError"]=error.clone();}
+                            self.tool(&tool,match tool["isError"].as_bool(){Some(true)=>"failed",Some(false)=>"completed",None=>"unknown"});
+                        }
+                        self.tool_result_clock(&retained["message"]);
+                    }else{self.message(&retained,kind=="message_end");}
+                }else if kind.starts_with("tool_execution_"){
+                    if !retained["result"].is_object(){retained["result"]=json!({});}
+                    if !retained["result"]["content"].is_array(){retained["result"]["content"]=json!([]);}
+                    retained["result"]["content"].as_array_mut().unwrap().push(note);
+                    let status=if kind!="tool_execution_end"{"running"}else{match retained["isError"].as_bool(){Some(true)=>"failed",Some(false)=>"completed",None=>"unknown"}};
+                    self.tool(&retained,status);
+                }
+            }
+        }
+        let count=self.journal.entity("notice","native-record-size").and_then(|(_,value)|value["native"]["count"].as_u64()).unwrap_or(0).saturating_add(1);
+        self.store("notice","native-record-size",json!({"display_hint":"status","severity":"warn","text":format!("{count} {} too large",if count==1{"item"}else{"items"}),
+            "native":{"kind":"oversized_record","count":count,"bytes":bytes,"limit":record["limit"],"record_type":record["record_type"]}}),true);
     }
     pub fn observe(&mut self,event:&Event) {
         match event {
@@ -658,16 +722,7 @@ impl Agent {
             Event::Record(record)=>{
               if !(record["type"]=="message_start" && record["message"]["role"]=="user") {self.origins.other_record();}
               match record["type"].as_str() {
-                Some("native_record_omitted")=>{
-                    self.incomplete.insert("native".into());self.incomplete.insert("items".into());
-                    self.run=None;self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
-                    self.position+=1;let id=self.next("notice");
-                    let mut value=json!({"position":self.position,"severity":"warn","text":format!(
-                        "One native Pi record ({} bytes) was omitted because it exceeds the {}-byte display transport limit. Its message, tool result or turn metadata is not shown here; see Pi. No input was replayed.",
-                        record["bytes"].as_u64().unwrap_or(0),record["limit"].as_u64().unwrap_or(0))});
-                    // Reuse relay-74's encoded-envelope-aware notice fitter, not a second display limit.
-                    content::fit_text(&mut value,"Notice",ENTITY_BYTES);self.store("notice",&id,value,true);
-                },
+                Some("native_record_omitted")=>self.omitted_record(record),
                 Some("extension_ui_request")=>self.ui(record),
                 Some("auto_retry_start"|"auto_retry_end"|"auto_compaction_start"|"auto_compaction_end")=>{
                     // Pi's own retry class (pi-ai isRetryableAssistantError): blocked until its auto_retry_end.

@@ -32,14 +32,21 @@ fn envelope_type(prefix:&[u8])->Option<String> {
     kind
 }
 
+/// Recognized content/aggregate loss is not evidence that native activity changed.
+pub fn omission_keeps_activity(record:&Value)->bool{
+    matches!(record["record_type"].as_str(),Some("agent_end"|"message_start"|"message_update"|"message_end"|"tool_execution_start"|"tool_execution_update"|"tool_execution_end"))
+}
+
+#[path="omission.rs"] mod omission;
 struct PiCodec;
 impl Codec for PiCodec {
     fn name(&self) -> &'static str { "Pi" }
     fn oversized_record(&self, prefix:&[u8], bytes:u64) -> Option<RecordOmission> {
         // agent_end repeats a whole turn; its aggregate is unbounded even when every
         // message_end fits. All frame types use this bounded, explicitly lossy fallback.
-        let kind=envelope_type(prefix);
-        Some(RecordOmission {record:json!({"type":"native_record_omitted","bytes":bytes,"limit":MAX_RECORD}),
+        let kind=envelope_type(prefix).filter(|kind|kind.len()<=64);
+        let retained=omission::project(prefix,kind.as_deref(),bytes);
+        Some(RecordOmission {record:json!({"type":"native_record_omitted","bytes":bytes,"limit":MAX_RECORD,"record_type":kind,"retained":retained}),
             may_be_reply:kind.as_deref().is_none_or(|kind|kind=="response")})
     }
     fn request(&self, command: &str, id: &str, args: Value) -> Result<Value, String> {
@@ -60,6 +67,23 @@ impl Codec for PiCodec {
         Ok(Reply { success:record["success"] == true,
             data:record.get("data").cloned().unwrap_or(Value::Null),
             error:record.get("error").cloned().unwrap_or(Value::Null) })
+    }
+}
+
+#[cfg(test)]
+mod relay114_tests {
+    use super::*;
+    #[test]
+    fn relay114_prefix_preserves_tool_identity_and_bounded_preview_not_unseen_flags(){
+        let wire=format!(r#"{{"type":"tool_execution_end","toolCallId":"call-7","toolName":"read","result":{{"content":[{{"type":"text","text":"{}"}}]}},"isError":false}}"#, "x".repeat(MAX_RECORD+2048));
+        let omitted=PiCodec.oversized_record(&wire.as_bytes()[..MAX_RECORD],wire.len() as u64).unwrap();
+        assert_eq!(omitted.record["record_type"],"tool_execution_end");
+        assert_eq!(omitted.record["retained"]["toolCallId"],"call-7");
+        assert!(omitted.record["retained"].get("isError").is_none(),"flag beyond the prefix is unknown");
+        assert!(omitted.record["retained"]["result"]["content"][0]["text"].as_str().unwrap().starts_with("xxxx"));
+        assert!(serde_json::to_vec(&omitted.record).unwrap().len()<20*1024);
+        assert!(!omitted.may_be_reply);
+        assert!(omission_keeps_activity(&omitted.record));
     }
 }
 

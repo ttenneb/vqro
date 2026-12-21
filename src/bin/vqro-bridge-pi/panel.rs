@@ -52,6 +52,7 @@ fn push(rows:&mut Vec<Value>,remaining:&mut usize,clipped:&mut bool,prefix:&str,
 pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
     entities.sort_by_key(|(_,value)|value["position"].as_u64().unwrap_or(0));
     let (mut rows,mut remaining,mut clipped)=(Vec::new(),BYTES,false);
+    let mut status_items=Vec::new();
     'entities:for (kind,value) in entities.into_iter().rev(){
         match kind{
             "message"=>{
@@ -65,6 +66,14 @@ pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
             }
             "tool"=>{let line=format!("{}: {}",value["title"].as_str().unwrap_or("tool"),value["status"].as_str().unwrap_or("unknown"));if !push(&mut rows,&mut remaining,&mut clipped,"tool> ",&line,Some("dim")){break;}},
             "notice"=>{
+                if value["display_hint"]=="status"{
+                    if !status_items.is_empty(){continue;} // one latest size incident, bounded independently of history
+                    let count=value["native"]["count"].as_u64().unwrap_or(1);let noun=if count==1{"item"}else{"items"};
+                    status_items.push(json!({"id":"pi:bridge:oversized-record","text":format!("{count} {noun} too large · Details"),
+                        "short":"⚠ Large item","style":"warn","display_hint":"status","expanded":false,
+                        "children":[{"type":"text","style":"dim","text":format!("Native record: {} bytes; limit {} bytes. Only a bounded prefix is shown. No input was replayed.",value["native"]["bytes"],value["native"]["limit"])}]}));
+                    continue;
+                }
                 let style=match value["severity"].as_str(){Some("warn")=>"warn",Some("error")=>"error",_=>"dim"};
                 if let Some(text)=value["text"].as_str(){for line in text.lines().rev(){if !push(&mut rows,&mut remaining,&mut clipped,"system> ",line,Some(style)){break 'entities;}}}
             },
@@ -72,6 +81,7 @@ pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
         }
     }
     rows.reverse();rows.insert(0,json!({"type":"text","style":"muted","text":"Transcript tail; native history is not loaded. Full retained entities are available in the item stream."}));
-    if clipped || incomplete{rows.insert(1,json!({"type":"text","style":"warn","text":"Bounded transcript: some output is omitted or unavailable."}));}
-    json!({"title":"Pi transcript (tail)","items":rows,"truncated":clipped,"output_gap":incomplete})
+    if clipped || incomplete{rows.insert(1,json!({"type":"text","style":if status_items.is_empty(){"warn"}else{"dim"},"text":"Bounded transcript: some output is omitted or unavailable."}));}
+    status_items.reverse();status_items.extend(rows);
+    json!({"title":"Pi transcript (tail)","items":status_items,"truncated":clipped,"output_gap":incomplete})
 }

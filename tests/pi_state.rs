@@ -1025,7 +1025,7 @@ fn native_queue_membership_is_observed_not_inferred_from_admission() {
 #[test]
 fn missing_idle_evidence_and_oversized_native_output_are_explicit() {
     let mut a=Agent::new("private".into(),Signals::new());assert_eq!(a.state(),"unknown");
-    assert_eq!(a.facts("pi","private")["status"]["state"],"working");
+    assert!(a.facts("pi","private")["status"].is_null(),"unknown activity is not working");
     assert!(a.facts("pi","private")["status"].get("phase").is_none());
     let mut m=make();message(&mut m,&"x".repeat(100000),"stop");
     let messages=entities(&m,"message");assert_eq!(messages[0]["value"]["incomplete"],json!(["content"]));

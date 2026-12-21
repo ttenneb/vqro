@@ -35,9 +35,9 @@ impl Signals {
             Event::Exited(_) => { current.ended=true;current.run_active=false;current.streaming=Some(false); }
             Event::ProtocolError(_) => { current.streaming=None;current.compacting=None; }
             Event::Record(record) if !current.ended => match record["type"].as_str() {
-                Some("native_record_omitted") => {
-                    // Revoke the cached start latch, not a synthetic settlement. Activity is unknown
-                    // until fresh metadata or a native start/settled observation supplies evidence.
+                Some("native_record_omitted") if !super::native::omission_keeps_activity(record) => {
+                    // Unknown/response loss may include lifecycle evidence. Recognized content
+                    // instead preserves the run/compaction witness until real native settlement.
                     current.run_active=false;current.streaming=None;current.compacting=None;current.metadata=Arc::new(Value::Null);
                 }
                 Some("agent_start") => { current.starts+=1;current.run_active=true;current.streaming=Some(true); }

@@ -2,6 +2,90 @@
 use super::*;
 #[path="../../../tests/support/frame_metadata.rs"] mod frame_metadata;
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,WriteHalf};
+fn relay114_observe(agent:&mut Agent,record:Value){
+    let event=native::Event::Record(record);agent.signals.observe(&event);agent.observe(&event);
+}
+#[test]
+fn relay114_unknown_activity_has_no_coarse_working_status(){
+    let agent=Agent::new("fixture".into(),admission::Signals::new());
+    let facts=agent.facts("fixture",".");
+    assert_eq!(facts["data"]["agent"]["state"],"unknown");
+    assert!(facts["status"].is_null(),"unknown native activity must never claim working");
+}
+#[test]
+fn relay114_known_content_omission_preserves_run_until_real_settlement(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,
+        "data":{"sessionId":"fixture","isStreaming":false,"isCompacting":false}}));
+    relay114_observe(&mut agent,json!({"type":"agent_start"}));
+    let run=agent.run.clone().unwrap();
+    relay114_observe(&mut agent,json!({"type":"message_end","message":{"role":"assistant","content":"before","stopReason":"stop"}}));
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"agent_end","bytes":1067552,"limit":1048576}));
+    assert_eq!(agent.run.as_deref(),Some(run.as_str()));
+    assert_eq!(agent.state(),"running","an aggregate type alone is not settlement");
+    assert!(agent.completion.is_none());
+    relay114_observe(&mut agent,json!({"type":"agent_settled","aborted":false}));
+    assert_eq!(agent.state(),"idle");
+    assert_eq!(agent.completion.as_ref().unwrap()["id"],run);
+    assert_eq!(agent.completion.as_ref().unwrap()["reason"],"end_turn");
+}
+#[test]
+fn relay114_oversized_tool_keeps_its_row_preview_size_and_unknown_result(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}}));
+    relay114_observe(&mut agent,json!({"type":"agent_start"}));
+    relay114_observe(&mut agent,json!({"type":"tool_execution_start","toolCallId":"call-7","toolName":"read","args":{"path":"fixture"}}));
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"tool_execution_end","bytes":1067552,"limit":1048576,
+        "retained":{"type":"tool_execution_end","toolCallId":"call-7","toolName":"read","result":{"content":[{"type":"text","text":"BEGIN preview"}]}}}));
+    let rows=String::from_utf8(agent.journal.snapshot()).unwrap();
+    let tool=rows.lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).find(|row|row["kind"]=="tool").unwrap();
+    assert_eq!(tool["value"]["native"]["toolCallId"],"call-7");
+    assert_eq!(tool["value"]["native"]["record_bytes"],1067552);
+    assert_eq!(tool["value"]["status"],"unknown","unseen isError is not success");
+    assert!(tool["value"]["content"].to_string().contains("BEGIN preview"));
+    assert!(tool["value"]["content"].to_string().contains("KB in Pi"));
+    let notice=agent.journal.entity("notice","native-record-size").unwrap().1;
+    assert_eq!(notice["display_hint"],"status");assert_eq!(notice["native"]["count"],1);
+    relay114_observe(&mut agent,json!({"type":"agent_settled"}));assert_eq!(agent.state(),"idle");
+}
+#[test]
+fn relay114_oversized_tool_message_does_not_duplicate_an_already_completed_call(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"tool_execution_start","toolCallId":"call-7","toolName":"read","args":{}}));
+    relay114_observe(&mut agent,json!({"type":"tool_execution_end","toolCallId":"call-7","toolName":"read","isError":false,
+        "result":{"content":[{"type":"text","text":"Already complete output"}]}}));
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"message_end","bytes":1067552,"limit":1048576,
+        "retained":{"type":"message_end","message":{"role":"toolResult","toolCallId":"call-7","toolName":"read",
+            "content":[{"type":"text","text":"Less complete repeated preview"}]}}}));
+    let rows=String::from_utf8(agent.journal.snapshot()).unwrap();
+    let tools:Vec<Value>=rows.lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["kind"]=="tool").collect();
+    assert_eq!(tools.len(),1,"a repeated native tool message is not a new call");
+    assert_eq!(tools[0]["value"]["status"],"completed");
+    assert!(tools[0]["value"]["content"].to_string().contains("Already complete output"));
+    assert_eq!(tools[0]["value"]["native"]["record_bytes"],1067552);
+}
+#[test]
+fn relay114_fallback_size_notice_is_a_collapsed_status_item_not_reply_warning(){
+    let notice=json!({"display_hint":"status","text":"1 item too large","severity":"warn",
+        "native":{"count":1,"bytes":1067552,"limit":1048576}});
+    let content=panel::transcript(vec![("notice",&notice)],true);
+    assert_eq!(content["items"][0]["display_hint"],"status");
+    assert_eq!(content["items"][0]["expanded"],false);
+    assert_eq!(content["items"][0]["children"][0]["style"],"dim");
+}
+#[test]
+fn relay114_unknown_and_response_omissions_still_revoke_activity(){
+    for kind in [Value::Null,json!("response"),json!("future_event")] {
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+        relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}}));
+        relay114_observe(&mut agent,json!({"type":"agent_start"}));
+        relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":kind,"bytes":1067552,"limit":1048576}));
+        assert!(agent.run.is_none());assert_eq!(agent.state(),"unknown");assert!(agent.facts("fixture",".")["status"].is_null());
+        assert!(agent.signals.current().compacting.is_none());
+        relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}}));
+        assert_eq!(agent.state(),"idle");assert!(agent.completion.is_none(),"metadata is not a settlement");
+    }
+}
 #[test]
 fn full_recorded_model_catalogue_survives_resource_facts_budget(){
     let recorded:Value=serde_json::from_str(include_str!("../../../tests/fixtures/pi_metadata_1.5.2.json")).unwrap();
@@ -225,7 +309,7 @@ async fn fixture_native(root:&std::path::Path,argv:&[String])->(Arc<Shared>,Prov
     fixture_native_observed(root,argv,None).await
 }
 async fn fixture_native_observed(root:&std::path::Path,argv:&[String],observed:Option<native::Observe>)->(Arc<Shared>,Provider,Core){
-    let signals=admission::Signals::new();let shared=Arc::new(Shared {agent:Mutex::new(Agent::new("instance".into(),signals)),fallback:Default::default(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),cwd:root.to_string_lossy().into_owned(),provider_name:"pi-test".into(),instance:"instance".into(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
+    let signals=admission::Signals::new();let shared=Arc::new(Shared {agent:Mutex::new(Agent::new("instance".into(),signals)),fallback:Default::default(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),activity_refresh:std::sync::atomic::AtomicBool::new(false),activity_refreshing:std::sync::atomic::AtomicBool::new(false),cwd:root.to_string_lossy().into_owned(),provider_name:"pi-test".into(),instance:"instance".into(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
     let initial=json!({"sessionId":"fixture","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"all"});
     {let event=native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":initial}));let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);}
     let weak=Arc::downgrade(&shared);
