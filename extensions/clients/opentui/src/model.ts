@@ -4,21 +4,29 @@
 
 export type Json = any;
 export const isStatus = (item: Json): boolean => item?.display_hint === "status";
-export function statusItems(value: Json, page = 0): Json[] {
-  return pageItems(value,page).filter(isStatus).slice().reverse().sort((a,b)=>(a.style==="error"?0:1)-(b.style==="error"?0:1));
+export function statusItems(value: Json, page = 0, features = BASE_FEATURES): Json[] {
+  return shownRows(pageItems(value,page),"",features).filter(([item])=>isStatus(item)).map(([item,id])=>({...item,id}))
+    .reverse().sort((a,b)=>(a.style==="error"?0:1)-(b.style==="error"?0:1));
 }
-export function statusLabel(item: Json, extra: number, cells: number, glyph: string, width: (s:string)=>number): string {
-  const suffix=extra>0?` +${extra}`:"";
+export function statusLabel(item: Json, extra: number, cells: number, glyph: string, width: (s:string)=>number): string | null {
   const plain=(s:string)=>s.replace(/^[⚠✗]\s*/,"");
-  let text=`${glyph} ${plain(item.text??"")}`;
-  if(width(text)+width(suffix)>cells && typeof item.short==="string" && item.short.length>0 && [...item.short].length<=16)text=`${glyph} ${plain(item.short)}`;
-  if(width(text)+width(suffix)<=cells)text+=suffix;
-  if(width(text)<=cells)return text;
-  let out="";for(const {segment} of new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(text)){if(width(out+segment)+1>cells)break;out+=segment;}
-  return cells>0?out+"…":"";
+  const headline=plain(item.text??"");let text=`${glyph} ${headline}`;
+  if(!headline||width(text)>cells){
+    if(typeof item.short!=="string"||!item.short.length||[...item.short].length>16||!plain(item.short))return null;
+    text=`${glyph} ${plain(item.short)}`;
+  }
+  if(width(text)>cells)return null;
+  const suffix=extra>0?` +${extra}`:"";
+  return width(text)+width(suffix)<=cells?text+suffix:text;
 }
 export function inlineStatus(value: Json): Json {
-  const clear=(items:Json[])=>items.map(item=>{if(!isStatus(item))return item;const {display_hint,...row}=item;return row;});
+  const candidate=(item:Json,depth=0):Json=>{
+    if(!isObj(item))return item;
+    const row={...item};if(isStatus(row))delete row.display_hint;
+    if(depth<4){if(Array.isArray(row.fallback))row.fallback=row.fallback.map((i:Json)=>candidate(i,depth+1));else if(isObj(row.fallback))row.fallback=candidate(row.fallback,depth+1);}
+    return row;
+  };
+  const clear=(items:Json[])=>items.map(item=>candidate(item));
   return {...value,...(Array.isArray(value.items)?{items:clear(value.items)}:{}),...(Array.isArray(value.pages)?{pages:value.pages.map((p:Json)=>({...p,items:clear(p.items??[])}))}:{})};
 }
 export function statusAction(item: Json): Json | null {
@@ -28,10 +36,10 @@ export function statusAction(item: Json): Json | null {
 export function statusPanel(items: Json[]): Json {
   return {kind:"panel",title:"Problems",items:items.flatMap((item,n)=>{
     const {children}=item,id=item.id??`status/${n}`,declared=statusAction(item);
-    const {display_hint,children:_,actions,...action}=declared??{};
+    const {display_hint,children:_,actions,type,requires,requires_absent,fallback,...action}=declared??{};
     return [{id:`${id}/headline`,type:"text",text:item.text,style:item.style},
       ...(declared?[{...action,id,text:`[${declared.text}]`,style:"control"}]:[]),
-      ...(children?.length?[{id:`${id}/details`,text:"Details",children,expanded:false}]:[])];
+      ...(children?.length?[{id:`${id}/details`,text:"Details",children,expanded:items.length===1&&!statusAction(item)}]:[])];
   })};
 }
 

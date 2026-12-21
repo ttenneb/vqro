@@ -232,38 +232,46 @@ pub const BASE_FEATURES: &[&str] = &["items", "pages", "tree", "toolbar", "badge
 pub fn is_status(item: &Value) -> bool { item["display_hint"] == "status" }
 
 /// Last declared first within a severity. Producers append newer conditions; ids replace in place.
-pub fn status_items(v: &Value, st: &State) -> Vec<Value> {
-    let mut items: Vec<_> = page_items(v, st).iter().filter(|i| is_status(i)).cloned().collect();
+pub fn status_items(v: &Value, st: &State) -> Vec<Value> { status_items_for(v,st,SUPPORTED) }
+
+/// Collect only the items this client actually shows, after scoped fallbacks and stand-ins.
+pub fn status_items_for(v: &Value, st: &State, features: &[&str]) -> Vec<Value> {
+    let mut items: Vec<_> = shown(page_items(v,st),"",features).into_iter().filter(|(item,_)|is_status(item))
+        .map(|(mut item,id)|{item["id"]=serde_json::json!(id);item}).collect();
     items.reverse();
     items.sort_by_key(|i| if i["style"] == "error" { 0 } else { 1 });
     items
 }
 
 /// Fit the condition before its supplementary count. Width is terminal cells, excluding brackets.
-pub fn status_label(item: &Value, extra: usize, width: usize, glyph: &str) -> String {
+pub fn status_label(item: &Value, extra: usize, width: usize, glyph: &str) -> Option<String> {
     use unicode_width::UnicodeWidthStr;
     let without_glyph = |s: &str| s.trim_start_matches(['⚠', '✗']).trim_start().to_string();
-    let headline = without_glyph(item["text"].as_str().unwrap_or(""));
-    let suffix = if extra > 0 { format!(" +{extra}") } else { String::new() };
-    let mut text = format!("{glyph} {headline}");
-    if text.width() + suffix.width() > width {
-        if let Some(short) = item["short"].as_str().filter(|s| !s.is_empty() && s.chars().count() <= 16) { text = format!("{glyph} {}", without_glyph(short)); }
+    let headline=without_glyph(item["text"].as_str().unwrap_or(""));
+    let mut text=format!("{glyph} {headline}");
+    if headline.is_empty() || text.width()>width {
+        let short=item["short"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=16)?;
+        let short=without_glyph(short);if short.is_empty(){return None;}
+        text=format!("{glyph} {short}");
     }
-    if text.width() + suffix.width() <= width { text.push_str(&suffix); }
-    // Graphemes stay intact (including variation selectors and joined emoji).
-    use unicode_segmentation::UnicodeSegmentation;
-    if text.width() > width {
-        let mut out = String::new();
-        for g in text.graphemes(true) { if out.width() + g.width() + 1 > width { break; } out.push_str(g); }
-        if width > 0 { out.push('…'); } text = out;
-    }
-    text
+    if text.width()>width{return None;}
+    let suffix=if extra>0{format!(" +{extra}")}else{String::new()};
+    if text.width()+suffix.width()<=width{text.push_str(&suffix);}
+    Some(text)
 }
 
 /// If no title control can be painted, retain the ordinary inline rows rather than hiding the condition.
 pub fn inline_status(v: &Value) -> Value {
     let mut value = v.clone();
-    fn clear(items: &mut Value) { if let Some(items) = items.as_array_mut() { for item in items { if is_status(item) { item.as_object_mut().unwrap().remove("display_hint"); } } } }
+    fn candidate(item:&mut Value,depth:usize) {
+        if is_status(item){item.as_object_mut().unwrap().remove("display_hint");}
+        if depth>=4{return;}
+        if let Some(fallback)=item.get_mut("fallback") {
+            if let Some(items)=fallback.as_array_mut(){for item in items{candidate(item,depth+1);}}
+            else if fallback.is_object(){candidate(fallback,depth+1);}
+        }
+    }
+    fn clear(items: &mut Value) {if let Some(items)=items.as_array_mut(){for item in items{candidate(item,0);}}}
     clear(&mut value["items"]);
     if let Some(pages) = value["pages"].as_array_mut() { for page in pages { clear(&mut page["items"]); } }
     value
@@ -286,12 +294,13 @@ pub fn status_panel(items: &[Value]) -> Value {
         let id = item["id"].as_str().map(String::from).unwrap_or_else(||format!("status/{n}"));
         rows.push(serde_json::json!({"id":format!("{id}/headline"),"type":"text","text":item["text"],"style":item["style"]}));
         if let Some(mut action) = status_action(item) {
-            let obj = action.as_object_mut().unwrap(); obj.remove("children"); obj.remove("display_hint"); obj.remove("actions");
+            let obj = action.as_object_mut().unwrap();
+            for field in ["children","display_hint","actions","type","requires","requires_absent","fallback"]{obj.remove(field);}
             action["id"] = serde_json::json!(id); action["text"] = serde_json::json!(format!("[{}]",action["text"].as_str().unwrap_or("Open"))); action["style"] = serde_json::json!("control");
             rows.push(action);
         }
         if let Some(children) = item["children"].as_array().filter(|a|!a.is_empty()) {
-            rows.push(serde_json::json!({"id":format!("{id}/details"),"text":"Details","children":children,"expanded":false}));
+            rows.push(serde_json::json!({"id":format!("{id}/details"),"text":"Details","children":children,"expanded":items.len()==1&&status_action(item).is_none()}));
         }
     }
     serde_json::json!({"kind":"panel","title":"Problems","items":rows})

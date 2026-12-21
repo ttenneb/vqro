@@ -1,0 +1,30 @@
+{
+  "features": ["items", "tree", "status_chip@1"],
+  "cases": [
+    {
+      "name": "unsupported status becomes ordinary inline fallback",
+      "panel": {"items": [{"id":"condition","display_hint":"status","text":"Unsupported condition","style":"warn","command":"client.palette","requires":["future_widget@1"],"fallback":{"text":"Ordinary fallback","command":"client.prefix"}}]},
+      "lifted": [], "inline": ["Ordinary fallback"], "actions": []
+    },
+    {
+      "name": "unsupported ordinary row becomes a lifted status fallback",
+      "panel": {"items": [{"id":"condition","type":"x.example.widget","requires":["future_widget@1"],"fallback":{"display_hint":"status","text":"Fallback condition","style":"warn","command":"client.prefix"}}]},
+      "lifted": ["Fallback condition"], "inline": [], "actions": ["client.prefix"]
+    },
+    {
+      "name": "status stand-in is dropped before collection",
+      "panel": {"items": [{"id":"stand-in","text":"Not shown","display_hint":"status","requires_absent":["status_chip@1"],"command":"client.palette"}]},
+      "lifted": [], "inline": [], "actions": []
+    },
+    {
+      "name": "fallback stand-in is dropped before collection",
+      "panel": {"items": [{"id":"stand-in","type":"x.example.widget","fallback":{"text":"Not shown","display_hint":"status","requires_absent":["status_chip@1"],"command":"client.palette"}}]},
+      "lifted": [], "inline": [], "actions": []
+    },
+    {
+      "name": "resolved action does not restart the four-step fallback budget",
+      "panel": {"items": [{"id":"condition","requires":["future_widget@1"],"fallback":{"requires":["future_widget@1"],"fallback":{"requires":["future_widget@1"],"fallback":{"requires":["future_widget@1"],"fallback":{"display_hint":"status","text":"Bounded condition","command":"client.prefix","requires":["future_widget@1"],"fallback":{"text":"Beyond limit","command":"client.palette"}}}}}}]},
+      "lifted": ["Bounded condition"], "inline": [], "actions": ["client.prefix"]
+    }
+  ]
+}

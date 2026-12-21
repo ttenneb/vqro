@@ -49,9 +49,34 @@ fn status_chip_lifts_only_for_capable_clients() {
     assert!(rendered.iter().filter(|r|r.item["text"]=="Details").all(|r|r.has_children&&!r.expanded));
     assert_eq!(panel::rows(&panel::inline_status(p), &panel::State::default()).len(), 4);
     let warning = &p["items"][1];
-    assert_eq!(panel::status_label(warning, 2, 40, "⚠"), "⚠ Tests unavailable +2");
-    assert_eq!(panel::status_label(warning, 2, 19, "⚠"), "⚠ Tests unavail. +2");
-    assert_eq!(panel::status_label(warning, 2, 16, "⚠"), "⚠ Tests unavail.");
+    assert_eq!(panel::status_label(warning, 2, 40, "⚠"), Some("⚠ Tests unavailable +2".into()));
+    assert_eq!(panel::status_label(warning, 2, 19, "⚠"), Some("⚠ Tests unavailable".into()));
+    assert_eq!(panel::status_label(warning, 2, 16, "⚠"), Some("⚠ Tests unavail.".into()));
+    assert_eq!(panel::status_label(warning, 2, 15, "⚠"), None);
+}
+
+#[test]
+fn status_contract_scoped_fallbacks_match_inline_rows() {
+    let (_,f)=fixture("status-fallbacks.json");
+    let features:Vec<_>=f["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    for case in f["cases"].as_array().unwrap() {
+        let items=panel::status_items(&case["panel"],&panel::State::default());
+        assert_eq!(json!(items.iter().map(|i|i["text"].clone()).collect::<Vec<_>>()),case["lifted"],"{}",case["name"]);
+        assert_eq!(json!(items.iter().filter_map(panel::status_action).map(|i|i["command"].clone()).collect::<Vec<_>>()),case["actions"]);
+        let popup=panel::status_panel(&items);
+        assert_eq!(json!(panel::rows(&popup,&panel::State::default()).iter().filter_map(|r|r.item.get("command").cloned()).collect::<Vec<_>>()),case["actions"],"resolved actions must not restart fallback resolution");
+        assert_eq!(json!(panel::rows_for(&case["panel"],&panel::State::default(),&features).iter().map(|r|r.item["text"].clone()).collect::<Vec<_>>()),case["inline"]);
+        for item in items {assert!(item["id"].is_string(),"resolved fallback inherits its ordinary row id");}
+    }
+}
+
+#[test]
+fn status_contract_commandless_single_expands_details() {
+    let item=json!({"text":"Condition","children":[{"type":"text","text":"Evidence"}]});
+    let popup=panel::status_panel(&[item.clone()]);
+    assert!(panel::rows(&popup,&panel::State::default()).iter().any(|r|r.item["text"]=="Details"&&r.expanded));
+    let popup=panel::status_panel(&[item.clone(),item]);
+    assert!(panel::rows(&popup,&panel::State::default()).iter().filter(|r|r.item["text"]=="Details").all(|r|!r.expanded));
 }
 
 #[test]

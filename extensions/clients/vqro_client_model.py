@@ -386,8 +386,8 @@ def status_action(item):
     return dict(item, text='Open') if isinstance(item.get('command'), str) else None
 
 
-def status_items(value, page=0):
-    items = [i for i in page_items(value, page) if is_status(i)]
+def status_items(value, page=0, features=BASE_FEATURES):
+    items = [dict(item, id=rid) for item, rid in _shown(page_items(value, page), '', features) if is_status(item)]
     return sorted(reversed(items), key=lambda i: 0 if i.get('style') == 'error' else 1)
 
 
