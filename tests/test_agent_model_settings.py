@@ -51,6 +51,14 @@ class ModelSettings(unittest.TestCase):
         self.assertEqual(badge['type'], 'text')
         self.assertTrue(any(o['value']=='p/a' for s in self.model_selects(panel) for o in s['options']))
 
+    def test_current_incompatible_model_stays_explicitly_named_as_current(self):
+        self.entry['choices'][0]['status']='not_usable_with_account'
+        panel=self.panel()
+        current=next(r for r in panel['items'] if 'current, not offered' in r.get('text',''))
+        self.assertIn('A',current['text'])
+        self.assertNotIn('command',current)
+        self.assertFalse(any(o['value']=='p/a' for s in self.model_selects(panel) for o in s['options']))
+
     def test_direct_and_stale_incompatible_actions_send_nothing(self):
         old = self.model_selects(self.panel())[0]
         self.entry['choices'][1]['status'] = 'not_usable_with_account'
