@@ -1,0 +1,23 @@
+{
+  "kind": "panel",
+  "title": "Generic table parity",
+  "items": [
+    {"id":"conversation","type":"text","text":"Conversation stays outside table layout."},
+    {"id":"tools","text":"Tool Use · 2 tools","expanded":true,"suffix_position":"after_text","actions":[{"text":"Table","command":"fixture.table"}],
+      "child_table":{"columns":[{"width":8,"sortable":true},{"width":"fill","min_width":8,"sortable":true},{"width":6,"align":"right","priority":1,"min_width":6}],"max_width":60},
+      "children":[
+        {"id":"tool-head","type":"header","text":"Tool · Target · Time","columns":["Tool","Target","Time"],"table_header":true},
+        {"id":"read","text":"read · src/main.rs · 2s","columns":["read","src/main.rs","2s"],"column_styles":["ok",null,"dim"],"column_actions":[null,{"text":"Open","command":"fixture.open"}],"actions":[{"text":"Copy","command":"fixture.copy"}]},
+        {"id":"bash","text":"bash · pwd · 10s","columns":["bash","pwd","10s"],"column_styles":["warn",null,"dim"],"actions":[{"text":"Copy","command":"fixture.copy"}]},
+        {"id":"tool-pager","type":"chips","chips":[{"text":"‹ Prev","disabled":true,"style":"dim"},{"text":"· 1–2 of 4 tool calls ·","style":"dim"},{"text":"Next ›","command":"fixture.next"}]}
+      ]},
+    {"id":"queue","text":"Queue · 2","expanded":true,
+      "child_table":{"columns":[{"width":13},{"width":"fill","min_width":4},{"width":5,"min_width":5,"priority":1},{"width":11}],"max_width":74},
+      "children":[
+        {"id":"queue-head","type":"header","text":"State · Message · Time · Action","columns":["State","Message","Time","Action"],"table_header":true},
+        {"id":"sending","text":"Sending · Review the draft. · 14:30 · Details","columns":["Sending","Review the draft.","14:30","Details"],"column_styles":["accent",null,"dim","control"],"column_actions":[null,null,null,{"text":"Details","command":"fixture.details"}]},
+        {"id":"unknown","text":"Not confirmed · Keep the existing tests. · 14:31 · Send again…","columns":["Not confirmed","Keep the existing tests.","14:31","Send again…"],"column_styles":["warn",null,"dim","control"],"column_actions":[null,null,null,{"text":"Send again…","options_title":"Send again: “Keep the existing tests.”?","options_description":"This message may already have been delivered.","command":"fixture.confirm","options":[{"label":"Don't send again","value":false},{"label":"Send again anyway (may duplicate)","value":true}]}]}
+      ]},
+    {"id":"after","type":"text","text":"Conversation after both tables."}
+  ]
+}

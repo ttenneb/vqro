@@ -109,6 +109,53 @@ test("optional group-local tables retain readable tree fallback", () => {
   expect(rows[2].item.copy).toBe("result");
 });
 
+test("shared child table fixture has Rust cell positions, palette roles and group-local sorting", async () => {
+  mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("child-table-parity.json");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  for(const w of [40,80]) {
+    a.pstate.clear();a.hits=[];const writes:{s:string,x:number,y:number,fg:any}[]=[];
+    const buf={drawText(s:string,x:number,y:number,fg:any){writes.push({s,x,y,fg});},fillRect(){}};
+    drawValue(a,buf as any,{x:0,y:0,w,h:16},"p",value,false);
+    const body=writes.find(v=>v.s.includes("src/main.rs"))!,head=writes.find(v=>v.s.includes("Target"))!;
+    expect(body.x+body.s.indexOf("src/main.rs")).toBe(head.x+head.s.indexOf("Target"));
+    expect(writes.some(v=>v.s==="read"&&v.fg===a.pal.color("ok"))).toBe(true);
+    expect(writes.some(v=>v.s==="Not confirmed"&&v.fg===a.pal.color("warn"))).toBe(true);
+    const summary=writes.find(v=>v.s.includes("Tool Use"))!,button=writes.find(v=>v.s==="[Table]")!;
+    expect(button.x).toBeLessThanOrEqual(summary.x+Bun.stringWidth(summary.s)+2);
+    expect(writes.find(v=>v.s.includes("Next ›"))!.y).toBeLessThan(writes.find(v=>v.s.includes("Queue ·"))!.y);
+    const st=a.state("p");st.sel=4;
+    const hit=a.hits.find(h=>h.rect.y===head.y&&h.rect.x===head.x+head.s.indexOf("Tool"))!;
+    expect(hit).toBeDefined();hit.act({button:0} as any);writes.length=0;
+    drawValue(a,buf as any,{x:0,y:0,w,h:16},"p",value,false);
+    expect(a.listed.get("p")!.rows[st.sel].id).toBe("bash");
+    expect(a.listed.get("p")!.rows.filter(r=>r.parent===1).map(r=>r.id)).toEqual(["tool-head","bash","read","tool-pager"]);
+  }
+});
+
+test("child tables align only immediate children, style cells and keep the pager attached", async () => {
+  mockRenderer(); const {App,drawValue,FEATURES}=await import("./app");
+  expect(FEATURES).toContain("child_table");
+  const standins={items:[{text:"Open table stand-in",requires_absent:["child_table"]},{type:"chips",chips:[{text:"Table stand-in",requires_absent:["child_table"]}]}]};
+  expect(JSON.stringify(m.rows(standins,0,"",{},FEATURES))).not.toContain("stand-in");
+  expect(JSON.stringify(m.rows(standins))).toContain("stand-in");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const value={items:[{id:"group",text:"Tool Use",expanded:true,child_table:{columns:[{width:8},{width:"fill",min_width:8},{width:6,align:"right"}],max_width:52},children:[
+    {id:"head",type:"header",text:"fallback header",columns:["Tool","Message","Time"],table_header:true},
+    {id:"row",text:"fallback row",columns:["read","src/main.rs","2s"],column_styles:["ok",null,"dim"],children:[{type:"text",text:"nested untouched"}],expanded:true},
+    {id:"pager",type:"chips",chips:[{text:"Prev",disabled:true},{text:"1–6 of 12"},{text:"Next",command:"next"}]}]},
+    {type:"text",text:"conversation untouched"}]};
+  const writes:{s:string,x:number,y:number,fg:any}[]=[];
+  drawValue(a,{drawText(s:string,x:number,y:number,fg:any){writes.push({s,x,y,fg});},fillRect(){}} as any,{x:0,y:0,w:80,h:20},"p",value,false);
+  const row=writes.find(w=>w.s.includes("src/main.rs")),header=writes.find(w=>w.s.includes("Message"));
+  expect(row).toBeDefined();expect(header).toBeDefined();
+  expect(row!.x+row!.s.indexOf("src/main.rs")).toBe(header!.x+header!.s.indexOf("Message"));
+  expect(writes.some(w=>w.s==="read"&&w.fg===a.pal.color("ok"))).toBe(true);
+  expect(writes.find(w=>w.s.includes("Next"))!.y).toBeGreaterThan(row!.y);
+  expect(writes.some(w=>w.s==="nested untouched")).toBe(true);
+  expect(writes.some(w=>w.s==="conversation untouched")).toBe(true);
+  expect(value.items[0].children![1].text).toBe("fallback row");
+});
+
 test("column sorting cycles, keeps fixed rows and subtrees, and ignores absent capability", () => {
   const panel = { columns: [{ label: "Value", sortable: true }], items: [
     { id: "ten", text: "ten", columns: ["10"], expanded: true, children: [{ id: "child", text: "child" }] },

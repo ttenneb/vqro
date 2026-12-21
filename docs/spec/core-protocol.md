@@ -1963,9 +1963,9 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   panels. An unknown id or a panel not shown produces only a message, leaving selection, expansion and scroll
   unchanged. It switches pages if necessary, and clears only filters or facet choices that hide the target
   (a facet returns to All); each such change is reported, never silent. Search highlighting and column sorting
-  remain unchanged. List/detail pane choice follows the other actions. Rust TUI and OpenTUI support reveal;
-  OpenTUI ignores `child_table` alignment but can still reveal its ordinary nested rows. The text client ignores
-  it. Panels list needed features in `requires`. Unknown types render as plain items, or as their `fallback` (Fallbacks). Selection, expansion, page, filter and scroll are client
+  remain unchanged. List/detail pane choice follows the other actions. Rust TUI and OpenTUI support reveal,
+  including aligned `child_table` rows. The text client ignores it. Panels list needed features in `requires`.
+  Unknown types render as plain items, or as their `fallback` (Fallbacks). Selection, expansion, page, filter and scroll are client
   state. Styles are semantic names resolved through the theme (below): `bold`, `dim`, `muted`, `warn`, `error`, `ok`,
   `accent`, `plain`, and the meaning roles `heading`, `control`, `link` (underlined), `info`, `you`, `agent`,
   `other_agent`, `changed` (Themes, Meaning roles); unknown names render plain, so a client without a role shows
@@ -2113,8 +2113,8 @@ New row types, components and view kinds are progressive enhancements: every cli
   right anchor. The text keeps today's minimum room; when space is short this becomes the same placement and
   truncation as the right-anchored row. With `columns`, after-text means after the last padded cell, keeping
   suffixes aligned across the table. Action hit rectangles use the drawn positions. This adds no feature or
-  `requires`; older clients, text and OpenTUI ignore it and keep their existing placement/readable fallback.
-  It does not affect `chips` rows (which have their own `align`). The Rust TUI implements it.
+  `requires`; older clients and the text client ignore it and keep their existing placement/readable fallback.
+  It does not affect `chips` rows (which have their own `align`). Rust TUI and OpenTUI implement it.
 - **"↓ Latest · End"**: the client draws it at the bottom right of a following list (`follow: true`) scrolled away
   from its newest rows. A click or End goes back and follows again. Panels need nothing for it.
 - Clients without these show chips in order with their full labels, the plain title, and no buttons (the menu
@@ -2454,7 +2454,7 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   without the feature show, so write it as a readable join (`"command · agents.abort"`). A row may add
   `column_styles: [style|null…]`, parallel to `columns`: a semantic style per cell (e.g. `["ok", null, "link"]` for
   ✓, a plain name and a path), drawn over that cell's text only; missing or `null` entries keep the row's style. It
-  needs no feature: clients without it (today OpenTUI and the text client) draw every cell in the row's style.
+  needs no feature: clients without it (today the text client) draw every cell in the row's style.
   **Cell actions** (optional feature `column_actions`): a row may carry
   `column_actions: [action | [action…] | null…]`, parallel to its `columns`. An action is an ordinary
   `{text, command, args?, input?, prefill?, pick?, options?}` action. Left-clicking that cell runs it through the
@@ -2462,8 +2462,8 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   mouse-positioned menu, labelled by each action's `text`, without a filter line. Hit rectangles cover the
   visible cell (including its padding), never column gaps, dropped columns or adjacent detail/badges/actions;
   the rest of the row retains its usual click behaviour. Missing/null entries are plain cells. Rust TUI supports
-  panel and `child_table` columns; OpenTUI supports panel columns only (its ordinary tree fallback for
-  `child_table` has no cells to click). Clients without `column_actions`, including the text client, ignore it
+  panel and `child_table` columns; OpenTUI supports both as well. Clients without `column_actions`, including
+  the text client, ignore it
   and show plain cells; it is optional enhancement data, not a required feature unless the panel needs it.
   **Column sorting** (optional feature `column_sort`): a column spec may add `sortable: true`. Clicking its label
   in the client-drawn panel header cycles ascending → descending → given order; the sorted label shows `▲`/`▼`.
@@ -2476,8 +2476,8 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   that parses as a finite number) compare numerically; numeric values come before text, which compares
   case-insensitively. A column click replaces the panel's `sorts` choice; choosing a `sorts` entry clears column
   sorts. Without `column_sort`, clients ignore these fields and retain the ordinary header and given order
-  (unless another supported sort is selected). Rust TUI supports panel and child-table headers; OpenTUI supports
-  panel headers (it does not render `child_table`); the text client ignores column sorting.
+  (unless another supported sort is selected). Rust TUI and OpenTUI support panel and child-table headers;
+  the text client ignores column sorting.
 
 - **Group-local tables** (feature `child_table`): a tree item may declare
   `child_table: {columns: [column-spec…], max_width?: positive-cell-count}`. Its immediate children carrying
@@ -2490,8 +2490,9 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   are unchanged. This is an **optional rendering enhancement**: retain readable row `text`, and do not add it to
   panel `requires` unless the panel genuinely cannot function without alignment. A panel whose table is essential
   can declare `child_table` in `requires` using the usual required-feature guard.
-  **Client coverage:** Rust TUI renders it. Text and OpenTUI do not yet advertise `child_table` and ignore its
-  layout metadata, showing the ordinary readable tree rows and their existing menu/copy/open mechanisms where
+  **Client coverage:** Rust TUI and OpenTUI render it, including per-cell styles and ordinary sibling pager
+  rows (pagers are not aligned as data cells). The text client does not advertise `child_table` and ignores its
+  layout metadata, showing the ordinary readable tree rows and its existing menu/copy/open mechanisms where
   supported. Conversation panels remain usable: no unsupported-panel notice just for an optional inline table.
   Alignment and bounded action placement deliberately degrade in those clients. This is a rendering-only
   extension, not a new conversation/tool-specific primitive.

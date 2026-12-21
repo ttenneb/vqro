@@ -2123,6 +2123,25 @@ mod tests {
     }
 
     #[test]
+    fn shared_child_table_parity_fixture_keeps_headers_styles_and_pager() {
+        let v:Value=serde_json::from_str(include_str!("../../tests/fixtures/client/child-table-parity.json")).unwrap();
+        for width in [40,80] {
+            let area=Rect::new(0,0,width,16);let mut buf=Buffer::empty(area);
+            let mut state=State::default();
+            let hits=render(&mut buf,area,&Arc::new(v.clone()),&mut state,false,&Palette::default(),&Icons::default(),None);
+            let lines:Vec<String>=(0..area.height).map(|y|(0..area.width).map(|x|buf[(x,y)].symbol()).collect::<String>()).collect();
+            let find=|word:&str|lines.iter().enumerate().find_map(|(y,l)|l.find(word).map(|x|(x as u16,y as u16))).unwrap();
+            assert_eq!(find("Target").0,find("src/main.rs").0);
+            assert_eq!(find("Message").0,find("Review").0);
+            assert_eq!(buf[find("read")].fg,Palette::default().ok);
+            assert_eq!(buf[find("Not confirmed")].fg,Palette::default().warn);
+            assert!(find("Next ›").1>find("pwd").1&&find("Next ›").1<find("Queue").1);
+            assert!(!hits.column_actions.is_empty());
+            println!("TABLE_WIDTH={width}\n{}\nTABLE_END",lines.join("\n"));
+        }
+    }
+
+    #[test]
     fn child_tables_are_local_bounded_and_keep_actions_with_their_rows() {
         let v = json!({"requires":["child_table"], "items":[
             {"id":"g", "text":"Group", "expanded":true,

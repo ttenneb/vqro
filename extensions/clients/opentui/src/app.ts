@@ -3,6 +3,7 @@
 import { BorderChars, Renderable, RGBA, TextAttributes, type CliRenderer, type KeyEvent, type MouseEvent, type OptimizedBuffer, type PasteEvent } from "@opentui/core";
 import * as m from "./model";
 import * as compact from "./compact";
+import * as table from "./table";
 import * as stack from "./stack";
 import * as adaptive from "./adaptive";
 import { textLayouts } from "./wrap-cache";
@@ -11,7 +12,7 @@ import { Palette } from "./theme";
 import { Terminals } from "./terminal";
 import { Spinner, labels as spinnerLabels, requested as spinnerRequested } from "./spinner";
 
-export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "fold", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer", "layout_stack@1", "adaptive_panel@1", "presentation_profile@1", "status_chip@1", "title_actions"];
+export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "fold", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "child_table", "actions", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer", "layout_stack@1", "adaptive_panel@1", "presentation_profile@1", "status_chip@1", "title_actions"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 const TINY_COMPOSER_HINT = "Pane too small — zoom to use";
@@ -26,7 +27,7 @@ interface WalkContext {chain:string[];leafPath:number[];clip:Rect;profiles:Json[
 interface StackFrame { node:Json; path:number[]; rect:Rect; clip:Rect; outerClip:Rect; list:Rect; entries:Json[]; geometry:ReturnType<typeof stack.allocate>; state:stack.Local }
 interface StackHandle {rect:Rect; stackId:string; entryId:string; rows:number}
 interface StackDrag {stackId:string;entryId:string;startY:number;rows:number;preview:number;root:Json;layout:string;version:number;path:number[]}
-interface PState { sel: number; top: number; tailOffset:number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; sortInitialized: Set<string>; columnSort: m.ColumnSort }
+interface PState { sel: number; top: number; tailOffset:number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; sortInitialized: Set<string>; columnSort: m.ColumnSort; childColumnSorts: Record<string,m.ColumnSort> }
 type Overlay =
   | { kind: "prefix"; sel: number }
   | { kind: "palette"; query: string; sel: number }
@@ -36,7 +37,7 @@ type Overlay =
   | { kind: "popup"; view: string; width: number; ctx: Json }
   | { kind: "filter"; key: string; search?: string };  // search: typing a search in that view (feature search)
 type Hit = { rect: Rect; act: (e: MouseEvent) => void; statusKey?:string };
-type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number; foldToggle?:boolean };
+type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number; foldToggle?:boolean; action?:number };
 
 /** How long a popup waits for its view's entries event (see App.openPopup). */
 const POPUP_WAIT_MS = 2000;
@@ -880,7 +881,7 @@ export class App {
         else if (args.action === "search_next" || args.action === "search_prev") this.searchStep(key, ctx.panel_view ?? key, args.action === "search_next" ? 1 : -1);
         else if (args.action === "clear_filter") st.filter = "";
         else if (args.action === "facet") { if (typeof args.key === "string") chooseFacet(value, st, args.key, typeof args.value === "string" ? args.value : null); }
-        else if (args.action === "sort") { st.sortInitialized.add(sortPage(value,st)); const selected = rowsOf(value,st)[st.sel]?.id; const i = (m.declared(value, st.page, "sorts") ?? []).findIndex((s: Json) => s?.key === args.key); st.sort = i >= 0 ? i : null; st.columnSort = null; retainSelection(value,st,selected); }
+        else if (args.action === "sort") { st.sortInitialized.add(sortPage(value,st)); const selected = rowsOf(value,st)[st.sel]?.id; const i = (m.declared(value, st.page, "sorts") ?? []).findIndex((s: Json) => s?.key === args.key); st.sort = i >= 0 ? i : null; st.columnSort = null; st.childColumnSorts=Object.create(null); retainSelection(value,st,selected); }
         else if (args.action === "compact_menu") { const menu = compact.menus(value,st.page,st.filter,st.facets,st.sort,FEATURES)[args.index ?? 0]; if (menu) this.openOver({kind:"menu",title:menu.text,items:menu.menu,ctx:{...ctx,panel_pane:det?"detail":"list"},sel:0}); }
         else if (args.action === "expand_all" || args.action === "collapse_all") {
           for (const r of m.rows(value, st.page, "", {}, FEATURES)) if (r.has_children) st.open[r.id] = args.action === "expand_all";
@@ -1113,7 +1114,7 @@ export class App {
       .map((c) => c.name).sort();
   }
 
-  /** Reveal uses ordinary nested rows even when this client ignores child_table alignment. */
+  /** Reveal uses ordinary nested rows; table alignment never changes row identity. */
   revealRow(value: Json, st: PState, target: string) {
     const found = m.reveal(value, target, st.page, FEATURES, st.filter, st.facets);
     if (!found) { this.message = `client.panel: no row ${target}`; return false; }
@@ -1150,7 +1151,7 @@ export class App {
 
   state(key: string): PState {
     let st = this.pstate.get(key);
-    if (!st) { st = { sel: 0, top: 0, tailOffset:0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, sortInitialized: new Set(), columnSort: null }; this.pstate.set(key, st); }
+    if (!st) { st = { sel: 0, top: 0, tailOffset:0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, sortInitialized: new Set(), columnSort: null, childColumnSorts:Object.create(null) }; this.pstate.set(key, st); }
     return st;
   }
 
@@ -1852,6 +1853,7 @@ export class Screen extends Renderable {
       const st = a.state(`${key}#detail`);
       st.sel = hit.i;
       const row = detail.rows[hit.i];
+      if(this.tableAction(row,hit,e,ctx))return;
       if (this.draftClick(`${key}#detail`, row, hit, e)) return;
       if(e.button===0&&m.fold(row.item)!==null) {
         if(hit.foldToggle){st.open[row.id]=!(st.open[row.id]??row.item.expanded===true);return;}
@@ -1870,6 +1872,7 @@ export class Screen extends Renderable {
     const st = a.state(key);
     st.sel = hit.i;
     const row = listed!.rows[hit.i];
+    if(this.tableAction(row,hit,e,ctx))return;
     if (this.draftClick(key, row, hit, e)) return;
     if(e.button===0&&m.fold(row.item)!==null) {
       if(hit.foldToggle){st.open[row.id]=!(st.open[row.id]??row.item.expanded===true);return;}
@@ -1884,6 +1887,13 @@ export class Screen extends Renderable {
       if (e.button === 2 && Array.isArray(row.item.menu)) a.openOver({ kind: "menu", title: row.item.text ?? "", items: row.item.menu, ctx, sel: 0 });
       else if (e.button === 0) this.pointerEnter(key, a.effectiveValue(key, _view), row, hit, ctx);
     }
+  }
+
+  private tableAction(row:m.Row,hit:RowHit,e:MouseEvent,ctx:Json):boolean {
+    if(hit.action===undefined||e.button!==0)return false;
+    if(hit.action<0)this.app.openOver({kind:"menu",title:"",items:table.actionMenu(row.item),ctx,sel:0,at:{x:e.x,y:e.y}});
+    else this.app.activate(row.item.actions[hit.action],ctx);
+    return true;
   }
 
   /** Pointer activation belongs to the painted target, not the keyboard's currently editing composer.
@@ -2103,7 +2113,7 @@ function drawTooSmall(a:App,buf:OptimizedBuffer,area:Rect,key:string) {
 }
 
 /** A pane's rows with its own page, filter, expansion, facets and sort. */
-const rowsOf = (value: Json, st: PState) => m.rows(value, st.page, st.filter, st.open, FEATURES, st.facets, st.sort, st.columnSort).map(row=>{
+const rowsOf = (value: Json, st: PState) => m.rows(value, st.page, st.filter, st.open, FEATURES, st.facets, st.sort, st.columnSort,st.childColumnSorts).map(row=>{
   const fold=m.fold(row.item)!==null,composer=m.kind(row.item)==="composer"&&adaptive.isCompact(value);
   return fold||composer?{...row,item:{...row.item,...(fold?{_fold_open:st.open[row.id]??row.item.expanded===true}:{}),...(composer?{_compact_composer:true}:{})}}:row;
 });
@@ -2195,7 +2205,7 @@ function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, v
   const facetH = facetLine(a, null, { ...body, h: 3 }, body.y, value, st);
   const headerH = (m.declared(value, st.page, "columns") ?? []).some((c: Json) => typeof c?.label === "string") ? 1 : 0;
   const chrome = facetH + headerH + (facetH + headerH > 0 ? 1 : 0);
-  const listH = Math.max(1, Math.min(Math.floor(body.h / 2), rows.reduce((h, r) => h + rowHeight(r, body.w, st.composers.get(r.id)), 1) + chrome));
+  const listH = Math.max(1, Math.min(Math.floor(body.h / 2), rows.reduce((h, r) => h + rowHeight(r, body.w, st.composers.get(r.id),v=>iconText(a,v)), 1) + chrome));
   const lw = Math.max(36, Math.floor((body.w * 2) / 5));
   const list: Rect = wide ? { ...body, w: lw } : { ...body, h: listH };
   const detail: Rect = wide ? { x: body.x + lw + 1, y: body.y, w: body.w - lw - 1, h: body.h } : { x: body.x, y: body.y + listH + 1, w: body.w, h: body.h - listH - 1 };
@@ -2259,26 +2269,34 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   st.sel = Math.min(st.sel, rows.length - 1);
   if (!m.selectable(rows[st.sel].item)) { const j = rows.findIndex((r, i) => i >= st.sel && m.selectable(r.item)); st.sel = j >= 0 ? j : rows.findIndex((r) => m.selectable(r.item)); if (st.sel < 0) st.sel = 0; }
   const pinned = rows.filter((r) => r.pinned).length;
-  const heights=rows.map(r=>rowHeight(r,area.w,st.composers.get(r.id)));
+  const heights=rows.map(r=>rowHeight(r,area.w,st.composers.get(r.id),v=>iconText(a,v)));
   const slices=new Map<number,{skip:number;take:number}>();
   const fitTail=(width:number)=>{
     if(!adaptive.isCompact(value)||!Number.isInteger(value.adaptive?.tail_rows)||!value.adaptive?.tail_group)return;
     const group=value.adaptive.tail_group,budget=value.adaptive.tail_rows;
     const eligible=rows.map((r,i)=>r.item.group===group&&adaptive.tailSafe(r.item)&&!r.pinned&&!r.bottom?i:-1).filter(i=>i>=0);
-    const natural=new Map(eligible.map(i=>[i,rowHeight(rows[i],width,st.composers.get(rows[i].id))]));
+    const natural=new Map(eligible.map(i=>[i,rowHeight(rows[i],width,st.composers.get(rows[i].id),v=>iconText(a,v))]));
     const total=[...natural.values()].reduce((a,b)=>a+b,0);
     st.tailOffset=Math.min(st.tailOffset,Math.max(0,total-1));
     const end=total-st.tailOffset,start=Math.max(0,end-budget);let at=0;
     for(const i of eligible){const h=natural.get(i)!,from=Math.max(at,start),to=Math.min(at+h,end),take=Math.max(0,to-from);slices.set(i,{skip:Math.max(0,from-at),take});heights[i]=take;at+=h;}
   };
   fitTail(area.w);
+  // Match Rust's reserved trailing cell; project copies, never the producer's fallback text.
+  const tableRows = table.childTables(rows, Math.max(0,area.w-1),v=>iconText(a,v),fit,st.childColumnSorts);
   const line = (i: number, yy: number, limit: number, width = area.w) => {
-    const r = rows[i],slice=slices.get(i);if(slice?.take===0)return 0;
+    const r = tableRows[i].item._child_table_width!==undefined?tableRows[i]:rows[i],slice=slices.get(i);if(slice?.take===0)return 0;
+    for(const [offset,w,col] of r.item._column_sort_hits??[])a.hits.push({rect:{x:area.x+offset,y:yy,w,h:1},act:e=>{
+      if(e.button!==0)return;
+      const id=rows[st.sel]?.id,group=r.item._column_sort_group;
+      st.childColumnSorts[group]=m.nextColumnSort(st.childColumnSorts[group]??null,col);st.sort=null;
+      const after=rowsOf(value,st),at=after.findIndex(r=>r.id===id);if(at>=0)st.sel=at;st.manual=false;
+    }});
     if(slice)limit=Math.min(limit,yy+slice.take);
     let surfaces=a.rowSurfaces.get(key);if(!surfaces){surfaces=new Map();a.rowSurfaces.set(key,surfaces);}
-    surfaces.set(r.id,{x:area.x,y:yy,w:width,h:rowHeight(r,width,st.composers.get(r.id))});
+    surfaces.set(r.id,{x:area.x,y:yy,w:width,h:rowHeight(r,width,st.composers.get(r.id),v=>iconText(a,v))});
     const comp: [m.Composer, boolean] | null = m.kind(r.item) === "composer" ? [a.composerOf(st, r), focused && st.editing === r.id] : null;
-    return drawRow(a, buf, { x: area.x, y: yy, w: width, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column, visual, foldToggle) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column, visual,foldToggle }), comp,slice?.skip??0);
+    return drawRow(a, buf, { x: area.x, y: yy, w: width, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column, visual, foldToggle, action) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column, visual,foldToggle,action }), comp,slice?.skip??0);
   };
   for (let i = 0; i < pinned && y < bottom; i++) y += line(i, y, bottom);
   const lineH = y < bottom ? facetLine(a, buf, area, y, value, st) : 0;
@@ -2288,7 +2306,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   if (spec?.length) {
     // One layout for every row: cells start after the widest prefix and leave room for badges and detail.
     const data = rows.filter((r) => Array.isArray(r.item.columns));
-    const prefix = (r: m.Row) => r.depth * 2 + 2 + (m.kind(r.item) === "toggle" ? 4 : 0) + (r.item.icon ? 3 : 0);
+    const prefix = (r: m.Row) => table.prefix(r,v=>iconText(a,v));
     // Room for the detail and the first badge (further, rarer badges take room from that row's own cells).
     const suffix = (r: m.Row) => (typeof r.item.detail === "string" ? width(r.item.detail) + 1 : 0) + (Array.isArray(r.item.badges) && r.item.badges.length ? width(String(r.item.badges[0]?.text ?? "")) + 3 + (r.item.badges[0]?.spinner === true ? 2 : 0) : 0) + 1;
     const start = Math.max(1, ...data.map(prefix)), reserve = Math.max(1, ...data.map(suffix));
@@ -2297,14 +2315,16 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     for (const r of data) {
       const lead = Math.max(0, start - prefix(r));
       let offset = lead;
-      const actions: [number, number, number][] = [];
+      const actions: [number, number, number][] = [],styles:Json[]=[];
       widths.forEach((w, i) => {
         if (!w) return;
         const action = r.item.column_actions?.[i];
         if (isObj(action) || Array.isArray(action) && action.length) actions.push([offset, w, i]);
+        const cut=fit(clean(r.item.columns[i]),w),pad=aligns[i]?w-width(cut):0;
+        if(typeof r.item.column_styles?.[i]==="string")styles.push([offset+pad,cut,r.item.column_styles[i]]);
         offset += w + 1;
       });
-      r.item = { ...r.item, text: " ".repeat(lead) + columnText(r.item.columns, widths, aligns), _cell_actions: actions,
+      r.item = { ...r.item, text: " ".repeat(lead) + columnText(r.item.columns, widths, aligns), _cell_actions: actions, _cell_styles:styles,
         _column_extent: lead + widths.reduce((n, w) => n + w, 0) + Math.max(0, widths.filter(w => w > 0).length - 1) };
     }
     if (spec.some((c: Json) => typeof c?.label === "string") && y < bottom) {
@@ -2353,7 +2373,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   const visible = bottom - y;
   const scrollbar = heights.slice(pinned, end).reduce((n, h) => n + h, 0) > visible && area.w > 1;
   const listWidth = area.w - (scrollbar ? 1 : 0);
-  if (scrollbar) {for (let i = pinned; i < end; i++) heights[i] = rowHeight(rows[i], listWidth, st.composers.get(rows[i].id));fitTail(listWidth);}
+  if (scrollbar) {for (let i = pinned; i < end; i++) heights[i] = rowHeight(rows[i], listWidth, st.composers.get(rows[i].id),v=>iconText(a,v));fitTail(listWidth);}
   if (following) {  // selection on a pinned row: keep the list at its end
     let top = end - pinned, used = 0;
     while (top > 0 && used + heights[pinned + top - 1] <= visible) { top--; used += heights[pinned + top]; }
@@ -2406,7 +2426,7 @@ function cycleFacet(value: Json, st: PState) {
 function cycleSort(value: Json, st: PState): number | null {
   st.sortInitialized.add(sortPage(value,st));
   const n = m.declared(value, st.page, "sorts")?.length ?? 0;
-  st.columnSort = null;
+  st.columnSort = null; st.childColumnSorts=Object.create(null);
   return st.sort === null ? (n > 0 ? 0 : null) : st.sort + 1 < n ? st.sort + 1 : null;
 }
 
@@ -2511,10 +2531,11 @@ const textLayout = (r: m.Row, w: number) => {
 
 const currentGutter = (item: Json) => typeof item?.current_when?.layout === "string" ? 2 : 0;
 
-const rowHeight = (row: m.Row, w: number, c?: m.Composer) => {
+const rowHeight = (row: m.Row, w: number, c?: m.Composer, icon:(v:Json)=>string=()=>"") => {
   w = Math.max(0, w - currentGutter(row.item));
   const r = spinnerRequested(row.item) ? { ...row, item: spinnerLabels(row.item, 0) } : row;
   return m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
+    : m.kind(r.item) === "chips" ? (table.chipLayout(r.item,w,icon).at(-1)?.y??0)+1
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
     : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, foldHeight(r.item,textLayouts.markdown(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length))
     : m.kind(r.item) === "text" && r.item.wrap === true ? foldHeight(r.item,wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
@@ -2649,7 +2670,7 @@ function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, num
 }
 
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
-export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean) => void, comp: [m.Composer, boolean] | null = null, skipLines = 0): number {
+export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean,action?:number) => void, comp: [m.Composer, boolean] | null = null, skipLines = 0): number {
   const gutter = Math.min(r.w, currentGutter(row.item)), content = { ...r, x: r.x + gutter, w: r.w - gutter };
   const height = drawRowContent(a, buf, content, row, selected, chipSel,
     (x, w, ...rest) => hit(x === content.x ? r.x : x, x === content.x ? w + gutter : w, ...rest), comp, skipLines);
@@ -2663,13 +2684,14 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   return height;
 }
 
-function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean) => void, comp: [m.Composer, boolean] | null, skipLines: number): number {
+function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean,action?:number) => void, comp: [m.Composer, boolean] | null, skipLines: number): number {
   if (spinnerRequested(row.item)) {
     row = { ...row, item: spinnerLabels(row.item, a.spinner?.frame ?? 0) };
     if (a.spinner) buf = a.spinner.buffer(buf, true, r);
   }
   const p = a.pal;
   const it = row.item;
+  if(typeof it._child_table_width==="number")r={...r,w:Math.min(r.w,it._child_table_width)};
   const k = m.kind(it);
   const indent = row.depth * 2;
   let x = r.x + indent;
@@ -2739,17 +2761,18 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     return Math.min(f.count+(f.label?1:0), Math.max(1, r.h));
   }
   if (k === "chips") {
-    (Array.isArray(it.chips) ? it.chips : []).forEach((c: Json, j: number) => {
-      const label = ` ${iconText(a, c.icon)}${iconText(a, c.icon) && c.text ? " " : ""}${clean(c.text ?? "")}${Array.isArray(c.options) ? " ▾" : ""} `;
-      if (x + width(label) > end) return;
-      const on = selected && j === chipSel;
-      const bg = on ? p.maybe("selection") ?? p.color("accent") : c.checked ? p.color("accent") : p.color("surface");
-      const fg = on ? p.maybe("selection_text") ?? p.bg : c.checked ? p.color("badge_text") : p.style(c.style)[0];
-      text(buf, x, r.y, label, fg, bg);
-      hit(x, width(label), j);
-      x += width(label) + 1;
+    const layout=table.chipLayout(it,r.w,v=>iconText(a,v));
+    layout.forEach((cell,j)=>{
+      if(cell.y<skipLines||cell.y-skipLines>=r.h)return;
+      const c=it.chips[j],on=selected&&j===chipSel&&c.disabled!==true;
+      const bg=c.checked===true?p.color("accent"):c.checked===false?p.color("badge"):p.color("surface");
+      const fg=c.disabled===true?p.color("dim"):c.style?p.style(c.style)[0]:c.checked===true?p.color("badge_text"):c.checked===false?p.color("muted"):p.color("control");
+      const y=r.y+cell.y-skipLines;
+      text(buf,r.x+cell.x,y,fit(clean(cell.label),cell.w),fg,bg,on?TextAttributes.INVERSE|TextAttributes.BOLD:TextAttributes.NONE);
+      hit(r.x+cell.x,cell.w,j,y);
     });
-    return 1;
+    hit(r.x,r.w);
+    return Math.min(r.h,Math.max(1,(layout.at(-1)?.y??0)+1-skipLines));
   }
   if(skipLines>0&&k==="text"&&typeof it.description==="string") {text(buf,r.x+indent+2,r.y,fit(clean(it.description),Math.max(0,r.w-indent-2)),p.color("dim"));hit(r.x,r.w);return 1;}
   let [fg, attr] = labelStyle(p, it, it.disabled ? "dim" : k === "text" ? "muted" : null);
@@ -2764,6 +2787,9 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     if (k === "text") { text(buf, x, r.y, row.expanded ? "▾ " : "▸ ", p.color("control")); x += 2; }
     else label += row.expanded ? "▾ " : "▸ ";
   }
+  if(k!=="text"&&k!=="header"&&!row.has_children) {
+    if(row.depth>0)label+="  ";else if(k!=="toggle")label+=" ";
+  }
   if (k === "toggle") label += it.checked ? "[x] " : "[ ] ";
   const icon = iconText(a, it.icon);
   if (icon) label += icon + " ";
@@ -2775,7 +2801,42 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   const detail = typeof it.detail === "string" ? clean(it.detail) : "";
   // The final badge is reserved first, matching the Rust renderer's declared-order priority.
   // Prefix badges may shrink; label/detail must never consume a reserved badge cell.
-  let right = end;
+  const childTable=typeof it._child_table_width==="number";
+  let right = end-(childTable?1:0);
+  if(it.suffix_position==="after_text"&&!Array.isArray(it._table_actions)) {
+    const actions=table.inlineActions(it).reduce((n,[,s])=>n+width(s)+3,0);
+    const badgesWidth=badges.reduce((n,b)=>n+width(clean(b.text))+3,0);
+    const textWidth=typeof it._column_extent==="number"?it._column_extent:width(clean(it.text));
+    right=Math.min(right,x+textOffset+Math.max(textWidth,12)+1+actions+badgesWidth+(detail?width(detail)+1:0));
+  }
+  if(Array.isArray(it._table_actions)) {
+    const left=Math.min(end-1,r.x+it._table_actions[0]),limit=Math.min(end-1,left+it._table_actions[1]);
+    const actions=table.inlineActions(it);let cursor=left,shown=0;
+    for(const [index,label] of actions) {
+      const t=`[${label}]`,remaining=actions.length-shown-1,reserve=remaining?width(`+${remaining}`)+1:0;
+      if(cursor+width(t)+reserve>limit)break;
+      text(buf,cursor,r.y,t,p.color("control"),bg);
+      hit(cursor,width(t),undefined,r.y,undefined,undefined,false,index);
+      cursor+=width(t)+1;shown++;
+    }
+    if(shown<actions.length) {
+      const t=`+${actions.length-shown}`;
+      if(cursor+width(t)<=limit) {
+        text(buf,cursor,r.y,t,p.color("control"),bg);
+        hit(cursor,width(t),undefined,r.y,undefined,undefined,false,-1);
+      }
+    }
+    right=Math.max(x,left-1);
+  } else {
+    for(const [index,label] of table.inlineActions(it).reverse()) {
+      const t=`[${label}]`,w=width(t);if(right<x+w+12)break;
+      right-=w;text(buf,right,r.y,t,p.color("control"),bg);
+      hit(right,w,undefined,r.y,undefined,undefined,false,index);right--;
+    }
+  }
+  const anchoredDetail=childTable||it.suffix_position==="after_text";
+  let detailX:number|null=null;
+  if(anchoredDetail&&detail&&right>x+width(detail)+2){right-=width(detail);detailX=right;right--;}
   const placed: { badge: Json; text: string; x: number }[] = [];
   const keep = Math.min(width(label), 12) + 1;
   for (const badge of [...badges].reverse()) {
@@ -2784,9 +2845,13 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     const t = fit(` ${clean(badge.text)} `, available);
     right -= width(t); placed.push({badge,text:t,x:right}); right = Math.max(x,right-1);
   }
-  const detailWidth = detail && width(detail) + 6 <= right - x ? width(detail) + 2 : 0;
+  const detailWidth = !anchoredDetail&&detail && width(detail) + 6 <= right - x ? width(detail) + 2 : 0;
   const room = Math.max(0, right - x - detailWidth);
   text(buf, x, r.y, fit(label, room), fg, bg, attr);
+  for(const [off,s,role] of it._cell_styles??[]) {
+    const roomLeft=Math.max(0,room-textOffset-off);
+    text(buf,x+textOffset+off,r.y,fit(s,roomLeft),selected&&bg?fg:p.style(role)[0],bg,attr);
+  }
   for (const [off, cells, column] of it._cell_actions ?? []) {
     const w = Math.min(cells, Math.max(0, Math.min(room, end - x) - textOffset - off));
     if (w > 0) hit(x + textOffset + off, w, undefined, r.y, column);
@@ -2794,6 +2859,7 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   hit(r.x, r.w);
   const extent = typeof it._column_extent === "number" ? Math.min(room, textOffset + it._column_extent) : 0;
   const bx = Math.min(right, x + Math.max(width(fit(label, room)), extent) + 2);
+  if(detailX!==null)text(buf,detailX,r.y,detail,p.style(it.detail_style??"dim")[0],bg);
   if (detailWidth && bx + width(detail) <= right) text(buf, bx, r.y, detail, p.style(it.detail_style ?? "dim")[0], bg);
   for (const {badge:b,text:t,x:at} of placed) {
     text(buf, at, r.y, t, p.color("badge_text"), b.style && b.style !== "dim" ? p.color(b.style) : p.color("badge"));

@@ -390,7 +390,7 @@ export interface Row { item: Json; depth: number; id: string; parent: number | n
 
 /** Visible rows: toolbar, page, element fallbacks, tree expansion and filter. */
 export function rows(value: Json, page = 0, filter = "", open: Record<string, boolean> = {}, features = BASE_FEATURES,
-  facets: Record<string, string> = {}, sort: number | null = null, columnSort: ColumnSort = null): Row[] {
+  facets: Record<string, string> = {}, sort: number | null = null, columnSort: ColumnSort = null, childColumnSorts: Record<string,ColumnSort> = Object.create(null)): Row[] {
   const f = filter.toLowerCase();
   const out: Row[] = [];
   const chosen = chosenFacets(value, page, facets, features), by = chosenSort(value, page, sort, features);
@@ -405,7 +405,9 @@ export function rows(value: Json, page = 0, filter = "", open: Record<string, bo
     const { children: _, ...shown } = item;
     const me = out.length;
     out.push({ item: shown, depth, id: rid, parent, has_children: children.length > 0, expanded, pinned: false, bottom });
-    if (expanded) for (const [c, cid] of (bottom ? sortedRows(shownRows(children, rid + "/", features), by) : order(shownRows(children, rid + "/", features)))) one(c, cid, depth + (kind(item) !== "header" ? 1 : 0), me, f, bottom);
+    const local=features.includes("child_table")&&features.includes("column_sort")&&Array.isArray(item.child_table?.columns)
+      ? activeColumnSort(item.child_table.columns,childColumnSorts[rid]??null):columnBy;
+    if (expanded) for (const [c, cid] of (bottom ? sortedRows(shownRows(children, rid + "/", features), by) : columnSorted(sortedRows(shownRows(children,rid+"/",features),by),local))) one(c, cid, depth + (kind(item) !== "header" ? 1 : 0), me, f, bottom);
   };
   toolbarRows(value.toolbar,features).forEach(([item,id]) =>
     out.push({ item, depth: 0, id, parent: null, has_children: false, expanded: false, pinned: true, bottom: false }));
