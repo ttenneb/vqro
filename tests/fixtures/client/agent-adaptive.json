@@ -288,11 +288,11 @@
         {
           "type": "select",
           "arg": "mode",
-          "text": "Input",
+          "text": "Send option",
           "value": "auto",
           "options": [
             {
-              "label": "auto (select declared mode)",
+              "label": "Auto",
               "value": "auto"
             },
             {
