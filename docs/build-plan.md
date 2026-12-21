@@ -15,9 +15,12 @@ and zero promotion or repeated effects. CAS promotion stays deferred until an ac
 Tab/pane close confirmations now have declared panel views; the same omission is repaired in move pickers,
 collection controls, entry inspection, launch-placement recovery, restore conflicts and plugin settings.
 Known bridge-terminal close is presentation-only, including explicit stop flags; Stop agent remains separate.
+Confirmations default to Cancel in both clients; tab labels match singular/plural program counts.
 A human-invoked agent-ID helper discovers its bridge references read-only, then uses guarded keep-only closes
 (tab close for bridge-only tabs, pane close inside mixed tabs). A source-wide static popup-declaration
-contract checks actual contribution/set paths, aliases and dynamic prefixes, including untested new popups. Real-core PTY regressions click Stop/Keep for ordinary
+contract checks actual contribution/set paths, aliases and dynamic prefixes, including untested new popups.
+Declaration patterns must cover emitted patterns; unresolved popup objects fail rather than disappear from the scan.
+Nested Stack subtrees cannot be promoted into workaround tab-close targets. Real-core PTY regressions click Stop/Keep for ordinary
 tab/pane confirmations in both clients and prove a Pi bridge/fake native survives diagnostic-view close.
 See `research/relay-111-bridge-tab-close.md` for introducing/client-history evidence, the full popup audit and
 verification boundaries. No installation or release gate is part of this task.

@@ -64,7 +64,9 @@ Only the agent ID is supplied. The helper reads `vqro call workspace.snapshot`, 
 tabs/panes, then invokes **only** `tabs.close keep:true` or, inside a mixed tab, `panes.close keep:true`.
 The latter preserves the other panes. Each effect gets a fresh layout version and the existing close-binding
 guard. Targets are processed in descending layout-path order; changed identity/selection or an unknown effect
-stops the script without replay. Stack child references are not ordinary tab/pane targets and remain untouched.
+stops the script without replay. Stack child references are not ordinary tab/pane targets and remain untouched;
+no enclosing ordinary tab is promoted to a whole-tab close if its subtree contains a Stack. Ordinary bridge
+siblings can still be removed without changing the nested Stack.
 Closing a last tab/pane retains the existing replacement-shell policy. `--vqro` selects an explicit executable;
 normal endpoint selection is unchanged. This is a human-invoked workaround, never an automatic recovery action.
 
@@ -102,7 +104,7 @@ hints keep their original declaration owner. Client-local recovery popups use bu
 | `tasking_board.py:68,89` | Existing board/detail declarations in constructor (`46-48`). |
 | `testing_unit.py:572,583`; `testing_integration.py:287`; `testing_perf.py:645` | Existing report declarations in startup paths (`611`, `289`, `647`). |
 | `pi.py:83,240`; `codex.py:87,188`; `claude_code.py:85,219` | Existing runtime chooser/settings declarations in launcher constructors (`pi:56-58`, `codex:55-58`, `claude_code:57-59`). |
-| `account_credentials.py:328` | Choice view names derive from the launcher command; existing launcher constructor declarations above. |
+| `account_credentials.py:329` | **Fixed in review:** the shared account chooser declares its command-derived panel before publication; finite launcher declarations alone do not cover this dynamic emitter. |
 | `accounts.py:193,384,403`; `accounts_form.py:196`; `accounts_codex_logins.py:57` | Existing declarations in Accounts constructor (`55-60`). |
 | `codex_cutover.py:69` | Existing declaration in Codex constructor (`56`). |
 | `agent_launch.py:378`; `agents.py:2020,2638`; `tabs.py:179`; text client `580` | Forwarding/consuming existing hints, not new popup-view authors. |
@@ -115,12 +117,15 @@ hints keep their original declaration owner. Client-local recovery popups use bu
 - `tests/test_popup_declarations.py` and additions to existing collection/restore/plugin tests cover the other omissions.
 - `tests/popup_contract.py` / `test_popup_contract.py`: one generic static declaration contract over all bundled
   source, resolving actual contribution/set/declaration paths, aliases, finite loops and dynamic prefix patterns,
-  not a list of view names. It checks 70 popup patterns in about two seconds. An archived pre-fix tree fails
-  with 20 missing declarations. A synthetic untested popup, including a new agents-prefixed name alongside
+  not a list of view names. Declaration patterns must cover the entire emitted pattern, not merely overlap it;
+  a literal declaration cannot satisfy a dynamic emitter. Popup dictionary aliases are resolved, and unresolved
+  popup objects fail explicitly. It checks 70 popup patterns in about two seconds. An archived pre-fix tree fails
+  with 21 missing declarations under the stricter review controls. A synthetic untested popup, including a new agents-prefixed name alongside
   the entire current source tree, also fails. The earlier runtime observer was discarded: it repeated unrelated
   suites and reported incomplete mock startup fixtures. The retained static guard catches untested additions.
 - `tests/e2e_close_confirm.py`: real private core/backend and real PTY clients; both Stop and Keep are clicked for
-  tab and pane confirmations, with host-state/layout readback. Both clients also hide a real Pi bridge/fake native
+  tab and pane confirmations, with host-state/layout readback. Fresh Enter is tested first in each case: it only
+  dismisses the confirmation, preserving the tab/pane and live program. Both clients also hide a real Pi bridge/fake native
   without removing the agent pane or ending the native PID. An unrelated sentinel tab survives every case.
   Existing matching OpenTUI dependencies are borrowed read-only; no install is performed. Private Bun cleanup
   uses the same executable/HOME/socket scoping as the established OpenTUI harness, including TERM/KILL escalation.
