@@ -66,6 +66,11 @@ test("real producer axis matrix keeps ordinary and Stack summaries collapsed wit
     const rows = m.rows(panel, 0, "", {}, features);
     const ids = rows.filter(row => ["t:","th:","g:","thinking:"].some(prefix => row.id.startsWith(prefix))).map(row => row.id);
     expect(ids, c.name).toEqual(c.expected);
+    if (c.lazy) {
+      const row = rows.find(row => row.id === c.lazy);
+      expect(row?.item.on_toggle?.command).toBe("agents.thinking_detail");
+      expect(row?.item.presentation).toBeUndefined();
+    }
     if (c.pager) {
       expect(rows.some(row => row.id === c.pager)).toBe(false);
       const opened = m.rows(panel, 0, "", c.open, features);

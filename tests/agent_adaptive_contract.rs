@@ -28,6 +28,24 @@ fn restored_native_user_is_an_ordinary_you_message_in_the_rust_model() {
     assert!(!value.to_string().contains("retained history"));
 }
 
+#[test]
+fn a_tiny_lazy_thought_cannot_be_omitted_by_a_presentation_hint() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/client/agent-view-modes.json")).unwrap();
+    let mut value = fixture["cases"].as_array().unwrap().iter()
+        .find(|case| case["name"] == "ordinary-lazy-thinking-admission").unwrap()["panel"].clone();
+    let row = value["items"].as_array_mut().unwrap().iter_mut().find(|row| row["id"] == "th:m").unwrap();
+    // Exactly the live 290f0ab5 adaptive path: strip actions/menu but leave
+    // whole-thoughts' on_toggle, then attempt to omit the interactive row.
+    row.as_object_mut().unwrap().remove("actions");
+    row.as_object_mut().unwrap().remove("menu");
+    row["presentation"] = json!({"when":{"thinking":["show"]},"otherwise":"omit"});
+    value["kind"] = json!("panel");
+    let error = Store::in_memory().apply("fixture", None, vec![Op::Set {
+        key: "view/agent-example".into(), value, expect: None,
+    }]).expect_err("on_toggle must not be hidden through omit even for a 26-byte thought");
+    assert!(format!("{error:?}").contains("malformed optional panel adaptive/presentation"));
+}
+
 fn mode_row(id: &str) -> bool {
     ["t:", "th:", "g:", "thinking:"].iter().any(|prefix| id.starts_with(prefix))
 }
@@ -39,6 +57,11 @@ fn ordinary_and_stack_axis_matrix_and_attached_pager_use_real_producer_rows() {
     features.extend(["message", "card", "fold", "markdown", "columns", "column_actions", "actions", "pin", "composer"]);
     for case in fixture["cases"].as_array().unwrap() {
         let source = &case["panel"];
+        let mut declaration = source.clone();
+        declaration["kind"] = json!("panel");
+        Store::in_memory().apply("fixture", None, vec![Op::Set {
+            key: "view/agent-example".into(), value: declaration, expect: None,
+        }]).unwrap_or_else(|error| panic!("{} must pass real core admission: {error:?}", case["name"]));
         assert!(source.get("presentation").is_none(), "axis semantics are producer-resolved");
         // Local adaptation is size-only. An old client profile cannot reinterpret Summary.
         let state = adaptive::resolve(source, &[json!({"agent-view":"doc/stack"})],
@@ -47,6 +70,11 @@ fn ordinary_and_stack_axis_matrix_and_attached_pager_use_real_producer_rows() {
         let rows = panel::rows_for(&value, &Default::default(), &features);
         let ids: Vec<_> = rows.iter().filter(|row| mode_row(&row.id)).map(|row| row.id.clone()).collect();
         assert_eq!(json!(ids), case["expected"], "{}", case["name"]);
+        if let Some(lazy) = case["lazy"].as_str() {
+            let row = rows.iter().find(|row| row.id == lazy).unwrap();
+            assert_eq!(row.item["on_toggle"]["command"], "agents.thinking_detail");
+            assert!(row.item.get("presentation").is_none(), "interactive lazy rows must never carry omit");
+        }
         if let Some(pager) = case["pager"].as_str() {
             assert!(!rows.iter().any(|row| row.id == pager), "pager folds with its group");
             let mut opened = panel::State::default();

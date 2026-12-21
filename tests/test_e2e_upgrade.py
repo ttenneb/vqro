@@ -88,6 +88,29 @@ class UpgradeTests(unittest.TestCase):
             fake.live = {'agents-r1': {'items': [{'type': 'composer'}]}}
             self.assertTrue(upgrade.Upgrade.health(fake, 'test'))
 
+    def test_thought_and_tool_events_are_injected_only_after_successful_candidate_install(self):
+        source = (upgrade.REPO / 'tests/e2e_upgrade.py').read_text()
+        self.assertIn("if healthy and rc == 0:", source)
+        installed = source.index("rc = test.install(candidate, 'candidate')")
+        injected = source.index('test.inject_view_events()')
+        self.assertLess(installed, injected)
+        self.assertLess(injected, source.index("test.view_modes('upgrade')"))
+        self.assertIn("'--history-events-pipe', str(gate)", source)
+
+    def test_fixture_event_barrier_is_one_nonblocking_write_and_always_closed(self):
+        fake = SimpleNamespace(view_event_pipes=[Path('/private/pipe')])
+        with patch.object(upgrade.os, 'open', return_value=101) as opened, \
+             patch.object(upgrade.os, 'write', return_value=8) as written, \
+             patch.object(upgrade.os, 'close') as closed:
+            upgrade.Upgrade.inject_view_events(fake)
+        opened.assert_called_once_with(Path('/private/pipe'), os.O_WRONLY | os.O_NONBLOCK)
+        written.assert_called_once_with(101, b'publish\n')
+        closed.assert_called_once_with(101)
+        with patch.object(upgrade.os, 'open', side_effect=OSError('peer died')) as opened:
+            with self.assertRaises(OSError):
+                upgrade.Upgrade.inject_view_events(fake)
+        self.assertEqual(opened.call_count, 1, 'a failed fixture edge is never replayed')
+
     def test_shared_target_discards_only_own_package_before_each_real_install(self):
         source = (upgrade.REPO / 'tests/e2e_upgrade.py').read_text()
         self.assertIn("['cargo', 'clean', '--release', '--package', 'vqro']", source)

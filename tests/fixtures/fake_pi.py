@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+import threading
 
 active = False
 history_seeded = False
@@ -70,9 +71,29 @@ trace({"pid": os.getpid(), "bootstrap_in_child": "VQRO_BRIDGE_TOKEN" in os.envir
        "herdr_in_child": any(key.startswith("HERDR_") for key in os.environ)})
 
 
+emit_lock = threading.Lock()
+
+
 def emit(record):
-    timing("emit", record)
-    os.write(1, json.dumps(record, ensure_ascii=False).encode() + b"\n")
+    with emit_lock:
+        timing("emit", record)
+        os.write(1, json.dumps(record, ensure_ascii=False).encode() + b"\n")
+
+
+if '--history-events-pipe' in sys.argv:
+    # A private fixture-only barrier: benign history can settle on an old
+    # installed publisher before the upgraded publisher sees lazy thoughts.
+    def delayed_history():
+        with open(sys.argv[sys.argv.index('--history-events-pipe') + 1]) as gate:
+            token = gate.read()
+        if token != 'publish\n':
+            return
+        with open(sys.argv[sys.argv.index('--history-events-file') + 1]) as source:
+            events = json.load(source)
+        for event in events:
+            emit(event)
+        trace({'fixture_history_events': len(events)})
+    threading.Thread(target=delayed_history, daemon=True).start()
 
 
 if "--no-read" in sys.argv:
@@ -141,7 +162,7 @@ for line in sys.stdin.buffer:
             trace({"fixture_history_messages": len(history_rows)})
             # Upgrade regression fixture: explicit recorded native events after
             # retained text, without a model, prompt or test-only provider API.
-            if '--history-events-file' in sys.argv:
+            if '--history-events-file' in sys.argv and '--history-events-pipe' not in sys.argv:
                 with open(sys.argv[sys.argv.index('--history-events-file') + 1]) as source:
                     history_events = json.load(source)
                 for event in history_events:

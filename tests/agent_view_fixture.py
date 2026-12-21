@@ -34,6 +34,21 @@ def cases():
                             'expected': selected_ids(tool_mode, thought_mode)})
             finally:
                 fixture.doCleanups()
+    from test_thinking_chunks import entities
+    for placement in ('ordinary', 'stack'):
+        fixture = UpgradedOrdinaryPane()
+        try:
+            core, app, _ = fixture.start()
+            fixture.modes(core, placement, thinking='show')
+            values = {key: record[1] for key, record in entities('Upgrade retained reasoning').items()}
+            stream = app.conversations['r2'].stream
+            core.sinks[stream].data(source.snapshot(values))
+            app.flush_conversations()
+            panel = app.panel(core.resources['r2'])
+            out.append({'name': placement + '-lazy-thinking-admission', 'panel': panel,
+                        'expected': ['th:m'], 'lazy': 'th:m'})
+        finally:
+            fixture.doCleanups()
     fixture = UpgradedOrdinaryPane()
     try:
         core, app, panel = fixture.start(many_tools=True)

@@ -337,12 +337,17 @@ class Upgrade:
         (self.root / 'history-events.json').write_text(json.dumps(events))
         shutil.copyfile(REPO / 'tests/fixtures/fake_pi.py', self.root / 'fake_pi.py')
         runtimes = []
+        self.view_event_pipes = []
         for i in range(FIXTURE['agents']):
+            gate = self.root / f'view-events-{i}'
+            os.mkfifo(gate, 0o600)
+            self.view_event_pipes.append(gate)
             runtimes.append({'name': f'upgrade-{i}', 'argv': [python(), str(self.root / 'fake_pi.py'),
                 '--bridge-e2e', '--session-id-prefix', f'upgrade-agent-{i:02}',
                 '--history-file', str(self.root / 'history.json'),
                 '--trace-file', str(self.root / f'pi-{i}.jsonl'),
-                '--history-events-file', str(self.root / 'history-events.json')],
+                '--history-events-file', str(self.root / 'history-events.json'),
+                '--history-events-pipe', str(gate)],
                 'bridge_env': {'PATH': self.env['PATH']}})
         self.apply([{'op': 'set', 'key': 'doc/settings/pi', 'value': {'runtimes': runtimes}}])
         self.agents = []
@@ -430,6 +435,20 @@ class Upgrade:
         self.check('upgrade: saved layouts and changed settings survive',
                    retained['saved'] == self.layouts and settings_preserved(retained['settings'], self.settings)
                    and retained['layouts'] == self.layouts, json.dumps(retained))
+
+    def inject_view_events(self):
+        """One owned fixture barrier after upgrade, never a prompt/native input replay.
+
+        Live 290f0ab5 refuses a chunked lazy thought with its old omit hint.
+        Base seeding must stay benign; the candidate must admit that exact case.
+        Nonblocking FIFO opens fail rather than hanging if a fixture peer died.
+        """
+        for gate in self.view_event_pipes:
+            fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                assert os.write(fd, b'publish\n') == len(b'publish\n')
+            finally:
+                os.close(fd)
 
     def view_modes(self, phase):
         """Assert actual producer rows, not only persistence of preference documents."""
@@ -782,7 +801,8 @@ def main():
             test.check('upgrade: candidate real installer succeeded', rc == 0, 'see candidate-install.log')
             test.step.update(case='defaults', loop_index=None)
             test.defaults(candidate)
-            if healthy:
+            if healthy and rc == 0:
+                test.inject_view_events()
                 test.view_modes('upgrade')
                 test.step.update(case='clients', loop_index=None)
                 test.clients(candidate, modules)
