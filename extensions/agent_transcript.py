@@ -392,11 +392,21 @@ def enforce_presentation_contract(rows):
                 and not contract_variant(presentation["otherwise"], row):
             row["presentation"] = {key: value for key, value in presentation.items() if key != "otherwise"}
         enforce_presentation_contract(row.get("children"))
-        detail = row.get("detail_panel")
-        if isinstance(detail, dict):
-            for key in ("items", "toolbar"):
-                enforce_presentation_contract(detail.get(key))
+        enforce_panel_contract(row.get("detail_panel"))
     return rows
+
+
+def enforce_panel_contract(panel):
+    """Apply the row guard everywhere panel_contract.rs `validate` walks: items, toolbar, pages, object fallback."""
+    if not isinstance(panel, dict):
+        return panel
+    for key in ("items", "toolbar"):
+        enforce_presentation_contract(panel.get(key))
+    for page in panel.get("pages") if isinstance(panel.get("pages"), list) else []:
+        enforce_panel_contract(page)
+    if isinstance(panel.get("fallback"), dict):
+        enforce_panel_contract(panel["fallback"])
+    return panel
 
 
 def read_only_row(row):
@@ -2272,6 +2282,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             # never have to infer a disclosure's importance from its words.
             if not row.get("essential") and row.get("group") != COVERAGE_GROUP:
                 row["group"] = "agent-output"
-            if not row.get("text") and not row.get("children"):
+            if not row.get("text") and not row.get("children") and not contract_interactive(row):
+                # Blank spacer lines only; a warn/error (safety) line is never omittable.
                 row["compact"] = "omit"
     return result

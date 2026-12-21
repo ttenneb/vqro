@@ -86,6 +86,21 @@ class PresentationOmitContract(unittest.TestCase):
         self.assertIn("otherwise", rows[4]["presentation"])                # text variant on an action row is legal
         self.assertEqual([r for r in walk(rows) if omitted(r) and interactive(r)], [])
 
+    def test_guard_reaches_every_panel_the_core_validates(self):
+        # panel_contract.rs `validate` walks detail_panel items, toolbar, pages and an object fallback.
+        bad = lambda: {"text": "", "style": "warn", "compact": "omit"}
+        detail = {"items": [bad()], "toolbar": [bad()], "pages": [{"items": [bad()]}], "fallback": {"items": [bad()]}}
+        rows = transcript.enforce_presentation_contract([{"id": "r", "text": "t", "detail_panel": detail}])
+        leftovers = [row for panel in (detail, detail["pages"][0], detail["fallback"])
+                     for key in ("items", "toolbar") for row in panel.get(key, []) if "compact" in row]
+        self.assertEqual(leftovers, [])
+        self.assertEqual(rows[0]["detail_panel"]["items"][0]["style"], "warn")
+
+    def test_blank_safety_line_is_not_marked_omittable_at_its_source(self):
+        data = {("notice", "n"): (1, {"position": 1, "text": "first\n\nlast", "severity": "warn"})}
+        rows = transcript.rows(data, self.names, presentation=True, view={"tools": "show", "thinking": "show"})
+        self.assertEqual([row for row in walk(rows) if row.get("compact") == "omit" and row.get("style") in ("warn", "error")], [])
+
     def test_opened_whole_thought_pager_chips_are_display_only_too(self):
         data = entities("line\n" * ((95 * 1024) // 5))
         data["message", "m"][1]["__thinking_open__"] = True  # same flag the pager sets for an opened thought
