@@ -174,6 +174,45 @@ class GateTimeoutTests(unittest.TestCase):
                 listener.close(); worker.join(2)
                 self.assertFalse(worker.is_alive())
 
+    def test_health_evidence_is_byte_bounded_and_omits_native_payloads(self):
+        import harness_evidence as evidence
+        trace = evidence.Trace()
+        agents = ['r' + str(i) for i in range(64)]
+        reply = {'entry': {'version': 1, 'value': {'state': 'blocked_elsewhere',
+            'session': 's' * 10000, 'prompt': 'NEVER_COPY_PAYLOAD',
+            'refusal': {'kind': 'running_elsewhere', 'resources': ['r' * 10000] * 100}}}}
+        attempts = {rid: {'attempt': reply, 'handback': reply} for rid in agents}
+        for _ in range(10):
+            trace.health_failure('restart', {}, agents, attempts)
+        with tempfile.TemporaryDirectory(prefix='health-cap-') as temporary:
+            root = Path(temporary)
+            (root / 'state').mkdir()
+            trace.capture(root, root / 'out', 'post-stop')
+            text = (root / 'out/post-stop/health-failures.json').read_text()
+            self.assertLessEqual(len(text.encode()), evidence.FILE_BYTES)
+            self.assertNotIn('NEVER_COPY_PAYLOAD', text)
+            health = json.loads(text)
+            self.assertLessEqual(len(health['failures']), 4)
+            self.assertTrue(health['failures'][-1]['agents_truncated'])
+            refusal = health['failures'][-1]['agents'][0]['attempts']['attempt']['fields']['refusal']
+            self.assertEqual(refusal['resources_count'], 100)
+            self.assertTrue(refusal['resources_truncated'])
+
+    def test_failed_diagnostic_reads_are_metadata_not_retried_effects(self):
+        import harness_evidence as evidence
+        obj = upgrade.Upgrade.__new__(upgrade.Upgrade)
+        obj.trace = evidence.Trace()
+        calls = []
+        def failed(method, params, **kwargs):
+            calls.append(method)
+            raise TimeoutError('NEVER_COPY_ERROR_PAYLOAD')
+        obj.call = failed
+        obj.capture_health_failure('restart', ['r13'], {})
+        self.assertEqual(calls, ['operational.get', 'operational.get'])
+        row = obj.trace.health_failures[0]['agents'][0]
+        self.assertEqual(row['attempts']['attempt'], {'capture_error': 'TimeoutError'})
+        self.assertNotIn('NEVER_COPY_ERROR_PAYLOAD', json.dumps(row))
+
     def test_late_reply_and_bounded_labelled_pre_post_evidence(self):
         import harness_evidence as evidence
         with tempfile.TemporaryDirectory(prefix='gate-evidence-') as temporary:

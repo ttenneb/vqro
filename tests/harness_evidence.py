@@ -25,6 +25,60 @@ def tail(path, cap=FILE_BYTES):
         return stream.read(cap), size
 
 
+def scalar_fields(value, names):
+    """Explicit diagnostic metadata only; never copy messages, argv or native payloads."""
+    value = value if isinstance(value, dict) else {}
+    return {key: value[key][:128] if isinstance(value[key], str) else value[key]
+            for key in names if key in value and (isinstance(value[key], str) or
+                type(value[key]) in (bool, int) or value[key] is None)}
+
+
+def attempt_summary(reply):
+    if 'capture_error' in reply:
+        return {'capture_error': reply['capture_error']}
+    entry = reply.get('entry')
+    if not isinstance(entry, dict):
+        return {'present': False}
+    value = entry.get('value')
+    value = value if isinstance(value, dict) else {}
+    fields = scalar_fields(value, ('state', 'phase', 'kind', 'epoch', 'resource', 'source',
+                                   'session', 'native_id', 'binding_version', 'record_fingerprint'))
+    refusal = value.get('refusal')
+    if isinstance(refusal, dict):
+        fields['refusal'] = scalar_fields(refusal, ('kind', 'phase', 'source', 'runtime', 'session'))
+        resources = refusal.get('resources')
+        if isinstance(resources, list):
+            fields['refusal'].update(resources_count=len(resources),
+                resources=[item[:128] for item in resources[:8] if isinstance(item, str)],
+                resources_truncated=len(resources) > 8)
+    return {'present': True, 'version': entry.get('version'), 'fields': fields,
+            'fields_omitted': len(set(value) - set(fields))}
+
+
+def health_summary(phase, snapshot, agents, attempts):
+    rows = []
+    for rid in agents[:32]:
+        view = 'agents-' + rid
+        binding = snapshot.get('entries', {}).get('view/' + view)
+        binding = binding if isinstance(binding, dict) else {}
+        content = snapshot.get('live', {}).get(view)
+        items = content.get('items', []) if isinstance(content, dict) else []
+        items = items if isinstance(items, list) else []
+        types = {}
+        for item in items:
+            kind = item.get('type') if isinstance(item, dict) else None
+            kind = kind if kind in ('composer', 'text', 'button', 'table', 'input', 'row', 'column') else 'other'
+            types[kind] = types.get(kind, 0) + 1
+        rows.append({'agent': rid[:128], 'view': view[:128],
+            'binding': dict(present=bool(binding), version=binding.get('version'),
+                **scalar_fields(binding.get('value'), ('publication_paused', 'resource', 'agent_binding'))),
+            'live': {'present': isinstance(content, dict), 'item_count': len(items), 'types': types,
+                     'has_composer': bool(types.get('composer'))},
+            'attempts': {name: attempt_summary(reply) for name, reply in attempts.get(rid, {}).items()}})
+    return {'phase': phase[:128], 'clock': clock(), 'affected_count': len(agents),
+            'agents_truncated': len(agents) > 32, 'agents': rows}
+
+
 class Trace:
     def __init__(self, limit=2048):
         self.records = deque(maxlen=limit)
@@ -32,6 +86,11 @@ class Trace:
         self.lock = threading.Lock()
         self.uncertain = None
         self.limit = limit
+        self.health_failures = deque(maxlen=4)
+
+    def health_failure(self, phase, snapshot, agents, attempts):
+        with self.lock:
+            self.health_failures.append(health_summary(phase, snapshot, agents, attempts))
 
     def sent(self, method, request_id, connection, context):
         token = (connection, request_id)
@@ -86,7 +145,16 @@ class Trace:
         destination.mkdir(parents=True, exist_ok=True)
         with self.lock:
             data = {'records': list(self.records), 'uncertain': self.uncertain, 'limit': self.limit}
+            health = json.loads(json.dumps({'failures': list(self.health_failures)}))
         (destination / 'rpc.json').write_text(json.dumps(data, indent=2) + '\n')
+        while len(json.dumps(health).encode()) + 1 > FILE_BYTES:
+            health['truncated'] = True
+            if len(health['failures']) > 1:
+                health['failures'].pop(0)
+            else:
+                health['failures'][0]['agents'].pop()
+                health['failures'][0]['agents_truncated'] = True
+        (destination / 'health-failures.json').write_text(json.dumps(health) + '\n')
         files = [root / 'core.log', root / 'state/events.jsonl']
         files += sorted((root / 'state').rglob('*.log'))[:MAX_LOGS]
         manifest = []

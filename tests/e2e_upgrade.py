@@ -264,12 +264,32 @@ class Upgrade:
         self.receipt()
         return rc
 
+    def capture_health_failure(self, phase, agents, snapshot):
+        # Read-only, best effort, one bounded window; never replay a restore effect.
+        deadline = time.monotonic() + 5
+        attempts = {}
+        for rid in agents[:32]:
+            view = 'agents-' + rid
+            attempts[rid] = {}
+            for name, key in (('attempt', view), ('handback', 'handback/' + view)):
+                try:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('diagnostic window exhausted')
+                    attempts[rid][name] = self.call('operational.get', {
+                        'domain': 'agent-restore', 'key': 'operational/agent-restore/' + key}, deadline=deadline)
+                except Exception as error:
+                    attempts[rid][name] = {'capture_error': type(error).__name__}
+        self.trace.health_failure(phase, snapshot, agents, attempts)
+
     def health(self, phase):
+        observed = {}
         def missing_panels():
             agents = getattr(self, 'agents', [])
             if not agents:
                 return []
-            live = self.snapshot().get('live', {})
+            nonlocal observed
+            observed = self.snapshot()
+            live = observed.get('live', {})
             return [rid for rid in agents if not any(row.get('type') == 'composer'
                     for row in live.get('agents-' + rid, {}).get('items', []))]
         def running():
@@ -285,8 +305,11 @@ class Upgrade:
                (row.get('enabled', True) and not row.get('running')) or
                row.get('crashes_total', row.get('crashes', 0)) or row.get('failure') or row.get('manifest_error')}
         missing = missing_panels()
-        return self.check(phase + ': every enabled declared extension running, zero crashes', not bad and not missing,
-                          json.dumps({'extensions': bad, 'agent_panels_missing': missing}))
+        result = self.check(phase + ': every enabled declared extension running, zero crashes', not bad and not missing,
+                            json.dumps({'extensions': bad, 'agent_panels_missing': missing}))
+        if not result:
+            self.capture_health_failure(phase, missing or getattr(self, 'agents', []), observed)
+        return result
 
     def seed(self):
         wait(lambda: all(any(c.get('name') == name and c.get('available') for c in self.call('command.list')['commands'])
@@ -302,7 +325,8 @@ class Upgrade:
         runtimes = []
         for i in range(FIXTURE['agents']):
             runtimes.append({'name': f'upgrade-{i}', 'argv': [python(), str(self.root / 'fake_pi.py'),
-                '--bridge-e2e', '--history-file', str(self.root / 'history.json'),
+                '--bridge-e2e', '--session-id-prefix', f'upgrade-agent-{i:02}',
+                '--history-file', str(self.root / 'history.json'),
                 '--trace-file', str(self.root / f'pi-{i}.jsonl')],
                 'bridge_env': {'PATH': self.env['PATH']}})
         self.apply([{'op': 'set', 'key': 'doc/settings/pi', 'value': {'runtimes': runtimes}}])
@@ -353,6 +377,11 @@ class Upgrade:
         self.check('base: live-shaped seed has 15 native fake Pi agents, 3 shells, 2 ordinary workspaces',
                    len(self.agents) >= 12 and len(self.layouts) >= 2 and len(self.terminals) == 3 and
                    all(any(row['id'] == rid and row.get('available') for row in resources) for rid in self.agents))
+        sessions = {rid: next((row.get('data', {}).get('agent', {}).get('session', {}).get('id')
+                              for row in resources if row['id'] == rid), None) for rid in self.agents}
+        self.check('base: fake Pi native session ids are distinct',
+                   all(isinstance(value, str) and value for value in sessions.values()) and
+                   len(set(sessions.values())) == len(self.agents), json.dumps(sessions))
         self.check('base: fake native runtimes inherit no real Herdr or bootstrap credentials',
                    all(trace['herdr_in_child'] is False and trace['bootstrap_in_child'] is False for trace in traces))
         self.check('base: old paused panel and restore menu are persisted',

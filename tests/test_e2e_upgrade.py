@@ -51,6 +51,7 @@ class UpgradeTests(unittest.TestCase):
             def check(self, name, condition, detail):
                 return condition
         fake = Fake()
+        fake.capture_health_failure = Mock()
         fake.rows = {'good': {'enabled': True, 'running': True, 'crashes_total': 0},
                      'off': {'enabled': False, 'running': False}}
         with patch.object(upgrade, 'wait', side_effect=lambda predicate, _: predicate() or (_ for _ in ()).throw(AssertionError())):
@@ -81,6 +82,7 @@ class UpgradeTests(unittest.TestCase):
             def check(self, name, condition, detail):
                 return condition
         fake = Fake()
+        fake.capture_health_failure = Mock()
         with patch.object(upgrade, 'wait', side_effect=lambda predicate, _: predicate() or (_ for _ in ()).throw(AssertionError())):
             self.assertFalse(upgrade.Upgrade.health(fake, 'test'))
             fake.live = {'agents-r1': {'items': [{'type': 'composer'}]}}
@@ -201,6 +203,79 @@ class UpgradeTests(unittest.TestCase):
         source = (upgrade.REPO / 'scripts/check.sh').read_text()
         self.assertIn('VQRO_UPGRADE_SCRATCH="${VQRO_UPGRADE_SCRATCH:-}"', source)
         self.assertIn('"VQRO_UPGRADE_SCRATCH"', (upgrade.REPO / 'scripts/check_lifetime.py').read_text())
+
+    def test_fake_session_ids_opt_in_and_preserve_default_and_new_sessions(self):
+        commands = '\n'.join(json.dumps({'id': str(i), 'type': kind}) for i, kind in enumerate(
+            ('get_state', 'new_session', 'get_state', 'get_session_stats'))) + '\n'
+        with tempfile.TemporaryDirectory(prefix='upgrade-session-') as temporary:
+            observed = []
+            for prefix in (None, 'upgrade-agent-00', 'upgrade-agent-01'):
+                argv = [sys.executable, str(upgrade.REPO / 'tests/fixtures/fake_pi.py')]
+                if prefix:
+                    argv += ['--session-id-prefix', prefix]
+                result = subprocess.run(argv, input=commands, text=True, capture_output=True,
+                    env={'HOME': temporary, 'PATH': '/usr/bin:/bin'}, check=True, timeout=5)
+                replies = [json.loads(line) for line in result.stdout.splitlines()]
+                ids = [row['data']['sessionId'] for row in replies if 'sessionId' in row.get('data', {})]
+                self.assertEqual(ids, [f'{prefix or "fixture"}-1', f'{prefix or "fixture"}-2', f'{prefix or "fixture"}-2'])
+                observed.append(ids[0])
+            self.assertEqual(len(set(observed)), 3)
+
+    def test_upgrade_seed_configures_a_distinct_native_session_prefix_per_agent(self):
+        obj = upgrade.Upgrade.__new__(upgrade.Upgrade)
+        with tempfile.TemporaryDirectory(prefix='upgrade-seed-') as temporary:
+            obj.root, obj.env, obj.step = Path(temporary), {'PATH': '/usr/bin:/bin'}, {}
+            obj.apply = Mock()
+            obj.call = Mock(return_value={'commands': [{'name': name, 'available': True}
+                for name in ('pi.new', 'tabs.open', 'agents.show')]})
+            obj.launch_agent = Mock(side_effect=StopIteration('configuration captured'))
+            with self.assertRaises(StopIteration), patch.object(upgrade, 'wait', side_effect=lambda fn, _: fn()):
+                obj.seed()
+            runtimes = obj.apply.call_args_list[1].args[0][0]['value']['runtimes']
+            self.assertTrue(all('--session-id-prefix' in row['argv'] for row in runtimes))
+            prefixes = [row['argv'][row['argv'].index('--session-id-prefix') + 1] for row in runtimes]
+            self.assertEqual(len(prefixes), upgrade.FIXTURE['agents'])
+            self.assertEqual(len(set(prefixes)), len(prefixes))
+
+    def test_failed_health_retains_only_bounded_binding_live_and_attempt_metadata(self):
+        from harness_evidence import Trace
+        obj = upgrade.Upgrade.__new__(upgrade.Upgrade)
+        obj.agents, obj.trace = ['r13'], Trace()
+        secret = 'DO_NOT_RETAIN_NATIVE_PAYLOAD'
+        snapshot = {'entries': {'view/agents-r13': {'version': 9, 'value': {
+            'resource': 'r13', 'publication_paused': True, 'items': [{'text': secret}]}}},
+            'live': {'agents-r13': {'items': [{'type': 'text', 'text': secret}]}}}
+        obj.snapshot = Mock(return_value=snapshot)
+        calls = []
+        def call(method, params=None, **kwargs):
+            calls.append((method, params))
+            if method == 'extension.list':
+                return {'extensions': {'agents': {'running': True}}}
+            self.assertEqual(method, 'operational.get')
+            return {'entry': {'version': 4, 'value': {'state': 'blocked_elsewhere',
+                'refusal': {'kind': 'running_elsewhere', 'resources': ['r19'], 'message': secret},
+                'record': {'prompt': secret}, 'argv': [secret]}}}
+        obj.call = call
+        obj.check = lambda name, condition, detail: condition
+        with patch.object(upgrade, 'wait', side_effect=AssertionError('not settled')):
+            self.assertFalse(obj.health('second restart'))
+        self.assertEqual(len(obj.trace.health_failures), 1)
+        row = obj.trace.health_failures[0]['agents'][0]
+        self.assertTrue(row['binding']['publication_paused'])
+        self.assertEqual(row['binding']['resource'], 'r13')
+        self.assertEqual(row['live']['types'], {'text': 1})
+        self.assertFalse(row['live']['has_composer'])
+        self.assertEqual(row['attempts']['attempt']['fields']['state'], 'blocked_elsewhere')
+        self.assertEqual([params['key'] for method, params in calls if method == 'operational.get'],
+            ['operational/agent-restore/agents-r13', 'operational/agent-restore/handback/agents-r13'])
+        with tempfile.TemporaryDirectory(prefix='upgrade-health-') as temporary:
+            root = Path(temporary)
+            (root / 'state').mkdir()
+            obj.trace.capture(root, root / 'evidence', 'pre-cleanup')
+            text = (root / 'evidence/pre-cleanup/health-failures.json').read_text()
+            self.assertNotIn(secret, text)
+            self.assertLessEqual(len(text.encode()), 65536)
+            self.assertEqual(len(json.loads(text)['failures']), 1)
 
     def test_fake_pi_reports_retained_synthetic_history_without_model_or_config(self):
         with tempfile.TemporaryDirectory(prefix='upgrade-unit-') as temporary:

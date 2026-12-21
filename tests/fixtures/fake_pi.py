@@ -16,6 +16,8 @@ MODELS = [{"id": "fake-small", "name": "Fake Small", "provider": "fixture", "rea
 config = {"model": MODELS[0], "thinkingLevel": "off", "steeringMode": "one-at-a-time",
           "followUpMode": "one-at-a-time", "autoCompactionEnabled": True}
 session = 1
+# Opt in to distinct native identities across fixture processes; retain old defaults.
+session_prefix = sys.argv[sys.argv.index('--session-id-prefix') + 1] if '--session-id-prefix' in sys.argv else 'fixture'
 # --metadata FILE: answer Pi's metadata requests with responses recorded from a real Pi
 # (tests/fixtures/pi_metadata_1.5.2.json): real sizes and shapes, e.g. a model list over 256 KiB.
 recorded = None
@@ -125,7 +127,7 @@ for line in sys.stdin.buffer:
     trace(command)
     kind = command["type"]
     if kind == "get_state":
-        reply(command, {"isStreaming": active, "isCompacting": False, **config, "sessionId": f"fixture-{session}",
+        reply(command, {"isStreaming": active, "isCompacting": False, **config, "sessionId": f"{session_prefix}-{session}",
                         "messageCount": len(accepted), "pendingMessageCount": len(steering) + len(follow)})
         # New Pi sessions do not fetch unbounded get_messages. Publish synthetic retained
         # history once through the same native event path as the real runtime.
@@ -185,7 +187,7 @@ for line in sys.stdin.buffer:
         reply(command, {"messages": messages, "commands": []})
     elif kind == "get_session_stats":
         # Pi1.5.2 shape: context occupancy may be unknown; aggregate cost has no currency/basis.
-        reply(command, {"sessionId": f"fixture-{session}", "tokens": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
+        reply(command, {"sessionId": f"{session_prefix}-{session}", "tokens": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
                         "contextUsage": {"tokens": None, "contextWindow": 4096, "percent": None}, "cost": 0})
     elif kind == "prompt":
         message = command.get("message")
