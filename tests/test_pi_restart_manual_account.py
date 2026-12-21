@@ -17,7 +17,7 @@ class ManualAccount(unittest.TestCase):
         self.b = dict(self.a,id='b',label='B',native_provider='alias-b')
         rows = [self.a,self.b,dict(self.b,id='duplicate',label='Same B'),
                 dict(self.b,id='other',provider='other-provider',native_provider='alias-other'),
-                dict(self.b,id='api',kind='api_key',secret_ref='opaque-fixture-ref')]
+                dict(self.b,id='api',kind='api_key')]
         case.ext.entries['doc/settings/accounts'] = {'version':7,'value':{'accounts':rows}}
         case.ext.entries['doc/settings/accounts-policy'] = {'version':1,'value':{'blocked':'notify'}}
         case.native['account'] = {'id':'a','provider':'fake-provider','native_provider':'alias-a'}
