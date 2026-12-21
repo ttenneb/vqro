@@ -346,6 +346,8 @@ run_steps() {
 }
 
 no_warnings() {  # build everything; any compiler warning fails (cargo replays cached ones)
+  # The caller's existing target flock covers provenance, cleaning and both builds.
+  "${CARGO[@]}" "$VQRO_PYTHON" "$REPO/scripts/check_target.py" "$REPO" "$TARGET" || return 1
   "${CARGO[@]}" cargo build --all-targets 2>&1 | tee /dev/stderr | grep -q '^warning' && return 1
   "${CARGO[@]}" cargo build --all-targets >/dev/null 2>&1
 }

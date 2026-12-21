@@ -1019,7 +1019,10 @@ step cargo-test true
     def test_zero_warning_build_rejects_warnings_and_compiler_errors(self):
         for output, code, expected in (('', 0, 'pass'), ('warning: fixture', 0, 'fail'), ('', 9, 'fail')):
             with self.subTest(output=output, code=code):
-                commands = ("CARGO=()\ncargo() { printf '%s\\n' " + shlex.quote(output) +
+                # Checkout provenance has its own actual-build controls; isolate compiler grading here.
+                commands = ('TARGET=$LOGS/target\nCARGO=(guarded_cargo)\n'
+                            'guarded_cargo() { if [ "$1" = "$VQRO_PYTHON" ]; then return 0; fi; "$@"; }\n'
+                            "cargo() { printf '%s\\n' " + shlex.quote(output) +
                             f'; return {code}; }}\nstep build-zero-warnings no_warnings\n')
                 result, receipt, _ = self.gate(commands)
                 self.assertEqual(receipt['result'], expected, result.stderr)

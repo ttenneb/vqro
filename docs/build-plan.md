@@ -1,5 +1,14 @@
 # Build plan
 
+## Shared target checkout provenance (2026-12-21, candidate)
+
+The existing gate build step records the canonical absolute checkout and HEAD in a small target-local marker.
+A missing, corrupt or different-checkout marker triggers package-scoped cleaning of all workspace members
+before building, under the caller's existing target lock. Same-checkout builds remain warm even when HEAD
+changes; HEAD is diagnostic, not a cold-build policy. Failed cleaning or marker publication fails the build
+step rather than trusting ambiguous artifacts. RED-first tests use fake Cargo and private targets to exercise
+the actual build function, workspace-member selection, warm builds and safe defaults. No gate/install run.
+
 ## Keep Pi conversation through private UI churn (2026-12-20, candidate)
 
 Fire-and-forget status/widget/title/editor publications previously minted fresh private `_ui` entities and
