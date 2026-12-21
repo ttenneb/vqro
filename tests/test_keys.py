@@ -34,9 +34,23 @@ class KeysTests(unittest.TestCase):
     def bindings(self):
         return {k: e['value'] for k, e in self.ext.entries.items() if k.startswith(self.mod.PREFIX)}
 
-    def test_startup_defaults_publish_without_persistent_writes(self):
+    def test_problems_prefix_binding_ships_for_every_profile_without_taking_enter(self):
+        import json
+        expected = json.loads((Path(__file__).parent / 'fixtures/client/problems-binding.json').read_text())['binding']
+        self.assertEqual(self.ext.value('binding/keys.problems'), expected)
+        for name in self.mod.PROFILES:
+            self.apply(name)
+            self.assertEqual(self.ext.value('binding/keys.problems'), expected)
+            self.assertFalse(any(v.get('key') == 'Enter' for v in self.bindings().values()))
+            self.assertNotEqual(expected['key'], '!', 'built-in recovery remains untouched')
+            self.assertEqual(self.mod.binding_ops(name), [], 'common binding stays idempotent')
+
+    def test_startup_defaults_publish_problems_without_changing_prefix_or_profile(self):
         self.assertEqual(self.mod.current(), 'vqro')
-        self.assertEqual(self.ext.transactions, [])
+        self.assertEqual(len(self.ext.transactions), 1)
+        self.assertEqual([op['key'] for op in self.ext.transactions[0]], ['binding/keys.problems'])
+        self.assertIsNone(self.ext.value(self.mod.STATE))
+        self.assertIsNone(self.ext.value(self.mod.TUI))
         self.assertEqual(self.ext.live['keys']['profile'], 'vqro')
         self.assertEqual([p['value'] for p in self.ext.live['keys']['profiles']], ['vqro', 'tmux', 'screen'])
         self.assertEqual(set(self.ext.handlers), {'keys.profile'})
@@ -60,8 +74,9 @@ class KeysTests(unittest.TestCase):
     def test_profile_switch_is_one_cas_transaction_and_preserves_other_tui_settings(self):
         self.ext.entries[self.mod.TUI] = {'version': 8, 'value': {'mouse': False, 'key_labels': 'symbols'}}
         self.ext.entries[self.mod.STATE] = {'version': 4, 'value': {'profile': 'vqro'}}
+        before = len(self.ext.transactions)
         self.apply('tmux')
-        self.assertEqual(len(self.ext.transactions), 1)
+        self.assertEqual(len(self.ext.transactions), before + 1)
         ops = {op['key']: op for op in self.ext.transactions[-1]}
         self.assertEqual((ops[self.mod.TUI]['expect'], ops[self.mod.STATE]['expect']), (8, 4))
         self.assertEqual(self.ext.value(self.mod.TUI), {'mouse': False, 'key_labels': 'symbols', 'prefix': 'C-b'})
@@ -85,7 +100,7 @@ class KeysTests(unittest.TestCase):
         self.assertEqual(set(self.bindings()), {self.mod.PREFIX + k for k in self.mod.PROFILES['screen']['keys']})
         self.assertEqual(self.ext.value(self.mod.TUI)['prefix'], 'C-a')
         self.apply('vqro')
-        self.assertEqual(self.bindings(), {})
+        self.assertEqual(set(self.bindings()), {'binding/keys.problems'})
         self.assertEqual(self.ext.value(self.mod.TUI)['prefix'], 'C-g')
 
     def test_binding_ops_are_idempotent_and_do_not_mutate_profile_data(self):

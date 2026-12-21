@@ -777,6 +777,10 @@ export class App {
   }
 
   clientCommand(name: string, args: Json, ctx: Json, popupReply = false) {
+    if(name==="client.panel"&&ctx.panel==null){
+      const leaf=this.leaves[this.focus];
+      if(leaf&&this.viewKind(leaf.view)==="panel")ctx={...ctx,panel:this.keyOf(leaf),panel_view:leaf.view};
+    }
     if((args.occurrence||ctx.occurrence)&&typeof ctx.layout==="string"&&ctx.layout!==this.win.shown(this.ws)){this.message="Occurrence belongs to another layout";return;}
     if(args.occurrence&&typeof args.view==="string"&&args.view!==args.occurrence.view){this.message="Invalid occurrence/view mismatch";return;}
     const requestedView=args.occurrence?.view??args.view??(typeof args.panel==="string"&&!args.panel.startsWith("[")&&args.panel!=="@popup"?args.panel:null),root=this.layoutRoot();

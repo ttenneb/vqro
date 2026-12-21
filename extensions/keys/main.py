@@ -3,7 +3,8 @@
 
 A profile is an opinion about keys (D17), so it lives here and not in the client. Its bindings are
 `binding/keys.*` entries owned by `keys` with priority 10, so they override extensions' own keys
-(priority 0) without deleting them; switching profiles removes the previous profile's bindings.
+(priority 0) without deleting them; switching profiles removes the previous profile's specific bindings,
+while common bindings remain available.
 Switching also sets the client prefix (`doc/settings/tui.prefix`); changing the prefix afterwards
 (Settings > Keys) keeps the profile. The active profile is `doc/keys/profile`. The profile list is
 published live as view `keys` (`{profile, profiles: [{label, value}]}`) for the settings page.
@@ -40,9 +41,14 @@ SPLIT_SIDE = {"dir": "right"}
 SPLIT_STACK = {"dir": "down"}
 PICK_TAB = dict(pick="resource")  # choose a terminal; tabs.show activates its tab or opens one
 
+COMMON_KEYS = {
+    # B is free in every shipped profile. Keep ! for recovery and Enter for row activation.
+    "problems": b("B", "client.panel", "Problems", args={"action": "status"}, scope="prefix", when={"kind": "panel"}),
+}
+
 PROFILES = {
-    # vqro: the client's defaults and the extensions' own keys, nothing added.
-    "vqro": {"label": "vqro (C-g)", "prefix": "C-g", "keys": {}},
+    # vqro: the client's defaults, extensions' own keys and the common Problems shortcut.
+    "vqro": {"label": "vqro (C-g)", "prefix": "C-g", "keys": dict(COMMON_KEYS)},
     # tmux's default prefix key table (`tmux list-keys -T prefix`), mapped onto vqro commands.
     # Gaps (no vqro command): l last window, ] paste (copy mode is scroll mode: select with the mouse), q display-panes (vqro's q quit stays),
     # $ ( ) rename/cycle sessions, f find, t clock, i info, ~ messages, D/L clients.
@@ -52,6 +58,7 @@ PROFILES = {
     # safe mode is reached from the prefix menu or the vqro badge. Resize steps are percentages (tmux uses
     # cells): Ctrl-arrows 2%, Alt-arrows 10%. Layouts: M-1 even-h, M-2 even-v, M-3 main-h, M-4 main-v, M-5 tiled.
     "tmux": {"label": "tmux (C-b)", "prefix": "C-b", "keys": {
+        **COMMON_KEYS,
         "split-h": b("%", "panes.split", "split side by side", args=SPLIT_SIDE),
         "split-v": b('"', "panes.split", "split stacked", args=SPLIT_STACK),
         "close-pane": b("x", "panes.close", "close pane (program keeps running)"),
@@ -94,6 +101,7 @@ PROFILES = {
     # Differences: k kills the program but its pane stays (showing it ended) until closed; " picks
     # from every terminal rather than this session's windows.
     "screen": {"label": "screen (C-a)", "prefix": "C-a", "keys": {
+        **COMMON_KEYS,
         "new-tab": b("c", "tabs.open", "new shell in a tab"),
         "new-tab-c": b("C-c", "tabs.open", "new shell in a tab", hidden=True),
         "next-tab": b("n", "client.tab", "next tab", args={"to": "next"}),

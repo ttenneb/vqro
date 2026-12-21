@@ -3089,6 +3089,12 @@ impl App {
 
     /// `client.*` commands are mechanism handled here; everything else goes to the core with context.
     fn run_command(&mut self, name: &str, args: Value, ctx: Value, at: Option<Position>) {
+        let mut ctx=ctx;
+        if name=="client.panel"&&ctx["panel"].is_null() {
+            if let Some(key)=self.leaves.get(self.focus).cloned().filter(|key|self.view_kind(key)=="panel") {
+                ctx["panel"]=json!(key);ctx["panel_view"]=json!(self.real_view(&key));
+            }
+        }
         let args=if name=="client.panel"{let Some(args)=self.occurrence_target(name,&args,&ctx,"panel")else{return};args}else{args};
         // Detail row ids are local to their owner. Never retarget a stale menu to another owner's same id.
         if matches!(name, "client.copy" | "client.panel") {
@@ -7606,6 +7612,34 @@ mod tests {
         assert!(!rows[0].expanded, "only the expander opens");
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
         assert_eq!(app.message, "running workspaces.open…", "keyboard activation is unchanged");
+    }
+
+    #[tokio::test]
+    async fn shipped_problems_prefix_binding_reaches_focused_panel_without_stealing_enter() {
+        let fixture:Value=serde_json::from_str(include_str!("../../tests/fixtures/client/problems-binding.json")).unwrap();
+        for count in [0,1,2] {
+            let (mut app,_)=app();
+            let mut items=vec![json!({"id":"ordinary","text":"Ordinary action","command":"client.palette"})];
+            for n in 0..count {items.push(json!({"id":format!("condition{n}"),"text":"Tests unavailable","display_hint":"status","command":"client.prefix"}));}
+            items.push(json!({"id":"draft","type":"composer","command":"send","prefill":"retained draft"}));
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"extension/keys":{"value":{"enabled":true}},"binding/keys.problems":{"value":fixture["binding"]},"view/p":{"value":{"kind":"panel","items":items}}}}));
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,18)).unwrap();
+            terminal.draw(|f|{app.draw_view(f,"p",Rect::new(0,0,80,18),true,&Palette::default(),&Icons::default());}).unwrap();
+            app.leaves=vec!["p".into()];app.hit.leaves=vec![("p".into(),Rect::new(0,0,80,18),Rect::new(1,1,78,16))];
+            app.pstate.get_mut("p").unwrap().editing=Some("draft".into());
+            app.on_key(KeyEvent::new(KeyCode::Char('g'),KeyModifiers::CONTROL));
+            assert!(app.prefix_items().iter().any(|r|r.label=="Problems"&&r.key.as_deref()==Some("B")));
+            app.on_key(KeyEvent::new(KeyCode::Char('B'),KeyModifiers::NONE));
+            assert!(match count{0=>app.overlay.is_none(),1=>matches!(app.overlay,Some(Overlay::Prefix{..})),_=>matches!(app.overlay,Some(Overlay::Popup{..}))},"prefix binding must dispatch from focused-panel context (count={count})");
+            let selected=app.prefix_items().iter().position(|r|r.label=="Problems").unwrap();
+            app.overlay=Some(Overlay::Prefix{sel:selected});app.on_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+            assert!(match count{0=>app.overlay.is_none(),1=>matches!(app.overlay,Some(Overlay::Prefix{..})),_=>matches!(app.overlay,Some(Overlay::Popup{..}))},"prefix-menu Enter dispatch (count={count})");
+            assert_eq!(app.pstate["p"].composers["draft"].editor.string(),"retained draft");assert!(app.command_submissions.is_empty());
+            app.overlay=None;app.pstate.get_mut("p").unwrap().editing=None;app.pstate.get_mut("p").unwrap().sel=0;
+            app.on_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));assert!(matches!(app.overlay,Some(Overlay::Palette{..})),"plain Enter retains row activation");
+        }
+        let (mut app,_)=app();app.ws.entries.insert("view/t".into(),json!({"kind":"terminal"}));app.leaves=vec!["t".into()];
+        app.run_command("client.panel",json!({"action":"status"}),json!({}),None);assert!(app.overlay.is_none(),"no focused-panel fallback from a terminal");
     }
 
     #[tokio::test]

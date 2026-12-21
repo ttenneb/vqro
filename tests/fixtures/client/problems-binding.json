@@ -1,0 +1,12 @@
+{
+  "binding": {
+    "key": "B",
+    "command": "client.panel",
+    "args": {"action": "status"},
+    "label": "Problems",
+    "scope": "prefix",
+    "when": {"kind": "panel"},
+    "owner": "keys",
+    "priority": 10
+  }
+}

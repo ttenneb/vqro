@@ -1965,7 +1965,9 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   `client.panel {action: "reveal", row: "row-id", panel?: "view-key", pane?: "list"|"detail"}` finds a row
   anywhere in that panel's published tree, including collapsed/folded ancestors and `child_table` groups;
   expands every ancestor, selects its visible row and clears manual scrolling to bring it into view. The default
-  panel is `context.panel` (using `context.panel_view` for its content); explicit `panel` targets a view already
+  panel is `context.panel` (using `context.panel_view` for its content). Rust and OpenTUI fall back to the focused
+  panel when `context.panel` is absent, so prefix bindings can invoke `client.panel` directly; a focused non-panel
+  supplies no fallback. An explicit `panel` targets a view already
   shown in this window, either a pane leaf or the current popup (whose state is `@popup`). It does not open hidden
   panels. An unknown id or a panel not shown produces only a message, leaving selection, expansion and scroll
   unchanged. It switches pages if necessary, and clears only filters or facet choices that hide the target
@@ -2095,9 +2097,12 @@ New row types, components and view kinds are progressive enhancements: every cli
   or a valid short form (clients may prefer short in narrow panes); if neither fits, keep the item inline.
   Append ` +N` only if it also fits B; otherwise omit the count. Never ellipsize/truncate a condition to lift it,
   and never replace a fitting condition merely to make the count fit. Clicking it or invoking pane-scoped
-  `client.panel {action:"status"}` (bind Enter in the desired pane scope) runs the one item's action; several
+  `client.panel {action:"status"}` runs the one item's action; several
   items open a small client-local Problems panel, with each headline, action button and collapsed Details.
-  Esc closes that panel. Actions retain the originating pane context, not a new core view's identity.
+  Esc closes that panel. The bundled keys extension provides **prefix B → Problems** on panel panes in every
+  profile, including the prefix-menu entry; plain Enter remains row activation. With no status-presence field in
+  `when`, the shortcut is also visible on empty panels and does nothing there. This binding is extension policy,
+  not a client/core default. Actions retain the originating pane context, not a new core view's identity.
   The text client puts all status items and their numbered `do` actions in its heading/status area.
   No core API, transaction or persisted view is added. Unsupported clients ignore the hint and show the ordinary
   inline item with its ordinary action and children; do not publish a duplicate inline copy. A single item with
