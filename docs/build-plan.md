@@ -17,7 +17,12 @@ fail. No model, backend, live state or release gate is used by these controls.
 
 The existing gate build step records the canonical absolute checkout and HEAD in a small target-local marker.
 A missing, corrupt or different-checkout marker triggers package-scoped cleaning of all workspace members
-before building, under the caller's existing target lock. Same-checkout builds remain warm even when HEAD
+before building. The gate now owns `<target>/.vqro-check.lock` across the whole workload, acquired after
+owned-service bootstrap. Standalone preparation takes that same lock and reuses an inherited descriptor
+without unlocking its parent. Legacy outer `<target>.lock` wrappers nest in fixed external-then-internal
+order; internal holders never request the external lock. Contenders report that they are waiting rather than
+running unprotected. Tests cover concurrent gate-style holders, external nesting, standalone contention and
+inherited-descriptor reentrancy. Same-checkout builds remain warm even when HEAD
 changes; HEAD is diagnostic, not a cold-build policy. Failed cleaning or marker publication fails the build
 step rather than trusting ambiguous artifacts. RED-first tests use fake Cargo and private targets to exercise
 the actual build function, workspace-member selection, warm builds and safe defaults. A real Cargo regression
