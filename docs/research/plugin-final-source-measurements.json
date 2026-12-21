@@ -1,7 +1,7 @@
 {
   "v": 1,
   "scope": "source bytes only; not native or release qualification",
-  "pi_testing_source": "remeasured source bytes for nonblocking optional startup baseline and session-scoped background testing, fail-closed atomic expected-generation admission, bounded error/rescheduling and cancellable finish, with setup-only policy guidance excluding non-setup research/project commits; exact identity in assets[].sha256; new content-derived package revision, no native qualification transfer",
+  "pi_testing_source": "remeasured source bytes for nonblocking optional startup baseline and session-scoped background testing, fail-closed atomic expected-generation admission, bounded error/rescheduling and cancellable finish, with setup-only policy guidance excluding non-setup research/project commits, and structured testing condition observations for pane status controls; exact identity in assets[].sha256; new content-derived package revision, no native qualification transfer",
   "producer": "scripts/install_observer_assets.py",
   "assets": [
     {
@@ -55,8 +55,8 @@
     },
     {
       "path": "integrations/pi/vqro-testing.ts",
-      "sha256": "95b4411ac797e37bb89ddb8ae6d7bdec67b47635477a616aa19824307d95f735",
-      "size": 38554,
+      "sha256": "06414ef221282ef67cf1f89a8bfb77bd347d6373f326a8480edc15aba9c0c07c",
+      "size": 39842,
       "staged_source_mode": 420,
       "native_asset_mode": 384
     }
