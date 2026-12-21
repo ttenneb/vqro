@@ -114,6 +114,22 @@ class LaunchReviewTests(unittest.TestCase):
         self.assertIn('NOT set up yet', answer['notice'])
         self.assertEqual(self.setup_effects(), [])
 
+    def test_waiting_callback_cannot_start_setup_after_its_deadline(self):
+        now = [0.0]
+        self.core.command_deadline = lambda **_: 30.0
+        clock = types.SimpleNamespace(monotonic=lambda: now[0])
+        def expired_wait(timeout=None):
+            self.core.register_agent()
+            now[0] = 30.0
+            return False
+        with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock), \
+             patch.object(self.core._agent_launches.changed, 'wait', side_effect=expired_wait):
+            answer = self.core.handlers['codex.new']({})
+        self.assertFalse(answer['ready'])
+        self.assertEqual(answer['state'], 'starting')
+        self.assertIn('agent registered', answer['notice'])
+        self.assertEqual(self.setup_effects(), [])
+
     def test_budget_expiry_during_setup_reports_partial_and_is_never_replayed(self):
         now = [0.0]
         self.core.command_deadline = lambda **_: 30.0

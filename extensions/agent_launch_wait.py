@@ -476,6 +476,7 @@ class Launches:
                 'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host, 'launcher': self.ext.name}}}
 
     def wait(self, record):
+        waited = False
         try:
             with rpc_budget(self.ext, record['deadline']):
                 with phase(self.ext, 'registration', record['host']['id']), self.changed:
@@ -484,14 +485,22 @@ class Launches:
                         if state not in ('starting', 'ready', 'unknown'):
                             return record['failure'](state, record['observed_host'],
                                 report=record['deadline'] - time.monotonic() > REPLY_MARGIN + 1)
-                        left = record['deadline'] - REPLY_MARGIN - SETUP_RESERVE - time.monotonic()
-                        if left <= 0 or (state == 'unknown' and record['observation_error']):
-                            return self.starting(record, registered=state == 'ready', unknown=state == 'unknown')
-                        if state == 'ready':
+                        remaining = record['deadline'] - REPLY_MARGIN - time.monotonic()
+                        left = remaining - SETUP_RESERVE
+                        # state() reads the current cache, independent of the locator
+                        # worker (which may be waiting for an RPC). An admitted wait
+                        # still owns its setup reserve at the cutoff: consume cached
+                        # readiness before returning starting, even without a signal.
+                        # A callback arriving short of the reserve cannot start a new
+                        # sequence, nor can an admitted but expired callback do so.
+                        if state == 'ready' and remaining > 0 and (left > 0 or waited):
                             record['cancel'].clear()
                             record['setup_deadline'] = record['deadline']
                             record['stage'] = 'setting_up'
                             break
+                        if left <= 0 or (state == 'unknown' and record['observation_error']):
+                            return self.starting(record, registered=state == 'ready', unknown=state == 'unknown')
+                        waited = True
                         self.changed.wait(left)
                 with rpc_budget(self.ext, record['deadline'], record['cancel']):
                     return self.complete(record, resource, deferred=False)

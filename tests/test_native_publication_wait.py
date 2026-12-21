@@ -168,6 +168,74 @@ class PublicationTests(unittest.TestCase):
         if errors:
             raise errors[0]
 
+    def test_registration_cutoff_checks_snapshot_while_locator_rpc_is_busy(self):
+        for available in (True, False):
+            with self.subTest(available=available):
+                core = EventCore()
+                core.inventory['r1'] = copy.deepcopy(core.host)
+                core.resources['r1'] = copy.deepcopy(core.host)
+                manager = agent_launch_wait.install(core)
+                blocked, release, finished = threading.Event(), threading.Event(), threading.Event()
+                original_apply = core.apply
+                def apply(ops, note, **kwargs):
+                    if any(op['op'] == 'set' and op['key'].startswith(agent_launch_wait.PREFIX) for op in ops):
+                        blocked.set()
+                        try:
+                            if not release.wait(3):
+                                raise AssertionError('locator RPC was not released')
+                            return original_apply(ops, note, **kwargs)
+                        finally:
+                            finished.set()
+                    return original_apply(ops, note, **kwargs)
+                core.apply = apply
+                completions = []
+                def complete(resource, *, deferred):
+                    completions.append(resource['id'])
+                    return {'ready': True, 'agent': resource['id'], 'host': 'r1'}
+                record = manager.add(core.host, complete, lambda *args, **kw: self.fail('host is live'),
+                                     ticket=manager.reserve(),
+                                     deadline=time.monotonic() + agent_launch_wait.SETUP_RESERVE + .6,
+                                     outcome='observed')
+                # Intentionally do NOT wait for index_published: hold that very
+                # RPC so the best-effort snapshot worker cannot notify changed.
+                self.assertTrue(blocked.wait(2), 'locator worker did not start its RPC')
+                admitted = threading.Event()
+                original_wait = manager.changed.wait
+                def wait(timeout=None):
+                    admitted.set()
+                    return original_wait(timeout)
+                errors = []
+                def publisher():
+                    try:
+                        if not admitted.wait(2):
+                            raise AssertionError('registration wait not entered')
+                        row = {'id': 'r2', 'kind': 'agent', 'available': available, 'host': 'r1'}
+                        with core.cache_lock:
+                            core.inventory['r2'] = row
+                            core.event_seq += 1
+                            core.fresh()
+                        core._handle('event', {'epoch': core.epoch, 'seq': core.event_seq,
+                                              'type': 'resource', 'data': row})
+                    except BaseException as error:
+                        errors.append(error)
+                thread = threading.Thread(target=publisher)
+                thread.start()
+                try:
+                    with patch.object(manager.changed, 'wait', side_effect=wait):
+                        result = manager.wait(record)
+                finally:
+                    release.set()
+                    thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(finished.wait(2), 'locator RPC did not finish')
+                if errors:
+                    raise errors[0]
+                self.assertEqual(result['ready'], available, result)
+                self.assertEqual(completions, ['r2'] if available else [])
+                if not available:
+                    self.assertEqual(result['state'], 'starting')
+                self.assertEqual(sum(m == 'resource.list' for m, _ in core.calls), 0)
+
     def test_registration_fresh_snapshot_wakes_before_setup_reserve_cutoff(self):
         # The main135 repro: an available agent installed by fresh() must wake
         # the original registration wait while its setup reserve remains intact.
