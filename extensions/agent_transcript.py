@@ -1670,7 +1670,7 @@ def startup_row(value, hint=True):
             if description:
                 text(description, "dim")
     if incomplete:
-        text("Incomplete start-up details: " + ", ".join(incomplete), "warn")
+        text("Incomplete start-up details: " + ", ".join(incomplete), "dim")  # informational, never required context
     if cut:
         children.append({"type": "text", "style": "dim", "text": "… more start-up entries not shown here (pane limit)"})
     if has_path:
@@ -1782,7 +1782,7 @@ def startup_table(value, category, title="Start-up", bounded=True):
         message = ("The runtime reported no entries." if count == "0" else "This inventory was not reported completely; its count is unknown.")
         items.append({"type": "text", "style": "dim", "text": message})
     if category in facts["incomplete"]:
-        items.append({"type": "text", "style": "warn", "text": "Incomplete start-up details: " + category + " (partial)"})
+        items.append({"type": "text", "style": "dim", "text": "Incomplete start-up details: " + category + " (partial)"})
     projected = budget_row({"children": items}, BUDGET - 2048) if bounded else {"children": items}
     return {"title": title + " · " + category_title, "title_right": count, "search": True, "requires": ["menu"],
             "columns": STARTUP_COLUMNS, "list_detail": {"requires": ["list_detail"]},

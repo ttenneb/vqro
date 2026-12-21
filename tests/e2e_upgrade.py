@@ -283,6 +283,22 @@ class Upgrade:
                     attempts[rid][name] = {'capture_error': type(error).__name__}
         self.trace.health_failure(phase, snapshot, agents, attempts)
 
+    def startup_blocks(self, phase):
+        # relay-109: every agent pane shows its start-up block (identity line) after the upgrade,
+        # including adaptive/Stack panes; hidden start-up rows were a released regression.
+        def missing():
+            live = self.snapshot().get('live', {})
+            return [rid for rid in getattr(self, 'agents', []) if not any(
+                    str(row.get('id', '')).startswith('startup:') and 'adaptive_panel@1' not in (row.get('requires_absent') or [])
+                    for row in live.get('agents-' + rid, {}).get('items', []))]
+        try:
+            wait(lambda: not missing(), 15)
+        except AssertionError:
+            pass
+        absent = missing()
+        return self.check(phase + ': every agent pane shows its start-up block', not absent,
+                          json.dumps({'startup_block_missing': absent}))
+
     def health(self, phase):
         observed = {}
         def missing_panels():
@@ -817,6 +833,7 @@ def main():
             test.step.update(case='defaults', loop_index=None)
             test.defaults(candidate)
             if healthy and rc == 0:
+                test.startup_blocks('upgrade')
                 test.inject_view_events()
                 test.view_modes('upgrade')
                 test.step.update(case='clients', loop_index=None)

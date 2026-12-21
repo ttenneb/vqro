@@ -1332,6 +1332,28 @@ class AgentPane(unittest.TestCase):
         self.feed(snapshot({}, coverage="all_retained"))
         self.assertIn("No conversation from this agent yet", self.texts())
 
+    def test_new_agent_shows_its_start_up_block_in_an_ordinary_pane(self):
+        self.feed(snapshot({("startup", "current"): {"runtime": {"name": "Pi"}, "skills": [], "commands": [],
+                                                    "extensions": []}}, coverage="all_retained"))
+        rows = [row for row in self.agents.panel(self.core.resources["r2"])["items"]
+                if str(row.get("id", "")).startswith("startup:")]
+        self.assertTrue(any(row["id"] == "startup:identity" for row in rows))
+        self.assertFalse(any("adaptive_panel@1" in (row.get("requires_absent") or []) for row in rows))
+
+    def test_incomplete_start_up_detail_is_informational_not_required_context(self):
+        # A warn row is safety context in small Stack children and pauses typing (relay-109).
+        import agent_transcript as transcript
+        value = {"runtime": {"name": "Pi"}, "skills": [], "commands": [], "extensions": [],
+                 "incomplete": ["skills"]}
+        names = transcript.Names(self.core.resources, "r2")
+        rows = transcript.rows({("startup", "current"): (1, value)}, names, presentation=True)
+        def walk(items):
+            for item in items:
+                yield item
+                yield from walk(item.get("children", []) if isinstance(item, dict) else [])
+        incomplete = [row for row in walk(rows) if "Incomplete start-up" in str(row.get("text", ""))]
+        self.assertTrue(all(row.get("style") not in ("warn", "error") and not row.get("essential") for row in incomplete))
+
     def test_197_start_up_block_alone_needs_no_empty_notice(self):
         # The human (relay-109 #4): agents have starting messages; show them, no notice.
         self.feed(snapshot({("startup", "current"): {"runtime": {"name": "Pi"}, "skills": [], "commands": [],
