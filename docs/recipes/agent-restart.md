@@ -7,8 +7,11 @@ owner can confirm. The confirmation freezes the list; newly launched agents are 
 The confirmation and report are popups with one short status headline, one visible primary action at most, and
 **Details** collapsed by default. Current model/thinking choices are named before confirmation. Raw evidence,
 per-agent controls and cancellation/recovery alternatives remain in Details; they are not appended below an
-agent's response. A current account that cannot be verified offers an explicit account choice, never an inferred
-credential binding. Missing-guard confirmations keep the concurrent-input risk in their headline.
+agent's response. If the current account cannot be confirmed, the popup says so honestly with no primary action;
+Details explains that you can keep using the agent, or switch back to its launch account before trying Restart again.
+That retry still needs positive account evidence; it is never a promise of safety or an inferred credential binding.
+A dedicated owner-confirmed idle-account picker is a separate follow-up. Missing-guard confirmations keep the
+concurrent-input risk in their headline, including mixed bulk selections.
 
 Pi resumes the same native conversation/history, configured account context, observed model and thinking level in
 the original pane. Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
@@ -20,8 +23,8 @@ A model, provider or thinking-level change within the same conversation does not
 Restart freezes the **current observed** values at confirmation, not the launch-time model. The native UUID,
 exact history file, cwd, tool principal and original pane remain pinned. Configured launch flags cannot override
 that current selection. A current named account is accepted only through the existing positive native account
-reference and current catalog/credential checks; an unverified account change asks for an owner choice instead
-of guessing credentials. The launch record is not rewritten merely by preparing a restart. The protected
+reference and current catalog/credential checks; an unverified account change is reported without guessing
+credentials or offering an account action that requires an unrelated error episode. The launch record is not rewritten merely by preparing a restart. The protected
 attempt journal retains the verified effective account's public binding references (never credentials), so
 launcher-loss Finish cannot revert to the old launch account. Finish revalidates that binding against the current
 catalog without replaying launch setup. Successful readback saves a native-parameter interpretation hint for

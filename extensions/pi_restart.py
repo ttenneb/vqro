@@ -105,8 +105,14 @@ class PiRestarts:
                 or record.get('account_observation', observed_account) != observed_account):
             effective.update(switched_binding(self.ext, record, observed_account))
         if effective.get('account_unknown') or binding_conflicts(effective.get('account'), observed_account):
-            raise VqroError('Current account could not be verified; choose an account before restarting.', 'conflict',
-                            data={'restart_reason': 'account_changed'})
+            launch_binding = record.get('account')
+            launch_id = launch_binding.get('account') if isinstance(launch_binding, dict) else None
+            catalog = ((entries['doc/settings/accounts'] or {}).get('value') or {}).get('accounts') or []
+            catalog = catalog if isinstance(catalog, list) and isinstance(launch_id, str) else []
+            launch_name = next((row.get('label') or launch_id for row in catalog
+                                if isinstance(row, dict) and row.get('id') == launch_id), launch_id)
+            raise VqroError('Current account binding could not be verified against its recorded references.', 'conflict',
+                            data={'restart_reason': 'account_changed', 'launch_account_name': launch_name})
         effective.update(session=copy.deepcopy(session), model=copy.deepcopy(model))
         from pi import default_bridge
         settings = (entries['doc/settings/pi'] or {}).get('value')

@@ -21,6 +21,7 @@ def compact_panel(job, items, *, confirmation=False):
     rows = job['agents']
     waiting = [row for row in rows if row.get('state') == 'waiting']
     single = rows[0] if len(rows) == 1 else None
+    unverified_account = bool(single and single.get('reason_code') == 'account_changed')
     actions = [row for row in items if row.get('command') and row.get('text') != 'Details']
     primary = None
     style = 'dim'
@@ -65,9 +66,8 @@ def compact_panel(job, items, *, confirmation=False):
             headline = rid + ' restart cancelled.'
         else:
             reason = single.get('reason', '')
-            if single.get('reason_code') == 'account_changed':
-                short = 'choose an account.'
-                primary = {'text': 'Choose account', 'command': 'accounts.offer', 'args': {'resource': rid}}
+            if unverified_account:
+                short = "its account can't be confirmed."
             elif 'pane' in reason.lower():
                 short = 'check the selected pane.'
             elif 'already restarting' in reason.lower():
@@ -79,7 +79,7 @@ def compact_panel(job, items, *, confirmation=False):
             else:
                 short = 'check current session details.'
             headline, style = "Can't restart " + rid + ' — ' + short, 'warn'
-            if primary is None and state == 'skipped':
+            if primary is None and state == 'skipped' and not unverified_account:
                 primary = {'text': 'Open agent', 'command': 'agents.show', 'args': {'resource': rid}}
     else:
         restarted = sum(row.get('state') == 'restarted' for row in rows)
@@ -87,12 +87,20 @@ def compact_panel(job, items, *, confirmation=False):
         if any(row.get('state') in ('skipped', 'failed') for row in rows):
             headline += ' Some need attention.'
             style = 'warn'
-    if primary is None:
+    if primary is None and not unverified_account:
         priority = ('agents.restart.finish', 'agents.show', 'agents.restart.confirm_idle',
                     'agents.restart.move_inbox', 'agents.restart.cancel')
         primary = next((row for command in priority for row in actions if row.get('command') == command), None)
     details = []
+    if unverified_account:
+        launch = single.get('launch_account_name')
+        original = 'the account it was started with' + (' (' + label(launch, 64) + ')' if launch else '')
+        details.append({'type': 'text', 'text': 'You can keep using this agent. To restart it, switch the agent back to '
+                        + original + ', then choose Restart again. Restart will still check the account; '
+                        + "if it can't be confirmed, nothing will be stopped."})
     for row in items:
+        if unverified_account and row.get('command') != 'agents.restart.report' and row.get('command'):
+            continue
         if primary and row.get('command') == primary.get('command') and row.get('args') == primary.get('args'):
             continue
         if row.get('text') == 'Details':

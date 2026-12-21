@@ -171,7 +171,10 @@ class AgentRestarts:
                 row.update(plan, view=view, state='waiting', readiness=plan['state'])
             except Exception as error:
                 row['reason'] = str(error)
-                row['reason_code'] = (getattr(error, 'data', None) or {}).get('restart_reason')
+                failure = getattr(error, 'data', None)
+                if isinstance(failure, dict):
+                    row['reason_code'] = failure.get('restart_reason')
+                    row['launch_account_name'] = failure.get('launch_account_name')
                 self.release(rid, row['reservation'])
             rows.append(row)
         with self.lock:
