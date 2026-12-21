@@ -1,6 +1,7 @@
 """Owner reopens an orphan saved Pi: no file import, replay or invented receipt."""
 import copy
 import unittest
+import threading
 
 import test_agent_restore as fixture
 from agent_restore import PREFIX, Restore
@@ -20,6 +21,13 @@ class ReopenTests(unittest.TestCase):
                            account_observation={'account': {}, 'credential': {}, 'login_ref': None})
         self.ext.entries[self.key] = {'version': 10025, 'value': copy.deepcopy(self.record)}
         self.ext.entries['doc/principals/owner'] = {'version': 3, 'value': 'p:owner'}
+        self.ext.entries['layout/main'] = {'version': 7, 'value': {'tabs': [
+            {'title': 'Existing', 'node': {'view': 'existing'}}], 'active': 0}}
+        self.ext.entries['view/existing'] = {'version': 1, 'value': {'kind': 'panel', 'owner': 'fixture'}}
+        self.ext.context_layout = lambda args: ('layout/main', self.ext.version('layout/main'),
+                                                copy.deepcopy(self.ext.value('layout/main')))
+        self.ext.cache_lock = threading.RLock()
+        self.ext.retrying = lambda function: function()
         self.ext.entries.pop('view/' + self.view)
         self.ext.entries['doc/settings/pi'] = {'version': 6824, 'value': {'runtimes': [
             {'name': 'Pi', 'argv': ['pi', '--mode', 'rpc']},
@@ -232,6 +240,35 @@ class ReopenTests(unittest.TestCase):
                 with self.assertRaises(VqroError):
                     self.prepare()
                 self.assertFalse(self.base.launches)
+
+    def test_view_and_new_tab_are_atomic_against_real_agents_stale_panel_pruner(self):
+        from agents import Agents
+        publisher = object.__new__(Agents)
+        publisher.ext, publisher.lock = self.ext, threading.RLock()
+        publisher.signature = 'fixture'
+        publisher.current_signature = lambda: 'fixture'
+        publisher.declarations = lambda: {}
+        publisher.publish = lambda *args: None
+        apply = self.ext.apply
+        def pruned(ops, note, **kwargs):
+            answer = apply(ops, note, **kwargs)
+            if any(op['key'] == 'view/' + self.view and op['op'] == 'set' for op in ops):
+                publisher.refresh(prune_views=True)
+            return answer
+        self.ext.apply = pruned
+        _, args = self.prepare()
+        result = self.policy.reopen_confirm(args)
+        self.assertEqual(result['state'], 'resumed', result)
+        self.assertEqual(len(self.base.launches), 1)
+        self.assertIn(self.view, str(self.ext.value('layout/main')))
+        self.assertIn('existing', str(self.ext.value('layout/main')))
+
+    def test_layout_change_after_preview_refuses_before_any_native_launch(self):
+        _, args = self.prepare()
+        self.ext.entries['layout/main']['version'] += 1
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
 
     def test_real_agents_declaration_fallback_does_not_supersede_our_new_paused_binding(self):
         from agents import Agents
