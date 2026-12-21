@@ -1,0 +1,66 @@
+"""Oversized native output is one collapsed status item, never a trailing reply warning."""
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+from agent_transcript import Names, rows, tool_row
+
+
+class OversizedPiNotice(unittest.TestCase):
+    def test_published_agent_panel_does_not_promote_status_item_to_essential(self):
+        from agents import Agents
+        from agent_fixture import FakeCore
+        core = FakeCore(); service = Agents(core); core.add_agent()
+        resource = core.resources['r2']
+        resource['data'] = {'agent': {'v': 0, 'state': 'idle', 'lifecycle': 'live', 'caps': {'rev': 1}, 'requests': []}}
+        chip = {'id': 'agents:r2:oversized-record', 'text': '1 item too large · Details', 'style': 'warn',
+                'display_hint': 'status', 'children': [{'text': 'Details', 'style': 'dim'}], 'expanded': False}
+        with mock.patch.object(service, 'conversation_rows', return_value=[chip]):
+            panel = service.panel(resource)
+        published = next(row for row in panel['items'] if row.get('display_hint') == 'status')
+        self.assertNotIn('essential', published)
+        self.assertNotIn('compact', published)
+        self.assertNotIn('group', published)
+
+    def test_oversized_tool_retains_its_row_and_explicit_record_size_badge(self):
+        value = {'title': 'read', 'status': 'unknown', 'input': {'path': 'fixture'},
+                 'content': [{'type': 'text', 'text': 'Kept beginning\n… more in Pi'}],
+                 'native': {'toolCallId': 'call-7', 'record_bytes': 1067552}, 'incomplete': ['content', 'result_status']}
+        row = tool_row('t7', value)
+        self.assertEqual(row['id'], 't:t7')
+        self.assertIn('read', row['text'])
+        self.assertTrue(any('1043 KB record' in badge['text'] for badge in row.get('badges', [])))
+        self.assertIn('Kept beginning', str(row.get('children')))
+
+    def test_size_notice_is_one_top_status_item_with_collapsed_dim_details(self):
+        resource = {'id': 'r2', 'kind': 'agent', 'name': 'Pi', 'data': {'agent': {'v': 0, 'state': 'idle'}}}
+        names = Names({'r2': resource}, 'r2', 'owner')
+        entities = {
+            ('message', 'm1'): (1, {'position': 1, 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Reply body'}], 'final': True}),
+            ('notice', 'native-record-size'): (2, {'position': 99, 'display_hint': 'status', 'severity': 'warn',
+                'text': 'Native record omitted', 'native': {'kind': 'oversized_record', 'count': 2,
+                    'bytes': 1067552, 'limit': 1048576, 'record_type': 'agent_end'}}),
+        }
+        result = rows(entities, names, 'tail', presentation=True)
+        status = [row for row in result if row.get('display_hint') == 'status']
+        self.assertEqual(len(status), 1)
+        item = status[0]
+        self.assertEqual(result[0], item)
+        self.assertEqual(item['id'], 'agents:r2:oversized-record')
+        self.assertEqual(item['text'], '2 items too large · Details')
+        self.assertLessEqual(len(item['text']), 60)
+        self.assertLessEqual(len(item['short']), 16)
+        self.assertFalse(item['expanded'])
+        self.assertTrue(item['children'])
+        self.assertTrue(all(child.get('style') == 'dim' for child in item['children']))
+        self.assertNotIn('essential', item)
+        self.assertNotIn('compact', item)
+        self.assertNotIn('group', item)
+        self.assertFalse(any('notice:' in row.get('text', '') for row in result))
+        self.assertTrue(any('Reply body' in str(row) for row in result[1:]))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -3352,7 +3352,11 @@ class Agents:
             for row in content["items"]:
                 if row.get("type") == "composer":
                     row["controls"] = [control for control in row.get("controls", []) if control.get("command") != "agents.pane"]
-                if row.get("type") == "composer" or row.get("style") in ("warn", "error"):
+                if row.get('display_hint') == 'status' and row.get('type') != 'composer':
+                    # Optional border chips remain ordinary collapsed items in older clients.
+                    for field in ('essential', 'compact', 'group'):
+                        row.pop(field, None)
+                elif row.get("type") == "composer" or row.get("style") in ("warn", "error"):
                     row["essential"] = True
                 if row.get("essential"):
                     row.pop("group", None)

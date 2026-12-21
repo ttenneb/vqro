@@ -124,6 +124,16 @@ def current_preset():
 
 def status_of(r):
     """The terminal's OSC 7501 status; without one, a tier-1 agent's report via live data `agents.terminal_status` (lossy, advisory)."""
+    facts = (r.get('data') or {}).get('agent')
+    if r.get('kind') == 'agent' and isinstance(facts, dict) and type(facts.get('v')) is int and facts['v'] == 0:
+        # Use the same native activity as the agent pane, never a coarse fallback guess.
+        state = {'running': 'working', 'requires_action': 'blocked', 'idle': 'idle'}.get(facts.get('state'), 'unknown')
+        lifecycle = facts.get('lifecycle')
+        if isinstance(lifecycle, str) and lifecycle != 'live':
+            state = lifecycle
+        elif state == 'idle' and isinstance(facts.get('completion'), dict) and facts['completion'].get('reason') == 'error':
+            state = 'error'
+        return {'state': state}
     st = r.get("status")
     if isinstance(st, dict) and st:
         return st

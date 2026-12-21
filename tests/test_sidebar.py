@@ -74,6 +74,19 @@ class SidebarTests(unittest.TestCase):
         bridge = module["term_row"]("r1", ext.resources["r1"], where=True)
         self.assertEqual((bridge["text"], bridge["style"]), ("Other r2 bridge · project", None))
 
+    def test_v0_agent_activity_is_the_single_badge_and_count_source(self):
+        module = load(); ext = module['ext']
+        for activity, expected, working in (('unknown', 'unknown', 0), ('idle', 'idle', 0),
+                                             ('running', 'working', 1), ('requires_action', 'blocked', 0)):
+            with self.subTest(activity=activity):
+                agent = {'id': 'r2', 'kind': 'agent', 'name': 'Pi', 'state': 'live', 'available': True,
+                         'status': {'state': 'working'},
+                         'data': {'agent': {'v': 0, 'state': activity, 'lifecycle': 'live'}}}
+                ext.resources = {'r2': agent}
+                row = module['term_row']('r2', agent)
+                self.assertEqual(row['badges'][0]['text'], expected)
+                self.assertEqual(module['status_counts']().get('working', 0), working)
+
     def test_tier1_status_shows_only_where_the_terminal_reports_none(self):
         module = load(); ext = module["ext"]
         ext.resources = {

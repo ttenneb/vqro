@@ -809,6 +809,10 @@ def tool_row(eid, value, cwd=None, inline_output=True):
     raw_input = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False, indent=1) if "input" in value else None
     copy = copyable(ANSI.sub("", output) or raw_input, TOOL_COPY_BYTES) if (output or raw_input) else None
     badges = [b for b in (f"{count} lines" if count > 1 else None, took) if b]
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    record_bytes = native.get('record_bytes')
+    if type(record_bytes) is int and 0 < record_bytes < 1 << 64:
+        badges.append(f'{(record_bytes + 1023) // 1024} KB record · preview')
     # Open a file it names in an editor beside the pane: links.open (links extension), only on the human's click (AS10e).
     menu = [{"label": "Open " + clip(plain(path.rsplit("/", 1)[-1]), 80) + (f":{line}" if line else "") + " in editor",
              "command": "links.open", "args": {"link": {"kind": "path", "text": path, **({"line": line} if line else {})}}}
@@ -1368,6 +1372,19 @@ def severity_style(value):
     an object) is no severity, never an error (vqro-lead-secondary, #97)."""
     severity = value.get("severity") if isinstance(value, dict) else None
     return SEVERITY_STYLE.get(severity, "dim") if isinstance(severity, str) else "dim"
+
+
+def oversized_status_item(value, agent):
+    """One stable producer status item; old clients keep its dim Details collapsed inline."""
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    count = native.get('count') if type(native.get('count')) is int and native['count'] > 0 else 1
+    noun = 'item' if count == 1 else 'items'
+    detail = f"Native record: {native.get('bytes', '?')} bytes; limit {native.get('limit', '?')} bytes. "
+    detail += 'Type: ' + plain(str(native.get('record_type') or 'unknown'))[:64] + '. '
+    detail += 'Only a bounded prefix is shown; later metadata may be unknown. No input was replayed.'
+    return {'id': f'agents:{agent}:oversized-record', 'text': f'{count} {noun} too large · Details',
+            'short': '⚠ Large item', 'style': 'warn', 'display_hint': 'status',
+            'children': [{'type': 'text', 'text': detail, 'style': 'dim', 'wrap': True}], 'expanded': False}
 
 
 def entity_rows(kind, eid, value, who="Agent"):
@@ -1930,6 +1947,14 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     agent's reported folder (relative file paths in tool calls resolve against it). `turn_active` explicitly
     supplies this transcript's activity for scoped callers; None derives the root resource's facts."""
     view = view or view_settings()
+    size_notices = [value for (kind, _), (_, value) in entities.items() if kind == 'notice'
+                    and isinstance(value, dict) and value.get('display_hint') == 'status'
+                    and isinstance(value.get('native'), dict) and value['native'].get('kind') == 'oversized_record']
+    status_items = [oversized_status_item(size_notices[-1], names.agent)] if size_notices else []
+    if size_notices:
+        entities = {key: row for key, row in entities.items() if not (key[0] == 'notice'
+                    and isinstance(row[1], dict) and row[1].get('display_hint') == 'status'
+                    and isinstance(row[1].get('native'), dict) and row[1]['native'].get('kind') == 'oversized_record')}
     # View modes are resolved once by the producer from placement. Presentation
     # hints below concern size only, never reinterpret Summary as per-step Show.
     if pager is not None:
@@ -1944,7 +1969,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             if not row.get("essential"):
                 row["group"] = "agent-output"
     # Reserve room for the existing coverage/earlier-conversation notices and separators.
-    budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
+    budget = BUDGET - 1024 - len(json.dumps(status_items, ensure_ascii=False).encode()) - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
                 if kind == "receipt" and isinstance(v, dict) and isinstance(v.get("stage"), str)}
     timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
@@ -2294,7 +2319,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         else:
             header.update(spinner=True, style="plain")
             header.pop("compact", None)
-    result = startup + shown
+    result = status_items + startup + shown
     if presentation:
         for row in shown:
             # Authored coverage/budget notices stay outside the fitted tail. Clients
