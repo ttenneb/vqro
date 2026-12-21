@@ -15,7 +15,7 @@ class ReopenTests(unittest.TestCase):
         self.view = 'agents-r2'
         self.key = PREFIX + self.view
         self.record = copy.deepcopy(self.ext.value(self.key))
-        self.record.update(provider='fake', principal='p:original', cwd='/work',
+        self.record.update(runtime='pi', configuration='Pi', provider='fake', principal='p:original', cwd='/work',
                            account=None, account_unknown=False, testing_enabled=True,
                            account_observation={'account': {}, 'credential': {}, 'login_ref': None})
         self.ext.entries[self.key] = {'version': 10025, 'value': copy.deepcopy(self.record)}
@@ -210,6 +210,89 @@ class ReopenTests(unittest.TestCase):
                 with self.assertRaises(VqroError):
                     self.prepare()
                 self.assertFalse(self.base.launches)
+
+    def test_real_agents_declaration_fallback_does_not_supersede_our_new_paused_binding(self):
+        from agents import Agents
+        publisher = object.__new__(Agents)
+        publisher.ext = self.ext
+        apply = self.ext.apply
+        def published(ops, note, **kwargs):
+            answer = apply(ops, note, **kwargs)
+            key = 'view/' + self.view
+            current = self.ext.value(key)
+            if current and not self.base.launches:
+                canonical = publisher.declaration_fallback(key, current)
+                if canonical != current:
+                    apply([{'op': 'set', 'key': key, 'value': canonical,
+                            'expect': self.ext.version(key)}], 'real Agents declaration arrives before RPC continuation')
+            return answer
+        self.ext.apply = published
+        _, args = self.prepare()
+        result = self.policy.reopen_confirm(args)
+        self.assertEqual(result['state'], 'resumed', result)
+        self.assertEqual(len(self.base.launches), 1)
+
+    def test_unknown_native_ack_cannot_be_released_by_new_epoch_record_version_or_superseded_view(self):
+        _, args = self.prepare()
+        invoke = self.ext.invoke
+        def lost(name, payload):
+            if name == 'pi.restore':
+                self.base.launches.append(copy.deepcopy(payload))
+                raise VqroError('Native reply lost', 'timeout')
+            return invoke(name, payload)
+        self.ext.invoke = lost
+        self.policy.reopen_confirm(args)
+        self.assertEqual(len(self.base.launches), 1)
+        self.assertTrue(self.attempts.get(self.view)['reopen_token'])
+        self.ext.entries.pop('view/' + self.view)
+        self.policy.superseded(self.view, self.record, self.ext.epoch)
+        self.ext.entries[self.key]['version'] += 1
+        self.ext.epoch = 'next-core'
+        self.ext.entries['view/' + self.view] = {'version': 18, 'value': {
+            'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}
+        replacement = Restore(self.ext, self.attempts, asynchronous=False)
+        replacement.restore_view(self.view, self.record, self.ext.version(self.key),
+            self.ext.entries['view/' + self.view], {'epoch': self.ext.epoch}, set())
+        self.assertEqual(len(self.base.launches), 1)
+        with self.assertRaises(VqroError):
+            replacement.reopen({'view': self.view})
+
+    def test_unknown_view_creation_ack_keeps_native_unstarted_and_fenced(self):
+        _, args = self.prepare()
+        apply = self.ext.apply
+        def lost(ops, note, **kwargs):
+            answer = apply(ops, note, **kwargs)
+            if any(op['key'] == 'view/' + self.view for op in ops):
+                raise VqroError('View commit reply lost', 'timeout')
+            return answer
+        self.ext.apply = lost
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
+        self.assertTrue(self.attempts.get(self.view)['reopen_token'])
+
+    def test_semantic_file_or_force_overrides_are_not_accepted(self):
+        with self.assertRaises(VqroError):
+            self.policy.reopen({'view': self.view, 'file': '/other/session'})
+        _, args = self.prepare()
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(dict(args, force=True))
+        self.assertFalse(self.base.launches)
+
+    def test_changed_runtime_definition_after_preview_refuses(self):
+        _, args = self.prepare()
+        self.ext.entries['doc/settings/pi']['version'] += 1
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
+
+    def test_declared_terminal_holding_file_also_refuses(self):
+        self.ext.resources['r9'] = {'id': 'r9', 'kind': 'terminal', 'state': 'live', 'available': False}
+        self.ext.entries['doc/agents/terminals/r9'] = {'version': 3, 'value': {
+            'session': copy.deepcopy(self.record['session'])}}
+        with self.assertRaises(VqroError):
+            self.prepare()
+        self.assertFalse(self.base.launches)
 
     def test_invalid_or_non_pi_descriptor_is_not_file_import(self):
         for field, value in (('runtime', 'codex'), ('configuration', None), ('principal', None)):
