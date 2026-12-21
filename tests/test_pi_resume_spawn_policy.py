@@ -30,7 +30,7 @@ class SpawnPolicy(unittest.TestCase):
         self.assertEqual(journal.lookup(token)['resume_launch']['state'],'unknown')
         # Closing bookkeeping does NOT release a consumed physical source/slot.
         physical=next(iter(core.physical_entries.values()))['value']
-        self.assertEqual((physical['state'],physical['launch_state']),('attempted','claimed'))
+        self.assertEqual(physical['state'],'attempted');self.assertIs(physical['launch_claimed'],True)
 
     def test_unchanged_positive_remaining_budget_still_launches_once(self):
         core,journal,frontend,token=self.fixture()

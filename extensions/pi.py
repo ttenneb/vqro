@@ -274,7 +274,10 @@ class Pi:
         from pi_restore import resume_account
         resume_account(self.ext, metadata)
         claim = self.ext.invoke('accounts.claim.read', {'claim':args['_claim']})
-        if any(claim.get(key) != context['claim'].get(key) for key in ('account','_account_revision','resource','session','source_history','source_principal')):
+        frozen=('account','_account_revision','runtime','automatic','resource','host','session','source_history',
+                'source_principal','source_incarnation','source_epoch','source_account','native_episode','setup_id',
+                'membership_revision','affected','inference','displayed_error','authorization','episode')
+        if any(claim.get(key) != context['claim'].get(key) for key in frozen):
             raise VqroError('Protected Pi launch selection changed; replacement not launched.', 'stale')
         if recovery:
             caller=self.ext.caller() or {}
@@ -284,10 +287,17 @@ class Pi:
         else:
             from accounts_cutover import validate_claim_authority, validate_offer_policy_after_owner
             validate_claim_authority(self.ext, claim, claim['automatic'])
-            configured=policy.settings(self.ext);mode=configured['blocked']
-            if mode not in ('auto_restart','offer_restart') or claim['automatic'] and (mode!='auto_restart' or configured['auto_cutover_max_per_hour']==0):
+            # Enforce ALL dynamic fields from the same fresh projection, as
+            # PiCutover.claimed does before stop. Never mix an old allowance
+            # with a later configured-but-positive cap.
+            mode=claim.get('blocked_mode')
+            if mode not in ('auto_restart','offer_restart') or claim['automatic'] and mode!='auto_restart':
                 raise VqroError('Account policy revoked before native spawn; no replacement launched.', 'policy_changed')
-            if not claim['automatic']:validate_offer_policy_after_owner(self.ext,mode)
+            if claim['automatic']:
+                allowance=claim.get('max_switches');blocked=claim.get('known_blocked_targets')
+                if type(allowance) is not int or allowance<=0 or not isinstance(blocked,list) or claim['account'] in blocked:
+                    raise VqroError('Current AUTO budget/target eligibility refused native spawn; no replacement launched.','policy_changed')
+            else:validate_offer_policy_after_owner(self.ext,mode)
 
     def _launch_resume(self,args,*,recovery):
         restore_metadata={}
@@ -302,8 +312,8 @@ class Pi:
             try:self.resume_spawn_guard(args,physical_metadata,restore_metadata,recovery=recovery)
             except VqroError as error:
                 raise VqroError(str(error),error.kind,data=dict(error.data or {},replacement_not_launched=True)) from error
-        guard()  # consumption is another blocking handoff before the spawn helper
         try:
+            guard()  # close consumed launch bookkeeping even on known refusal here
             result=launch(self.ext,params,brand='Pi resume',initialize_route=self.initialize_request_route,
                           show_terminal=self.terminal,expected_agents=1,restore=restore_metadata,before_spawn=guard)
         except Exception:

@@ -112,7 +112,7 @@ class HandoffGuards(unittest.TestCase):
             try:frontend.resume({'_claim':token})
             except VqroError:pass
             launch.assert_not_called()
-        self.assertEqual(journal.read()[0]['claims'][token]['resume_launch']['state'],'claimed')
+        self.assertEqual(journal.read()[0]['claims'][token]['resume_launch']['state'],'unknown')
 
     def test_shared_launch_guard_runs_after_placement_before_the_single_spawn(self):
         import time

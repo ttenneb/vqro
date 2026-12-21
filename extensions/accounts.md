@@ -287,7 +287,9 @@ after its existing positive old exit and unused protected account-slot checks, n
 `pi.resume` repeats the same admission after confirmed old exit, then consumes its
 once-only launch intent. Frozen owner/runtime/credential context is compared AFTER consumption and again at the
 actual shared pre-spawn boundary; a changed reference refuses launch rather than relabeling cached metadata.
-Consumed slots remain fenced. Unchanged selections still record their originally validated metadata.
+At spawn, the fresh projection's mode, remaining switches (not merely configured cap zero) and known blocked
+targets are enforced together. A refusal closes launch bookkeeping; consumed source/slot fences remain held,
+never replayed. Unchanged selections still record their originally validated metadata.
 Preparation is not a promise of future backend acceptance.
 The same protected launch admission (including caller authority and unused slot)
 is checked read-only before stopping, then checked again by the consuming CAS.
