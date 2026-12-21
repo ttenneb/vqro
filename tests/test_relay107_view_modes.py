@@ -194,6 +194,21 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         self.assertEqual(app.view_of('r2')['thinking'], 'summary')
         self.assertEqual(app.unrepaired_view_modes, 0)
 
+    def test_proven_inherited_tools_hide_is_restored_not_frozen_as_summary(self):
+        core = FakeCore()
+        global_key, pane_key = agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'
+        before = {global_key: {'view': {'thinking': 'show', 'tools': 'hide'}}, pane_key: {'thinking': 'show'}}
+        for key, legacy in before.items():
+            core.entries[key] = {'version': 7, 'value': {**legacy, 'values': {'thinking': 'show', 'tools': 'summary'}}}
+        core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+                         'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': legacy}}
+                                     for key, legacy in before.items()]}]
+        app = agents.Agents(core)
+        self.assertEqual(core.value(global_key)['values']['tools'], 'hide')
+        self.assertEqual(app.view_of('r2')['tools'], 'hide')
+        self.assertEqual(app.view_of('r2')['thinking'], 'show')
+        self.assertEqual(app.unrepaired_view_modes, 0)
+
     def test_inherited_repair_fences_a_concurrent_global_choice(self):
         import contextlib
         import io
