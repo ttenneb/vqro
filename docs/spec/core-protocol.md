@@ -309,7 +309,12 @@ Extensions that do not know it ignore it. Agents hashes bounded values into the 
 `correlation` metadata (`vqro-send:<SHA256 hex>`), independently of its freshly allocated semantic delivery id;
 missing/unusable values get a fresh diagnostic id. Reusing a diagnostic id never reuses a delivery id.
 Extensions act on that layout: the Python helper's `context_layout(args)` and
-`layout_folder(args)` read it, and nested `command.invoke`s inherit it. A layout's optional settings live beside it, in `doc/layout/<name>` = `{cwd?, title?}`: `cwd`
+`layout_folder(args)` read it, and nested `command.invoke`s inherit it. Strict bundled notice commands normalize
+this validated UI envelope through the SDK's `command_payload` at the public Coordination boundary before
+semantic exact-key checks. This covers `notice.launch/list/arm/settled` and `notice.restart.*`; it does not relax
+semantic allowlists or change core-stamped owner/launcher authority. Accounts continuation confirmation uses
+the same opt-in before validating its claim reference. UI `context` never supplies an actor, principal or grant.
+A layout's optional settings live beside it, in `doc/layout/<name>` = `{cwd?, title?}`: `cwd`
 is the folder new things start in (bundled `tabs.open`, `panes.split` and `pi.new` use it when not
 given one; the Python helper's `layout_folder(args)` reads the invoking context's layout, else the
 active one), `title` a display name. They are separate from the tree so that writers which replace a

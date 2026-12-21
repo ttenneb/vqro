@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from vqro_ext import Extension, VqroError
+from vqro_ext import Extension, VqroError, command_payload
 from coordination_store import OperationalStore, StoreError
 from coordination_engine import (Coordinator, NativeNotInvoked, digest, refusal_receipt, SCOPE_CAPACITY, WINDOW,
                                  CONTROL_ADMISSION_BYTES, CONTROL_ADMISSION_RECORDS, ARCHIVE_FUTURE_BYTES,
@@ -452,6 +452,10 @@ class CoordinationService:
         args = params.get("args") or {}
         if not isinstance(args, dict):
             raise VqroError("coordination arguments must be an object", "invalid")
+        if command.startswith('notice.'):
+            # UI layout travels on the SDK envelope, never in protected semantics.
+            # Keep the actual callback/connection context below as the only authority.
+            args = command_payload(args)
         if command == "status":
             return {"state": "ready" if self.engine and self.engine.current else "unavailable" if self.bootstrap_done.is_set() else "initializing",
                     "reason": self.unavailable or ("owner fenced" if self.engine and not self.engine.current else None), "bootstrap": self.bootstrap_state,

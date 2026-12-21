@@ -310,6 +310,7 @@ class Accounts:
         self.ext.notify('Switched to account '+label(target['label'])+'; current included usage is unconfirmed. Owner continuation choice available.','warn')
 
     def confirm_continuation(self,args):
+        args=command_payload(args)
         if not isinstance(args,dict) or set(args)!={'claim'}:raise VqroError('only the same claim reference is accepted','invalid')
         return self.dispatch.confirm_continuation(args['claim'])
 

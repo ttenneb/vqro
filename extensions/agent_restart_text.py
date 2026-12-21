@@ -16,6 +16,82 @@ FRESH_REFUSAL = ('This agent cannot prove it is idle right now; restart it after
 CUSTOM_GUARD_NOTE = 'A custom bridge_argv must load the restart guard itself to get the safe path.'
 
 
+def refusal_text(reason):
+    """Plain presentation for known refusals; never echo arbitrary diagnostic prose."""
+    if not isinstance(reason, str):
+        return None
+    reason = reason.lower()
+    groups = (
+        (('unexpected or missing semantic fields', 'command payload/context', 'accepts only its prepared ticket',
+          'accepts only this prepared agent ticket'), "the restart request wasn't understood."),
+        (('restart ticket is absent', 'confirmation is stale', 'already used'), 'its restart confirmation expired.'),
+        (('configuration or pane changed',), 'its settings or pane changed.'),
+        (('native session/account/model or endpoint changed',), 'its conversation or settings changed.'),
+        (('workspace owner changed',), 'the workspace owner changed.'),
+        (('live owner callback',), 'the restart needs confirmation from the workspace owner.'),
+        (('verified admitted pi launcher',), "the restart launcher couldn't be confirmed."),
+        (('source principal is not evidenced',), "its work identity couldn't be confirmed."),
+        (('source changed from the owner-confirmed',), 'its conversation or settings changed.'),
+        (('authenticated workspace owner', 'only the workspace owner'), 'only the workspace owner can confirm it.'),
+        (('already restarting',), 'another restart is active.'),
+        (('native restart for this runtime', 'notice restart continuity supports pi first'), "this type of agent doesn't support restart."),
+        (('reported idle',), "it hasn't been reported idle."),
+        (('owned send admission is unconfirmed',), "messages couldn't be held for a safe restart."),
+        (('more than 128 agents',), 'too many agents were selected.'),
+        (('missing-safe-restart-check risk',), 'the missing safety check needs your confirmation.'),
+        (('recorded account binding', 'recorded credential reference'), "its account can't be confirmed."),
+        (('recorded pi configuration unavailable',), 'its saved launch setup is missing.'),
+        (('recorded backend cannot spawn',), "its terminal backend can't restart this agent."),
+        (('missing a native restart guard', 'missing the safe restart check'), 'its bridge has no safe restart check.'),
+        (('cannot prove it is idle', 'busy, queued or native idle is unknown'), "it hasn't confirmed an empty queue."),
+        (('exact pi runtime/account/model/session/pane restart evidence',), "its restart information couldn't be verified."),
+        (('recorded execution backend changed',), 'its terminal backend changed.'),
+        (('no longer observable', 'host ended', 'host unavailable', 'not live'), 'the original agent is no longer connected.'),
+        (('did not report back', 'unresolved native', 'outcome is unknown'), 'an earlier send has no confirmed outcome.'),
+        (('input is still settling', 'input is still draining'), 'an earlier message is still settling.'),
+        (('capacity reached',), 'too many restart requests are already open.'),
+        (('native restart admission refused',), 'its safety check refused the restart.'),
+        (('restart authorization', 'protected reservation', 'restart notice continuity', 'prior-core restart'),
+         "its restart permission couldn't be confirmed."),
+        (('current account binding could not be verified',), "its account can't be confirmed."),
+        (('model metadata', 'thinking level', 'observed model'), "its current model details aren't available."),
+        (('session', 'conversation'), "its conversation couldn't be confirmed."),
+        (('pane', 'view binding'), "its original pane couldn't be confirmed."),
+        (('cancelled',), 'the restart was cancelled.'),
+    )
+    return next((text for patterns, text in groups if any(value in reason for value in patterns)), None)
+
+
+def confirmation_details(rows, items):
+    """Short safety/placement facts; protocol diagnostics remain in the full report."""
+    result = [{'type':'text','text':'No earlier input is resent.'}]
+    if any(row.get('state') == 'waiting' for row in rows):
+        result += [{'type':'text','text':'Busy agents wait. You can cancel before they stop.'},
+                   {'type':'text','text':"Messages sent outside the agent controls aren't held."}]
+    else:
+        result.append({'type':'text','text':'Nothing can be restarted from this selection.'})
+    for row in rows:
+        rid, choice = row['resource'], row.get('pane_choice', '')
+        if row.get('state') == 'skipped':
+            plain = ('Restart is not supported yet for this type of agent.'
+                     if 'Native restart for this runtime' in row.get('reason', '') else refusal_text(row.get('reason', '')))
+            result.append({'type':'text','text':rid + ': ' + (plain or 'Restart is unavailable.')})
+        elif any(value in choice for value in ('not placed', 'placed panes', 'saved record')):
+            result.append({'type':'text','text':choice})  # retain explicit alias/unplaced-pane disclosure
+        elif row.get('open_pane'):
+            result.append({'type':'text','text':rid + ': reopens its saved pane.'})
+        else:
+            result.append({'type':'text','text':rid + ': keeps its current pane.'})
+        if row.get('launcher_notice'):
+            result.append({'type':'text','text':'Custom launchers must include their own restart check.'})
+        if row.get('path') in (EXTERNAL_PATH, LEGACY_PATH):
+            result.append({'type':'text','text':'Missing safe restart check: messages sent another way could be interrupted.'})
+            if row['path'] == LEGACY_PATH:
+                result.append({'type':'text','text':'Waits for a new idle report or your own idle confirmation.'})
+    result.extend(row for row in items if row.get('command') == 'agents.restart.cancel')
+    return result
+
+
 def compact_panel(job, items, *, confirmation=False):
     """One visible headline/action; existing controls and evidence stay in Details."""
     rows = job['agents']
@@ -62,22 +138,18 @@ def compact_panel(job, items, *, confirmation=False):
                 headline, style = rid + ' has no native idle guard; concurrent input may be cut off.', 'warn'
         elif state == 'restarting':
             headline = 'Restarting ' + rid + '.'
-        elif state == 'cancelled' or 'cancelled' in single.get('reason', '').lower():
+        elif state == 'cancelled':
             headline = rid + ' restart cancelled.'
         else:
             reason = single.get('reason', '')
             if unverified_account:
                 short = "its account can't be confirmed."
-            elif 'pane' in reason.lower():
-                short = 'check the selected pane.'
-            elif 'already restarting' in reason.lower():
-                short = 'another restart is active.'
             elif single.get('stopped'):
                 short = 'old agent stopped; inspect recovery.'
             elif single.get('stop_requested'):
                 short = 'outcome unconfirmed; not retried.'
             else:
-                short = 'check current session details.'
+                short = refusal_text(reason) or 'check current session details.'
             headline, style = "Can't restart " + rid + ' — ' + short, 'warn'
             if primary is None and state == 'skipped' and not unverified_account:
                 primary = {'text': 'Open agent', 'command': 'agents.show', 'args': {'resource': rid}}
@@ -98,7 +170,7 @@ def compact_panel(job, items, *, confirmation=False):
         details.append({'type': 'text', 'text': 'You can keep using this agent. To restart it, switch the agent back to '
                         + original + ', then choose Restart again. Restart will still check the account; '
                         + "if it can't be confirmed, nothing will be stopped."})
-    for row in items:
+    for row in confirmation_details(rows, items) if confirmation else items:
         if unverified_account and row.get('command') != 'agents.restart.report' and row.get('command'):
             continue
         if primary and row.get('command') == primary.get('command') and row.get('args') == primary.get('args'):

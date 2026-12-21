@@ -1,5 +1,18 @@
 # Build plan
 
+## Restart UI-envelope compatibility (2026-12-21, candidate)
+
+Relay108's real r276 refusal was a UI layout envelope reaching protected exact semantic fields, before native
+admission; not a changed-model, queue, account-picker or immutable-session mismatch. The public Coordination
+notice boundary now opts into the existing validated `command_payload` helper; protected exact validators,
+core-stamped authority, guard and uncertainty/no-replay fences remain unchanged. Audit siblings notice launch,
+list, arm and settled share that fix; Accounts continuation confirmation uses the same already-imported helper.
+Real SDK encoding/injection with sanitized r276 shape reproduces popup/confirm refusal; bare RPC control proves
+why prior no-layout owner smoke evidence missed it. Known refusal headlines are plain; confirm Details keep
+short safety and alias/unplaced/custom-launcher disclosures instead of protocol internals. The private upgrade
+qualification must drive actual extension SDKs with TUI-shaped context.layout, not only call fake handlers.
+See `research/relay-108-restart-ui-envelope.md`; no live r276 action is part of this work.
+
 ## Load-aware native harness observation (2026-12-21, candidate)
 
 Pi prompt latency now observes reply/facts/panel events under one 15-second sample deadline using the existing
