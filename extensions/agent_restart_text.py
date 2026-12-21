@@ -19,7 +19,7 @@ CUSTOM_GUARD_NOTE = 'A custom bridge_argv must load the restart guard itself to 
 def compact_panel(job, items, *, confirmation=False):
     """One visible headline/action; existing controls and evidence stay in Details."""
     rows = job['agents']
-    waiting = [row for row in rows if row['state'] == 'waiting']
+    waiting = [row for row in rows if row.get('state') == 'waiting']
     single = rows[0] if len(rows) == 1 else None
     actions = [row for row in items if row.get('command') and row.get('text') != 'Details']
     primary = None
@@ -41,8 +41,12 @@ def compact_panel(job, items, *, confirmation=False):
                 primary = dict(primary, text='Restart with ' + str(name))
         else:
             headline = 'Restart ' + str(len(waiting)) + ' agents?'
+            weak = sum(row.get('path') in (EXTERNAL_PATH, LEGACY_PATH) for row in waiting)
+            if weak:
+                headline += ' Concurrent input may be lost (' + str(weak) + ' without a native guard).'
+                style = 'warn'
     elif single:
-        rid, state = single['resource'], single['state']
+        rid, state = single['resource'], single.get('state', 'unknown')
         if single.get('reconnection_unconfirmed'):
             headline, style = rid + ' restarted and running; pane reconnection unconfirmed.', 'warn'
         elif single.get('startup_terminal'):
@@ -78,9 +82,9 @@ def compact_panel(job, items, *, confirmation=False):
             if primary is None and state == 'skipped':
                 primary = {'text': 'Open agent', 'command': 'agents.show', 'args': {'resource': rid}}
     else:
-        restarted = sum(row['state'] == 'restarted' for row in rows)
+        restarted = sum(row.get('state') == 'restarted' for row in rows)
         headline = str(restarted) + ' restarted; ' + str(len(waiting)) + ' waiting.'
-        if any(row['state'] in ('skipped', 'failed') for row in rows):
+        if any(row.get('state') in ('skipped', 'failed') for row in rows):
             headline += ' Some need attention.'
             style = 'warn'
     if primary is None:
