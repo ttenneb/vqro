@@ -1936,10 +1936,13 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         pager.begin()
     startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent, pager)
     if presentation:
-        # Full startup inventories remain in the ordinary pane menu/popups. They are not
-        # a second transcript, nor mandatory rows in every small occurrence.
+        # The start-up block is the agent's first content and must show in ordinary panes
+        # (relay-109). In small adaptive occurrences it is the oldest output, so it joins the
+        # fitted tail group and gives way first; it is never required pre-submit context.
+        # (Previously `requires_absent: adaptive_panel@1` hid it in every adaptive client.)
         for row in startup:
-            row["requires_absent"] = row.get("requires_absent", []) + ["adaptive_panel@1"]
+            if not row.get("essential"):
+                row["group"] = "agent-output"
     # Reserve room for the existing coverage/earlier-conversation notices and separators.
     budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()

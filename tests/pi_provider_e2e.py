@@ -412,8 +412,8 @@ class E2E:
                     prefix, text = f"Pi agent {agent['id']}", data.get('text', '')
                     if text.startswith(prefix + ' exists;'):
                         reasons[agent['id']] = text
-                    confirmed = text == prefix + ' set up (observed); no prompt sent.'
-                    unconfirmed = text == prefix + ' observed; setup unconfirmed; no prompt sent.'
+                    confirmed = text == agent['id'] + ' started.'
+                    unconfirmed = text == agent['id'] + ' started; setup unconfirmed.'
                     if agent.get('available') and (confirmed or unconfirmed):
                         reason = reasons.get(agent['id'])
                         assert confirmed or reason, 'unconfirmed launcher completion has no reason'

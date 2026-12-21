@@ -1326,7 +1326,19 @@ class AgentPane(unittest.TestCase):
     def test_an_empty_state_only_pane_says_so_instead_of_no_messages(self):
         self.feed(snapshot({}, coverage="state_only"))
         self.assertIn("No messages available.", self.texts())
-        self.assertNotIn("No messages yet.", self.texts())
+        self.assertNotIn("No conversation from this agent yet", self.texts())
+
+    def test_197_genuinely_empty_agent_says_no_conversation_yet(self):
+        self.feed(snapshot({}, coverage="all_retained"))
+        self.assertIn("No conversation from this agent yet", self.texts())
+
+    def test_197_start_up_block_alone_needs_no_empty_notice(self):
+        # The human (relay-109 #4): agents have starting messages; show them, no notice.
+        self.feed(snapshot({("startup", "current"): {"runtime": {"name": "Pi"}, "skills": [], "commands": [],
+                                                    "extensions": []}}, coverage="all_retained"))
+        texts = self.texts()
+        self.assertNotIn("No conversation from this agent yet", texts)
+        self.assertNotIn("No messages available.", texts)
 
     def test_a_closed_stream_reattaches_and_an_unavailable_agent_keeps_its_last_state(self):
         self.feed(snapshot(CONVERSATION, seq=4))

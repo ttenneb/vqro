@@ -20,7 +20,7 @@ class StartupProbe(e2e.E2E):
         self.env, self.tracked, self.log = {}, [], []
         self.args = SimpleNamespace(vqro=Path('vqro'))
         self.completed = False
-        self.completion = 'set up (observed)'
+        self.completion = 'started.'
         self.reason = None
         self.agent_record = {'id': 'r2', 'kind': 'agent', 'host': 'r1', 'available': True}
 
@@ -42,7 +42,7 @@ class StartupProbe(e2e.E2E):
         if self.reason:
             assert ready('notify', {'text': self.reason}) is None
         self.completed = True
-        record = ready('notify', {'text': 'Pi agent r2 ' + self.completion + '; no prompt sent.'})
+        record = ready('notify', {'text': 'r2 ' + self.completion})
         assert record is not None, 'truthful launcher completion was not accepted'
         return {'outcome': 'observed'}, record
 
@@ -64,7 +64,7 @@ class Readiness(unittest.TestCase):
 
     def test_unconfirmed_setup_completion_retains_its_reason(self):
         probe = StartupProbe()
-        probe.completion = 'observed; setup unconfirmed'
+        probe.completion = 'started; setup unconfirmed.'
         probe.reason = 'Pi agent r2 exists; request route initialization unconfirmed (coordination command is unavailable); use human Control and do not replay the launch.'
         with patch.object(e2e, 'identity', return_value=None), self.assertRaises(StartupDone):
             probe.ui_launch()
@@ -74,7 +74,7 @@ class Readiness(unittest.TestCase):
 
     def test_unconfirmed_completion_without_a_reason_is_not_setup_evidence(self):
         probe = StartupProbe()
-        probe.completion = 'observed; setup unconfirmed'
+        probe.completion = 'started; setup unconfirmed.'
         with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'unconfirmed launcher completion has no reason'):
             probe.ui_launch()
 

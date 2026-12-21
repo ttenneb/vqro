@@ -391,8 +391,9 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         import agent_launch_wait as waiting
         record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session') if key in answer})
         if record.get('setup_deadline', deadline) - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
-            ext.notify(brand + ' agent ' + resource['id'] + (' set up (observed)' if answer['setup_confirmed']
-                       else ' observed; setup unconfirmed') + '; no prompt sent.', 'ok' if answer['setup_confirmed'] else 'warn')
+            # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
+            ext.notify(resource['id'] + (' started.' if answer['setup_confirmed']
+                       else ' started; setup unconfirmed.'), 'ok' if answer['setup_confirmed'] else 'warn')
         return answer
 
     def known_error(observed_host):

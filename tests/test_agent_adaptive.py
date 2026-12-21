@@ -71,12 +71,20 @@ class AdaptiveAgent(unittest.TestCase):
         self.assertEqual(inspect['args'], {'resource': 'r2', 'selected_resource': 'r2', 'run': 'tool'})
         self.assertEqual(self.app.conversations['r2'].view.entities, retained)
 
-    def test_startup_fallback_uses_the_actual_versioned_client_feature(self):
+    def test_startup_block_shows_in_adaptive_panes_as_oldest_fitted_output(self):
+        # relay-109: `requires_absent: adaptive_panel@1` hid the start-up block in every adaptive
+        # client once the TUI advertised that feature. It must show, give way first in small
+        # occurrences (fitted tail group) and never become required pre-submit context.
         self.values['startup', 'current'] = {'runtime': {'name': 'Pi'}, 'skills': [], 'commands': [], 'extensions': []}
         self.fixture.feed(source.snapshot(self.values))
-        rows = [row for row in self.panel()['items'] if row.get('id', '').startswith('startup:')]
+        panel = self.panel()
+        rows = [row for row in panel['items'] if row.get('id', '').startswith('startup:')]
         self.assertTrue(rows)
-        self.assertTrue(all(row.get('requires_absent') == ['adaptive_panel@1'] for row in rows))
+        for row in rows:
+            self.assertNotIn('adaptive_panel@1', row.get('requires_absent', []))
+            self.assertEqual(row.get('group'), panel['adaptive']['tail_group'])
+            self.assertFalse(row.get('essential'))
+        self.assertTrue(any(row['id'] == 'startup:identity' for row in rows))
 
     def test_tool_source_keeps_verbatim_recent_lines_not_only_the_old_inspection_preview(self):
         output = '\n'.join('verbatim output line ' + str(index) for index in range(600)) + '\nLAST RETAINED LINE'

@@ -1844,7 +1844,7 @@ class Agents:
         if c.stream is None and r.get("available") is not False and not c.incompatible:  # stopped: the note says so
             out.append({"type": "text", "style": "dim", "text": "Reconnecting to the conversation…"})
         return out or [{"type": "text", "style": "dim", "text":
-                        "No messages yet." if c.view.coverage == 'all_retained' else "No messages available."}]
+                        "No conversation from this agent yet" if c.view.coverage == 'all_retained' else "No messages available."}]
 
     def provider_caps(self, resource):
         caps = self.ext.providers.get(resource.get("provider"), {}).get("capabilities", {})
