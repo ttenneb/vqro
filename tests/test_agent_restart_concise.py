@@ -32,16 +32,25 @@ class ConciseRestart(unittest.TestCase):
         self.assertIn('No earlier input',str(panel))
         self.assertEqual(result['client']['popup']['view'],'agents-restart-confirm')
 
-    def test_account_refusal_has_one_owner_choice_not_a_dead_end(self):
+    def test_unverified_account_is_honest_without_fake_action_and_explains_owner_options(self):
         invoke=self.f.ext.invoke
         def refusal(name,args):
-            if name=='pi.restart.prepare':raise VqroError('Current account could not be verified; choose an account before restarting.','conflict',data={'restart_reason':'account_changed'})
+            if name=='pi.restart.prepare':raise VqroError('Current account could not be verified.','conflict',data={'restart_reason':'account_changed','launch_account_name':'Original A'})
             return invoke(name,args)
         self.f.ext.invoke=refusal
         self.f.flow.prepare({'resource':'r1'})
         items=self.compact(self.f.ext.live['agents-restart-confirm'])
-        self.assertIn('account',items[0]['text'].lower())
-        self.assertEqual(next(x for x in items if x.get('command'))['command'],'accounts.offer')
+        self.assertIn("account can't be confirmed",items[0]['text'])
+        self.assertEqual(items[0]['style'],'warn')
+        self.assertFalse(any(item.get('command') for item in items))
+        self.assertNotIn('accounts.offer',str(items))
+        details=next(item for item in items if item.get('text')=='Details')
+        explanation=str(details['children'])
+        self.assertIn('You can keep using this agent.',explanation)
+        self.assertIn('Original A',explanation)
+        self.assertIn('then choose Restart again',explanation)
+        self.assertIn('still check',explanation)
+        self.assertNotIn('safe to restart',explanation.lower())
 
     def test_all_skipped_has_a_real_refresh_action_and_no_verbose_top_level_fallback(self):
         self.f.flow.prepare({'resource':'r3'})
