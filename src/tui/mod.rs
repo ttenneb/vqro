@@ -1627,14 +1627,27 @@ impl App {
     }
 
     /// A panel's value: the view entry with its live content merged over it.
-    fn panel_value(&self, view: &str) -> Arc<Value> { self.effective_panel(view,self.panel_source(view)) }
+    fn panel_value(&self, view: &str) -> Arc<Value> { self.panel_value_for(view,view) }
+
+    /// Row projection is shared by paint, hit testing and keyboard navigation. Only a painted title control
+    /// authorizes lifting; popups and unpaintable/narrow titles retain their ordinary inline rows.
+    fn panel_value_for(&self, key: &str, view: &str) -> Arc<Value> {
+        self.status_projection(key,self.effective_panel(key,self.panel_source(view)))
+    }
+
+    fn status_projection(&self, key: &str, value: Arc<Value>) -> Arc<Value> {
+        if self.hit.title_actions.iter().any(|(_,view,a)|view==key&&a["args"]["action"]=="status") {return value;}
+        let contains = |items:&Value|items.as_array().is_some_and(|a|a.iter().any(panel::is_status));
+        let has_status=contains(&value["items"])||value["pages"].as_array().is_some_and(|pages|pages.iter().any(|p|contains(&p["items"])));
+        if has_status {Arc::new(panel::inline_status(&value))}else{value}
+    }
 
     fn input_source_id(&self,key:&str)->String{if key=="@popup"{if let Some(Overlay::Popup{view,..})=self.overlay.as_ref().filter(|o|matches!(o,Overlay::Popup{..})).or(self.under.as_ref()){return self.real_view(view).into();}}self.real_view(key).into()}
 
     fn panel_source(&self, view: &str) -> Arc<Value> {
         if view=="@popup"{let source=self.input_source_id(view);if source!=view{return self.panel_source(&source);}}
         if let Some(source) = view.strip_prefix("@status:") {
-            let value = self.panel_value(source);
+            let value = self.effective_panel(source,self.panel_source(source));
             let state = self.pstate.get(source).cloned().unwrap_or_default();
             return Arc::new(panel::status_panel(&panel::status_items(&value, &state)));
         }
@@ -1677,7 +1690,7 @@ impl App {
             .filter_map(|(key, s)| self.hit.panels.get(key).map(|h| (key.clone(), s.view.clone(), h.area))).collect();
         let icons = Icons::new(if self.ws.safe_mode { None } else { self.ws.entries.get(icons::ENTRY) }, self.nerd_icons());
         for (key, view, area) in selected {
-            let value = self.panel_value(&view);
+            let value = self.panel_value_for(&key,&view);
             let mut state = self.pstate.get(&key).cloned().unwrap_or_default();
             let hits = self.render_panel(&key, &mut Buffer::empty(area), area, &value, &mut state, false,
                 &Palette::default(), &icons);
@@ -1732,7 +1745,7 @@ impl App {
     /// `<owner>` (its byte length first, so owner and id cannot trade characters). Selecting another row changes the
     /// owner, so it is never a toggle.
     fn watched_rows(&self, key: &str, view: &str) -> Vec<panel::Flat> {
-        let value = self.panel_value(view);
+        let value = self.panel_value_for(key,view);
         let st = self.pstate.get(key).cloned().unwrap_or_default();
         let mut rows: Vec<panel::Flat> = panel::rows(&value, &st).into_iter().map(|mut r| { r.id = format!("r{}", r.id); r }).collect();
         if let Some((owner, detail)) = panel::selected_detail(&value, &st) {
@@ -1763,7 +1776,7 @@ impl App {
         let mut ctx = ctx;
         ctx["panel"] = json!(key);
         ctx["panel_view"] = json!(view);
-        let value = self.panel_value(view);
+        let value = self.panel_value_for(key,view);
         let mut container = self.pstate.get(key).cloned().unwrap_or_default();
         // The focused pane is a full panel: its own pages, filter, facets and sort (core-protocol.md, list_detail).
         let focused_detail = container.detail_focus.then(|| panel::selected_detail(&value, &container)).flatten();
@@ -2017,7 +2030,7 @@ impl App {
         if matches!(args["action"].as_str(),Some("edit"|"recover"|"forget"|"previous"|"next")) && key != "@popup" && !self.leaves.contains(&key) {
             self.message = "input target is not available".into(); return;
         }
-        let value = self.panel_value(&view);
+        let value = self.panel_value_for(&key,&view);
         let mut root = self.pstate.get(&key).cloned().unwrap_or_default();
         let detail = root.detail_focus.then(|| panel::selected_detail(&value, &root)).flatten();
         let in_detail = detail.is_some();
@@ -2204,7 +2217,7 @@ impl App {
 
     /// Reveal in a cloned pane state: unknown ids must not even reset a detail pane's owner or create state.
     fn reveal_panel(&mut self, key: &str, view: &str, args: &Value) -> bool {
-        let value = self.panel_value(view);
+        let value = self.panel_value_for(key,view);
         let mut root = self.pstate.get(key).cloned().unwrap_or_default();
         let detail = match args["pane"].as_str() { Some("detail") => true, Some("list") => false, _ => root.detail_focus };
         let selected = if detail { panel::selected_detail(&value, &root) } else { None };
@@ -2226,7 +2239,7 @@ impl App {
     /// Run one of a panel's `title_actions` (a click on it, or `client.panel {action: "title"}`): its menu, or its
     /// command in the panel's context.
     fn status_action(&mut self, view: &str, mut ctx: Value, at: Option<Position>) {
-        let value = self.panel_value(view);
+        let value = self.effective_panel(view,self.panel_source(view));
         let state = self.pstate.get(view).cloned().unwrap_or_default();
         let items = panel::status_items(&value, &state);
         ctx["panel"] = json!(view); ctx["panel_view"] = json!(self.real_view(view));
@@ -2260,7 +2273,7 @@ impl App {
         let Some(key) = self.filtering.clone() else { return };
         if !self.filter_detail && self.pstate.get(&key).is_some_and(|s| s.searching) { return self.on_search_key(&key, k); }
         let view = self.panel_view_for(&key);
-        let value = self.panel_value(&view);
+        let value = self.panel_value_for(&key,&view);
         let root = self.pstate.entry(key).or_default();
         let value = if self.filter_detail { panel::selected_detail(&value, root).map(|(_,v)| Arc::new(v)).unwrap_or(value) } else { value };
         let st = if self.filter_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
@@ -2301,7 +2314,7 @@ impl App {
 
     /// Show search match `search_hit + delta` (wrapping): open the rows around it and select it.
     fn search_step(&mut self, key: &str, view: &str, delta: i64) {
-        let value = self.panel_value(view);
+        let value = self.panel_value_for(key,view);
         let st = self.pstate.entry(key.to_string()).or_default();
         let hits = panel::search(&value, st, &st.search, panel::SUPPORTED);
         if hits.is_empty() {
@@ -3083,7 +3096,7 @@ impl App {
                 let shown = ctx["panel"].as_str().and_then(|key| {
                     let st = self.pstate.get(key)?;
                     let view = ctx["panel_view"].as_str().unwrap_or(key);
-                    panel::selected_detail(&self.panel_value(view), st).map(|(id, _)| id)
+                    panel::selected_detail(&self.panel_value_for(key,view), st).map(|(id, _)| id)
                 });
                 if shown.as_deref() != Some(owner) {
                     self.message = format!("{name}: that row is no longer shown");
@@ -3138,7 +3151,7 @@ impl App {
                     self.reveal_panel(&key, &view, &args);
                     return;
                 }
-                let value = self.panel_value(&view);
+                let value = self.panel_value_for(&key,&view);
                 let root = self.pstate.entry(key.clone()).or_default();
                 // `pane`: "list" or "detail"; by default the focused one.
                 let detail = match args["pane"].as_str().or_else(|| ctx["panel_pane"].as_str()) { Some("detail") => true, Some("list") => false, _ => root.detail_focus };
@@ -3214,7 +3227,7 @@ impl App {
                     let key = ctx["panel"].as_str().map(String::from).or_else(|| self.hit.leaves.get(self.focus).map(|l| l.0.clone()))?;
                     let view = ctx["panel_view"].as_str().map(String::from).unwrap_or_else(|| key.clone());
                     if self.view_kind(&view) != "panel" { return None; }
-                    let value = self.panel_value(&view);
+                    let value = self.panel_value_for(&key,&view);
                     let mut root = self.pstate.get(&key).cloned().unwrap_or_default();
                     let (value, st) = if ctx["panel_pane"] == "detail" {
                         let (id, value) = panel::selected_detail(&value, &root)?;
@@ -3856,7 +3869,7 @@ impl App {
         let overflow = hits.action_overflows.iter().find(|(r, _)| r.contains(pos)).copied();
         if let Some((_, row, ai)) = cell.filter(|_| button == MouseButton::Left).or(inline).or(overflow.map(|(r, i)| (r, i, 0))) {
             // Cell and inline actions share row selection, context and the normal command/prompt path.
-            let value = self.panel_value(view);
+            let value = self.panel_value_for(key,view);
             let root = self.pstate.entry(key.to_string()).or_default();
             root.detail_focus = in_detail;
             let value = if in_detail { panel::selected_detail(&value, root).map(|(_, v)| Arc::new(v)).unwrap_or(value) } else { value };
@@ -3894,7 +3907,7 @@ impl App {
         let sort = hits.sort.is_some_and(|r| r.contains(pos));
         let column = hits.column_sorts.iter().find(|(r, _, _)| r.contains(pos)).map(|(_, group, i)| (group.clone(), *i));
         if facet.is_some() || sort || column.is_some() {
-            let value = self.panel_value(view);
+            let value = self.panel_value_for(key,view);
             let root = self.pstate.entry(key.to_string()).or_default();
             root.detail_focus = in_detail;
             let selected = if in_detail { panel::selected_detail(&value, root) } else { None };
@@ -3912,7 +3925,7 @@ impl App {
         // Draft hit geometry comes from the same cursor-following visual layout as drawing.
         if button == MouseButton::Left {
             if let Some((rect, i, first)) = hits.composers.iter().find(|(r, _, _)| r.contains(pos)).copied() {
-                let value = self.panel_value(view);
+                let value = self.panel_value_for(key,view);
                 let root = self.pstate.entry(key.to_string()).or_default();
                 root.detail_focus = in_detail;
                 let value = if in_detail { panel::selected_detail(&value, root).map(|(_, v)| Arc::new(v)).unwrap_or(value) } else { value };
@@ -3948,7 +3961,7 @@ impl App {
         }
         if let Some((_, i)) = hits.expanders.iter().find(|(r, _)| r.contains(pos)) {
             // Carets change only open state, never selection, focus, scrolling or composer editing.
-            let value = self.panel_value(view);
+            let value = self.panel_value_for(key,view);
             let root = self.pstate.entry(key.to_string()).or_default();
             let (value, st) = if in_detail {
                 let Some((_, value)) = panel::selected_detail(&value, root) else { return false };
@@ -3961,7 +3974,7 @@ impl App {
             return true;
         }
         let Some(i) = hits.rows.iter().find(|(r, _)| r.contains(pos)).map(|x| x.1) else { return false };
-        let value=self.panel_value(view);
+        let value=self.panel_value_for(key,view);
         let mut container=self.pstate.get(key).cloned().unwrap_or_default();container.detail_focus=in_detail;
         let (value,mut st)=if in_detail {let Some((id,v))=panel::selected_detail(&value,&container)else{return false};panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         let rows=panel::rows(&value,&st);
@@ -4513,7 +4526,7 @@ impl App {
                 None
             }
             "panel" => {
-                let v = self.panel_value(view);
+                let v = self.effective_panel(view,self.panel_source(view));
                 let title = v["title"].as_str().unwrap_or(view).to_string();
                 let mut block = if frame_title_visible{Block::bordered().title(format!(" {title} ")).border_style(border)}else{Block::bordered().border_style(border)};
                 // The frame's right end: `title_actions` as small buttons, then `title_right`, a short status (an
@@ -4538,7 +4551,6 @@ impl App {
                 let hint_width: usize = actions.iter().map(|a| unicode_width::UnicodeWidthStr::width(a["text"].as_str().unwrap_or(""))+3).sum::<usize>()
                     + unicode_width::UnicodeWidthStr::width(v["title_right"].as_str().unwrap_or("")) + 14;
                 let zoom_hint = zoomed && rect.width as usize > hint_width;
-                let mut status_lifted = self.hit.title_actions.iter().any(|(_,key,a)|key==view&&a["args"]["action"]=="status");
                 let mut tiny_title_drawn = false;
                 let mut right: Vec<Span> = Vec::new();
                 let mut spots: Vec<(u16, u16, Value)> = Vec::new();
@@ -4568,7 +4580,7 @@ impl App {
                     // Drawn ending one cell before the frame's corner.
                     let start = (rect.x + rect.width).saturating_sub(1 + at);
                     if rect.width > at + 4 {
-                        for (dx, w, a) in spots { status_lifted |= a["args"]["action"] == "status"; tiny_title_drawn |= a["args"]["action"] == "size_details"; self.hit.title_actions.push((Rect::new(start + dx, rect.y, w, 1), view.to_string(), a)); }
+                        for (dx, w, a) in spots { tiny_title_drawn |= a["args"]["action"] == "size_details"; self.hit.title_actions.push((Rect::new(start + dx, rect.y, w, 1), view.to_string(), a)); }
                     }
                     block = block.title(Line::from(right).right_aligned());
                 }
@@ -4579,7 +4591,7 @@ impl App {
                 f.render_widget(block, frame_rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
                 st.spinner_frame = self.spinner.frame;
-                let v = if !status_lifted && !status.is_empty() { Arc::new(panel::inline_status(&v)) } else { v };
+                let v = self.status_projection(view,v);
                 let v = if tiny_title_drawn {Arc::new(panel::title_recovery(&v))}else{v};
                 let hits = self.render_panel(view, f.buffer_mut(), inner, &v, &mut st, focused, pal, icons);
                 if !self.hit.viewports.contains_key(view) {self.highlight_panel(view, &hits, f.buffer_mut());}
@@ -4780,8 +4792,7 @@ impl App {
     fn draw_popup(&mut self, f: &mut Frame, area: Rect, pal: &Palette, icons: &Icons, view: &str, width: u16) {
         {
             let view = view.to_string();
-            let source = self.panel_value(&view);
-            let v = if panel::status_items(&source,&self.pstate.get("@popup").cloned().unwrap_or_default()).is_empty() {source}else{Arc::new(panel::inline_status(&source))};
+            let v = self.panel_value_for("@popup",&view);
             let mut st = self.pstate.remove("@popup").unwrap_or_default();
             let w = width.max(20).min(area.width.saturating_sub(2));
             // Size to the largest page so switching pages doesn't jump.
@@ -7595,6 +7606,47 @@ mod tests {
         assert!(!rows[0].expanded, "only the expander opens");
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
         assert_eq!(app.message, "running workspaces.open…", "keyboard activation is unchanged");
+    }
+
+    #[tokio::test]
+    async fn inline_status_keyboard_uses_the_same_rows_as_paint() {
+        for popup in [false,true] {
+            let (mut app,_)=app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
+                {"id":"condition","text":"Tests unavailable","style":"warn","display_hint":"status","command":"client.prefix"},
+                {"id":"other","text":"Other action","command":"client.palette"}]}}}}));
+            let key=if popup{"@popup"}else{"p"};
+            if popup {app.overlay=Some(Overlay::Popup{view:"p".into(),width:40,ctx:json!({})});}
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,24)).unwrap();
+            terminal.draw(|f|{if popup{app.draw_popup(f,Rect::new(0,0,80,24),&Palette::default(),&Icons::new(None,false),"p",40);}else{app.draw_view(f,"p",Rect::new(0,0,12,12),true,&Palette::default(),&Icons::new(None,false));}}).unwrap();
+            assert_eq!(app.hit.panels[key].row_ids.get(&app.pstate[key].sel).map(String::as_str),Some("condition"));
+            app.panel_key(key,"p",KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE),json!({"panel":key,"panel_view":"p"}));
+            assert!(matches!(app.overlay,Some(Overlay::Prefix{..})),"Enter must run the highlighted inline status, not the next action (popup={popup})");
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_status_projection_changes_only_with_the_paint_after_resize() {
+        for before in [12,80] {
+            let (mut app,_)=app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
+                {"id":"condition","text":"Tests unavailable","display_hint":"status","command":"client.prefix"},
+                {"id":"other","text":"Other action","command":"client.palette"}]}}}}));
+            let paint=|app:&mut App,width|{
+                app.hit=Hit::default();
+                let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,12)).unwrap();
+                terminal.draw(|f|{app.draw_view(f,"p",Rect::new(0,0,width,12),true,&Palette::default(),&Icons::default());}).unwrap();
+            };
+            paint(&mut app,before);
+            let selected=app.hit.panels["p"].row_ids[&app.pstate["p"].sel].clone();
+            let after=if before==12{80}else{12};app.on_event(Event::Resize(after,12));
+            assert_eq!(panel::rows(&app.panel_value("p"),&app.pstate["p"])[app.pstate["p"].sel].id,selected,"resize cannot flip the row projection before paint");
+            paint(&mut app,after);
+            let selected=&app.hit.panels["p"].row_ids[&app.pstate["p"].sel];
+            assert_eq!(selected,if after==12{"condition"}else{"other"});
+            app.panel_key("p","p",KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE),json!({}));
+            assert!(if after==12{matches!(app.overlay,Some(Overlay::Prefix{..}))}else{matches!(app.overlay,Some(Overlay::Palette{..}))});
+        }
     }
 
     #[tokio::test]

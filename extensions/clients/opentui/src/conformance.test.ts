@@ -477,6 +477,37 @@ test("OpenTUI hello binds owner or configured principal before sends", async () 
   }
 });
 
+test("inline status keyboard projection matches the painted popup and narrow rows",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const popup of [false,true]){
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    a.ws.entries.set("view/p",{kind:"panel",items:[{id:"condition",display_hint:"status",text:"Tests unavailable",style:"warn",command:"fixture.open"},{id:"other",text:"Other action",command:"fixture.other"}]});
+    const calls:any[]=[];a.run=(...args:any[])=>{calls.push(args);return Promise.resolve(true);};
+    const key=popup?"@popup":"p";
+    if(popup){a.overlay={kind:"popup",view:"p",width:40,ctx:{}};(screen as any).overlays({drawText(){},fillRect(){}},80,24);}
+    else{const leaf={view:"p",rect:{x:0,y:0,w:12,h:12},inner:{x:1,y:1,w:10,h:10},path:[]};a.leaves=[leaf];(screen as any).pane({drawText(){},fillRect(){}},leaf,0);}
+    expect(a.listed.get(key)!.rows[a.state(key).sel].id).toBe("condition");
+    a.panelKey(key,"p","Enter",{panel:key,panel_view:"p"});expect(calls[0]?.[0]).toBe("fixture.open");
+  }
+});
+
+test("status projection stays on the last paint across resize and fences effects until repaint",async()=>{
+  mockRenderer();const {App,Screen,FEATURES}=await import("./app");
+  for(const before of [12,80]){
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    a.ws.entries.set("view/p",{kind:"panel",items:[{id:"condition",display_hint:"status",text:"Tests unavailable",command:"fixture.open"},{id:"other",text:"Other action",command:"fixture.other"}]});
+    const calls:any[]=[];a.run=(...args:any[])=>{calls.push(args);return Promise.resolve(true);};
+    const paint=(w:number)=>{const leaf={view:"p",rect:{x:0,y:0,w,h:12},inner:{x:1,y:1,w:w-2,h:10},path:[]};a.leaves=[leaf];a.hits=[];(screen as any).pane({drawText(){},fillRect(){}},leaf,0);};
+    paint(before);const st=a.state("p"),selected=a.listed.get("p")!.rows[st.sel].id;
+    a.invalidateInput();
+    expect(m.rows(a.effectiveValue("p","p"),0,"",{},FEATURES)[st.sel].id).toBe(selected);
+    a.panelKey("p","p","Enter",{});expect(calls).toEqual([]);
+    const after=before===12?80:12;paint(after);
+    expect(a.listed.get("p")!.rows[a.state("p").sel].id).toBe(after===12?"condition":"other");
+    a.panelKey("p","p","Enter",{});expect(calls[0]?.[0]).toBe(after===12?"fixture.open":"fixture.other");
+  }
+});
+
 test("zoomed title offers Unzoom and Esc back at 40 and 80 columns", async () => {
   mockRenderer();const {App,Screen}=await import("./app");
   const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;

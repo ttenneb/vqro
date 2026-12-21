@@ -208,7 +208,14 @@ export class App {
   }
   effectiveValue(key:string,view:string) {
     const leaf=this.leaves.find(l=>this.keyOf(l)===key);
-    return leaf?.inner ? adaptive.project(this.panelValue(view),leaf.inner.h,leaf.inner.w,leaf.profiles??[],k=>this.ws.entries.get(k),FEATURES).value : this.panelValue(view);
+    const value=leaf?.inner ? adaptive.project(this.panelValue(view),leaf.inner.h,leaf.inner.w,leaf.profiles??[],k=>this.ws.entries.get(k),FEATURES).value : this.panelValue(view);
+    return this.statusProjection(key,value);
+  }
+  /** Paint and every row interaction share the same projection; only an actually painted title lifts rows. */
+  statusProjection(key:string,value:Json):Json {
+    if(this.leaves.find(l=>this.keyOf(l)===key)?.statusLifted)return value;
+    const contains=(items:Json)=>Array.isArray(items)&&items.some(m.isStatus);
+    return contains(value.items)||(Array.isArray(value.pages)&&value.pages.some((p:Json)=>contains(p.items)))?m.inlineStatus(value):value;
   }
   /** The focused view at the last draw and the one before it (`client.focus {dir: "last"}`). */
   focusNow: string | null = null;
@@ -912,7 +919,7 @@ export class App {
         if (t === null) {
           const key = ctx.panel ?? this.leaves[this.focus]?.view;
           const st = key ? this.pstate.get(key) : undefined;
-          const item = key && st ? rowsOf(this.panelValue(ctx.panel_view ?? key), st)[st.sel]?.item : undefined;
+          const item = key && st ? rowsOf(this.effectiveValue(key,ctx.panel_view ?? key), st)[st.sel]?.item : undefined;
           t = str(item?.copy) ? item.copy : str(item?.text) ? item.text : null;
         }
         if (t === null) { this.message = "copy: nothing selected"; break; }
@@ -1090,7 +1097,7 @@ export class App {
         }
         const root = o.key.replace(/#detail$/,"");
         const popup = this.under?.kind === "popup" ? this.under : null;
-        const base = this.panelValue(root === "@popup" ? popup?.view ?? root : root);
+        const base = this.effectiveValue(root,root === "@popup" ? popup?.view ?? root : this.viewForKey(root));
         const value = o.key.endsWith("#detail") ? this.selectedDetail(root,base)?.value ?? base : base;
         const selected = rowsOf(value,st)[st.sel]?.id;
         if (name === "Esc") { st.filter = ""; this.overlay = this.under; this.under = null; }
@@ -1171,7 +1178,7 @@ export class App {
   /** The selected row's `detail_panel` (and its id) when the list_detail enhancement is on; a new row resets the
    *  detail's selection and scroll. */
   /** Show search match `searchHit + delta` (wrapping): open the rows around it and select it. */
-  searchStep(key: string, view: string, delta: number, value: Json = this.panelValue(view)) {
+  searchStep(key: string, view: string, delta: number, value: Json = this.effectiveValue(key,view)) {
     const st = this.state(key);
     const hits = m.search(value, st.search, st.page, st.filter, FEATURES, st.facets, st.sort, st.columnSort);
     if (!hits.length) { this.message = st.search ? `/${st.search}: no match` : ""; return; }
@@ -1197,7 +1204,7 @@ export class App {
       const composers = st.detailComposers.get(row.id);
       if (composers) { this.state(`${key}#detail`).composers = composers; st.detailComposers.delete(row.id); }
     }
-    return { id: row.id, value: row.item.detail_panel };
+    return { id: row.id, value: this.statusProjection(`${key}#detail`,row.item.detail_panel) };
   }
 
   /** An offscreen detail's pending token belongs to its owner, not the reusable #detail presentation. */
@@ -1378,6 +1385,7 @@ export class App {
   }
 
   valueKey(key: string, value: Json, name: string, ctx: Json) {
+    value=this.statusProjection(key,value);
     const st = this.state(key);
     if((st.editing!==null&&!["Esc","Tab","BackTab"].includes(name)||["Enter","Space"].includes(name)||[...name].length===1)&&this.refuseTinyComposerInput(key))return;
     initializeSort(value,st);
@@ -1848,7 +1856,7 @@ export class Screen extends Renderable {
     if (detail && detail.area && inside(detail.area, e.x, e.y)) {
       outer.detailFocus = true;
       const hit = detail.hits.find((h) => h.y === e.y && e.x >= h.x && e.x < h.x + h.w);
-      const dv = a.selectedDetail(key, a.panelValue(_view));
+      const dv = a.selectedDetail(key, a.effectiveValue(key,_view));
       if (!hit || !dv) return;
       const st = a.state(`${key}#detail`);
       st.sel = hit.i;
@@ -2103,8 +2111,7 @@ function paintStatus(a:App,buf:OptimizedBuffer,x:number,y:number,w:number,badge:
 function drawPanel(a: App, buf: OptimizedBuffer, area: Rect, key: string, view: string, focused: boolean) {
   a.paintedTinyComposers.delete(key);
   const leaf=a.leaves.find(l=>a.keyOf(l)===key);
-  let value=a.effectiveValue(key,view);
-  if((!leaf||!leaf.statusLifted)&&m.statusItems(value,a.state(key).page).length)value=m.inlineStatus(value);
+  const value=a.effectiveValue(key,view);
   if((leaf?.stackId||adaptive.isCompact(value))&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
     drawTooSmall(a,buf,area,key);return;
   }
@@ -2144,6 +2151,7 @@ export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string,
 }
 function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
   a.paintedTinyComposers.delete(key);
+  value=a.statusProjection(key,value);
   const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
   if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k),FEATURES).value;
   a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value,token:a.leaves.find(leaf=>a.keyOf(leaf)===key)?.paintToken??a.inputToken({view:a.viewForKey(key),key})});
@@ -2231,7 +2239,7 @@ function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, v
   if(badge&&rw)paintStatus(a,buf,detail.x+detail.w-rw,detail.y,rw,badge);
   else if(rw) text(buf,detail.x+detail.w-rw,detail.y,fit(right,rw),p.color("badge_text"),p.color(selected.value.title_right_style ?? "surface"));
   const dbody = { x: detail.x, y: detail.y + 1, w: detail.w, h: detail.h - 1 };
-  drawValue(a, buf, dbody, `${key}#detail`, m.inlineStatus(selected.value), focused && st.detailFocus);
+  drawValue(a, buf, dbody, `${key}#detail`, selected.value, focused && st.detailFocus);
   const dl = a.listed.get(`${key}#detail`);
   if (dl) dl.area = dbody;
 }

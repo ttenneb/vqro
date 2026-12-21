@@ -62,7 +62,9 @@ pub fn cycle_sort(v: &Value, st: &mut State) { cycle_sort_for(v, st, SUPPORTED);
 pub fn cycle_column_sort(v: &Value, st: &mut State, group: Option<&str>, column: usize) { cycle_column_sort_for(v, st, group, column, SUPPORTED); }
 pub fn compact_menus(v: &Value, st: &State) -> Vec<Value> { compact_menus_for(v, st, SUPPORTED) }
 pub fn list_detail(v: &Value, st: &State) -> bool { list_detail_for(v, st, SUPPORTED) }
-pub fn selected_detail(v: &Arc<Value>, st: &State) -> Option<(String, Value)> { selected_detail_for(v, st, SUPPORTED) }
+pub fn selected_detail(v: &Arc<Value>, st: &State) -> Option<(String, Value)> {
+    selected_detail_for(v, st, SUPPORTED).map(|(id,value)|(id,inline_status(&value)))
+}
 
 pub(super) const PANE_TOO_SMALL: &str = "Pane too small — zoom to use";
 pub(super) const SIZE_DETAILS_VIEW: &str = "@size-details";
@@ -524,7 +526,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
                 let mut child=st.detail.take().unwrap_or_default();
                 child.spinner_frame = st.spinner_frame;
                 hits.detail_owner=Some(id.clone());
-                hits.detail=Some(Box::new(render(buf,body,&Arc::new(inline_status(&value)),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
+                hits.detail=Some(Box::new(render(buf,body,&Arc::new(value),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
                 st.detail=Some(child);hits.detail_area=Some(detail);
             }else{buf.set_string(detail.x,detail.y,"Select an item for details",pal.style(Some("dim")));}
         }
