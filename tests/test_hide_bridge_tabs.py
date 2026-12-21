@@ -36,6 +36,42 @@ class HideBridgeTabs(unittest.TestCase):
         self.assertEqual(targets[0]['context'], {'layout': 'main', 'path': [0, 0], 'view': 'a'})
         self.assertTrue(mixed)
 
+    def test_an_ordinary_tab_cannot_promote_a_nested_stack_to_a_tab_close(self):
+        snapshot = fixture()
+        stack = {'presentation': 'stack', 'id': 'bridge-stack', 'tabs': [
+            {'id': 'bridge-child', 'title': 'bridge', 'node': {'view': 'a'}}]}
+        snapshot['entries']['layout/main']['value']['tabs'][0]['node'] = stack
+        snapshot['entries'].pop('layout/other')
+        snapshot['entries']['layout/main']['value']['tabs'].pop(2)
+        _, targets, _ = helper['plan'](snapshot, 'r2')
+        self.assertEqual(targets, [], 'an enclosing ordinary tab must not remove a Stack')
+
+    def test_nested_stack_survives_closing_its_non_stack_bridge_sibling(self):
+        from test_resource_views import load
+        module, core = load('panes')
+        snapshot = fixture()
+        core.resources = {row['id']: row for row in snapshot['resources']}
+        stack = {'presentation': 'stack', 'id': 'bridge-stack', 'tabs': [
+            {'id': 'bridge-child', 'title': 'bridge', 'node': {'view': 'a'}}]}
+        layout = {'tabs': [{'title': 'mixed', 'node': {'split': 'h', 'children': [
+            copy.deepcopy(stack), {'view': 'b'}]}}, {'title': 'other', 'node': {'view': 'other'}}], 'active': 0}
+        core.apply([{'op': 'set', 'key': key, 'value': row['value']} for key, row in snapshot['entries'].items()
+                    if key.startswith('view/')] + [{'op': 'set', 'key': 'layout/main', 'value': layout}], 'fixture')
+        effects = []
+        def call(method, args=None):
+            if method == 'workspace.snapshot':
+                return {'resources': list(core.resources.values()), 'entries': copy.deepcopy(core.entries)}
+            self.assertEqual(method, 'panes.close')
+            self.assertIs(args['keep'], True)
+            effects.append((method, args))
+            return module['close'](args)
+        helper['hide']('r2', call, lambda *_: None)
+        self.assertEqual(len(effects), 1)
+        after = core.value('layout/main')['tabs']
+        self.assertEqual(after[0]['node'], stack)
+        self.assertEqual(after[1], layout['tabs'][1])
+        self.assertFalse(any(name == 'resource.kill' for name, _ in core.calls))
+
     def test_every_close_is_keep_only_fresh_versioned_and_pinned_in_descending_order(self):
         snapshot = fixture()
         calls = []

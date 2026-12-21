@@ -24,9 +24,13 @@ def plan(snapshot, agent):
     targets, mixed = [], []
 
     def views(node):
-        return ([node['view']] if 'view' in node else []) + [
-            view for child in node.get('children', []) for view in views(child)] + [
-            view for tab in node.get('tabs', []) for view in views(tab['node'])]
+        if node.get('presentation') == 'stack':
+            return None  # An ancestor must not promote this subtree to a whole-tab close.
+        nested = [views(child) for child in node.get('children', [])] + [
+            views(tab['node']) for tab in node.get('tabs', [])]
+        if any(shown is None for shown in nested):
+            return None
+        return ([node['view']] if 'view' in node else []) + [view for shown in nested for view in shown]
 
     def walk(node, layout, path):
         if node.get('presentation') == 'stack':
@@ -37,7 +41,7 @@ def plan(snapshot, agent):
                             'bindings': {node['view']: host}})
             mixed.append(context)
         for index, tab in enumerate(node.get('tabs', [])):
-            shown = set(views(tab['node']))
+            shown = set(views(tab['node']) or [])
             context = {'layout': layout, 'tab_path': path, 'tab_index': index}
             if shown and shown <= bridge_views:
                 targets.append({'command': 'tabs.close', 'context': context, 'node': tab['node'],
