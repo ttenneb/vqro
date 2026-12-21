@@ -138,6 +138,18 @@ def busy(ext, rid):
     return None if program in SHELLS else f"{title(r, ext.resources)} is still running."
 
 
+def agent_bridge(ext, rid):
+    """A known agent's terminal host is a diagnostic view, never a close-owned program.
+
+    Use resource associations, not argv/names or panel placement. Keep the host
+    protected when its endpoint is unavailable or ended; Stop agent owns stopping.
+    """
+    resource = ext.resources.get(rid) or {}
+    return resource.get('kind') == 'terminal' and any(
+        agent.get('kind') == 'agent' and agent.get('host') == rid
+        for agent in ext.resources.values())
+
+
 def graceful(ext, rid):
     """Whether an agent declares its own stop (agent v0 `agent.stop`); without it, stopping kills its terminal."""
     caps = (((ext.resources.get(rid) or {}).get("data") or {}).get("agent") or {}).get("caps") or {}

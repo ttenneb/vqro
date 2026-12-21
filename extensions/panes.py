@@ -15,7 +15,7 @@ from vqro_ext import Extension, VqroError, is_stack, stack_ancestor, layout_occu
 
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
-from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, graceful, guard_close_ops, stop, terminal_target, title, view_resource
+from vqro_views import agent_bridge, busy, close_guards, close_targets, confirm_popup, ended, graceful, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("panes", event_types=["entries", "resource", "resource.removed"])
 
@@ -126,7 +126,8 @@ def close(args):
     if view in elsewhere:
         elsewhere.remove(view)  # this pane
     still_shown = any(view_resource(ext, v) == rid for v in elsewhere)
-    ending = rid if rid and not ended(ext.resources.get(rid)) and not still_shown and not args.get("keep") else None
+    ending = (rid if rid and not agent_bridge(ext, rid) and not ended(ext.resources.get(rid))
+              and not still_shown and not args.get("keep") else None)
     agent = (ext.resources.get(ending) or {}).get("kind") == "agent" if ending else False
     # An agent pane uses agent-standard-coord's wording, OKed by the human (batch 6).
     confirmation_args = {'_close_targets': targets}

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurrence, replace_at, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
-from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource, redeclare_view
+from vqro_views import agent_bridge, busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource, redeclare_view
 from tab_stacks import convert, migration_picker, moved_focus, stack_entry, stack_target, walk as layout_nodes
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
@@ -296,7 +296,8 @@ def close_tab(args):
             others.remove(v)
     still = {view_resource(ext, v) for v in others}
     ending = [] if args.get("keep") else list(dict.fromkeys(
-        rid for rid in targets['resources'] if rid not in still and not ended(ext.resources.get(rid))))
+        rid for rid in targets['resources']
+        if rid not in still and not agent_bridge(ext, rid) and not ended(ext.resources.get(rid))))
     name = tabs["tabs"][i].get("title") or "tab"
     confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={'_close_targets': targets},
                    stop_label="Close and stop them", keep_label="Keep them running, close the tab")

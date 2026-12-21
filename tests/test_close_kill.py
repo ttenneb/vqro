@@ -147,6 +147,75 @@ class CloseTab(unittest.TestCase):
         ctx = {"layout": "main", "layout_version": self.core.version("layout/main"), "tab_path": [], "tab_index": 0}
         return self.module["close_tab"](dict(args, context=ctx))
 
+    def bridge_fixture(self, module_name='tabs', agent_layout='layout/main', paused=False):
+        self.module, self.core = load(module_name)
+        self.core.resources['r1']['argv'] = ['vqro-bridge-pi']
+        self.core.resources['r2']['host'] = 'r1'
+        self.core.apply([
+            {'op': 'set', 'key': 'view/term-r1', 'value': {'kind': 'terminal', 'resource': 'r1'}},
+            {'op': 'set', 'key': 'view/agents-r2', 'value': {
+                'kind': 'panel', 'owner': 'agents', 'resource': 'r2', 'publication_paused': paused}},
+            {'op': 'set', 'key': 'layout/main', 'value': {'tabs': [
+                {'title': 'bridge', 'node': {'view': 'term-r1'}},
+                {'title': 'agent', 'node': {'view': 'agents-r2' if agent_layout == 'layout/main' else 'other'}}], 'active': 0}},
+        ], 'bridge fixture')
+        if agent_layout != 'layout/main':
+            self.core.apply([{'op': 'set', 'key': agent_layout, 'value': {'view': 'agents-r2'}}], 'other workspace')
+
+    def test_bridge_tab_close_preserves_agent_shown_in_any_workspace(self):
+        for layout in ('layout/main', 'layout/other'):
+            for confirmed in (False, True):
+                with self.subTest(layout=layout, confirmed=confirmed):
+                    self.bridge_fixture(agent_layout=layout)
+                    reply = self.close(stop=confirmed)
+                    self.assertNotIn('popup', (reply or {}).get('client', {}))
+                    self.assertEqual(kills(self.core), [])
+                    self.assertEqual(stops(self.core), [])
+                    self.assertEqual(len(self.core.value('layout/main')['tabs']), 1)
+
+    def test_bridge_pane_close_preserves_visible_agent(self):
+        self.bridge_fixture(module_name='panes', agent_layout='layout/other')
+        reply = self.module['close']({'stop': True, 'context': {
+            'layout': 'main', 'layout_version': self.core.version('layout/main'),
+            'path': [0], 'view': 'term-r1'}})
+        self.assertEqual(kills(self.core), [])
+        self.assertEqual(stops(self.core), [])
+        self.assertNotIn('popup', (reply or {}).get('client', {}))
+
+    def test_bridge_close_hides_even_without_an_active_agent_panel(self):
+        for name in ('tabs', 'panes'):
+            for state in ('unplaced', 'paused', 'unavailable', 'finished'):
+                with self.subTest(extension=name, state=state):
+                    self.bridge_fixture(module_name=name, paused=state == 'paused')
+                    if state == 'unplaced':
+                        self.core.apply([{'op': 'delete', 'key': 'view/agents-r2'},
+                            {'op': 'set', 'key': 'layout/main', 'value': {'tabs': [
+                                {'title': 'bridge', 'node': {'view': 'term-r1'}},
+                                {'title': 'other', 'node': {'view': 'other'}}], 'active': 0}}], 'unplace')
+                    elif state == 'unavailable':
+                        self.core.resources['r2']['available'] = False
+                    elif state == 'finished':
+                        self.core.resources['r2']['state'] = 'finished'
+                    original_agent = self.core.resources['r2'].copy()
+                    if name == 'tabs':
+                        reply = self.close(stop=True)
+                    else:
+                        reply = self.module['close']({'stop': True, 'context': {
+                            'layout': 'main', 'layout_version': self.core.version('layout/main'),
+                            'path': [0], 'view': 'term-r1'}})
+                    self.assertNotIn('popup', (reply or {}).get('client', {}))
+                    self.assertEqual(kills(self.core), [])
+                    self.assertEqual(stops(self.core), [])
+                    self.assertEqual(self.core.resources['r2'], original_agent)
+                    self.assertNotIn('term-r1', str(self.core.value('layout/main')))
+
+    def test_a_bridge_like_name_without_a_known_agent_is_an_ordinary_program(self):
+        self.bridge_fixture()
+        self.core.resources.pop('r2')
+        self.assertIn('popup', self.close()['client'])
+        self.close(stop=True)
+        self.assertEqual(kills(self.core), ['r1'])
+
     def test_one_popup_lists_what_runs_and_stop_ends_every_program(self):
         reply = self.close()
         self.assertEqual(reply, {"client": {"popup": {"view": "tabs.close-confirm", "width": 64}}})

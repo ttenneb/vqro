@@ -15,6 +15,7 @@ class CloseConfirm(unittest.TestCase):
                 view = name + '.close-confirm'
                 self.assertEqual(core.value('view/' + view), {
                     'kind': 'panel', 'owner': name, 'title': 'Close?', 'items': []})
+                core.resources.pop('r2')  # ordinary program, not a known agent bridge
                 core.resources['r1']['argv'] = ['cargo', 'test']
                 core.apply([
                     {'op': 'set', 'key': 'view/term-r1', 'value': {'kind': 'terminal', 'resource': 'r1'}},
