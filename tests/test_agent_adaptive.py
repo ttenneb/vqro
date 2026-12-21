@@ -38,10 +38,8 @@ class AdaptiveAgent(unittest.TestCase):
     def test_one_source_declares_profile_and_local_tail_not_a_second_composer(self):
         panel = self.panel()
         self.assertEqual(panel['adaptive'], {'below_rows': 18, 'below_cols': 72, 'tail_rows': 10, 'tail_group': 'agent-output'})
-        self.assertEqual(panel['presentation']['profile'], 'agent-view')
-        self.assertEqual(panel['presentation']['settings'], agents.VIEW_DEFAULTS)
-        self.assertEqual(panel['presentation']['axes'], {'tools': ['summary', 'show'], 'thinking': ['show', 'hide']})
-        self.assertEqual(panel['presentation']['defaults'], {'tools': 'summary', 'thinking': 'hide'})
+        self.assertNotIn('presentation', panel, 'axis semantics are producer-resolved, size fitting stays local')
+        self.assertEqual(panel['view_modes']['values'], {'tools': 'summary', 'thinking': 'hide', 'system': 'show'})
         rows = list(source.all_rows(panel['items']))
         composers = [row for row in rows if row.get('type') == 'composer']
         self.assertEqual(len(composers), 1)
@@ -49,26 +47,29 @@ class AdaptiveAgent(unittest.TestCase):
         reply = next(row for row in rows if row.get('id') == 'm:reply')
         self.assertEqual(reply['group'], 'agent-output')
         self.assertEqual(reply['text'], 'Recent reply\nlast output')
-        self.assertFalse(any(row.get('id', '').startswith('g:') for row in rows), 'no duplicate Activity/transcript projection')
-        self.assertEqual(json.dumps(panel).count('Retained tool output'), 2, 'one display source plus its existing copy payload')
+        groups = [row for row in panel['items'] if row.get('id', '').startswith('g:')]
+        self.assertEqual(len(groups), 1, 'Summary is one collapsed Activity, not every inline step')
+        self.assertFalse(groups[0]['expanded'])
+        self.assertFalse(any(row.get('id') == 't:tool' for row in panel['items']))
 
-    def test_show_material_survives_hidden_standalone_preferences(self):
+    def test_show_is_explicit_and_hide_does_not_discard_retained_native_material(self):
         self.core.entries[agents.VIEW_PANE + 'r2'] = {'version': 1, 'value': {
             'thinking': 'hide', 'tools': 'summary', 'values': {'thinking': 'hide', 'tools': 'summary'}}}
+        hidden = self.panel()
+        self.assertNotIn('Authorized retained reasoning', json.dumps(hidden))
+        retained = copy.deepcopy(self.app.conversations['r2'].view.entities)
+        self.core.entries[agents.VIEW_PANE + 'r2']['value']['values'] = {'thinking': 'show', 'tools': 'show'}
         panel = self.panel()
-        rows = list(source.all_rows(panel['items']))
-        thought = next(row for row in rows if row.get('id') == 'th:thinking')
+        thought = next(row for row in panel['items'] if row.get('id') == 'th:thinking')
         self.assertIn('Authorized retained reasoning', thought['text'])
-        self.assertEqual(thought['presentation'], {'when': {'thinking': ['show']}, 'otherwise': 'omit'})
-        tool = next(row for row in rows if row.get('id') == 't:tool')
-        self.assertEqual(tool['presentation']['when'], {'tools': ['show']})
-        self.assertEqual(tool['presentation']['otherwise']['fold'], 1)
-        self.assertNotIn('fold', tool, 'Show renders the full ordinary text source')
-        self.assertNotIn('children', tool, 'numeric fold is not child-tree expansion')
-        self.assertNotIn('compact', tool, 'local fitting cannot silently override Tool calls Show')
+        tool = next(row for row in panel['items'] if row.get('id') == 't:tool')
+        self.assertNotIn('presentation', tool)
+        self.assertNotIn('fold', tool)
+        self.assertNotIn('compact', tool)
         self.assertIn('Retained tool output', json.dumps(tool))
         inspect = next(item for item in tool['menu'] if item.get('command') == 'agents.tools')
         self.assertEqual(inspect['args'], {'resource': 'r2', 'selected_resource': 'r2', 'run': 'tool'})
+        self.assertEqual(self.app.conversations['r2'].view.entities, retained)
 
     def test_startup_fallback_uses_the_actual_versioned_client_feature(self):
         self.values['startup', 'current'] = {'runtime': {'name': 'Pi'}, 'skills': [], 'commands': [], 'extensions': []}
@@ -79,6 +80,7 @@ class AdaptiveAgent(unittest.TestCase):
 
     def test_tool_source_keeps_verbatim_recent_lines_not_only_the_old_inspection_preview(self):
         output = '\n'.join('verbatim output line ' + str(index) for index in range(600)) + '\nLAST RETAINED LINE'
+        self.core.entries[agents.VIEW_PANE + 'r2'] = {'version': 1, 'value': {'values': {'tools': 'show'}}}
         self.values['tool', 'tool']['content'] = source.text(output)
         self.fixture.feed(source.snapshot(self.values))
         tool = next(row for row in self.panel()['items'] if row.get('id') == 't:tool')
@@ -144,7 +146,7 @@ class AdaptiveAgent(unittest.TestCase):
         saved = self.core.value(agents.VIEW_PANE + 'r2')
         self.assertEqual(saved['values'], {'tools': 'summary', 'thinking': 'show'})
         self.assertNotIn('history_label', self.app.view_of('r2'))
-        self.assertEqual(self.panel()['presentation']['settings'], agents.VIEW_PANE + 'r2')
+        self.assertEqual(self.panel()['view_modes']['values']['thinking'], 'show')
 
     def test_restored_user_has_the_same_card_as_live_user(self):
         restored = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')

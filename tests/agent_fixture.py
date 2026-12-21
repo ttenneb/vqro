@@ -166,6 +166,8 @@ class FakeCore:
             return dict(result, changes=[dict(change, key=prefix + change['key']) for change in result['changes']])
         if method == 'command.list':
             return {'commands': [{'name': 'coord.inbox.window'}, {'name': 'coord.control'}]}
+        if method == 'workspace.history':
+            return {'txns': copy.deepcopy(getattr(self, 'history', []))[:params.get('limit', 100)]}
         if method == "workspace.get":
             return copy.deepcopy(self.entries.get(params["key"]))
         if method == "resource.list":

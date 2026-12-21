@@ -118,9 +118,12 @@ class CommandPaging(unittest.TestCase):
     def test_real_command_republishes_only_and_epoch_reset_restores_latest(self):
         import test_agent_pane as source
         fixture=source.AgentPane();fixture.setUp();self.addCleanup(fixture.doCleanups)
-        values={('tool',f't{i}'):{'position':i,'title':'bash','status':'completed','content':source.text('output\n'*400)} for i in range(12)}
+        import agents
+        fixture.core.providers['items']['capabilities']['items.stream'].update(entities=128, entity_bytes=512 * 1024)
+        fixture.agents.conversations['r2'].view = agents.AgentItemView(max_entities=128, max_entity_bytes=512 * 1024)
+        values={('tool',f't{i}'):{'position':i,'title':'bash','status':'completed','content':source.text('output\n'*600)} for i in range(24)}
         fixture.feed(source.snapshot(values))
-        def rows(): return fixture.core.live['agents-r2']['items']
+        def rows(): return list(source.all_rows(fixture.core.live['agents-r2']['items']))
         def ids(): return [r['id'] for r in rows() if r.get('id','').startswith('t:')]
         latest=ids(); footer=next(row for row in rows() if row.get('id') == 'pager:g:t0')
         self.assertEqual(footer['type'],'chips')
@@ -128,10 +131,10 @@ class CommandPaging(unittest.TestCase):
         fixture.core.handlers['agents.table_page'](footer['chips'][0]['args'])
         older=ids();self.assertNotEqual(older,latest)
         self.assertFalse(any(method in ('resource.attach','resource.call','terminal.input') for method,args in fixture.core.calls[before:]))
-        values['tool','t12']={'position':12,'title':'bash','status':'completed','content':source.text('new\n'*400)}
+        values['tool','t24']={'position':24,'title':'bash','status':'completed','content':source.text('new\n'*600)}
         fixture.feed(source.snapshot(values,seq=1))
         self.assertEqual(ids(),older,'append leaves earlier stable-ID page anchored')
         fixture.feed(source.snapshot(values).replace(b'"epoch": "e1"',b'"epoch": "e2"'))
-        self.assertIn('t:t12',ids(),'new epoch clears old page choice')
+        self.assertIn('t:t24',ids(),'new epoch clears old page choice')
 
 if __name__=='__main__':unittest.main()

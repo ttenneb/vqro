@@ -8,14 +8,14 @@ import uuid
 
 from vqro_ext import VqroError, views_in
 from vqro_views import resource_identity
+from agent_view_settings import PROFILE_DEFAULTS, STACK_AXES
 
 COLLECTIONS = 'doc/collections/stacks/'
 MEMBERS = 'doc/collections/annotations/'
 RESTORES = 'doc/agent-restore/views/'
 SETTINGS = 'doc/settings/collections'
 PROFILE = 'agent-view'
-PROFILE_DEFAULTS = {'tools': 'summary', 'thinking': 'hide'}
-PROFILE_AXES = {'tools': ('summary', 'show'), 'thinking': ('show', 'hide')}
+PROFILE_AXES = STACK_AXES
 MAX_MEMBERS = 1024
 
 

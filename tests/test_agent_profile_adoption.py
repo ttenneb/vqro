@@ -259,13 +259,15 @@ class ProfileAdoption(unittest.TestCase):
         self.assertEqual(app.presentation_of('r7')['defaults'], agents.VIEW_AXIS_DEFAULTS,
                          'generic client selects the explicit Stack binding, not mutated declaration defaults')
 
-    def test_current_controls_only_offer_declared_presentation_axes(self):
+    def test_ordinary_controls_restore_all_three_modes_independent_of_stack_policy(self):
         core = FakeCore()
         app = agents.Agents(core)
         rows = app.view_rows('r2', app.view_of('r2'), {})
-        for axis in ('tools', 'thinking'):
+        for axis in ('tools', 'thinking', 'system'):
             row = next(row for row in rows if row.get('args', {}).get('set') == axis)
-            self.assertEqual([option['value'] for option in row['options']], agents.VIEW_AXES[axis])
+            self.assertEqual([option['value'] for option in row['options']], ['show', 'summary', 'hide'])
+        from collections_state import PROFILE_AXES
+        self.assertEqual(PROFILE_AXES, {'tools': ('summary', 'show'), 'thinking': ('show', 'summary', 'hide')})
 
     def test_no_legacy_preferences_means_no_settings_transaction(self):
         core = FakeCore()

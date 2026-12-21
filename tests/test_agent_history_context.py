@@ -61,9 +61,11 @@ class HistoryContext(unittest.TestCase):
 
     def test_readonly_tool_paging_is_not_submit_context(self):
         values = {('tool', 't' + str(index)): {'position': index, 'title': 'bash', 'status': 'completed',
-                  'content': source.text('output\n' * 400)} for index in range(12)}
+                  'content': source.text('output\n' * 600)} for index in range(24)}
         self.fixture.feed(source.snapshot(values))
-        pager = next(row for row in self.app.panel(self.resource)['items'] if row.get('id', '').startswith('pager:'))
+        panel = self.app.panel(self.resource)
+        pager = next(row for row in source.all_rows(panel['items']) if row.get('id', '').startswith('pager:'))
+        self.assertFalse(any(row.get('id', '').startswith('pager:') for row in panel['items']))
         self.assertFalse(pager.get('essential'))
 
     def test_display_gap_is_retained_without_becoming_input_context(self):

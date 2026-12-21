@@ -54,116 +54,187 @@
       "group": "agent-output"
     },
     {
-      "id": "th:thinking",
-      "style": "dim",
-      "text": "Step 1 · ┊ Authorized retained reasoning",
-      "copy": "Authorized retained reasoning",
-      "expanded": false,
-      "children": [
+      "id": "g:tool",
+      "text": "Activity · 1 tool",
+      "badges": [
         {
-          "type": "text",
-          "wrap": true,
-          "focusable": true,
-          "style": "dim",
-          "text": "┊ Authorized retained reasoning"
+          "text": "✓ bash",
+          "style": "ok"
         }
       ],
-      "columns": [
-        "1",
-        "",
-        "Authorized retained reasoning"
-      ],
-      "column_styles": [
-        "dim",
-        "dim",
-        "dim"
-      ],
-      "column_sort": [
-        1,
-        null,
-        "Authorized retained reasoning"
-      ],
-      "sort": {
-        "step": 1
-      },
-      "presentation": {
-        "when": {
-          "thinking": [
-            "show"
-          ]
-        },
-        "otherwise": "omit"
-      },
-      "group": "agent-output"
-    },
-    {
-      "id": "t:tool",
-      "menu": [
+      "suffix_position": "after_text",
+      "actions": [
         {
-          "label": "Copy output",
-          "command": "client.copy"
-        },
-        {
-          "label": "Step 1",
-          "text": "Step 1",
-          "command": "agents.thinking",
+          "text": "Table",
+          "command": "agents.tools",
           "args": {
+            "run": "tool",
             "resource": "r2",
-            "selected_resource": "r2",
-            "run": "thinking",
-            "row": "th:thinking"
+            "selected_resource": "r2"
           }
-        },
+        }
+      ],
+      "menu": [
         {
           "label": "Tools of this turn as a table…",
           "command": "agents.tools",
           "args": {
+            "run": "tool",
             "resource": "r2",
-            "selected_resource": "r2",
-            "run": "tool"
+            "selected_resource": "r2"
           }
         }
       ],
-      "actions": [
+      "child_table": {
+        "columns": [
+          {
+            "width": 7,
+            "align": "right",
+            "sortable": true
+          },
+          {
+            "width": 12,
+            "sortable": true
+          },
+          {
+            "width": "fill",
+            "min_width": 16,
+            "sortable": true
+          },
+          {
+            "width": 12,
+            "priority": 3,
+            "sortable": true
+          },
+          {
+            "width": 15,
+            "sortable": true
+          },
+          {
+            "width": 8,
+            "align": "right",
+            "priority": 1,
+            "sortable": true
+          },
+          {
+            "width": 9,
+            "align": "right",
+            "priority": 2,
+            "sortable": true
+          }
+        ],
+        "max_width": 128
+      },
+      "children": [
         {
-          "text": "copy",
-          "command": "client.copy"
+          "id": "gh:tool",
+          "text": "Step · Tool · Target · Status · Time · Duration · Output · Actions",
+          "columns": [
+            "Step",
+            "Tool",
+            "Target",
+            "Status",
+            "Time",
+            "Duration",
+            "Output"
+          ],
+          "detail": "Actions      ",
+          "style": "heading",
+          "focusable": false,
+          "table_header": true
         },
         {
-          "text": "Step 1",
-          "command": "agents.thinking",
-          "args": {
-            "resource": "r2",
-            "selected_resource": "r2",
-            "run": "thinking",
-            "row": "th:thinking"
-          }
-        }
-      ],
-      "text": "Step 2 · ✓ bash   inspect\nRetained tool output\nsecond output line",
-      "style": "plain",
-      "copy": "Retained tool output\nsecond output line",
-      "badges": [
-        {
-          "text": "2 lines",
-          "style": "dim"
+          "id": "t:tool",
+          "menu": [
+            {
+              "label": "Copy output",
+              "command": "client.copy"
+            },
+            {
+              "label": "Step 1",
+              "text": "Step 1",
+              "command": "agents.thinking",
+              "args": {
+                "resource": "r2",
+                "selected_resource": "r2",
+                "run": "thinking",
+                "row": "th:thinking"
+              }
+            }
+          ],
+          "actions": [
+            {
+              "text": "copy",
+              "command": "client.copy"
+            },
+            {
+              "text": "Step 1",
+              "command": "agents.thinking",
+              "args": {
+                "resource": "r2",
+                "selected_resource": "r2",
+                "run": "thinking",
+                "row": "th:thinking"
+              }
+            }
+          ],
+          "text": "✓ bash   inspect",
+          "columns": [
+            "2",
+            "bash",
+            "inspect",
+            "✓ completed",
+            "",
+            "—",
+            "39 B"
+          ],
+          "column_styles": [
+            "dim",
+            null,
+            null,
+            "ok",
+            "dim",
+            "dim",
+            "dim"
+          ],
+          "style": "plain",
+          "copy": "Retained tool output\nsecond output line",
+          "children": [
+            {
+              "type": "text",
+              "wrap": true,
+              "focusable": true,
+              "style": "muted",
+              "text": "Retained tool output"
+            },
+            {
+              "type": "text",
+              "wrap": true,
+              "focusable": true,
+              "style": "muted",
+              "text": "second output line"
+            }
+          ],
+          "expanded": false,
+          "column_sort": [
+            2,
+            "bash",
+            "inspect",
+            "completed",
+            null,
+            null,
+            39
+          ]
         }
       ],
       "expanded": false,
+      "style": "dim",
+      "group": "agent-output"
+    },
+    {
       "type": "text",
-      "focusable": true,
-      "wrap": true,
-      "presentation": {
-        "when": {
-          "tools": [
-            "show"
-          ]
-        },
-        "otherwise": {
-          "text": "Step 2 · ✓ bash   inspect",
-          "fold": 1
-        }
-      },
+      "style": "dim",
+      "text": "· hidden: 1 thinking",
       "group": "agent-output"
     },
     {
@@ -275,22 +346,13 @@
     "tail_rows": 10,
     "tail_group": "agent-output"
   },
-  "presentation": {
-    "profile": "agent-view",
-    "axes": {
-      "tools": [
-        "summary",
-        "show"
-      ],
-      "thinking": [
-        "show",
-        "hide"
-      ]
-    },
-    "defaults": {
+  "view_modes": {
+    "values": {
+      "thinking": "hide",
       "tools": "summary",
-      "thinking": "hide"
+      "system": "show"
     },
-    "settings": "doc/settings/agents"
+    "conflicts": [],
+    "occurrences": 0
   }
 }

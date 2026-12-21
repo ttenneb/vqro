@@ -538,6 +538,16 @@ explicitly unavailable/paged with gap disclosure. Aggregate live cap stays hard:
 window with truthful disclosure, never duplicate unbounded profile projections. Old clients use one conservative
 fallback, not distinct per-occurrence profiles; current palette/context settings still resolve the correct Stack.
 
+**Bundled agent producer limitation (relay-107).** Its turn-wide Summary groups cannot be expressed by
+text/fold overlays alone. The extension therefore applies display modes to one publication per view using
+persisted placement, not client-local profile hints. Ordinary panes offer Thinking/Tools/System Show,
+Summary, Hide; Stack Agent view offers Tools Summary/Show and Thinking Show/Summary/Hide. Summary is a
+collapsed group with its pager nested inside. If several occurrences disagree, the single publication uses
+Show > Summary > Hide per axis and Details reports the disagreement; never choose the first occurrence.
+Stack bindings resolve nearest first; absent/invalid selected records use Stack defaults. Size fitting remains
+client-local. This is extension policy, not a weaker generic profile contract or a per-window transcript.
+See `docs/research/agent-view-mode-regression.md` for saved-preference evidence/repair rules and fixtures.
+
 **Visible-input guard (all clients with clipped real viewports).** Before forwarding submit, terminal keys,
 paste or program-forwarded mouse, require a visible identifiable target label, ALL unresolved relevant warning
 context, and the COMPLETE active composer viewport/rules (not the entire retained draft/transcript). Terminals

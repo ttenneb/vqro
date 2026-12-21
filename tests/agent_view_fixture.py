@@ -1,0 +1,63 @@
+"""Generate the shared clients' real Python producer cases, without a core/process."""
+import itertools
+import json
+from pathlib import Path
+
+from test_relay107_view_modes import UpgradedOrdinaryPane
+import test_agent_pane as source
+
+
+def selected_ids(tools, thinking):
+    result = []
+    if thinking == 'summary':
+        result.append('thinking:thought')
+    if tools == 'summary':
+        result.append('g:0')
+    if thinking == 'show':
+        result.append('th:thought')
+    if tools == 'show':
+        result.extend(('t:0', 't:1'))
+    return result
+
+
+def cases():
+    out = []
+    for placement in ('ordinary', 'stack'):
+        tools = ('show', 'summary', 'hide') if placement == 'ordinary' else ('summary', 'show')
+        for tool_mode, thought_mode in itertools.product(tools, ('show', 'summary', 'hide')):
+            fixture = UpgradedOrdinaryPane()
+            try:
+                core, app, _ = fixture.start()
+                fixture.modes(core, placement, tools=tool_mode, thinking=thought_mode)
+                panel = app.panel(core.resources['r2'])
+                out.append({'name': f'{placement}-{tool_mode}-{thought_mode}', 'panel': panel,
+                            'expected': selected_ids(tool_mode, thought_mode)})
+            finally:
+                fixture.doCleanups()
+    fixture = UpgradedOrdinaryPane()
+    try:
+        core, app, panel = fixture.start(many_tools=True)
+        group = next(row for row in panel['items'] if row.get('id') == 'g:0')
+        pager = next(row for row in group['children'] if row.get('id', '').startswith('pager:'))
+        out.append({'name': 'ordinary-paged-summary', 'panel': panel, 'expected': ['thinking:thought', 'g:0'],
+                    'open': {'g:0': True}, 'pager': pager['id'], 'reply': 'm:reply'})
+    finally:
+        fixture.doCleanups()
+    return out
+
+
+def write_fixtures():
+    from test_agent_adaptive import AdaptiveAgent
+    fixture = AdaptiveAgent()
+    try:
+        fixture.setUp()
+        panel = fixture.panel()
+    finally:
+        fixture.doCleanups()
+    root = Path(__file__).parent / 'fixtures/client'
+    (root / 'agent-adaptive.json').write_text(json.dumps(panel, ensure_ascii=False, indent=2) + '\n')
+    (root / 'agent-view-modes.json').write_text(json.dumps({'cases': cases()}, ensure_ascii=False, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    write_fixtures()

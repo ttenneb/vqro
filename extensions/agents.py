@@ -21,6 +21,7 @@ from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
+from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
 import agent_context
@@ -366,8 +367,8 @@ def parent_notice(ext, resource):
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
 VIEW_PANE = "doc/agents/view/"  # + rid: standalone presentation preferences (Stack bindings resolve locally)
 VIEW_PROFILE = "agent-view"
-VIEW_AXES = {"tools": ["summary", "show"], "thinking": ["show", "hide"]}
-VIEW_AXIS_DEFAULTS = {"tools": "summary", "thinking": "hide"}
+VIEW_AXES = PROFILE_AXES
+VIEW_AXIS_DEFAULTS = PROFILE_DEFAULTS
 PROFILE_ADOPTION_PASSES = 4
 PROFILE_ADOPTION_DOCS = 128
 PROFILE_ADOPTION_BYTES = 128 * 1024
@@ -1077,6 +1078,7 @@ class Agents:
         if self.profile_adoption_disabled:
             return
         try:
+            self._repair_view_profile_shadows()
             self._drop_history_preferences()
             self._adopt_view_profile_passes()
         except Exception as error:
@@ -1089,6 +1091,34 @@ class Agents:
             store.register()
             self.profile_offers = store
         return self.profile_offers
+
+    def _repair_view_profile_shadows(self):
+        with self.ext.cache_lock:
+            candidates = {key: entry for key, entry in self.ext.entries.items()
+                          if (key == VIEW_DEFAULTS or key.startswith(VIEW_PANE)) and shadow_axes(key, entry.get('value'))}
+        self.unrepaired_view_modes = len(candidates)
+        if not candidates:
+            return
+        try:
+            history = self.ext.vqro.call('workspace.history', {'limit': 100}).get('txns', [])
+        except VqroError:
+            return  # retained history is optional evidence, never permission to guess
+        store = self.profile_store()
+        for key, entry in sorted(candidates.items()):
+            restored = proven_shadow(key, entry, history)
+            if not restored:
+                continue
+            claim = 'view-mode-shadow/v1/' + hashlib.sha256(key.encode()).hexdigest()
+            if store.get(claim) is not None:
+                continue  # Undo and uncertain outcomes never replay a repair
+            value = {**entry['value'], 'values': {**entry['value']['values'], **restored}}
+            op = {'op': 'set', 'key': key, 'value': value, 'expect': entry['version']}
+            if encoded_size(op) > PROFILE_ADOPTION_BYTES:
+                continue
+            store.apply([{'op': 'set', 'key': claim, 'value': {'key': key, 'version': entry['version']}, 'expect': 0}],
+                        note='agents: offer proven view-mode shadow repair')
+            self.ext.apply([op], 'agents: restore transaction-proven legacy view modes')
+            self.unrepaired_view_modes -= 1
 
     def _drop_history_preferences(self):
         """One-time undoable cleanup; one protected cursor, no replay after Undo/unknown."""
@@ -1213,9 +1243,9 @@ class Agents:
             self.profile_adoption_disabled = True
             self.profile_adoption_note('bounded pass limit')
 
-    def view_of(self, rid):
-        defaults = self.ext.value(VIEW_DEFAULTS)
-        own = self.ext.value(VIEW_PANE + rid)
+    def view_of(self, rid, entries=None):
+        defaults = self.ext.value(VIEW_DEFAULTS) if entries is None else entries.get(VIEW_DEFAULTS, {}).get('value')
+        own = self.ext.value(VIEW_PANE + rid) if entries is None else entries.get(VIEW_PANE + rid, {}).get('value')
 
         def legacy_axes(record):
             values = record.get('values') if isinstance(record, dict) and isinstance(record.get('values'), dict) else {}
@@ -1224,6 +1254,14 @@ class Agents:
 
         return agent_transcript.view_settings({'thinking': 'hide'},
             defaults.get('view') if isinstance(defaults, dict) else None, legacy_axes(defaults), own, legacy_axes(own))
+
+    def effective_view(self, rid, target=None):
+        # Layouts and profile documents are observed atomically, not fetched one
+        # at a time. The entries event republishes after any concurrent change.
+        with self.ext.cache_lock:
+            entries = dict(self.ext.entries)
+            standalone = self.view_of(rid, entries)
+        return placed_settings(entries, target or view(rid), standalone)
 
     def presentation_of(self, rid):
         """Fixed declaration defaults; nearest explicit Stack bindings resolve locally."""
@@ -1362,8 +1400,18 @@ class Agents:
             with c.lock:
                 seen = agent_transcript.senders(c.view.entities, agent_transcript.Names(self.ext.resources, rid, self.ext.owner()))
             items += self.view_rows(rid, self.view_of(rid), seen)
+            effective, conflicts, count = self.effective_view(rid)
+            if conflicts:
+                items.append({'type': 'text', 'style': 'dim', 'wrap': True,
+                              'text': 'Shared view has disagreeing occurrences (' + str(count) + '): ' +
+                                      ', '.join(axis + '=' + effective[axis] for axis in conflicts) +
+                                      '. One publication uses Show > Summary > Hide.'})
         else:
             items.append({"type": "text", "style": "dim", "text": "This agent doesn't stream its conversation."})
+        if getattr(self, 'unrepaired_view_modes', 0):
+            items.append({'type': 'text', 'style': 'dim', 'wrap': True,
+                          'text': str(self.unrepaired_view_modes) + ' saved view-mode conflicts lack retained adoption proof; '
+                                  'current visible choices were kept. Choose Summary again to change them.'})
         items.append({"type": "header", "text": "Agent", "style": "heading"})
         if self.has_settings(r) and r.get("available"):
             items.append({"text": "Agent settings…", "command": "agents.config", "args": {"resource": rid}})
@@ -1717,7 +1765,13 @@ class Agents:
             if conversation is None:
                 raise VqroError("the conversation is no longer retained", "not_found")
             with conversation.lock:
-                saved = self.table_pages.get(r["id"])
+                target = args.get('view', view(r['id']))
+                if target != view(r['id']):
+                    binding = self.ext.value('view/' + str(target)) or {}
+                    if binding.get('agent_binding') is not True or binding.get('resource') != r['id']:
+                        raise VqroError('the table view is no longer bound to this agent', 'conflict')
+                page_key = r['id'] if target == view(r['id']) else (r['id'], target)
+                saved = self.table_pages.get(page_key)
                 if saved is None or saved[0] != conversation.view.epoch:
                     raise VqroError("the table belongs to an earlier stream; reopen it", "conflict")
                 if group not in saved[1].state:
@@ -1726,7 +1780,7 @@ class Agents:
             self.publish_panel(r)
         return {}
 
-    def conversation_rows(self, r, presentation=False):
+    def conversation_rows(self, r, presentation=False, settings=None, target=None):
         """The agent's conversation as rows, or None when it has no item stream (today's panel stays)."""
         c = self.conversations.get(r["id"])
         if c is None:
@@ -1754,16 +1808,19 @@ class Agents:
                               **refresh})
             session = agent_facts(r).get("session") if isinstance(agent_facts(r).get("session"), dict) else {}
             live = agent_transcript.notice_rows(c.notices, names.agent_name(r["id"]))
-            saved = self.table_pages.get(r["id"])
+            alias = target if target and target != view(r['id']) else None
+            page_key = (r['id'], alias) if alias else r['id']
+            saved = self.table_pages.get(page_key)
             if saved is None or saved[0] != c.view.epoch:
-                saved = (c.view.epoch, agent_transcript.TablePager(r["id"]))
-                self.table_pages[r["id"]] = saved
+                saved = (c.view.epoch, agent_transcript.TablePager(r['id'], alias))
+                self.table_pages[page_key] = saved
             if presentation:
                 notes = [dict(row, **({'essential': True} if row.get('style') in ('warn', 'error') else
                                      {'group': agent_transcript.COVERAGE_GROUP})) for row in notes]
-            out = notes + agent_transcript.rows(agent_work.transcript_entities(c.view.entities), names, c.view.coverage, self.view_of(r["id"]),
+            out = notes + agent_transcript.rows(agent_work.transcript_entities(c.view.entities), names, c.view.coverage, settings or self.view_of(r["id"]),
                                                 session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1],
-                                                presentation=presentation) + live
+                                                presentation=presentation,
+                                                thinking_state=self.thinking_pager(r, c) if alias else saved[1]) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
             gap_seen, unique = False, []
             for row in out:
@@ -3187,7 +3244,7 @@ class Agents:
                         "ok" if outcome in ("accepted", "observed") else "warn")
         return {**result, "client": {"close": True}}
 
-    def panel(self, r):
+    def panel(self, r, target=None):
         title = label(r.get("name") or r.get("title") or "Agent")+" "+r["id"]
         c = self.conversations.get(r['id'])
         if c is not None:
@@ -3201,7 +3258,8 @@ class Agents:
         else:
             canonical = "agent-"+r["id"]
             sources = [canonical] if canonical in self.ext.live or "view/"+canonical in self.ext.entries else []
-        conversation = self.conversation_rows(r, presentation=True)
+        settings, conflicts, occurrences = self.effective_view(r['id'], target)
+        conversation = self.conversation_rows(r, presentation=True, settings=settings, target=target)
         if conversation is not None:
             # The agent's own item stream: the conversation is drawn here (agent pane, K3 phase 2).
             content = {"title": title, "follow": True, "search": True,
@@ -3276,7 +3334,8 @@ class Agents:
             tail = setting.get("expanded_tail_lines") if isinstance(setting, dict) else None
             tail = tail if type(tail) is int and 1 <= tail <= 100 else 10
             content["adaptive"] = {"below_rows": 18, "below_cols": 72, "tail_rows": tail, "tail_group": "agent-output"}
-            content["presentation"] = self.presentation_of(r["id"])
+            content['view_modes'] = {'values': {axis: settings[axis] for axis in agent_transcript.KINDS},
+                                     'conflicts': conflicts, 'occurrences': occurrences}
             # The pane menu owns settings; no per-child gear or second composer. Input
             # choices remain the SAME native select, locally hidden by compact clients.
             content["items"] = [row for row in content["items"] if row.get("id") != "gear"]
@@ -3512,7 +3571,9 @@ class Agents:
                 value = entry.get('value') or {}
                 if key.startswith('view/') and value.get('agent_binding') is True and value.get('resource') == rid and not value.get('publication_paused'):
                     alias = key[5:]
-                    alias_content = self.binding_content(content, value)
+                    if alias == view(rid):
+                        continue
+                    alias_content = self.binding_content(self.panel(resource, target=alias), value)
                     if self.published_aliases.get(alias) != alias_content:
                         self.published_aliases[alias] = self.publish(alias, alias_content, ordinary=True)
             if rid in self.open_send_queues:
@@ -3566,6 +3627,9 @@ class Agents:
 
     def publish_gone(self, rid):
         self.table_pages.pop(rid, None)
+        for key in list(self.table_pages):
+            if isinstance(key, tuple) and key[0] == rid:
+                self.table_pages.pop(key, None)
         self.thinking_scopes.pop(rid, None)
         self.compose_refusals.pop(rid, None)
         self.published.pop(rid, None)
@@ -3601,6 +3665,9 @@ class Agents:
     def publish_panels(self, resources=None):
         if resources is None:
             self.published = {rid: content for rid, content in self.published.items() if rid in self.ext.resources}
+        for key in list(self.table_pages):
+            if isinstance(key, tuple) and 'view/' + key[1] not in self.ext.entries:
+                self.table_pages.pop(key, None)
         for r in list(self.ext.resources.values()) if resources is None else resources:
             if r.get("kind") == "agent":
                 self.isolated(r.get("id"), "publish", self.publish_panel, r)
@@ -3621,7 +3688,10 @@ class Agents:
                 self.sync_conversations()
             else:  # a pane's view settings or the defaults changed: redraw those panes
                 keys = [c.get("key", "") for c in event.get("changes") or [] if isinstance(c, dict)]
-                if VIEW_DEFAULTS in keys or "doc/settings/collections" in keys:
+                with self.ext.cache_lock:
+                    selected_profiles = profile_keys(self.ext.entries)
+                if (VIEW_DEFAULTS in keys or "doc/settings/collections" in keys or selected_profiles.intersection(keys) or
+                        any(key.startswith(('layout/', 'view/')) for key in keys)):
                     self.publish_panels([self.ext.resources[rid] for rid in self.conversations if rid in self.ext.resources])
                 else:
                     for key in keys:

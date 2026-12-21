@@ -45,13 +45,36 @@ test("panels", async () => {
 
 test("real agent source has ordinary You messages and no retired history axis", async () => {
   const panel = await fixture("agent-adaptive.json");
-  expect(Object.keys(panel.presentation.axes).sort()).toEqual(["thinking", "tools"]);
+  expect(panel.presentation).toBeUndefined();
+  expect(panel.view_modes.values).toEqual({thinking: "hide", tools: "summary", system: "show"});
   const rows = m.rows(panel, 0, "", {}, m.BASE_FEATURES);
   expect(rows.find(row => row.id === "m:question")?.item.text).toBe("You");
   const enhanced = m.rows(panel, 0, "", {}, [...m.BASE_FEATURES, "message", "card", "fold"]);
   expect(enhanced.find(row => row.id === "m:question")?.item.title).toBe("You");
   expect(JSON.stringify(panel)).not.toContain("retained history");
   expect(rows.filter(row => row.id === "conversation-gap")).toHaveLength(0);
+});
+
+test("real producer axis matrix keeps ordinary and Stack summaries collapsed with attached pagination", async () => {
+  const f = await fixture("agent-view-modes.json");
+  const features = [...m.BASE_FEATURES, "message", "card", "fold", "markdown", "columns", "column_actions", "actions", "pin", "composer"];
+  const adaptive = await import("./adaptive");
+  for (const c of f.cases) {
+    expect(c.panel.presentation, c.name).toBeUndefined();
+    const panel = adaptive.project(c.panel, 45, 160, [{"agent-view":"doc/stack"}],
+      () => ({values:{thinking:"show",tools:"show"}}), features).value;
+    const rows = m.rows(panel, 0, "", {}, features);
+    const ids = rows.filter(row => ["t:","th:","g:","thinking:"].some(prefix => row.id.startsWith(prefix))).map(row => row.id);
+    expect(ids, c.name).toEqual(c.expected);
+    if (c.pager) {
+      expect(rows.some(row => row.id === c.pager)).toBe(false);
+      const opened = m.rows(panel, 0, "", c.open, features);
+      const pager = opened.findIndex(row => row.id === c.pager), reply = opened.findIndex(row => row.id === c.reply);
+      expect(pager).toBeGreaterThan(-1);
+      expect(pager).toBeLessThan(reply);
+      expect(opened[pager].item.type).toBe("chips");
+    }
+  }
 });
 
 test("optional group-local tables retain readable tree fallback", () => {

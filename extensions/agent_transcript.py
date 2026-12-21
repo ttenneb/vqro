@@ -13,6 +13,7 @@ import time
 
 from vqro_display import plain, sender_text
 import agent_thinking
+from agent_view_settings import KINDS, MODES
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")  # CSI, OSC, 2-byte escapes
 ROLE_LABEL = {"thought": "Thinking", "coordination": "Coordination", "system": "System"}
@@ -49,8 +50,6 @@ FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a
 # one-line summary (expandable), or hidden with a count left in its place.
-KINDS = ("thinking", "tools", "system")
-MODES = ("show", "summary", "hide")
 SUMMARY_FIELDS = ("time", "tokens", "tools", "lines", "words", "files")
 DEFAULT_VIEW = {"thinking": "show", "tools": "summary", "system": "show", "summary": ["time", "tokens", "tools"],
                 "hidden_senders": []}
@@ -871,8 +870,9 @@ def thought_step(eid, text):
 
 class TablePager:
     """Bounded shared view cursors, anchored by retained IDs rather than shifting page numbers."""
-    def __init__(self, resource):
+    def __init__(self, resource, target=None):
         self.resource, self.state, self.seen = resource, {}, set()
+        self.target = target
         self.groups, self.scopes_seen = {}, set()
         self.thinking_details = {}  # bounded metadata only; text remains in the canonical item reducer
 
@@ -941,7 +941,8 @@ class TablePager:
     def footer(self, key, start, end, total, label, prev, next_):
         def action(direction, text):
             return {"text": text, "command": "agents.table_page", "args": {
-                "resource": self.resource, "group": key, "direction": direction}}
+                "resource": self.resource, "group": key, "direction": direction,
+                **({'view': self.target} if self.target else {})}}
         count = f"{start + 1}–{end + 1} of {total} {label}"
         before, after = action("prev", "‹ Prev"), action("next", "Next ›")
         return {"id": "pager:" + key, "type": "chips", "text": count,
@@ -1948,10 +1949,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     agent's reported folder (relative file paths in tool calls resolve against it). `turn_active` explicitly
     supplies this transcript's activity for scoped callers; None derives the root resource's facts."""
     view = view or view_settings()
-    # The ordinary adaptive pane declares authorized source material ONCE, independent of
-    # any occurrence's axes. Other read-only tables keep their existing projection.
-    if presentation:
-        view = dict(view, tools="show", thinking="show")
+    # View modes are resolved once by the producer from placement. Presentation
+    # hints below concern size only, never reinterpret Summary as per-step Show.
     if pager is not None:
         pager.begin()
     startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent, pager)
@@ -2017,7 +2016,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if presentation:
             # A numeric fold hint operates on a row's text, not its child expansion.
             # Reuse the existing bounded extraction as ONE ordinary text source; Show
-            # keeps it, Summary replaces display only. No full/compact output copies.
+            # keeps it verbatim; Summary uses the existing collapsed group above.
+            # There are no full/compact copies of this source.
             summary = row["text"]
 
             def texts(children):
@@ -2036,8 +2036,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             row.update(type="text", focusable=True, wrap=True, text="\n".join([summary] + detail))
             for key in ("columns", "column_styles", "column_sort"):
                 row.pop(key, None)
-            row["presentation"] = {"when": {"tools": ["show"]},
-                                   "otherwise": {"text": summary, "fold": 1}}
             row.setdefault("menu", []).append({"label": "Tools of this turn as a table…", "command": "agents.tools",
                                               "args": {"resource": names.agent, "selected_resource": names.agent, "run": run}})
         return row
@@ -2070,16 +2068,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         thoughts = next((thinking[eid] for _, kind, eid, _ in items if kind == "message" and eid in thinking), [])
         tools = next((runs[eid] for _, kind, eid, _ in items if kind == "tool" and eid in runs), [])
         thought_by_id, tool_by_id = dict(thoughts), dict(tools)
-        tool_window, tool_notices = None, []
-        if presentation and tools and pager is not None:
-            # Reuse the ordinary retained-window pager, but declare each tool inline
-            # once, in native position order. Paging changes the common display window,
-            # never a profile-specific transcript or the retained native history.
-            source_tools = [inline_tool(eid, value, tool_by_id[eid], tools[0][0]) for eid, value in tools]
-            group = pager.group("activity:" + boundary, "g:" + tools[0][0], source_tools)
-            window = pager.window(group, source_tools, ACTIVITY_BYTES, "tools")
-            tool_window = {row["id"]: row for row in window if row.get("id", "").startswith("t:")}
-            tool_notices = [dict(row, group=COVERAGE_GROUP) for row in window if row.get("id", "") not in tool_window]
         replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
                    and content_rows(value.get("content"))]
         first_reply = replies[0] if replies else {}
@@ -2152,10 +2140,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 # Body omissions must be visible even with Activity/details folded.
                 result.extend(preview_notices(value))
                 if view["tools"] == "show":
-                    if tool_window is None:
-                        result.append(inline_tool(eid, value, tool_by_id[eid], tools[0][0]))
-                    elif "t:" + eid in tool_window:
-                        result.append(tool_window["t:" + eid])
+                    result.append(inline_tool(eid, value, tool_by_id[eid], tools[0][0]))
                 continue
             if kind == "message" and value.get("role") in ("assistant", "thought"):
                 if eid in thought_by_id:
@@ -2163,13 +2148,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     if view["thinking"] == "show":
                         row = thinking_step(eid, thought_by_id[eid], names.agent, available)
                         row["text"] = f"Step {thought_by_id[eid]['__step__']} · " + row["text"]
-                        if presentation:
-                            # Hiding presentation must not remove declared actions, and the core
-                            # refuses an "omit" variant on any interactive row (panel_contract.rs).
-                            # The thought is read-only here; its ordinary table owns links, and a
-                            # whole (chunked) thought's lazy detail stays reachable from that table.
-                            row = read_only_row(row)
-                            row["presentation"] = {"when": {"thinking": ["show"]}, "otherwise": "omit"}
                         result.append(row)
                 if value.get("role") == "thought" or is_step(kind, value):
                     result.extend(preview_notices(value))
@@ -2211,7 +2189,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     if result and result[-1].get("text"):
                         result.append({"type": "text", "text": ""})
                     result.extend(rows_)
-        result.extend(tool_notices)
         if active:
             begin()  # native turn started before its first message/tool arrived
             # One selectable, unpinned tail row: End/follow sees it; scrolling away hides it.

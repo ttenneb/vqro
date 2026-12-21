@@ -1,5 +1,11 @@
 # Ordinary agent size adaptation
 
+> **21 December, relay-107:** the historical axis/profile-selection guidance below is
+> superseded for the bundled agent producer by [the regression repair](agent-view-mode-regression.md).
+> Modes are producer-resolved from placement; adaptation remains size-only. Ordinary panes
+> restore all three modes; Stack Thinking now also offers Summary. This dated description
+> records the collections implementation that caused the regression, not its approved semantics.
+
 The agents extension declares one bounded source for the ordinary agent panel. It
 never receives window dimensions or publishes a resource at one window's size.
 Graphical clients select optional `adaptive_panel` and `presentation_profile` hints

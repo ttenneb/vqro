@@ -1395,8 +1395,8 @@ class AgentPane(unittest.TestCase):
         self.core.handlers["agents.view"](dict(senders["args"], value="principal:p:lead"))
         self.assertEqual(self.core.value("doc/agents/view/r2")["hidden_senders"], ["principal:p:lead"])
         self.agents.event("entries", {"changes": [{"key": "doc/agents/view/r2"}]})
-        thought = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'th:m4')
-        self.assertEqual(thought['presentation']['otherwise'], 'omit', 'the source remains available to other occurrences')
+        self.assertFalse(any(row.get('id') == 'th:m4' for row in self.core.live['agents-r2']['items']))
+        self.assertIn(('message', 'm4'), self.agents.conversations['r2'].view.entities, 'Hide is not native retention loss')
         self.assertIn("Thinking: hide", [r.get("text") for r in self.core.live["agents-pane-r2"]["items"]], "the open ⚙ follows")
         self.core.handlers["agents.view"]({"resource": "r2", "set": "defaults"})
         self.assertEqual(self.core.value("doc/settings/agents")["view"]["thinking"], "hide")
@@ -1959,13 +1959,13 @@ class AgentPane(unittest.TestCase):
         self.assertTrue(content["search"])
         sender = next(r for r in content["items"] if r.get("id") == "m:m2")
         self.assertEqual((sender["focusable"], sender["copy"]), (True, "Let me look.\nFirst the CI log."))
-        tool = next(row for row in content['items'] if row.get('id') == 't:t2')
+        tool = next(row for row in all_rows(content['items']) if row.get('id') == 't:t2')
         self.assertEqual(tool['copy'].splitlines()[0], "line 0 of the test log", "a tool row copies its output")
-        read = next(row for row in content['items'] if row.get('id') == 't:t1')
+        read = next(row for row in all_rows(content['items']) if row.get('id') == 't:t1')
         self.assertEqual(json.loads(read['copy']), {"path": "ci.yml"}, "or its input when there is no output")
         colours = agent_transcript.tool_row("t9", {"status": "completed", "content": text("\x1b[31mred\x1b[0m \x1b]0;title\x07ok")})
         self.assertEqual(colours["copy"], "red ok", "copied without terminal colour codes")
-        for expected in ("show", "hide", "show"):
+        for expected in ("show", "summary", "hide"):
             self.core.handlers["agents.view"]({"context": {"view": "agents-r2"}, "set": "thinking", "value": "cycle"})
             self.assertEqual(self.agents.view_of("r2")["thinking"], expected)
 

@@ -53,6 +53,28 @@ class ThinkingDetailCommand(unittest.TestCase):
         self.assertNotIn("children", self.row())
         self.assertFalse(any(method == "resource.invoke" for method, _ in self.core.calls))
 
+    def test_ordinary_and_stack_publications_keep_whole_thought_open_and_copy(self):
+        for placement in ('ordinary', 'stack'):
+            with self.subTest(placement=placement):
+                self.core.entries[agents.VIEW_PANE + 'r2'] = {'version': 1, 'value': {'values': {'thinking': 'show'}}}
+                node = {'view': 'agents-r2'}
+                if placement == 'stack':
+                    self.core.entries['doc/profile/whole'] = {'version': 1, 'value': {'values': {'thinking': 'show'}}}
+                    node = {'presentation': 'stack', 'id': 's', 'title': 'Helpers',
+                            'profiles': {'agent-view': 'doc/profile/whole'},
+                            'tabs': [{'id': 'a', 'title': 'Agent', 'node': node}]}
+                self.core.entries['layout/whole'] = {'version': 1, 'value': node}
+                panel = self.app.panel(self.core.resources['r2'])
+                row = next(row for row in source.all_rows(panel['items']) if row.get('id') == 'th:m')
+                self.assertEqual(row['on_toggle']['command'], 'agents.thinking_detail')
+                self.assertTrue(any(item.get('command') == 'agents.thinking_detail' for item in row['menu']))
+                self.invoke()
+                panel = self.app.panel(self.core.resources['r2'])
+                row = next(row for row in source.all_rows(panel['items']) if row.get('id') == 'th:m')
+                self.assertEqual(row['copy'], self.text)
+                self.assertTrue(any(item.get('command') == 'client.copy' for item in row['menu']))
+                self.invoke(opened=False)
+
     def test_menu_fallback_opens_existing_thinking_popup(self):
         action = next(item for item in self.row()["menu"] if item.get("command") == "agents.thinking_detail")
         self.core.caller_record = {"author": "client:one", "actor": "owner", "principal": "owner", "initiator": "owner"}

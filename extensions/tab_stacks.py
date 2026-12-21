@@ -4,8 +4,7 @@ import uuid
 
 from vqro_ext import VqroError
 from vqro_command_args import context_fields, node_at
-
-AGENT_PROFILE_DEFAULTS = {"tools": "summary", "thinking": "hide"}
+from agent_view_settings import PROFILE_DEFAULTS as AGENT_PROFILE_DEFAULTS
 
 
 def identifier(value):
