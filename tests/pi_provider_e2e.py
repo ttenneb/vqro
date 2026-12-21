@@ -673,7 +673,9 @@ class E2E:
                 self.ui('kill-server')
             except (AssertionError, subprocess.SubprocessError) as error:
                 self.log.append({'ui_stop_error': str(error)})
-            self.ui_running = False
+                raise  # cleanup() aggregates this failure and still runs later stages
+            finally:
+                self.ui_running = False
 
     def prompt_latency(self, rid):
         """Same public command path as the prefix menu, excluding human typing/model time."""

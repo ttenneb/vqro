@@ -2,6 +2,7 @@
 
 Fault-injection doubles only: no core, backend, process or signal is started.
 """
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -85,6 +86,22 @@ class ProviderCleanup(unittest.TestCase):
                     self.assertIn('rm t2', actions, 'one terminal failure cannot skip another terminal')
                 self.assertEqual(obj.log[-1]['cleanup'], 'FAIL')
                 self.assertTrue(obj.log[-1]['errors'])
+
+    def test_real_ui_timeout_is_aggregated_after_other_cleanup_finishes(self):
+        obj, actions, context = self.fixture()
+        obj.ui_running = True
+        obj.stop_ui = harness.E2E.stop_ui.__get__(obj)
+        def timeout(*args):
+            raise subprocess.TimeoutExpired(['private-tmux', 'kill-server'], 5)
+        obj.ui = timeout
+        with self.assertRaises(RuntimeError):
+            self.cleanup(obj, context)
+        self.assertFalse(obj.ui_running)
+        self.assertIn('ui_stop_error', obj.log[0])
+        self.assertEqual(obj.log[-1]['cleanup'], 'FAIL')
+        self.assertTrue(any(error['stage'] == 'UI stop' for error in obj.log[-1]['errors']))
+        for action in ('serve stop', 'server stop', 'serve reap', 'owned children exit', 'socket verification'):
+            self.assertIn(action, actions)
 
     def test_backend_stop_error_still_reaps_and_checks_other_owned_processes(self):
         obj, actions, context = self.fixture('server stop')
