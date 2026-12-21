@@ -35,8 +35,10 @@ class KeysTests(unittest.TestCase):
         return {k: e['value'] for k, e in self.ext.entries.items() if k.startswith(self.mod.PREFIX)}
 
     def test_problems_prefix_binding_ships_for_every_profile_without_taking_enter(self):
-        import json
-        expected = json.loads((Path(__file__).parent / 'fixtures/client/problems-binding.json').read_text())['binding']
+        # This suite also runs from installed/moved closures without repository fixtures.
+        expected = {'key': 'B', 'command': 'client.panel', 'args': {'action': 'status'},
+                    'label': 'Problems', 'scope': 'prefix', 'when': {'kind': 'panel'},
+                    'owner': 'keys', 'priority': 10}
         self.assertEqual(self.ext.value('binding/keys.problems'), expected)
         for name in self.mod.PROFILES:
             self.apply(name)
