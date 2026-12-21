@@ -1,5 +1,18 @@
 # Build plan
 
+## Load-aware native harness observation (2026-12-21, candidate)
+
+Pi prompt latency now observes reply/facts/panel events under one 15-second sample deadline using the existing
+private SandboxClient, instead of renewing a five-second timeout per socket read. The five-second framework
+latency budget remains explicit for each observation; only the measured overlap with the matching fake Pi
+receive-to-emit interval is excluded. Early admission never subtracts future native work or becomes negative.
+Codex's controlled late launch keeps its 25-second command budget. Its later resource-event observation has
+one separate deadline of the same duration, including a nonblocking FIFO release; unrelated events never
+renew it. The receipt distinguishes late registration from setup within the original launch deadline.
+RED controls reproduce both old guards with injected private-socket delays; slow native work/registration
+passes within the new bounds, while native hangs, unrelated-event noise and actual framework latency still
+fail. No model, backend, live state or release gate is used by these controls.
+
 ## Shared target checkout provenance (2026-12-21, candidate)
 
 The existing gate build step records the canonical absolute checkout and HEAD in a small target-local marker.

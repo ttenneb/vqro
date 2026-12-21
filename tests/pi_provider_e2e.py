@@ -29,6 +29,9 @@ import time
 import traceback
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'extensions'))
+from vqro_testing import SandboxClient
+
 PACKAGE = Path(os.environ.get('PI_TEST_PACKAGE') or Path(shutil.which('pi') or 'pi').resolve().parents[2])
 
 
@@ -677,53 +680,66 @@ class E2E:
             finally:
                 self.ui_running = False
 
+    # The ordinary event-observation bound includes native fixture work; the
+    # original 5 s latency budget still grades only the non-native interval.
+    PROMPT_SAMPLE_TIMEOUT = 15
+    PROMPT_LATENCY_BUDGET = 5
+
     def prompt_latency(self, rid):
-        """Same public command path as the prefix menu, excluding human typing/model time."""
+        """Public prompt path: bounded whole samples, native fixture time excluded."""
         samples = []
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
-            sock.connect(self.env['VQRO_SOCKET'])
-            with sock.makefile('rwb', buffering=0) as wire:
-                ident = 0
-                def send(method, params):
-                    nonlocal ident
-                    ident += 1
-                    wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
-                    return ident
-                for method, params in [('hello', {'client': 'prompt-latency'}), ('events.subscribe', {'types': ['resource', 'view.content']})]:
-                    request = send(method, params)
-                    while json.loads(wire.readline()).get('id') != request:
-                        pass
-                for index in range(7):
-                    start = time.monotonic_ns()
-                    params = {'resource': rid, 'op': 'agent.prompt', 'args': {'message': 'latency-'+str(index)}}
-                    if self.args.agents_extension:
-                        request = send('command.invoke', {'name': 'agents.prompt', 'args': {'resource': rid, 'text': 'latency-'+str(index)}})
-                    else:
-                        request = send('resource.invoke', params)
-                    reply = facts = panel = None
-                    while reply is None or facts is None or panel is None:
-                        row = json.loads(wire.readline()); now = time.monotonic_ns()
-                        if row.get('id') == request:
-                            assert row.get('result', {}).get('outcome') == 'accepted', row
-                            reply = now
-                        elif row.get('method') == 'event':
-                            event = row['params']; value = event['data']
-                            if event['type'] == 'resource' and value.get('id') == rid and value.get('data', {}).get('run', {}).get('active'):
-                                facts = now
-                            target = 'agent-status-'+rid  # composed status source, not a mirrored shell publication
-                            if event['type'] == 'view.content' and value.get('view') == target and 'Running' in json.dumps(value.get('content')):
-                                panel = now
-                    native = [json.loads(line) for line in (self.root/'timing.jsonl').read_text().splitlines()]
-                    receive = next(v for v in reversed(native) if v['event'] == 'receive' and v['command'] == 'prompt')
-                    emitted = next(v for v in native if v['event'] == 'emit' and v['id'] == receive['id'] and v['command'] == 'prompt')
-                    runtime = emitted['ns']-receive['ns']
-                    samples.append({'accept_ms': (reply-start)/1e6, 'facts_ms': (facts-start)/1e6,
-                                    'panel_ms': (panel-start)/1e6, 'fake_pi_ms': runtime/1e6,
-                                    'vqro_accept_ms': (reply-start-runtime)/1e6})
-                    self.invoke(rid, 'abort')
-                    self.agent(rid, lambda r: r['data']['run']['settled'])
-        self.log.append({'prompt_latency': samples, 'note': 'persistent public RPC; fake Pi only; no model or CLI startup; seven prompt/abort cycles'})
+        client = SandboxClient(self.env['VQRO_SOCKET'], self.root, timeout=self.PROMPT_SAMPLE_TIMEOUT)
+        try:
+            client.step_deadline = time.monotonic() + self.PROMPT_SAMPLE_TIMEOUT
+            client.call('hello', {'client': 'prompt-latency'})
+            client.call('events.subscribe', {'types': ['resource', 'view.content']})
+            del client.step_deadline
+            for index in range(7):
+                start = time.monotonic_ns()
+                deadline = start / 1e9 + self.PROMPT_SAMPLE_TIMEOUT
+                if self.args.agents_extension:
+                    method, params = 'command.invoke', {'name': 'agents.prompt', 'args': {'resource': rid, 'text': 'latency-'+str(index)}}
+                else:
+                    method, params = 'resource.invoke', {'resource': rid, 'op': 'agent.prompt', 'args': {'message': 'latency-'+str(index)}}
+                client.next_id += 1
+                request = client.next_id
+                client.socket.settimeout(max(0, deadline-time.monotonic()))
+                client.socket.sendall((json.dumps({'jsonrpc': '2.0', 'id': request, 'method': method, 'params': params})+'\n').encode())
+                observed = {}
+                while len(observed) < 3:
+                    # Check even with queued/noisy events: activity never renews the sample.
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f'prompt latency sample {index}: deadline; observed {sorted(observed)}')
+                    row = client.next_event(deadline); now = time.monotonic_ns()
+                    assert row.get('method') != 'missed', row
+                    if row.get('id') == request:
+                        assert row.get('result', {}).get('outcome') == 'accepted', row
+                        observed.setdefault('accept', now)
+                    elif row.get('method') == 'event':
+                        event = row['params']; value = event['data']
+                        if event['type'] == 'resource' and value.get('id') == rid and value.get('data', {}).get('run', {}).get('active'):
+                            observed.setdefault('facts', now)
+                        if event['type'] == 'view.content' and value.get('view') == 'agent-status-'+rid and 'Running' in json.dumps(value.get('content')):
+                            observed.setdefault('panel', now)
+                native = [json.loads(line) for line in (self.root/'timing.jsonl').read_text().splitlines()]
+                receive = next(v for v in reversed(native) if v['event'] == 'receive' and v['command'] == 'prompt' and v['ns'] >= start)
+                emitted = next(v for v in native if v['event'] == 'emit' and v['id'] == receive['id'] and v['command'] == 'prompt' and v['ns'] >= receive['ns'])
+                sample = {'fake_pi_ms': (emitted['ns']-receive['ns'])/1e6}
+                for name, at in observed.items():
+                    # Admission can precede native completion. Subtract only the
+                    # actual overlap, never the whole future native interval.
+                    overlap = max(0, min(at, emitted['ns'])-max(start, receive['ns']))
+                    sample[name+'_ms'] = (at-start)/1e6
+                    sample['vqro_'+name+'_ms'] = (at-start-overlap)/1e6
+                samples.append(sample)
+                assert all(sample['vqro_'+name+'_ms'] <= self.PROMPT_LATENCY_BUDGET*1000 for name in observed), ('prompt latency budget exceeded', sample)
+                self.invoke(rid, 'abort')
+                self.agent(rid, lambda r: r['data']['run']['settled'])
+        finally:
+            client.close()
+        self.log.append({'prompt_latency': samples, 'sample_deadline_s': self.PROMPT_SAMPLE_TIMEOUT,
+                         'vqro_budget_s': self.PROMPT_LATENCY_BUDGET,
+                         'note': 'persistent public RPC; fake Pi only; native receive-to-emit overlap excluded; seven prompt/abort cycles'})
 
     def trace(self):
         return [json.loads(line) for line in (self.root/'native.jsonl').read_text().splitlines()]

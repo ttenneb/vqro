@@ -14,14 +14,14 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import uuid
 
-from pi_provider_e2e import E2E, REPO, identity, live
+from pi_provider_e2e import E2E, REPO, SandboxClient, identity, live
 
 
 class CodexLaunch(E2E):
@@ -155,12 +155,16 @@ class CodexLaunch(E2E):
                          'fresh_principals': True, 'new_tabs': True, 'human_routes': True,
                          'adapter_profile_writes': False, 'bridge_sha256': hashlib.sha256(self.args.bridge.read_bytes()).hexdigest()})
 
+    LAUNCH_BUDGET_MS = 25000
+
     def delayed_finish(self, parent):
         """Late registration: deny an unrelated caller, then allow owner recovery.
 
         A 25 s callback budget minus the launcher's 10 s setup reserve keeps
         this controlled reply after the removed 12 s cutoff and inside the
-        harness's existing 20 s call guard. No test timeout is increased.
+        harness's existing 20 s call guard. The later registration observation
+        has its own whole-phase bound equal to that command budget, not a fresh
+        timeout per socket read. It never claims setup met the original deadline.
         A FIFO event, not a sleep or status poll, releases bridge registration.
         """
         gate = self.root / 'bridge-registration.fifo'
@@ -172,42 +176,52 @@ class CodexLaunch(E2E):
                                    '--gate', str(gate), '--bridge', str(self.args.bridge)]}
         self.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'doc/settings/codex',
                    'value': {'runtimes': [runtime]}}], 'note': 'Event-controlled late bridge fixture'})
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(15)  # existing resource-observation guard, not readiness policy
-            sock.connect(self.env['VQRO_SOCKET'])
-            reader = sock.makefile('rb')
-            for ident, method, params in ((1, 'hello', {'client': 'late-launch-event-fixture'}),
-                                          (2, 'events.subscribe', {'types': ['resource', 'resource.removed']})):
-                sock.sendall(json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params}).encode() + b'\n')
-                while True:
-                    message = json.loads(reader.readline())
-                    if message.get('id') == ident:
-                        assert 'error' not in message, message
-                        break
+        budget = self.LAUNCH_BUDGET_MS / 1000
+        client = SandboxClient(self.env['VQRO_SOCKET'], self.root, timeout=budget)
+        release = None
+        try:
+            client.step_deadline = time.monotonic() + budget
+            client.call('hello', {'client': 'late-launch-event-fixture'})
+            client.call('events.subscribe', {'types': ['resource', 'resource.removed']})
+            del client.step_deadline
             self.env['VQRO_PRINCIPAL'] = parent['principal']
+            launched = time.monotonic()
             try:
-                starting = self.call('command.invoke', {'name': 'codex.new', 'deadline_ms': 25000,
+                starting = self.call('command.invoke', {'name': 'codex.new', 'deadline_ms': self.LAUNCH_BUDGET_MS,
                                      'args': {'runtime': 'late', 'cwd': str(self.root / 'work')}})
             finally:
                 self.env['VQRO_PRINCIPAL'] = 'owner'
             host = starting['host']
             terminal = self.hc('get', self.resource(host)['backend_ref'])
             self.tracked.append(identity(terminal['pid']))
-            # This is the only bridge-release event. With the legacy launcher it
-            # occurs AFTER ready:false skipped setup; no agent could exist sooner.
-            with gate.open('wb', buffering=0) as release:
-                release.write(b'x')
             assert starting.get('state') == 'starting' and starting.get('ready') is False, starting
             assert 'NOT set up yet' in starting['notice'] and 'agents.finish_launch' in starting['notice'], starting
+            # Keep the byte available even if the fixture has not opened its end
+            # yet. Neither opening the FIFO nor unrelated events can renew the bound.
+            observing = time.monotonic()
+            deadline = observing + budget
+            release = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
+            os.write(release, b'x')
             while True:
-                message = json.loads(reader.readline())
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('late agent registration observation deadline')
+                message = client.next_event(deadline)
                 event = message.get('params') or {}
                 assert message.get('method') != 'missed', message
                 resource = event.get('data') or {}
                 if (event.get('type') == 'resource' and resource.get('kind') == 'agent'
                         and resource.get('host') == host and resource.get('available')):
+                    now = time.monotonic()
+                    self.log.append({'late_agent_observation': {
+                        'late': True, 'launch_state': starting['state'], 'setup_confirmed': False,
+                        'observed_ms': (now-launched)*1000, 'registration_wait_ms': (now-observing)*1000,
+                        'observer_budget_ms': self.LAUNCH_BUDGET_MS,
+                        'past_launch_deadline': now > launched+budget}})
                     break
-            reader.close()
+        finally:
+            if release is not None:
+                os.close(release)
+            client.close()
         rid = resource['id']
         snapshot = self.snapshot()
         assert 'doc/agents/request-routes/' + rid not in snapshot['entries'], snapshot['entries'].keys()
