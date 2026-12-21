@@ -130,6 +130,52 @@ class PublicationTests(unittest.TestCase):
                     result, _ = self.run_wait(kind, lambda c: self.publish(c, **values))
                     self.assertFalse(result.get('confirmed', result.get('outcome') == 'resumed'))
 
+    def test_fresh_snapshot_with_cursor_suppressed_event_is_observed_at_timeout(self):
+        # Review repro: ordinary fresh() advances the SDK cursor without calling
+        # event listeners. Its queued publication is then legitimately suppressed.
+        for kind in ('codex', 'claude'):
+            with self.subTest(kind=kind):
+                core, run, invoked = getattr(self, kind)()
+                core.command_deadline = lambda **_: time.monotonic() + .6
+                manager = core._agent_launches
+                waiting = threading.Event()
+                original = manager.changed.wait
+                def wait(timeout=None):
+                    waiting.set()
+                    return original(timeout)
+                errors = []
+                expected = 'exact' if kind == 'codex' else 'exact-session'
+                def publisher():
+                    try:
+                        if not waiting.wait(2):
+                            raise AssertionError('callback did not enter event wait')
+                        row = copy.deepcopy(core.inventory.get('r2', {'id': 'r2'}))
+                        row.update(kind='agent', available=True,
+                                   host='r1' if kind == 'codex' else 'host-new',
+                                   data={'agent': {'session': {'id': expected}}})
+                        with core.cache_lock:
+                            core.inventory['r2'] = row
+                            core.event_seq += 1
+                            core.fresh()
+                        core._handle('event', {'epoch': core.epoch, 'seq': core.event_seq,
+                                              'type': 'resource', 'data': row})
+                    except BaseException as error:
+                        errors.append(error)
+                thread = threading.Thread(target=publisher)
+                thread.start()
+                try:
+                    with patch.object(manager.changed, 'wait', side_effect=wait):
+                        result = run()
+                finally:
+                    thread.join(3)
+                self.assertFalse(thread.is_alive())
+                if errors:
+                    raise errors[0]
+                self.assertTrue(invoked.is_set())
+                self.assertEqual(core.resources['r2']['data']['agent']['session']['id'], expected)
+                self.assertTrue(result.get('confirmed', result.get('outcome') == 'resumed'), result)
+                self.assertEqual(sum(m == 'resource.list' for m, _ in core.calls), 1)
+
     def test_delayed_event_and_missed_snapshot_wake_waiter(self):
         for kind in ('codex', 'claude'):
             for missed in (False, True):

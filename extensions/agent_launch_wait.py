@@ -194,18 +194,20 @@ class Launches:
         check and Condition.wait prevents a resource event from being lost between
         them. SDK listeners run after releasing cache_lock (including missed reloads).
         This stays on the command thread and shares its remaining reply budget.
+        Recheck even at expiry: a concurrent SDK fresh() can install matching facts
+        and suppress their queued event by advancing the cursor without signalling.
         """
         end = min(time.monotonic() + timeout, deadline - REPLY_MARGIN)
         with self.changed:
             while True:
-                left = end - time.monotonic()
-                if left <= 0:
-                    return None
                 with self.ext.cache_lock:
                     if not self.ext.__dict__.get('_degraded'):
                         row = next((row for row in self.ext.resources.values() if predicate(row)), None)
                         if row is not None:
                             return copy.deepcopy(row)
+                left = end - time.monotonic()
+                if left <= 0:
+                    return None
                 self.changed.wait(left)
 
     def addresses(self):

@@ -122,7 +122,7 @@ class LaunchReviewTests(unittest.TestCase):
         def call(method, args=None):
             result = original(method, args)
             if method == 'resource.invoke' and (args or {}).get('op') == 'agent.session':
-                now[0] = 30.0  # native effect replied; no budget remains to confirm its publication
+                now[0] = 30.0  # cached publication is evidence; no budget remains for later phases
             return result
         # The SDK facade now enforces budget too: both sides must share logical time.
         clock=types.SimpleNamespace(monotonic=lambda:now[0])
@@ -131,7 +131,7 @@ class LaunchReviewTests(unittest.TestCase):
             answer = self.core.handlers['codex.new']({})
             self.assertEqual(answer['state'], 'partial')
             self.assertFalse(answer['ready'])
-            self.assertEqual(answer['session'], {'confirmed': False})
+            self.assertEqual(answer['session'], {'confirmed': True, 'created': True})
             self.assertFalse(any(method == 'agents.show' for method, _ in self.core.calls))
             before = copy.deepcopy(self.setup_effects())
             now[0] = 0.0  # a new callback has a fresh budget, NOT permission to replay
