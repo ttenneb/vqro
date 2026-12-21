@@ -42,7 +42,10 @@ class Fake:
     def version(self, key):
         return self.entries.get(key, {}).get('version', 0)
 
-    def apply(self, ops, note):
+    def apply(self, ops, note, *, preconditions=None):
+        for condition in preconditions or []:
+            if condition['expect'] != self.version(condition['key']):
+                raise VqroError('Read-only version fence conflict', 'conflict')
         for op in ops:
             if 'expect' in op and op['expect'] != self.version(op['key']):
                 raise VqroError('Compare-and-set conflict', 'conflict')

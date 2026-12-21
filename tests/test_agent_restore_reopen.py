@@ -310,6 +310,60 @@ class ReopenTests(unittest.TestCase):
                     self.prepare()
                 self.assertFalse(self.base.launches)
 
+    def test_delayed_old_view_event_cannot_downgrade_acknowledged_restore_record(self):
+        _, args = self.prepare()
+        self.policy.reopen_confirm(args)
+        saved = copy.deepcopy(self.ext.entries[self.key])
+        binding = copy.deepcopy(self.ext.entries['view/' + self.view])
+        old = copy.deepcopy(binding)
+        old['value']['resource'] = 'r2'
+        old['version'] -= 1
+        self.ext.entries['view/' + self.view] = old  # late pre-bind notification
+        call = self.ext.call
+        def authoritative(name, payload):
+            if name == 'workspace.get' and payload['key'] == 'view/' + self.view:
+                return copy.deepcopy(binding)
+            return call(name, payload)
+        self.ext.call = authoritative
+        writes = len(self.ext.writes)
+        followed = self.policy.follow_binding(self.view, saved['value'], old)
+        self.assertEqual(followed, saved['value'])
+        self.assertEqual(self.ext.entries[self.key], saved)
+        self.assertEqual(len(self.ext.writes), writes)
+        self.assertEqual(self.ext.value(self.key)['configuration'], 'Pi')
+        self.assertIs(self.ext.value(self.key)['testing_enabled'], True)
+
+    def test_delayed_old_record_event_cannot_replace_a_newer_core_record(self):
+        _, args = self.prepare()
+        self.policy.reopen_confirm(args)
+        saved = copy.deepcopy(self.ext.entries[self.key])
+        binding = copy.deepcopy(self.ext.entries['view/' + self.view])
+        self.ext.entries[self.key] = {'version': 10025, 'value': copy.deepcopy(self.record)}
+        call = self.ext.call
+        def authoritative(name, payload):
+            if name == 'workspace.get' and payload['key'] == self.key:
+                return copy.deepcopy(saved)
+            return call(name, payload)
+        self.ext.call = authoritative
+        writes = len(self.ext.writes)
+        self.assertEqual(self.policy.follow_binding(self.view, self.record, binding), self.record)
+        self.assertEqual(len(self.ext.writes), writes)
+
+    def test_follow_binding_record_write_is_fenced_to_the_same_view_version(self):
+        # A genuinely current human retarget can be followed, but not if a newer
+        # binding wins after the read cut and before the descriptor transaction.
+        panel = {'kind': 'panel', 'owner': 'agents', 'resource': 'r9', 'agent_binding': True}
+        self.ext.entries['view/' + self.view] = {'version': 8, 'value': panel}
+        apply = self.ext.apply
+        def changed(ops, note, **kwargs):
+            if any(op['key'] == self.key for op in ops):
+                self.ext.entries['view/' + self.view]['version'] += 1
+            return apply(ops, note, **kwargs)
+        self.ext.apply = changed
+        with self.assertRaises(VqroError):
+            self.policy.follow_binding(self.view, self.record, self.ext.entries['view/' + self.view])
+        self.assertEqual(self.ext.version(self.key), 10025)
+
     def test_view_and_new_tab_are_atomic_against_real_agents_stale_panel_pruner(self):
         from agents import Agents
         publisher = object.__new__(Agents)
