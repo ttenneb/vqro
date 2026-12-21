@@ -118,7 +118,7 @@ class AgentsPanelRealContract(unittest.TestCase):
                                 self.assertEqual([row['id'] for row in spinning], [expected[phase]] if phase in expected else [])
                                 for row in spinning:
                                     self.assertEqual(row['style'], 'plain')
-                                    self.assertTrue(row['essential'])
+                                    self.assertFalse(row.get('essential'))
                                     self.assertNotEqual(row.get('compact'), 'omit')
                                 self.assertNotIn('working:', json.dumps(panel))
                                 sandbox.client.call('view.publish', {'view': 'native-activity', 'content': panel})

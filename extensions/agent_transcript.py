@@ -2221,11 +2221,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 identity = (("thinking:" + thoughts[0][0] if phase == "thinking" else "g:" + tools[0][0])
                             if view[phase] == "summary" else ("th:" if phase == "thinking" else "t:") + current_id)
                 target = next((row for row in result if row.get("id") == identity), header)
-            target.update(spinner=True, style="plain", essential=True)
-            target.pop("compact", None)  # adaptive fitting must not discard the active-turn signal
+            target.update(spinner=True, style="plain")
+            target.pop("compact", None)  # activity has no omit variant, but is never required safety context
             if "column_styles" in target:
                 target["column_styles"] = ["plain"] * len(target["column_styles"])
-            active_header = dict(header, spinner=True, style="plain", essential=True)
+            active_header = dict(header, spinner=True, style="plain")
             active_header.pop("compact", None)
         if result:
             blocks.append(result)
@@ -2289,7 +2289,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if header is None:
             shown.insert(0, active_header)  # fits the reserved coverage/header allowance
         else:
-            header.update(spinner=True, style="plain", essential=True)
+            header.update(spinner=True, style="plain")
             header.pop("compact", None)
     result = startup + shown
     if presentation:

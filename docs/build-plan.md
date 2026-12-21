@@ -95,8 +95,9 @@ state plus the latest nonfinal thinking/reply or running tool marks the correspo
 Unknown/hidden phases retain activity on the existing turn heading without naming a guessed phase. Active rows
 explicitly use `plain`; finished thinking/tool rows use `dim`, independently of client spinner rendering.
 The separate Working row and its reordering helper are removed. Positive runtime/request waits say Waiting
-without motion; unavailable/incomplete state alone never earns that label. The active row is essential to local
-adaptive fitting, with an existing-heading fallback when byte bounds omit the phase row.
+without motion; unavailable/incomplete state alone never earns that label. Active rows have no compact/omit variant and remain ordinary,
+non-safety context, with an existing-heading fallback when byte bounds omit the phase row. A small-Stack
+input regression uses the actual working producer output to verify activity does not gate composing.
 RED-first native-state tests cover idle, thinking, tools, writing, waiting, completion, scope, hidden phases and
 byte bounds. Producer tests, relay-107 view-mode preservation, omit regressions and private real-core publication
 of all six states in ordinary/stack Show/Summary pass. Shared producer fixtures and upgrade E2E label checks are

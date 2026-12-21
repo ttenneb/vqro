@@ -32,6 +32,27 @@ async fn ordinary_and_stack_own_history_scroll_keep_the_agent_input_editable() {
     }
 }
 #[tokio::test]
+async fn working_activity_does_not_block_small_stack_child_input() {
+    // Actual Python producer output, kept exact by test_agent_history_context.
+    let mut panel: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/agent-working.json")).unwrap();
+    panel["kind"] = json!("panel");
+    for width in [52,120] {
+        let (mut app,_) = tests::app();
+        app.ws.entries.insert("view/p".into(),panel.clone());
+        app.ws.entries.insert("layout/main".into(),json!({"presentation":"stack","id":"s","title":"Working agent","tabs":[{"id":"a","title":"Agent","size":{"cells":28},"node":{"view":"p"}}]}));
+        let screen = paint(&mut app,width,50);
+        let key = app.leaves[0].clone();
+        assert!(app.has_stack_ancestor(&key));
+        assert!(!screen.contains("Pane too small"),"width={width}: activity is not required input context");
+        assert!(!app.hit.panels[&key].composers.is_empty());
+        let id = app.pstate[&key].editing.clone().expect("working agent autofocus");
+        app.panel_key(&key,&key,KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE),json!({}));
+        assert_eq!(app.pstate[&key].composers[&id].editor.string(),"x");
+        assert!(app.command_submissions.is_empty(),"typing must not dispatch a send");
+        assert!(!stack_input::signature(&panel).to_string().contains("t:running"));
+    }
+}
+#[tokio::test]
 async fn ordinary_actually_tiny_adaptive_input_stays_read_only() {
     let (mut app,_)=tests::app();
     app.ws.entries.insert("view/p".into(),agent());

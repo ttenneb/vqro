@@ -36,7 +36,7 @@ class NativeActivity(unittest.TestCase):
         self.assertEqual([row['id'] for row in spinning], [expected] if expected else [])
         if expected:
             self.assertEqual(spinning[0]['style'], 'plain')
-            self.assertTrue(spinning[0]['essential'])
+            self.assertFalse(spinning[0].get('essential'))
             self.assertNotEqual(spinning[0].get('compact'), 'omit')
         return spinning[0] if spinning else None
 

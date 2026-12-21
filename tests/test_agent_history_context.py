@@ -1,4 +1,5 @@
 """History coverage is retained information, not required pre-submit visibility."""
+import json
 import pathlib
 import sys
 import unittest
@@ -19,6 +20,30 @@ class HistoryContext(unittest.TestCase):
         self.app, self.core = self.fixture.agents, self.fixture.core
         self.resource = self.core.resources['r2']
         self.fixture.feed(source.snapshot(source.CONVERSATION, coverage='tail'))
+
+    def working_panel(self):
+        self.resource['data']['agent']['state'] = 'running'
+        self.core.entries['doc/agents/view/r2'] = {'version': 1, 'value': {
+            'values': {'tools': 'show', 'thinking': 'hide'}}}
+        self.fixture.feed(source.snapshot({
+            ('message', 'u'): {'position': 0, 'role': 'user', 'final': True, 'content': source.text('Inspect')},
+            ('tool', 'running'): {'position': 1, 'title': 'bash', 'status': 'running',
+                                 'content': source.text('Native progress\n' * 80)},
+        }))
+        return self.app.panel(self.resource)
+
+    def test_working_activity_is_not_required_submit_context(self):
+        panel = self.working_panel()
+        expected = pathlib.Path(__file__).parent / 'fixtures/client/agent-working.json'
+        self.assertEqual(panel, json.loads(expected.read_text()))
+        active = next(row for row in panel['items'] if row.get('spinner'))
+        self.assertEqual(active['id'], 't:running')
+        self.assertEqual(active['style'], 'plain')
+        self.assertFalse(active.get('essential'))
+        self.assertNotEqual(active.get('compact'), 'omit')
+        required = [row for row in panel['items'] if agent_transcript.contract_safety(row)]
+        self.assertEqual([row['type'] for row in required], ['composer'],
+                         'working output must not become must-see-before-sending context')
 
     def test_scrolling_past_coverage_does_not_hide_required_submit_context(self):
         self.app.conversations['r2'].view.window['dropped'] = 1

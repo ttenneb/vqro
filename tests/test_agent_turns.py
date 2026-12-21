@@ -122,7 +122,6 @@ class TurnProjection(unittest.TestCase):
         normalized = copy.deepcopy(after)
         header = next(row for row in normalized if row.get('id') == 'turn:u')
         header.pop('spinner')
-        header.pop('essential')
         header['style'] = 'agent'
         self.assertEqual(normalized, ended)
 
