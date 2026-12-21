@@ -304,6 +304,36 @@ test("composer", async () => {
   }
 });
 
+test("composer history shared fixture", async () => {
+  for(const c of (await fixture("composer.json")).history_cases) {
+    const comp=new m.Composer(c.row);
+    for(const text of c.history)comp.recordSubmission(text);
+    for(const key of c.keys) {
+      if(key==="previous")comp.navigateHistory(-1);
+      else if(key==="next")comp.navigateHistory(1);
+      else if(key.startsWith("paste:"))comp.insert(key.slice(6));
+      else comp.key(key);
+    }
+    expect({text:comp.editor.string(),cursor:comp.editor.cursor},c.name).toEqual(c.expect);
+  }
+});
+
+test("composer history matches Pi and stays draft-only", () => {
+  const c = new m.Composer({prefill:" draft ",clear_on_submit:true});
+  c.recordSubmission(" first "); c.recordSubmission("first"); c.recordSubmission("second\nline");
+  c.key("Up"); expect(c.editor.string()).toBe(" draft "); expect(c.editor.cursor).toBe(0);
+  c.key("Up"); expect(c.editor.string()).toBe("second\nline"); expect(c.editor.cursor).toBe(0);
+  c.key("Up"); expect(c.editor.string()).toBe("first");
+  c.key("Down"); expect(c.editor.string()).toBe("second\nline"); expect(c.editor.cursor).toBe(11);
+  c.key("Down"); expect(c.editor.string()).toBe(" draft "); expect(c.editor.cursor).toBe(0);
+  c.navigateHistory(-1); c.insert("edited "); c.navigateHistory(1);
+  expect(c.editor.string()).toBe("edited second\nline");
+  c.navigateHistory(-1); expect(c.editor.string()).toBe("second\nline");
+  expect(c.recoveries).toEqual([]); expect(c.sending).toBeNull();
+  c.editor.maxBytes=1; expect(c.navigateHistory(-1)).toBe("refused");
+  expect(c.editor.string()).toBe("second\nline");
+});
+
 test("composer layout uses shared visual rows, scalar click offsets and visual arrows", async () => {
   for (const c of (await fixture("composer.json")).layout_cases) {
     const e = new m.Editor(c.text); e.cursor = c.cursor;
@@ -893,7 +923,7 @@ test("T10 ordinary palette preserves active program capture; prefix recovery can
 test("painted tiny compact composers refuse local input with a readable 50-column recovery footer",async()=>{
   mockRenderer();const {App,Screen,fit,drawValue}=await import("./app");
   const hint="Pane too small — zoom to use";
-  for(const [paneWidth,height] of [[5,40],[6,40],[8,40],[50,7]])for(const surface of ["pane","value"])for(const action of ["type","paste","enter","backspace"]) {
+  for(const [paneWidth,height] of [[5,40],[6,40],[8,40],[50,7]])for(const surface of ["pane","value"])for(const action of ["type","paste","enter","backspace","history"])  {
     const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:50,height});
     a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",paneWidth===50?{view:"p"}:{split:"h",sizes:[44-paneWidth,paneWidth,6],children:[{view:"side"},{view:"p"},{view:"other"}]});
     a.ws.entries.set("view/side",{kind:"panel",items:[]});a.ws.entries.set("view/other",{kind:"panel",items:[]});
@@ -910,7 +940,9 @@ test("painted tiny compact composers refuse local input with a readable 50-colum
       const zoom=fit(area.w>=6?"[Zoom]":"Zoom",area.w);
       expect(cells[area.y+1].slice(area.x,area.x+area.w).join("").trimEnd()).toBe(zoom);
       const actionPaint=draws.findLast(d=>d.s===zoom&&d.x===area.x&&d.y===area.y+1);expect(actionPaint?.fg).toBe(a.pal.color("control"));expect(actionPaint?.attr).toBe(attributes.NONE);
-      if(action==="paste")a.onPaste({bytes:new TextEncoder().encode("new text")} as any);
+      c.recordSubmission("old submission");
+      if(action==="history")a.composerCommand({panel:"p",row:"c",action:"previous"},{});
+      else if(action==="paste")a.onPaste({bytes:new TextEncoder().encode("new text")} as any);
       else a.onKey({name:action==="enter"?"return":action==="backspace"?"backspace":"x",sequence:action==="enter"?"\r":action==="backspace"?"\x7f":"x"} as any);
       expect(c.editor.string(),`${surface}/${paneWidth}/${height}/${action}`).toBe("retained draft");expect(calls).toEqual([]);expect(a.message).toBe(hint);
       (screen as any).renderSelf(buf);expect(cells[height-1].join("")).toContain(hint);
@@ -1560,6 +1592,24 @@ test("trailing Working follows output above the composer without disturbing manu
   draw(); expect(selected()).toBe("m:20");
   await a.run("client.panel", { action: "end" }, { panel: "p" });
   draw(); expect(selected()).toBe("working:u");
+});
+
+test("history arrows and public actions are input-local drafts, never sends", async () => {
+  mockRenderer();
+  const {App,Screen}=await import("./app");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");withComposerViewport(a,Screen);
+  a.ws.entries.set("view/p",{kind:"panel",items:[{type:"composer",id:"c",prefill:"draft"}]});
+  a.leaves=[{view:"p"}] as any;a.composerCommand({panel:"p"},{});
+  const c=a.state("p").composers.get("c")!;c.recordSubmission("old\nmessage");
+  a.peer={call:()=>{throw new Error("recall must never send");}} as any;
+  paintComposerViewport(a,Screen);
+  a.onKey({name:"up",sequence:"\u001b[A"} as any);a.onKey({name:"up",sequence:"\u001b[A"} as any);
+  expect(c.editor.string()).toBe("old\nmessage");expect(c.editor.cursor).toBe(0);
+  paintComposerViewport(a,Screen);a.composerCommand({panel:"p",action:"next"},{});
+  expect(c.editor.string()).toBe("draft");expect(c.editor.cursor).toBe(0);
+  paintComposerViewport(a,Screen);a.composerCommand({panel:"p",action:"previous"},{});
+  c.insert("edited ");c.navigateHistory(1);expect(c.editor.string()).toBe("edited old\nmessage");
+  expect(c.recoveries).toEqual([]);expect(c.sending).toBeNull();
 });
 
 test("two queue submissions retain each unconfirmed recovery in either reply order", async () => {

@@ -2185,7 +2185,26 @@ New row types, components and view kinds are progressive enhancements: every cli
   (`tests/fixtures/client/composer.json`): Enter sends (`submit: "C-Enter"` swaps), Shift-Enter (where the terminal
   reports it), Alt-Enter and Ctrl-J add a line, arrows/Home/End move, Backspace/Delete edit, Esc leaves with the
   draft kept, Tab moves to the controls; a paste is inserted (refused whole over `max_bytes`); the prefix key always
-  wins. On the row: Enter, Space or `i` starts typing; Left/Right walk the controls. `autofocus: true` starts
+  wins. **Input history** is volatile client-local state per input identity (occurrence/detail-owner/row),
+  not workspace state, a transcript or delivery evidence. After local submission guards pass, before invoking
+  the command, record trimmed nonempty submitted text, suppress consecutive duplicates and retain the newest
+  100 entries. Send arguments remain literal and unchanged. Each entry is bounded by the existing input limit
+  (at most 64 KiB); no new disk persistence or transcript reads. Another client/window, client restart, or a
+  new input identity starts with empty history; hiding/folding preserves it. Session/incarnation replacement
+  never transfers history or drafts. Unknown/rejected outcomes do not remove submission history.
+  Up/Down move through visual rows first (hard lines in the line-oriented text client). At the top visual row,
+  Up on a nonempty draft first moves to the hard-line start; Up from column zero, an empty draft, or while
+  already browsing recalls the previous entry. At the bottom visual row, Down recalls the next entry while
+  browsing; otherwise it moves to hard-line end. Up recall positions the cursor at text start, Down recall at
+  text end. First recall snapshots the unsent draft and cursor exactly; Down past the newest entry restores
+  both. Oldest/newest boundaries are no-ops. Recall over the current input limit refuses whole without changing
+  draft, cursor or browsing position. Typing, deletion or paste exits browsing: the displayed edited entry
+  becomes the new draft and the saved draft is discarded; stored entries never change. Esc leaves editing
+  with displayed draft and browsing position kept. Recall changes text only, never controls, targets or send
+  arguments, and never invokes a command. Tiny/paused input guards apply before recall; scoped bindings and
+  recovery prefix keep precedence. This matches installed Pi's editor navigation/storage semantics, except
+  Pi also seeds history from session user messages on initial render; vqro does not seed from conversations.
+  On the row: Enter, Space or `i` starts typing; Left/Right walk the controls. `autofocus: true` starts
   typing when the pane gains focus. The text area starts at one visual row and grows with the draft up to `rows`.
   Graphical/terminal composers soft-wrap words by display width, breaking oversized words only between graphemes;
   hard newlines always start a row. Beyond `rows` the draft viewport follows the cursor. Clicks position the cursor
@@ -2198,6 +2217,8 @@ New row types, components and view kinds are progressive enhancements: every cli
   key is typed or the view is back at the end.
 - **`client.composer {action, panel?, row?, ...}`** (client-local): `focus` (start typing in the panel's composer),
   `set {arg, value}`, `send {set?: {arg: value}}` (set values, then send the draft),
+  `previous` / `next` (recall submitted text independent of cursor position, never send; the text client exposes
+  `history <row> up|down` for these actions),
   `edit {text}` (copy text into an empty input and focus it, no send), `recover {submission?}` (explicitly edit
   a queue-first submission whose admission reply was not confirmed; omitted id opens its local chooser),
   `forget {submission}` (discard only that recovery copy, never cancel/retry input). Edit/recover refuse to replace a nonempty

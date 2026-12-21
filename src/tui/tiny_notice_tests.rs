@@ -37,6 +37,18 @@ async fn tiny_refused_key_enter_and_paste_paint_the_same_warn_headline_at_50_col
     }
 }
 #[tokio::test]
+async fn tiny_history_command_keeps_the_draft_and_cursor_without_sending() {
+    let mut app=setup(); paint(&mut app);
+    let key=app.leaves[0].clone();
+    let c=app.pstate.get_mut(&key).unwrap().composers.get_mut("draft").unwrap();
+    c.record_submission("old submission");
+    let cursor=c.editor.cursor;
+    app.composer_command(&json!({"panel":key,"row":"draft","action":"previous"}),&json!({}));
+    assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"retained draft");
+    assert_eq!(app.pstate[&key].composers["draft"].editor.cursor,cursor);
+    assert!(app.command_submissions.is_empty());
+}
+#[tokio::test]
 async fn tiny_zoom_recovery_hit_targets_the_clicked_unfocused_pane() {
     for width in [3u16,4,5,6,24] {
         let mut app=setup();

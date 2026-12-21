@@ -33,6 +33,7 @@ HELP = """commands (numbers refer to the last listing):
   do <row>[.<chip>] [<value or text>]   activate a row (or chip) of the shown panel; on a composer, send the text
                           (`\\n` is a new line in composers and multi-line prompts)
   set <row> <arg> <value> choose a composer control's value (kept here until sent)
+  history <row> up|down    recall previous/next submitted text as a draft; never sends
   page <n> | filter <text> | expand <row> | collapse <row>     panel display state
   facet <key> <value|all> | sort [<n>|given]   the shown panel's Show choices and sort (where it offers them)
   menu <pane|tab|tabbar|stack|stack_child|status> [<n>]  contributed items for the focused target, or run one
@@ -806,7 +807,7 @@ class TextClient:
         state = self.composers.get(key)
         if state is None:
             c = model.Composer(row['item'])
-            state = self.composers[key] = {'values': c.values, 'editor': c.editor, 'recoveries': []}
+            state = self.composers[key] = {'values': c.values, 'editor': c.editor, 'recoveries': [], 'composer': c}
         return state
 
     def composer(self, r):
@@ -868,6 +869,13 @@ class TextClient:
         if action == 'forget':
             state['recoveries'] = [r for r in recoveries if r['id'] != args.get('submission')]
             return ['Local recovery copy removed; queued input was not cancelled', *self.view_lines(target)]
+        if action in ('previous', 'next'):
+            c = state['composer']
+            c.editor = editor
+            outcome = c.navigate_history(-1 if action == 'previous' else 1)
+            if outcome == 'refused':
+                return ['history entry exceeds the input size limit; draft unchanged']
+            return ['draft ready in input (use do on its row to send): ' + editor.string(), *self.view_lines(target)]
         if action not in ('edit', 'recover'):
             return ['composer action is not supported by this client']
         if action == 'recover' and args.get('submission') is None and len(recoveries) > 1:
@@ -889,7 +897,8 @@ class TextClient:
             return ['input already has a newer draft; keep or clear it first']
         if not isinstance(value, str):
             return ['no submitted text retained']
-        if editor.insert(value) == 'refused':
+        state['composer'].editor = editor
+        if state['composer'].insert(value) == 'refused':
             return ['text exceeds the input size limit']
         return ['draft ready in input (use do on its row to send): ' + editor.string(), *self.view_lines(target)]
 
@@ -897,12 +906,12 @@ class TextClient:
         """Send a composer row's text (with its controls' current values); nothing is sent without text."""
         item = r["item"]
         state = self.composer(r)
-        c = model.Composer(item)
+        c = state['composer']
         c.values.update(state['values'])
         c.editor = state.setdefault('editor', c.editor)
         if not rest.strip() and not c.editor.string().strip():
             return [f"composer: give the text after the row number (`\\n` for a new line); `set` chooses {', '.join(c['arg'] for c in model.composer_controls(item)) or 'controls'}"]
-        if rest and c.editor.insert(rest.replace("\\n", "\n")) == "refused":
+        if rest and c.insert(rest.replace("\\n", "\n")) == "refused":
             return ["too long: over the composer's size limit; nothing sent"]
         if not isinstance(item.get("command"), str):
             return ["this composer has no command"]
@@ -917,6 +926,7 @@ class TextClient:
             copies.append({'id': self._next_submission, 'text': text, 'pending': True})
             submission = ((self.presentation_key(self.shown), r['id']), state, self._next_submission)
             state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
+        c.record_submission(args['text'])
         result = self.invoke(item["command"], args, ctx, submission)
         if item.get('clear_on_submit') is not True and result[:1] == [item['command'] + ': done']:
             state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
@@ -1040,6 +1050,14 @@ class TextClient:
             if cmd == "do":
                 spec, _, arg = rest.partition(" ")
                 return self.activate(spec, arg.strip())
+            if cmd == "history":
+                parts = rest.split()
+                if len(parts) != 2 or not parts[0].isdigit() or not 0 < int(parts[0]) <= len(self.listed) or parts[1] not in ('up', 'down'):
+                    return ['history <row> up|down']
+                r = self.listed[int(parts[0]) - 1]
+                if model.kind(r['item']) != 'composer':
+                    return [f'row {parts[0]} is not a composer']
+                return self.composer_command({'panel': self.shown, 'row': r['id'], 'action': 'previous' if parts[1] == 'up' else 'next'}, self.action_context())
             if cmd == "set":
                 parts = rest.split(None, 2)
                 if len(parts) < 3 or not parts[0].isdigit() or not 0 < int(parts[0]) <= len(self.listed):

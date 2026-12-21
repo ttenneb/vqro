@@ -1836,7 +1836,7 @@ impl App {
                     if name == "Esc" { st.editing = None; }
                     else { self.message = "still sending…".into(); }
                 } else {
-                    match width.map(|w| comp.editor.key_wrapped(&name, w)).unwrap_or_else(|| comp.editor.key(&name)) {
+                    match width.map(|w| comp.key_wrapped(&name, w)).unwrap_or_else(|| comp.key(&name)) {
                         Outcome::Submit => send = Some(comp.submit_args(&item)),
                         Outcome::Leave => st.editing = None,
                         Outcome::Refused => self.message = "too long: the composer's size limit".into(),
@@ -1999,7 +1999,7 @@ impl App {
             }
             view.to_string()
         } else if args["panel"].is_string() { key.clone() } else { ctx["panel_view"].as_str().unwrap_or(&key).to_string() };
-        if matches!(args["action"].as_str(),Some("edit"|"recover"|"forget")) && key != "@popup" && !self.leaves.contains(&key) {
+        if matches!(args["action"].as_str(),Some("edit"|"recover"|"forget"|"previous"|"next")) && key != "@popup" && !self.leaves.contains(&key) {
             self.message = "input target is not available".into(); return;
         }
         let value = self.panel_value(&view);
@@ -2016,6 +2016,14 @@ impl App {
             return;
         };
         let (item, id) = (r.item.clone(), r.id.clone());
+        if matches!(args["action"].as_str(), Some("previous" | "next")) {
+            if item["_tui_tiny"] == true { self.message = panel::PANE_TOO_SMALL.into(); return; }
+            let guarded = self.occurrences.contains_key(&key) || self.panel_source(&key)["adaptive"].is_object();
+            if guarded {
+                let owner = in_detail.then_some(root.detail_for.as_str());
+                if !self.composer_input_allowed(&key, &id, owner) { return; }
+            } else if !self.stack_input_allowed(&key) { return; }
+        }
         let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
         if comp.blocked() { self.message = "still sending…".into(); return; }
         comp.notice = None;
@@ -2050,6 +2058,12 @@ impl App {
                         Err(message) => { self.message = message.into(); }
                     }
                 }
+            }
+            "previous" | "next" => {
+                if comp.navigate_history(if args["action"] == "previous" { -1 } else { 1 }) == Outcome::Refused {
+                    self.message = "history entry exceeds the input size limit; draft unchanged".into();
+                }
+                st.sel = at; st.editing = Some(id.clone()); st.chip = 0;
             }
             "set" => { if let Some(arg) = args["arg"].as_str() { comp.values.insert(arg.into(), args["value"].clone()); } }
             "send" => { if comp.editor.string().trim().is_empty() { self.message = "nothing to send".into(); } else { send = Some(comp.submit_args(&item)); } }
@@ -2116,7 +2130,7 @@ impl App {
                 if c.blocked() { self.message = "still sending…".into(); }
                 else {
                     c.notice = None;
-                    if c.editor.insert(text) == Outcome::Refused { self.message = "paste refused: over the composer's size limit".into(); }
+                    if c.insert(text) == Outcome::Refused { self.message = "paste refused: over the composer's size limit".into(); }
                 }
                 true
             }
@@ -8103,6 +8117,31 @@ mod tests {
                 assert_eq!(app.pstate["p"].composers["c"].editor.string(),"restoredx");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn history_keys_and_commands_recall_only_the_focused_input_without_sending() {
+        let (mut app,_) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "view/p":{"value":{"kind":"panel","items":[{"type":"composer","id":"c","prefill":"draft"}]}},
+            "view/q":{"value":{"kind":"panel","items":[{"type":"composer","id":"c"}]}}
+        }}));
+        app.leaves=vec!["p".into(),"q".into()];
+        app.composer_command(&json!({"panel":"p"}),&json!({}));
+        app.pstate.get_mut("p").unwrap().composers.get_mut("c").unwrap().record_submission("old\nmessage");
+        for code in [KeyCode::Up,KeyCode::Up] {app.on_event(Event::Key(KeyEvent::new(code,KeyModifiers::NONE)));}
+        assert_eq!(app.pstate["p"].composers["c"].editor.string(),"old\nmessage");
+        assert_eq!(app.pstate["p"].composers["c"].editor.cursor,0);
+        app.on_event(Event::Key(KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE)));
+        app.composer_command(&json!({"panel":"p","action":"next"}),&json!({}));
+        assert_eq!(app.pstate["p"].composers["c"].editor.string(),"draft");
+        app.composer_command(&json!({"panel":"q","action":"previous"}),&json!({}));
+        assert_eq!(app.pstate["q"].composers["c"].editor.string(),"");
+        app.composer_command(&json!({"panel":"p","action":"previous"}),&json!({}));
+        app.on_event(Event::Paste("edited ".into()));
+        app.composer_command(&json!({"panel":"p","action":"next"}),&json!({}));
+        assert_eq!(app.pstate["p"].composers["c"].editor.string(),"edited old\nmessage");
+        assert!(app.command_submissions.is_empty());
     }
 
     #[tokio::test]

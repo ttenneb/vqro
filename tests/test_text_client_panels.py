@@ -62,6 +62,23 @@ class TextPanels(unittest.TestCase):
                 self.assertEqual(c.handle(f'do {number}.1'), ['activated'])
                 self.assertTrue(calls[0][0].startswith('agents.send_'))
 
+    def test_history_commands_restore_exact_draft_without_invoking_or_crossing_inputs(self):
+        c = client({'items': [{'type': 'composer', 'id': 'c', 'prefill': ' draft '},
+                              {'type': 'composer', 'id': 'd'}]})
+        c.view_lines('p'); c.ctx = lambda: {}
+        c.invoke = lambda *_: self.fail('history must not invoke a command')
+        state = c.composer(c.listed[0])
+        state['composer'].record_submission(' old ')
+        self.assertIn('old', ' '.join(c.handle('history 1 up')))
+        self.assertEqual(state['editor'].string(), 'old')
+        self.assertEqual(state['editor'].cursor, 0)
+        c.handle('history 2 up')
+        self.assertEqual(c.composer(c.listed[1])['editor'].string(), '')
+        c.handle('history 1 down')
+        self.assertEqual(state['editor'].string(), ' draft ')
+        self.assertEqual(state['editor'].cursor, 7)
+        self.assertIn('history <row>', c.handle('history 0 up')[0])
+
     def test_submission_recovery_is_per_attempt_and_released_only_after_its_admission(self):
         from vqro_ext import VqroError
         panel = {'items': [{'type': 'composer', 'id': 'c', 'command': 'fixture.queue', 'clear_on_submit': True}]}

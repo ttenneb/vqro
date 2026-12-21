@@ -988,7 +988,7 @@ export class App {
       if(this.refuseTinyComposerInput(key)){this.redraw();return;}
       const c = st?.editing ? st.composers.get(st.editing) : undefined;
       if (c?.blocked()) this.message = "still sending…";
-      else if (c) { c.notice = null; if (c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
+      else if (c) { c.notice = null; if (c.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
       this.redraw();
     }
   }
@@ -1283,7 +1283,7 @@ export class App {
       this.message="input target is not available";return;
     }
     const view = key === "@popup" ? popup!.view : args.panel!=null ? this.viewForKey(key) : ctx.panel_view ?? this.viewForKey(key);
-    if (["edit","recover","forget"].includes(args.action) && key !== "@popup" && !this.leaves.some(leaf=>this.keyOf(leaf)===key)) {
+    if (["edit","recover","forget","previous","next"].includes(args.action) && key !== "@popup" && !this.leaves.some(leaf=>this.keyOf(leaf)===key)) {
       this.message="input target is not available";return;
     }
     const rootKey=key;
@@ -1294,6 +1294,8 @@ export class App {
     const rows = rowsOf(detail?.value ?? value, st);
     const at = rows.findIndex((r) => m.kind(r.item) === "composer" && (args.row == null || args.row === r.id));
     if (at < 0) { this.message = "no composer here"; return; }
+    if (["previous","next"].includes(args.action) &&
+        (this.refuseTinyComposerInput(key) || !this.guardComposer(rootKey, rows[at].id, detail?.id))) return;
     const c = this.composerOf(st, rows[at]);
     if (c.blocked()) { this.message = "still sending…"; return; }
     c.notice = null;
@@ -1326,7 +1328,11 @@ export class App {
       return;
     }
     if (isObj(args.set)) Object.assign(c.values, args.set);
-    if (args.action === "set") c.values[args.arg] = args.value;
+    if (args.action === "previous" || args.action === "next") {
+      if(c.navigateHistory(args.action === "previous" ? -1 : 1)==="refused")this.message="history entry exceeds the input size limit; draft unchanged";
+      st.sel=at;st.editing=rows[at].id;st.chip=0;
+    }
+    else if (args.action === "set") c.values[args.arg] = args.value;
     else if (args.action === "send") { if (c.editor.string().trim()) this.sendComposer(key, rows[at], c, ctx); else this.message = "nothing to send"; }
     else { st.sel = at; st.editing = rows[at].id; st.chip = 0; }
   }
@@ -1365,7 +1371,7 @@ export class App {
         if (name === "Tab") { st.editing = null; st.chip = r.item._compact_composer?0:1;if(r.item._compact_composer)this.message="Zoom this occurrence to change input choice";return; }
         if (c.blocked()) { if (name === "Esc") st.editing = null; else this.message = "still sending…"; return; }
         const draft = this.listed.get(key)?.hits.find(h => h.visual !== undefined && rows[h.i]?.id === r.id);
-        const outcome = draft ? c.editor.keyWrapped(name, draft.w) : c.editor.key(name);
+        const outcome = draft ? c.keyWrapped(name, draft.w) : c.key(name);
         if (outcome === "submit") this.sendComposer(key, r, c, ctx);
         else if (outcome === "leave") st.editing = null;
         else if (outcome === "refused") this.message = "too long: the composer's size limit";
