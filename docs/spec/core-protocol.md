@@ -1946,7 +1946,14 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   menu?: [menu item], icon?: an icon (see Icons) before the text, in the icon column, icon_style?}`, plus `chips`
   rows (`{type: "chips", chips: [{text, icon?, checked?, style?, command, args?, input?, prefill?, options?}]}`, wrapping; a
   chip with an icon and empty text is the icon alone) and `select` rows (`{type: "select", text, value, options: [{label, value}], command}`);
-  anything with `options` opens a pick-one menu and adds `value` to its args; an option with `input` (e.g.
+  anything with `options` opens a pick-one menu and adds `value` to its args. The declaring item may carry
+  optional `options_title` and `options_description` strings: Rust TUI and OpenTUI show these as non-selectable
+  context above the choices (description dimmed), wrapping to available cells (an over-height context ends with
+  `…`). Absent `options_title`, `text` is the heading; absent/empty context uses no extra lines. These fields are
+  independent of the row's own `description`. Older clients may ignore them. For example,
+  `{options_title: "Send again: “Keep the existing tests.”?", options_description: "This message may already have been delivered.",
+  command: "example.confirm", options: […]}` names the subject even in a narrow confirmation. Context is display
+  data, never command arguments; choice order and the default first choice are unchanged. An option with `input` (e.g.
   "custom…") prompts for text instead, passed as `text`. The TUI makes every pick-one list with more than 10
   rows (option menus, row/pane menus, the resource picker) searchable: typing filters it (case-insensitive
   substring), the title shows "n of m", arrows/Enter/clicks act on the kept rows, Esc clears the text before

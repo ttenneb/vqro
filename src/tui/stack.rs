@@ -1120,6 +1120,7 @@ impl App {
                 at: Position::default(),
                 query: String::new(),
                 mouse: false,
+                title: None, description: None,
             });
             return None;
         }
@@ -1163,6 +1164,7 @@ impl App {
                 at: Position::default(),
                 query: String::new(),
                 mouse: false,
+                title: None, description: None,
             });
         }
         true
@@ -1525,6 +1527,7 @@ impl App {
                     at: Position::new(stack.list.x, stack.list.y),
                     query: String::new(),
                     mouse: false,
+                    title: None, description: None,
                 });
             }
             _ => {}
@@ -2201,6 +2204,7 @@ impl App {
                         at: pos,
                         query: String::new(),
                         mouse: true,
+                        title: None, description: None,
                     });
                     return Some(true);
                 }

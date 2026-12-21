@@ -31,7 +31,7 @@ interface PState { sel: number; top: number; tailOffset:number; page: number; fi
 type Overlay =
   | { kind: "prefix"; sel: number }
   | { kind: "palette"; query: string; sel: number }
-  | { kind: "menu"; title: string; items: Json[]; ctx: Json; sel: number; at?: { x: number; y: number } }
+  | { kind: "menu"; title: string; description?: string; items: Json[]; ctx: Json; sel: number; at?: { x: number; y: number } }
   | { kind: "input"; prompt: string; text: string; item: Json; ctx: Json; multi?: m.Editor }
   | { kind: "pick"; item: Json; ctx: Json; sel: number }
   | { kind: "popup"; view: string; width: number; ctx: Json }
@@ -666,7 +666,7 @@ export class App {
   activate(item: Json, ctx: Json) {
     if(typeof ctx.panel_view==="string"&&ctx.panel_view.startsWith("@status:")){const source=ctx.panel_view.slice(8);ctx={...ctx,panel:source,panel_view:this.viewForKey(source)};}
     if (Array.isArray(item.options)) {
-      this.openOver({ kind: "menu", title: item.text ?? "", ctx, sel: 0, items: item.options.map((o: Json) => ({
+      this.openOver({ kind: "menu", title: typeof item.options_title==="string"?item.options_title:item.text??"", description: typeof item.options_description==="string"?item.options_description:undefined, ctx, sel: 0, items: item.options.map((o: Json) => ({
         label: (o.value === item.value ? "● " : "  ") + (o.label ?? String(o.value)), command: item.command,
         args: { ...(item.args ?? {}), value: o.value }, input: o.input, prefill: o.prefill ?? item.prefill })) });
       return;
@@ -1434,7 +1434,7 @@ export class App {
         else if (b.value !== undefined) c.values[b.arg] = b.value;
         else {  // a select control: pick a value for this composer only (client-local until Send)
           const ctl = m.composerControls(row.item).find((x) => x.arg === b.arg);
-          this.openOver({ kind: "menu", title: ctl?.text ?? b.arg, ctx, sel: 0, items: (ctl?.options ?? []).map((o: Json) => ({
+          this.openOver({ kind: "menu", title: typeof ctl?.options_title==="string"?ctl.options_title:ctl?.text??b.arg, description:typeof ctl?.options_description==="string"?ctl.options_description:undefined, ctx, sel: 0, items: (ctl?.options ?? []).map((o: Json) => ({
             label: (o.value === c.values[b.arg] ? "● " : "  ") + (o.label ?? String(o.value)), command: "client.composer",
             args: { action: "set", panel: key, row: row.id, arg: b.arg, value: o.value } })) });
         }
@@ -2002,6 +2002,7 @@ export class Screen extends Renderable {
         text(buf, r.x + 1, r.y, fit(` ${clean(value.title ?? a.viewTitle(o.view))} `, w - 2), a.pal.color("border_focus"));
         a.hits.push({ rect: r, act: (e) => this.click("@popup", o.view, e, { ...o.ctx, panel: "@popup", panel_view: o.view }) });
         drawPanel(a, buf, inset(r), "@popup", o.view, a.overlay === o);
+        text(buf,r.x+r.w-12,r.y+r.h-1," Esc close ",a.pal.color("dim"),a.pal.bg);
         continue;
       }
       let title = "", items: string[] = [], sel = 0, acts: (() => void)[] = [];
@@ -2030,16 +2031,23 @@ export class Screen extends Renderable {
         acts = res.map((r) => () => { a.closeOverlay(); void a.run(o.item.command, { ...(o.item.args ?? {}), picked: r.id }, o.ctx); });
         sel = o.sel;
       } else continue;
-      const w = Math.min(W - 4, Math.max(width(title) + 2, ...items.map((s) => width(s) + 2), 24));
-      const h = Math.min(H - 3, items.length + 2);
+      const w = Math.min(W - (o.kind==="menu"?2:4), Math.max(width(title) + 2, ...items.map((s) => width(s) + 2), o.kind==="menu"?28:24));
+      let heading=o.kind==="menu"?[...wrapText(clean(o.title),Math.max(1,w-4)),...(o.description?wrapText(clean(o.description),Math.max(1,w-4)):[])].filter(Boolean):[];
+      const maxHeading=Math.max(0,H-6);
+      if(heading.length>maxHeading){heading=heading.slice(0,maxHeading);if(heading.length)heading[heading.length-1]="…";}
+      const h = Math.min(H - 3, items.length + 2 + heading.length);
       const at = o.kind === "menu" ? o.at : undefined;
       const r = { x: at ? Math.max(0, Math.min(at.x, W - w)) : Math.floor((W - w) / 2),
         y: at ? Math.max(0, Math.min(at.y, H - h)) : Math.max(1, Math.floor((H - 1 - h) / 2)), w, h };
       box(buf, r, a.pal.color("border_focus"), a.pal.bg);
-      text(buf, r.x + 1, r.y, fit(title, w - 2), a.pal.color("prompt"));
-      const top = Math.max(0, sel - (h - 3));
-      items.slice(top, top + h - 2).forEach((s, j) => {
-        const i = top + j, y = r.y + 1 + j;
+      if(o.kind!=="menu")text(buf, r.x + 1, r.y, fit(title, w - 2), a.pal.color("prompt"));
+      const titleHeight=o.kind==="menu"?wrapText(clean(o.title),Math.max(1,w-4)).filter(Boolean).length:0;
+      heading.forEach((s,j)=>text(buf,r.x+2,r.y+1+j,fit(s,w-4),a.pal.color(j<titleHeight?"heading":"dim"),a.pal.bg));
+      const hint=o.kind==="menu"?" Enter select · Esc close ":" Esc close ";
+      text(buf,r.x+1,r.y+h-1,fit(hint,w-2),a.pal.color("dim"),a.pal.bg);
+      const visible=Math.max(0,h-2-heading.length),top=Math.max(0,sel-visible+1);
+      items.slice(top, top + visible).forEach((s, j) => {
+        const i = top + j, y = r.y + 1 + heading.length + j;
         const on = i === sel;
         const [fg, bg] = on ? [a.pal.maybe("selection_text") ?? a.pal.bg, a.pal.maybe("selection") ?? a.pal.color("accent")] : [a.pal.color(o.kind === "pick" && s.includes("  unknown command  ") ? "dim" : "text"), a.pal.bg];
         buf.fillRect(r.x + 1, y, w - 2, 1, bg);
@@ -2078,6 +2086,8 @@ function inset(r: Rect): Rect { return { x: r.x + 1, y: r.y + 1, w: Math.max(0, 
 function box(buf: OptimizedBuffer, r: Rect, fg: RGBA, bg: RGBA) {
   if (r.w < 2 || r.h < 2) return;
   buf.fillRect(r.x, r.y, r.w, r.h, bg);
+  // Explicitly erase glyphs as well as painting the background: dialog padding is opaque.
+  for(let y=r.y;y<r.y+r.h;y++)text(buf,r.x,y," ".repeat(r.w),fg,bg);
   const hz = "─".repeat(r.w - 2);
   text(buf, r.x, r.y, "┌" + hz + "┐", fg, bg);
   text(buf, r.x, r.y + r.h - 1, "└" + hz + "┘", fg, bg);

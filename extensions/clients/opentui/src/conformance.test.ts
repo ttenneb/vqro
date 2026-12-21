@@ -109,6 +109,28 @@ test("optional group-local tables retain readable tree fallback", () => {
   expect(rows[2].item.copy).toBe("result");
 });
 
+test("option confirmation wraps its declared subject and description at forty columns", async () => {
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.activate({options_title:"Send again: “Keep the existing tests.”?",options_description:"This message may already have been delivered.",command:"fixture.send",options:[{label:"Don't send again",value:"no"},{label:"Send again anyway (may duplicate)",value:"yes"}]},{});
+  const writes:string[]=[];screen.overlays({drawText(s:string){writes.push(s);},fillRect(){}} as any,40,24);
+  expect(writes.join(" ")).toContain("existing tests.”?");
+  expect(writes.join(" ")).toContain("already have been delivered.");
+  expect(writes.join(" ")).toContain("Don't send again");
+  a.closeOverlay();a.activate({text:"Choice",description:"Row description only",command:"fixture.pick",options:[{label:"One",value:1}]},{});
+  expect(a.overlay?.kind==="menu"&&a.overlay.title).toBe("Choice");
+  expect(a.overlay?.kind==="menu"&&a.overlay.description).toBeUndefined();
+});
+
+test("modal and menu expose close and selection hints without background glyphs", async () => {
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("view/dialog",{kind:"panel",title:"Dialog",items:[{text:"Choice"}]});
+  for(const overlay of [{kind:"popup",view:"dialog",width:60,ctx:{}},{kind:"menu",title:"Choose",items:[{label:"Alpha"}],ctx:{},sel:0}]) {
+    a.overlay=overlay as any;const writes:string[]=[];screen.overlays({drawText(s:string){writes.push(s);},fillRect(){}} as any,40,24);
+    expect(writes.join(" ")).toContain("Esc close");
+    if(overlay.kind==="menu")expect(writes.join(" ")).toContain("Enter select");
+  }
+});
+
 test("shared child table fixture has Rust cell positions, palette roles and group-local sorting", async () => {
   mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("child-table-parity.json");
   const a=new App({requestRender(){}} as any,{} as any,"unused");

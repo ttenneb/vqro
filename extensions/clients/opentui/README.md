@@ -31,6 +31,11 @@ stream and synthetic panels/composer. It uses no core, provider, credentials or 
 `stack.json` and `stack-occurrence.json` fixtures, including input sequences, profiles and legacy tabs fallback. These
 checks are not joined visual/performance acceptance or a claim that the optional Stack contract is stable.
 
+`bun tests/table-dialog.ts` qualifies generic child-table alignment, palette roles, pager placement, wrapped option
+context and opaque dialogs in the native renderer at 80/40 columns, using the shared `child-table-parity.json` fixture.
+It uses an in-memory RPC recorder only; no core, backend, credentials or agent is started. Set `TABLE_CAPTURE_DIR` to
+retain exact native text/spans for comparison. Unit regressions and the typecheck remain `bun test` / `bun run check`.
+
 Versions (2026-11-19): Bun 1.4.2 (already user-local at `~/.local/bin/bun`), `@opentui/core` 0.9.5 (MIT; its
 Linux native library also contains FFmpeg, LGPL-2.1-or-later), TypeScript 7.0.2 and `@types/bun` 1.4.5 for
 `bun run check` only. Panel features: the base set plus `icon_names`, `current_when`, `follow`, `list_detail`

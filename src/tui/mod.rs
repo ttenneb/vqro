@@ -144,7 +144,7 @@ enum Overlay {
     /// `query` filters it once it is long (see `SEARCHABLE`); `sel` indexes the filtered rows.
     /// `mouse`: opened by a click (a right-click menu), so it shows no "type to filter" line until something is
     /// typed (human feedback batch 5: right-click menus are for the mouse).
-    Menu { items: Vec<Item>, ctx: Value, sel: usize, at: Position, query: String, mouse: bool },
+    Menu { items: Vec<Item>, ctx: Value, sel: usize, at: Position, query: String, mouse: bool, title: Option<String>, description: Option<String> },
     /// One line of text for an item that declared `input`.
     Input { prompt: String, text: String, item: Item, ctx: Value, multi: Option<Editor> },
     /// Choose a resource for an item that declared `pick: "resource"`. Filtered like `Menu`.
@@ -189,6 +189,8 @@ struct Item {
     max_bytes: Option<u64>,
     /// Menus draw a thin rule where consecutive items' `group` differs (e.g. a pane's own items, then an agent's).
     group: Option<String>,
+    /// Keep an option declaration intact through menu/inline/cell activation.
+    options: Option<Value>,
 }
 
 
@@ -196,6 +198,7 @@ impl Item {
     fn from_entry(v: &Value) -> Item {
         Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
+            options: v["options"].is_array().then(||v.clone()),
             icon: v["icon"].clone(),
             icon_after: v["icon_after"].as_bool().unwrap_or(false),
             command: v["command"].as_str().unwrap_or("").to_string(),
@@ -1904,7 +1907,8 @@ impl App {
                     Button::Select(arg) => if let Some(ctl) = crate::ui_model::composer::controls(&item).into_iter().find(|c| c["arg"] == arg.as_str()) {
                         // A select control: pick a value for this composer only (client-local until Send).
                         let menu = json!({"command": "client.composer", "args": {"action": "set", "panel": key, "row": id, "arg": arg},
-                            "value": comp.values.get(&arg).cloned().unwrap_or(Value::Null), "options": ctl["options"].clone()});
+                            "value": comp.values.get(&arg).cloned().unwrap_or(Value::Null), "options": ctl["options"].clone(),
+                            "text":ctl["text"],"options_title":ctl["options_title"],"options_description":ctl["options_description"]});
                         self.pstate.insert(key.to_string(), save(container, st));
                         self.options_menu(&menu, ctx, pos);
                         return true;
@@ -2084,7 +2088,7 @@ impl App {
         if in_detail { root.detail = Some(Box::new(st)); } else { root = st; }
         self.pstate.insert(key.clone(), root);
         if let Some(items) = recovery_menu {
-            self.open_over(Overlay::Menu {items,ctx:ctx.clone(),sel:0,at:Position::default(),query:String::new(),mouse:false});
+            self.open_over(Overlay::Menu {items,ctx:ctx.clone(),sel:0,at:Position::default(),query:String::new(),mouse:false,title:None,description:None});
         }
         if focus_target {
             self.pending_popup = None; self.drop_popup_reveal(false); self.under = None;
@@ -2184,6 +2188,7 @@ impl App {
                     multiline: o["multiline"] == true || item["multiline"] == true,
                     max_bytes: item["max_bytes"].as_u64(),
                     group: None,
+                    options: None,
                 }
             })
             .collect();
@@ -2192,7 +2197,9 @@ impl App {
         }
         // A select's options (a left click or Enter), not a right-click menu: long lists keep their filter line.
         let at = at.unwrap_or_default();
-        self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse: false });
+        self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse: false,
+            title: item["options_title"].as_str().or_else(||item["text"].as_str()).filter(|s|!s.is_empty()).map(String::from),
+            description: item["options_description"].as_str().filter(|s|!s.is_empty()).map(String::from) });
     }
 
     /// Reveal in a cloned pane state: unknown ids must not even reset a detail pane's owner or create state.
@@ -2246,7 +2253,7 @@ impl App {
         }
         let mouse = at.is_some();
         let at = at.or_else(|| self.hit.leaves.get(self.focus).map(|(_, o, _)| Position { x: o.x + 2, y: o.y + 2 })).unwrap_or_default();
-        self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse });
+        self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse, title:None, description:None });
     }
 
     fn on_filter_key(&mut self, k: KeyEvent) {
@@ -2988,6 +2995,10 @@ impl App {
         if let Some(source) = ctx["panel_view"].as_str().and_then(|s| s.strip_prefix("@status:")).map(String::from) {
             ctx["panel"] = json!(source); ctx["panel_view"] = json!(self.real_view(&source));
         }
+        if let Some(declaration)=item.options.as_ref() {
+            self.options_menu(declaration,ctx,at);
+            return;
+        }
         if let Some(prompt) = item.input.clone() {
             // Input is empty unless its author explicitly supplies text or a context source.
             let text = item.prefill.as_str().or_else(|| item.prefill["context"].as_str().and_then(|field| ctx[field].as_str())).unwrap_or_default().to_string();
@@ -3091,7 +3102,7 @@ impl App {
                 }
                 let mouse = at.is_some();
                 let at = at.or_else(|| self.hit.leaves.get(self.focus).map(|(_, o, _)| Position { x: o.x + 1, y: o.y + 1 })).unwrap_or_default();
-                self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse });
+                self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse, title:None, description:None });
             }
             "client.prefix" => self.set_overlay(Some(Overlay::Prefix { sel: 0 })),
             "client.zoom" => {
@@ -4724,6 +4735,9 @@ impl App {
     }
 
     fn draw_overlay(&mut self, f: &mut Frame, area: Rect, pal: &Palette, icons: &Icons) {
+        if self.overlay.is_some() {
+            f.buffer_mut().set_style(area, Style::new().add_modifier(Modifier::DIM));
+        }
         if let Some(Overlay::Popup { view, width, .. }) = &self.overlay {
             let (view, width) = (view.clone(), *width);
             self.draw_popup(f, area, pal, icons, &view, width);
@@ -4769,7 +4783,7 @@ impl App {
             let source = self.panel_value(&view);
             let v = if panel::status_items(&source,&self.pstate.get("@popup").cloned().unwrap_or_default()).is_empty() {source}else{Arc::new(panel::inline_status(&source))};
             let mut st = self.pstate.remove("@popup").unwrap_or_default();
-            let w = width.max(20).min(area.width);
+            let w = width.max(20).min(area.width.saturating_sub(2));
             // Size to the largest page so switching pages doesn't jump.
             let tallest = (0..panel::page_titles(&v).len().max(1))
                 .map(|p| panel::height(&v, &panel::State { page: p, filter: st.filter.clone(), open: st.open.clone(), ..Default::default() }, w.saturating_sub(4), icons))
@@ -4849,8 +4863,22 @@ impl App {
             }
         };
         let items: Vec<String> = items;
-        let w = area.width.min(64);
-        let h = (all.len().max(items.len()) as u16 + 2 + query.is_some() as u16).min(area.height).max(3);
+        let heading = match &self.overlay {
+            Some(Overlay::Menu { title, description, .. }) => (title.as_deref(), description.as_deref()),
+            _ => (None,None),
+        };
+        let wanted = all.iter().map(|i| icons::width(i)).max().unwrap_or(10).max(icons::width(&title))
+            .max(heading.0.map(icons::width).unwrap_or(0)).saturating_add(4);
+        let w = if matches!(self.overlay,Some(Overlay::Menu{..})) {wanted.min(area.width.saturating_sub(2))} else {area.width.saturating_sub(2).min(64)};
+        let mut heading_lines=Vec::new();
+        for (value,role) in [(heading.0,"heading"),(heading.1,"dim")] {
+            if let Some(value)=value {for line in panel::wrap_text(value,w.saturating_sub(4)) {heading_lines.push(Line::styled(line,pal.style(Some(role))));}}
+        }
+        // Leave room for at least one choice. A bounded viewport clips long context with an explicit ellipsis.
+        let max_heading=area.height.saturating_sub(4+query.is_some() as u16) as usize;
+        if heading_lines.len()>max_heading {heading_lines.truncate(max_heading);if let Some(last)=heading_lines.last_mut(){*last=Line::styled("…",pal.style(Some("dim")));}}
+        let heading_h=heading_lines.len() as u16;
+        let h = (all.len().max(items.len()) as u16 + 2 + query.is_some() as u16 + heading_h).min(area.height).max(3);
         // Group rules only when the whole menu fits, so a line on screen is always one item or one rule.
         if (items.len() + breaks.len()) as u16 + 2 > area.height { breaks.clear(); }
         let h = (h + breaks.len() as u16).min(area.height);
@@ -4860,8 +4888,7 @@ impl App {
             Rect { x: area.x, y: area.bottom().saturating_sub(h), width: w, height: h }
         } else if let Some(Overlay::Menu { at, .. }) = &self.overlay {
             // At the pointer, kept on screen.
-            let w = (all.iter().map(|i| icons::width(i)).max().unwrap_or(10).max(icons::width(&title)) + 4).min(area.width);
-            let x = at.x.min(area.right().saturating_sub(w));
+            let x = at.x.max(area.x+1).min(area.right().saturating_sub(w+1));
             let y = at.y.min(area.bottom().saturating_sub(h));
             Rect { x, y, width: w, height: h }
         } else {
@@ -4872,6 +4899,9 @@ impl App {
         let block = Block::bordered().title(title).title_bottom(Line::from(" Esc close ").right_aligned()).border_style(pal.border(true));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
+        if heading_h>0 {f.render_widget(Paragraph::new(heading_lines),Rect{x:inner.x+1,width:inner.width.saturating_sub(2),height:heading_h,..inner});}
+        // menu_lines already supplies the one-column text inset; do not take it twice from choices.
+        let inner=Rect{y:inner.y+heading_h,height:inner.height.saturating_sub(heading_h),..inner};
         let list_area = match query {
             Some(q) => {
                 f.render_widget(Paragraph::new(format!("> {q}")).style(pal.style(None)), Rect { height: 1, ..inner });
@@ -4887,6 +4917,7 @@ impl App {
             for (i, text) in items.into_iter().enumerate() {
                 if breaks.contains(&i) { lines.push(Line::styled(rule.clone(), pal.border(false))); self.hit.overlay_lines.push(None); }
                 let style = if i == sel { pal.selected() } else { pal.style(None) };
+                let text=icons::truncate(&text,list_area.width as usize);
                 lines.push(Line::styled(format!("{text:<width$}", width = list_area.width as usize), style));
                 self.hit.overlay_lines.push(Some(i));
             }
@@ -4900,7 +4931,7 @@ impl App {
         let picking = matches!(self.overlay, Some(Overlay::Pick { .. }));
         let list = List::new(items.into_iter().map(|text| {
             let style = pal.style(if picking && text.contains("  unknown command  ") { Some("dim") } else { None });
-            ListItem::new(text).style(style)
+            ListItem::new(icons::truncate(&text,list_area.width as usize)).style(style)
         }).collect::<Vec<_>>()).style(pal.style(None)).highlight_style(pal.selected());
         f.render_stateful_widget(list, list_area, &mut state);
         self.hit.overlay = Some((rect, list_area, state.offset()));
@@ -6097,7 +6128,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,12)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let (x,y) = app.hit.panels["p"].spinners[0];
-        app.overlay = Some(Overlay::Menu {items:vec![Item::from_entry(&json!({"label":"⠋ literal","command":"client.none"}))],
+        app.overlay = Some(Overlay::Menu {title:None,description:None,items:vec![Item::from_entry(&json!({"label":"⠋ literal","command":"client.none"}))],
             ctx:json!({}),sel:0,at:Position::new(x-2,y-1),query:String::new(),mouse:true});
         let before = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
         assert_eq!(before[(x,y)].symbol(), "⠋");
@@ -9709,6 +9740,44 @@ mod tests {
         // Ctrl/Alt chords are not typed into the query.
         app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
         assert!(matches!(&app.overlay, Some(Overlay::Pick { query, .. }) if query == "shell 12"));
+    }
+
+    #[tokio::test]
+    async fn option_menu_confirmation_keeps_wrapped_subject_at_forty_columns() {
+        let (mut app, _) = app();
+        let declaration=json!({"options_title":"Send again: “Keep the existing tests.”?", "options_description":"This message may already have been delivered.", "command":"fixture.send", "options":[{"label":"Don't send again","value":"no"},{"label":"Send again anyway (may duplicate)","value":"yes"}]});
+        app.activate_item(Item::from_entry(&declaration),json!({}),Some(Position{x:35,y:20}));
+        let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(40,24)).unwrap();
+        terminal.draw(|f|app.draw(f)).unwrap();
+        let (rect,list,_) = app.hit.overlay.unwrap();
+        let b=terminal.backend().buffer();
+        let screen=(rect.y+1..list.y).map(|y|(rect.x+2..rect.right().saturating_sub(2)).map(|x|b[(x,y)].symbol()).collect::<String>().trim().to_string()).collect::<Vec<_>>().join(" ");
+        assert!(screen.contains("Send again:"),"confirmation names the operation");
+        assert!(screen.contains("existing tests.”?"),"subject wraps rather than vanishing in border clipping");
+        assert!(screen.contains("already have been delivered."),"description wraps inside the menu");
+        let choices:String=b.content.iter().map(|c|c.symbol()).collect();
+        assert!(choices.contains("Don't send again"));
+        assert!(choices.contains("Send again anyway (may duplicate)"),"the narrow affirmative label keeps its duplicate warning");
+        app.options_menu(&json!({"text":"Choice","description":"Row description only","command":"fixture.pick","options":[{"label":"One","value":1}]}),json!({}),None);
+        assert!(matches!(&app.overlay,Some(Overlay::Menu{title:Some(title),description:None,..}) if title=="Choice"));
+    }
+
+    #[tokio::test]
+    async fn transient_popup_insets_and_dims_without_background_letters() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"fixture","seq":1,"entries":{
+            "layout/main":{"value":{"view":"p"}},
+            "view/p":{"value":{"kind":"panel","items":(0..24).map(|_|json!({"type":"text","text":"B".repeat(40)})).collect::<Vec<_>>()}}
+        }}));
+        app.ws.entries.insert("view/dialog".into(),json!({"kind":"panel","title":"Dialog","items":[{"text":"Choice"}]}));
+        app.overlay=Some(Overlay::Popup{view:"dialog".into(),width:80,ctx:json!({})});
+        let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(40,24)).unwrap();
+        terminal.draw(|f|app.draw(f)).unwrap();
+        let (rect,_,_)=app.hit.overlay.unwrap();
+        assert!(rect.x>=1&&rect.right()<=39,"one column outside each dialog edge");
+        let b=terminal.backend().buffer();
+        assert!(b[(0,1)].modifier.contains(Modifier::DIM),"outside cells keep their content but dim");
+        for y in rect.y..rect.bottom() {for x in rect.x..rect.right() {assert_ne!(b[(x,y)].symbol(),"B","dialog covers every cell, including padding");}}
     }
 
     #[tokio::test]
