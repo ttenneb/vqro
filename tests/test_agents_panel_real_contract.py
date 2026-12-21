@@ -1,0 +1,66 @@
+"""Publish the actual adaptive agents panel through the real core contract.
+
+The fake item-stream fixture supplies producer input only; admission is checked
+by vqro serve --fake in Sandbox, not by a Python mirror of panel_contract.rs.
+"""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', ROOT / 'extensions'))
+sys.path.insert(0, str(EXT))
+from vqro_testing import Sandbox
+import test_agent_pane as source
+from test_thinking_chunks import entities
+
+
+@unittest.skipIf(sys.platform == 'win32', 'the existing private Integration sandbox is Unix-only')
+class AgentsPanelRealContract(unittest.TestCase):
+    def test_chunked_thought_panel_passes_real_publication_contract(self):
+        binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug' / 'vqro'
+        if not binary.is_file():
+            self.skipTest('build vqro before checking the real panel publication contract')
+        fixture = source.AgentPane()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.make_v0()
+        fixture.core.entries['doc/agents/view/r2'] = {'version': 1, 'value': {
+            'thinking': 'show', 'values': {'thinking': 'show', 'tools': 'summary'}}}
+        # No extension/provider declarations: only a private fake core performs
+        # admission. Sandbox strips inherited endpoints and disables providers.
+        with tempfile.TemporaryDirectory(prefix='vpc-') as directory:
+            sandbox = Sandbox(EXT, {'entries': {}}, binary=binary, root=Path(directory) / 's')
+            try:
+                sandbox.prepare().start()
+                self.assertEqual(sandbox.info['canary']['status'], 'pass')
+                # Prove this binary enforces the actual omit-on-interactive rule,
+                # rather than accepting everything or failing on view ownership.
+                with self.assertRaisesRegex(RuntimeError, 'malformed optional panel adaptive/presentation declaration'):
+                    sandbox.client.call('view.publish', {'view': 'omit-control', 'content': {
+                        'items': [{'text': 'Cannot omit an action', 'command': 'unused', 'compact': 'omit'}]}})
+                for chunked in (False, True):
+                    with self.subTest(chunked=chunked):
+                        text = 'Upgrade retained reasoning'
+                        values = ({key: record[1] for key, record in entities(text).items()} if chunked else {
+                            ('message', 'm'): {'position': 1, 'role': 'assistant', 'final': True,
+                                              'content': [{'type': 'thought', 'text': text}]}})
+                        fixture.feed(source.snapshot(values))
+                        panel = fixture.agents.panel(fixture.core.resources['r2'])
+                        self.assertIn('adaptive', panel)
+                        thought = next(row for row in source.all_rows(panel['items']) if row.get('id') == 'th:m')
+                        self.assertEqual(thought['presentation'], {
+                            'when': {'thinking': ['show']}, 'otherwise': 'omit'})
+                        result = sandbox.client.call('view.publish', {'view': 'agents-contract', 'content': panel})
+                        self.assertEqual(result['outcome'], 'accepted')
+                        snapshot = sandbox.client.call('workspace.snapshot')
+                        self.assertEqual(snapshot['live']['agents-contract'], panel)
+            finally:
+                sandbox.cleanup()
+            self.assertEqual(sandbox.leftovers, [], 'private core must leave no processes behind')
+
+
+if __name__ == '__main__':
+    unittest.main()
