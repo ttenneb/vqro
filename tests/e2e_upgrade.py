@@ -321,13 +321,28 @@ class Upgrade:
             f'Synthetic retained upgrade conversation line {i:03}' for i in range(FIXTURE['history_lines']))}],
                     'timestamp': 1700000000000}]
         (self.root / 'history.json').write_text(json.dumps(history))
+        events = []
+        thought = {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'Upgrade retained reasoning'}],
+                   'timestamp': 1700000000100}
+        events += [{'type': kind, 'message': thought} for kind in ('message_start', 'message_end')]
+        for index in range(24):
+            events.append({'type': 'tool_execution_start', 'toolCallId': 'upgrade-tool-' + str(index),
+                           'toolName': 'read', 'args': {'path': 'upgrade-file-' + str(index)}})
+            events.append({'type': 'tool_execution_end', 'toolCallId': 'upgrade-tool-' + str(index),
+                           'toolName': 'read', 'result': {'content': [{'type': 'text', 'text': 'output ' + 'x' * 4000}]},
+                           'isError': False})
+        final = {'role': 'assistant', 'content': [{'type': 'text', 'text': 'UPGRADE FINAL REPLY'}],
+                 'timestamp': 1700000000200}
+        events += [{'type': kind, 'message': final} for kind in ('message_start', 'message_end')]
+        (self.root / 'history-events.json').write_text(json.dumps(events))
         shutil.copyfile(REPO / 'tests/fixtures/fake_pi.py', self.root / 'fake_pi.py')
         runtimes = []
         for i in range(FIXTURE['agents']):
             runtimes.append({'name': f'upgrade-{i}', 'argv': [python(), str(self.root / 'fake_pi.py'),
                 '--bridge-e2e', '--session-id-prefix', f'upgrade-agent-{i:02}',
                 '--history-file', str(self.root / 'history.json'),
-                '--trace-file', str(self.root / f'pi-{i}.jsonl')],
+                '--trace-file', str(self.root / f'pi-{i}.jsonl'),
+                '--history-events-file', str(self.root / 'history-events.json')],
                 'bridge_env': {'PATH': self.env['PATH']}})
         self.apply([{'op': 'set', 'key': 'doc/settings/pi', 'value': {'runtimes': runtimes}}])
         self.agents = []
@@ -348,7 +363,15 @@ class Upgrade:
         disabled = copy.deepcopy(snap['entries']['extension/icons']['value'])
         disabled.update(enabled=False, upgrade_user_choice='keep disabled')
         self.layouts = {spec['name']: workspace_layout(spec, self.agents, self.terminals) for spec in FIXTURE['layouts']}
-        self.settings = {'view': {'tools': 'summary', 'thinking': 'hide'}}
+        self.settings = {'view': {'tools': 'summary', 'thinking': 'summary'}}
+        # Both preference eras and an ambiguous adoption-shaped conflict. The
+        # last is intentionally not forged into ext:agents transaction proof.
+        self.pane_settings = {
+            self.agents[0]: {'tools': 'summary', 'thinking': 'summary'},
+            self.agents[1]: {'values': {'tools': 'summary', 'thinking': 'summary'}},
+            self.agents[2]: {'tools': 'summary', 'thinking': 'summary',
+                             'values': {'tools': 'summary', 'thinking': 'hide'}},
+        }
         ops = [{'op': 'set', 'key': 'extension/icons', 'value': disabled},
                {'op': 'set', 'key': 'doc/settings/agents', 'value': self.settings},
                {'op': 'set', 'key': 'view/upgrade-sidebar', 'value': {'kind': 'panel', 'items': [{'text': 'Upgrade fixture'}]}},
@@ -359,6 +382,8 @@ class Upgrade:
                {'op': 'set', 'key': 'menu/agent-restore.unpause.upgrade', 'value': {'where': 'pane',
                     'when': {'view': 'agents-upgrade-paused'}, 'command': 'agent-restore.unpause', 'label': 'Unpause'}},
                {'op': 'set', 'key': 'workspace/active', 'value': {'layout': FIXTURE['layouts'][0]['name']}}]
+        ops += [{'op': 'set', 'key': 'doc/agents/view/' + rid, 'value': value}
+                for rid, value in self.pane_settings.items()]
         ops += [{'op': 'set', 'key': 'layout/' + name, 'value': value} for name, value in self.layouts.items()]
         ops += [{'op': 'set', 'key': 'doc/upgrade/saved-layouts', 'value': self.layouts}]
         # Every window owns its current layout. Switch by a real client binding, not by
@@ -405,6 +430,38 @@ class Upgrade:
         self.check('upgrade: saved layouts and changed settings survive',
                    retained['saved'] == self.layouts and settings_preserved(retained['settings'], self.settings)
                    and retained['layouts'] == self.layouts, json.dumps(retained))
+
+    def view_modes(self, phase):
+        """Assert actual producer rows, not only persistence of preference documents."""
+        def ready():
+            live = self.snapshot().get('live', {})
+            return all('UPGRADE FINAL REPLY' in json.dumps(live.get('agents-' + rid, {})) for rid in self.agents)
+        wait(ready, 30)
+        snap = self.snapshot()
+        for index, rid in enumerate(self.agents):
+            panel = snap.get('live', {}).get('agents-' + rid, {})
+            items = panel.get('items', [])
+            tools = [row for row in items if row.get('id', '').startswith('g:')]
+            thoughts = [row for row in items if row.get('id', '').startswith('thinking:')]
+            inline = [row for row in items if row.get('id', '').startswith(('t:', 'th:'))]
+            expected_thinking = 'hide' if index == 2 else 'summary'
+            self.check(f'{phase}: agent {index:02} saved modes render groups, not inline steps',
+                       len(tools) == 1 and len(thoughts) == int(expected_thinking == 'summary') and not inline,
+                       {'tools': len(tools), 'thinking': len(thoughts), 'inline': [row.get('id') for row in inline]})
+            pagers = [row for group in tools for row in group.get('children', [])
+                      if row.get('id', '').startswith('pager:')]
+            reply = next((i for i, row in enumerate(items) if row.get('text') == 'UPGRADE FINAL REPLY'), -1)
+            self.check(f'{phase}: agent {index:02} tools pager stays in table before final reply',
+                       len(pagers) == 1 and not any(row.get('id', '').startswith('pager:') for row in items)
+                       and tools and items.index(tools[0]) < reply,
+                       {'pagers': len(pagers), 'reply_index': reply})
+            # Ordinary menu retains all historical values, including Thinking Summary and Tools Hide.
+            self.call('command.invoke', {'name': 'agents.pane', 'args': {'resource': rid}})
+            menu = self.snapshot().get('live', {}).get('agents-pane-' + rid, {}).get('items', [])
+            for axis in ('thinking', 'tools', 'system'):
+                row = next((row for row in menu if row.get('args', {}).get('set') == axis), {})
+                self.check(f'{phase}: agent {index:02} ordinary {axis} offers all modes',
+                           {option.get('value') for option in row.get('options', [])} == {'show', 'summary', 'hide'})
 
     def tmux(self, *args, check=True):
         reply = subprocess.run([*self.harness, *args], env=self.env, capture_output=True, text=True,
@@ -485,6 +542,9 @@ class Upgrade:
                                 x, y, text = wait(composer, 8)
                                 shown = not re.search(r'Too small|Input paused|fallback|not running', text, re.I)
                                 self.check(name + ' input visible without fallback', shown, text)
+                                pane_text = '\n'.join(line[left:right] for line in text.splitlines())
+                                self.check(name + ' renders collapsed summary, not inline steps',
+                                           'Activity' in pane_text and not re.search(r'Step [0-9]+', pane_text), pane_text)
                                 self.tmux('send-keys', '-t', 'upgrade', '-l', f'\x1b[<0;{x+1};{y}M\x1b[<0;{x+1};{y}m')
                                 self.tmux('send-keys', '-t', 'upgrade', '-l', marker)
                                 def typed():
@@ -524,6 +584,7 @@ class Upgrade:
                        for rid in self.agents)
         wait(agents_ready, 30)
         self.check('second restart: every existing agent returns with its composer', True)
+        self.view_modes('second restart')
         # Tabs legitimately write and clear transient gone hints while providers reconnect.
         # Final layout values must match exactly; defaults/choices must retain their versions too.
         wait(lambda: all(self.stable_entries()[key]['value'] == value['value']
@@ -705,6 +766,7 @@ def main():
             test.step.update(case='defaults', loop_index=None)
             test.defaults(candidate)
             if healthy:
+                test.view_modes('upgrade')
                 test.step.update(case='clients', loop_index=None)
                 test.clients(candidate, modules)
                 test.health('after client matrix')

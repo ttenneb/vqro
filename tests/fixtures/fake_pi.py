@@ -139,6 +139,14 @@ for line in sys.stdin.buffer:
                 emit({"type": "message_start", "message": message})
                 emit({"type": "message_end", "message": message})
             trace({"fixture_history_messages": len(history_rows)})
+            # Upgrade regression fixture: explicit recorded native events after
+            # retained text, without a model, prompt or test-only provider API.
+            if '--history-events-file' in sys.argv:
+                with open(sys.argv[sys.argv.index('--history-events-file') + 1]) as source:
+                    history_events = json.load(source)
+                for event in history_events:
+                    emit(event)
+                trace({'fixture_history_events': len(history_events)})
     elif kind == "get_available_models":
         reply(command, {"models": MODELS})
     elif kind == "set_model":
