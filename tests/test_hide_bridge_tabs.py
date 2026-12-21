@@ -31,7 +31,9 @@ class HideBridgeTabs(unittest.TestCase):
             'split': 'h', 'children': [{'view': 'a'}, {'view': 'other'}]}}], 'active': 0}
         snapshot['entries']['layout/other']['value']['presentation'] = 'stack'
         _, targets, mixed = helper['plan'](snapshot, 'r2')
-        self.assertFalse(targets)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0]['command'], 'panes.close')
+        self.assertEqual(targets[0]['context'], {'layout': 'main', 'path': [0, 0], 'view': 'a'})
         self.assertTrue(mixed)
 
     def test_every_close_is_keep_only_fresh_versioned_and_pinned_in_descending_order(self):
