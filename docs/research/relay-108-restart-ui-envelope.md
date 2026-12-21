@@ -20,7 +20,11 @@ relaxed exact-key validator. The authenticated core callback, managed-client joi
 guard, operation-cache and protected writer remain unchanged. Other UI metadata shapes must still be objects;
 unknown semantic fields and spoofed UI identity remain rejected. The audit found the same envelope exposure
 on strict notice.launch/list/arm/settled and accounts.continuation.confirm; those receive the same boundary
-normalization. Pi restart/restore/resume and existing Accounts claim handlers already opt in.
+normalization. Fresh review found tier1.restore on the real UI restore chain has the same omission; both its
+full-plugin and identity-only exact shapes now opt in through the existing helper, after the unchanged
+platform guard. Its record/identity/session/no-replay checks remain unchanged. Pi restart/restore/resume and
+existing Accounts claim handlers already opt in. The optional agent-notices.arm has a latent mismatch but no
+established UI caller; it is explicitly a follow-up, not changed here.
 
 ## Why prior evidence did not catch it
 
@@ -38,5 +42,6 @@ so installed SDKs inject it rather than the harness fabricating a semantic paylo
 
 Known refusal classes now produce plain reason headlines; genuinely unknown reasons keep the generic
 fallback. Confirmation Details use short safety/placement text, preserve unplaced/alias/custom-launcher
-and missing-safe-check disclosures, and omit protocol-internal paragraphs. Full diagnostics retain technical
-evidence. No input replay, new stop authority, retry policy, native probe or account switch is introduced.
+and missing-safe-check disclosures, and omit protocol-internal paragraphs. A nested Full diagnostics action
+uses the existing report job so original technical reasons remain discoverable even for unknown prepare
+refusals. Full diagnostics retain technical evidence. No input replay, new stop authority, retry policy, native probe or account switch is introduced.

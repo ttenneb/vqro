@@ -29,7 +29,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vqro_ext import Extension, VqroError
+from vqro_ext import Extension, VqroError, command_payload
 from pi_testing import testing_args, testing_environment
 from vqro_display import label
 from vqro_process import background_kwargs
@@ -216,6 +216,7 @@ class Tier1:
     def restore(self, args):
         from agent_restore import require_tier1_restore_platform
         require_tier1_restore_platform()  # before record reads, wiring/preflight or any spawn
+        args = command_payload(args)
         if isinstance(args, dict) and set(args) == {'view', 'record', 'identity'}:
             return self.restore_identity(args)
         if not isinstance(args, dict) or set(args) != {'view', 'record'}:
