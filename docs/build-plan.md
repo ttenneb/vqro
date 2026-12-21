@@ -26,9 +26,7 @@ owned-service bootstrap. Standalone preparation takes that same lock and reuses 
 without unlocking its parent. Legacy outer `<target>.lock` wrappers nest in fixed external-then-internal
 order; internal holders never request the external lock. Contenders report that they are waiting rather than
 running unprotected. Tests cover concurrent gate-style holders, external nesting, standalone contention and
-inherited-descriptor reentrancy. Native owned-service tests also verify lock ownership while active, external
-wrapping across service bootstrap, and lock release after normal or interrupted teardown; disposable Python
-aliases are allocated only after lock reexec so their cleanup is not bypassed. Same-checkout builds remain warm even when HEAD
+inherited-descriptor reentrancy. Same-checkout builds remain warm even when HEAD
 changes; HEAD is diagnostic, not a cold-build policy. Failed cleaning or marker publication fails the build
 step rather than trusting ambiguous artifacts. RED-first tests use fake Cargo and private targets to exercise
 the actual build function, workspace-member selection, warm builds and safe defaults. A real Cargo regression
