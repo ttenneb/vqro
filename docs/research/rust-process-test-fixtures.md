@@ -100,7 +100,8 @@ cannot execute its native reaper. Codex launch (`src/bin/vqro-bridge-codex.rs:11
 and Pi's shared native launch (`src/native_process.rs:273–301`) set kill-on-drop but
 no Unix parent-death signal or new process group. Unix background-command setup
 adds no such mechanism (`src/program.rs:7–13`). Pi has the same structural exposure;
-a native Pi runtime surviving this scenario was not experimentally checked.
+the follow-up below confirms survival with its blocked native fixture. A real Pi
+runtime/model workload was not used.
 
 Do not equate a bridge-only kill with normal backend terminal termination:
 
@@ -127,3 +128,36 @@ native descendants by itself; merely making the bridge a group leader does not k
 that group when its leader dies. Windows needs qualified Job Object behavior and
 macOS needs its backend's supported lifetime mechanism. Do not silently add a Linux-only
 lifetime promise or a new supervisor in this test fix (D12/D14).
+
+## Pi follow-up qualification (2026-12-21)
+
+**Confirmed with the production Pi bridge and `fake_pi --no-read`: killing only the
+bridge PID leaves the blocked native fixture alive.** This is a private Linux check,
+not a live agent, model call or installed-backend terminal-kill qualification.
+
+The probe used the existing built `vqro-bridge-pi` at test-only source pin `c2490846`,
+a fresh private HOME/state/runtime root, an unused private core endpoint and a disabled
+Herdr provider. No inherited `HERDR_*` environment or native bootstrap credential
+reached the fixture. Gate-slot admitted the probe through the quick pool.
+
+The actual readiness barrier was the fixture's `test_ready` emission, followed by
+its kernel-observed `futex_do_wait` state (`tests/fixtures/fake_pi.py:99–102`). This
+blocks before the initial `get_state` read, so it qualifies **startup-blocked native
+lifetime**, not a registered endpoint running an admitted turn. Before the kill,
+bridge PID 3306965 directly owned native PID 3306966; both shared process group and
+session 3306965.
+
+A pidfd sent SIGKILL to **only** the bridge identity. Its wait returned signal 9.
+The native retained its original start identity, remained sleeping in `futex_do_wait`,
+and was adopted by the disposable harness's private subreaper. Its pidfd was not
+exit-ready. Thus a process group/session shared with the bridge does not, by itself,
+terminate the native when only the group leader is killed.
+
+Cleanup separately sent SIGKILL through the native pidfd, observed exit readiness,
+and reaped it with `waitpid`. Both owned PIDs were absent afterward. No product change
+or broader backend lifetime promise follows from this check.
+
+Evidence: `fpt-pi-orphan-check.log` and its private `receipt.json` record the readiness,
+parent/group/session/start identities, both wait results and verified cleanup. The
+production bridge binary SHA-256 was
+`6f8fa30ce5f10b05d85b0a43fbc53e4a45140c09c7a5758a2b8e5f2ae4168864`.
