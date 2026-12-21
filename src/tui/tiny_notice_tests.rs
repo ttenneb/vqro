@@ -15,6 +15,52 @@ fn paint(app:&mut App)->Buffer {
 }
 fn line(buf:&Buffer,y:u16)->String {(0..buf.area.width).map(|x|buf[(x,y)].symbol()).collect()}
 #[tokio::test]
+async fn framed_two_row_body_keeps_tiny_zoom_reachable_with_conversation() {
+    for width in [40,80] {for height in [4,3] {
+        let mut app=setup();
+        app.ws.entries.insert("layout/main".into(),json!({"split":"v","sizes":[{"cells":height},1],"children":[{"view":"p"},{"view":"other"}]}));
+        app.ws.entries.insert("view/other".into(),json!({"kind":"panel","title":"Companion","items":[{"type":"text","text":"Other pane"}]}));
+        app.ws.entries.insert("view/p".into(),json!({"kind":"panel","title":"Agent","title_right":"● running","adaptive":{"below_rows":18,"below_cols":72,"tail_group":"agent-output","tail_rows":10},"follow":true,"items":[
+            {"id":"reply","type":"text","text":"I checked the draft. I have not changed the setup.","wrap":true,"fold":1,"expanded":true,"group":"agent-output"},
+            {"id":"tests","text":"Tests unavailable","short":"Tests unavail.","display_hint":"status","style":"warn","command":"testing.show"},
+            {"id":"queue","text":"Queue · 3","pin":"bottom","children":[{"text":"Queued message"}]},
+            {"id":"draft","type":"composer","text":"Message","command":"send","pin":"bottom","autofocus":true,"prefill":"retained draft"},
+            {"type":"text","text":"Metadata","pin":"bottom","compact":"omit"}]}));
+        let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,12)).unwrap();
+        terminal.draw(|f|app.draw(f)).unwrap();let key=app.leaves[0].clone();
+        let zoom=app.hit.panels[&key].zooms.first().copied().or_else(||app.hit.title_actions.iter().find(|(_,v,a)|v==&key&&a["command"]=="client.zoom").map(|(r,_,_)|*r));
+        let all=(0..12).map(|y|line(terminal.backend().buffer(),y)).collect::<Vec<_>>().join("\n");
+        let zoom=zoom.unwrap_or_else(||panic!("Zoom must remain painted/clickable at {width}x{height}: {all}"));
+        assert!(all.contains("Zoom"),"{all}");
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"retained draft");
+        tests::panel_mouse(&mut app,MouseEventKind::Down(MouseButton::Left),zoom.x,zoom.y);
+        tests::panel_mouse(&mut app,MouseEventKind::Up(MouseButton::Left),zoom.x,zoom.y);
+        assert_eq!(app.zoomed.as_deref(),Some(key.as_str()));assert!(app.command_submissions.is_empty());
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"retained draft");
+    }}
+}
+
+#[tokio::test]
+async fn framed_two_row_recovery_details_remain_clickable_below_status_title() {
+    let mut app=setup();
+    app.ws.entries.insert("layout/main".into(),json!({"split":"v","sizes":[{"cells":4},1],"children":[{"view":"p"},{"view":"other"}]}));
+    app.ws.entries.insert("view/other".into(),json!({"kind":"panel","items":[]}));
+    let composer=app.ws.entries["view/p"]["items"][0].clone();
+    app.ws.entries.insert("view/p".into(),json!({"kind":"panel","title_right":"● running","adaptive":{"below_rows":18,"below_cols":72},"items":[
+        {"type":"text","text":"Conversation must not displace recovery.","wrap":true},
+        {"text":"Tests unavailable","short":"Tests unavail.","display_hint":"status","command":"testing.show"},
+        {"text":"Queue · 3","pin":"bottom"},composer]}));
+    let paint40=|app:&mut App|{let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(40,12)).unwrap();terminal.draw(|f|app.draw(f)).unwrap();terminal.backend().buffer().clone()};
+    let buf=paint40(&mut app);let key=app.leaves[0].clone();let rect=app.hit.panels[&key].tiny_details[0];
+    assert!(line(&buf,1).contains(HEADLINE));assert!(line(&buf,2).contains("[Zoom] [Details]"));
+    let ctx=app.ctx_leaf(0);assert!(app.panel_click(&key,&key,Position::new(rect.x,rect.y),MouseButton::Left,ctx));
+    assert!(matches!(app.overlay,Some(Overlay::Popup{..})));let buf=paint40(&mut app);
+    assert!((0..12).any(|y|line(&buf,y).contains("More room needed")));
+    app.on_key(KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE));assert!(app.overlay.is_none());
+    assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"retained draft");assert!(app.command_submissions.is_empty());
+}
+
+#[tokio::test]
 async fn tiny_refused_key_enter_and_paste_paint_the_same_warn_headline_at_50_columns() {
     for (action,safe) in [("key",false),("enter",false),("paste",false),("key",true),("enter",true),("paste",true)] {
         let mut app=setup();app.ws.safe_mode=safe;let buf=paint(&mut app);

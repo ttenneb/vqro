@@ -424,9 +424,9 @@ pub fn render(buf: &mut NativeBuffer, area: Rect, v: &Arc<Value>, st: &mut State
 #[allow(clippy::too_many_arguments)]
 fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
     let mut hits = Hits { area, spinner_frame: st.spinner_frame, ..Default::default() };
-    if area.width < 6 || area.height == 0 {
-        // Keep ordinary rendering's minimum width, but recovery itself must
-        // remain reachable in the four-column split that cannot host input.
+    if area.width < 6 || area.height <= 2 {
+        // Recovery gets the tiny body before list/pin allocation: the normal bottom-pin path
+        // requires more than two rows and would otherwise show conversation without any Zoom.
         if area.width>0&&area.height>0 {
             if let Some((index,row))=rows(v,st).into_iter().enumerate().find(|(_,row)|kind(&row.item)=="composer"&&row.item["_tui_tiny"]==true) {
                 let rect=Rect{y:area.bottom()-area.height.min(2),height:area.height.min(2),..area};
@@ -434,9 +434,10 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
                 hits.row_ids.insert(index,row.id.clone());
                 hits.surfaces.push((rect,index,false));
                 draw_compact_composer(buf,rect,&row.item,index,&mut hits,pal,composer_of(st,&row,focused));
+                return hits;
             }
         }
-        return hits;
+        if area.width < 6 || area.height == 0 {return hits;}
     }
     let missing = missing(v);
     if !missing.is_empty() {
@@ -1056,14 +1057,15 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
     let fresh;let (c,editing)=match comp{Some(c)=>c,None=>{fresh=crate::ui_model::composer::Composer::new(item);(&fresh,false)}};
     if row.height==0{return;}
     if item["_tui_tiny"]==true {
-        buf.set_stringn(row.x,row.y,PANE_TOO_SMALL,row.width as usize,pal.style(Some("warn")));
-        if row.height>1&&row.width>0&&item["_tui_title_recovery"]!=true {
-            let zoom=Rect::new(row.x,row.y+1,row.width.min(6),1);
+        if row.height>1||item["_tui_title_recovery"]==true {buf.set_stringn(row.x,row.y,PANE_TOO_SMALL,row.width as usize,pal.style(Some("warn")));}
+        if row.width>0&&item["_tui_title_recovery"]!=true {
+            let control_y=row.y+u16::from(row.height>1);
+            let zoom=Rect::new(row.x,control_y,row.width.min(6),1);
             let label=if row.width>=6{"[Zoom]"}else{"Zoom"};
             buf.set_stringn(zoom.x,zoom.y,label,zoom.width as usize,pal.style(Some("control")));
             hits.zooms.push(zoom);
             if row.width>=16 {
-                let details=Rect::new(row.x+7,row.y+1,9,1);
+                let details=Rect::new(row.x+7,control_y,9,1);
                 buf.set_stringn(details.x,details.y,"[Details]",9,pal.style(Some("control")));
                 hits.tiny_details.push(details);
             }
