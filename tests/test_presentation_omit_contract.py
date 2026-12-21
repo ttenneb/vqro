@@ -61,6 +61,31 @@ class PresentationOmitContract(unittest.TestCase):
         self.assertNotIn("on_toggle", thought)
         self.assertNotIn("menu", thought)
 
+    def test_full_panel_with_multiline_warn_or_error_notice_keeps_every_variant_legal(self):
+        # rev-omit finding: a blank line inside a warn/error notice got compact "omit", then agents.py
+        # marked it essential, and the core refused the whole panel. The warning must stay, never downgraded.
+        self.fixture.make_v0()
+        for severity in ("warn", "error"):
+            self.fixture.feed(source.snapshot({("notice", "n"): {"position": 1, "text": "first\n\nlast", "severity": severity}}))
+            panel = self.fixture.agents.panel(self.fixture.core.resources["r2"])
+            bad = [row for row in walk(panel["items"]) if omitted(row) and interactive(row)]
+            self.assertEqual(bad, [], severity)
+            self.assertTrue(any(row.get("style") == severity and "first" in row.get("text", "") for row in walk(panel["items"])))
+
+    def test_publication_guard_drops_only_illegal_optional_variants(self):
+        rows = [{"id": "a", "text": "", "style": "warn", "compact": "omit"},
+                {"id": "b", "text": "x", "on_toggle": {"command": "c"}, "presentation": {"when": {"thinking": ["show"]}, "otherwise": "omit"}},
+                {"id": "c", "text": "", "compact": "omit"},
+                {"id": "d", "text": "e", "style": "error", "presentation": {"when": {"tools": ["show"]}, "otherwise": {"text": "s", "fold": 1}}},
+                {"id": "e", "text": "t", "actions": [{"text": "go"}], "presentation": {"when": {"tools": ["show"]}, "otherwise": {"text": "s", "fold": 1}}}]
+        transcript.enforce_presentation_contract(rows)
+        self.assertNotIn("compact", rows[0])                                # safety row kept, shown
+        self.assertEqual(rows[1]["presentation"], {"when": {"thinking": ["show"]}})
+        self.assertEqual(rows[2]["compact"], "omit")                       # plain blank spacer stays omittable
+        self.assertEqual(rows[3]["presentation"], {"when": {"tools": ["show"]}})
+        self.assertIn("otherwise", rows[4]["presentation"])                # text variant on an action row is legal
+        self.assertEqual([r for r in walk(rows) if omitted(r) and interactive(r)], [])
+
     def test_opened_whole_thought_pager_chips_are_display_only_too(self):
         data = entities("line\n" * ((95 * 1024) // 5))
         data["message", "m"][1]["__thinking_open__"] = True  # same flag the pager sets for an opened thought

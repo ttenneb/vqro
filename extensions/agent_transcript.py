@@ -340,6 +340,65 @@ INTERACTIVE_KEYS = ("command", "input", "options", "pick", "actions", "menu", "c
 NESTED_ROW_KEYS = ("children", "chips", "items", "toolbar", "pages")
 
 
+def contract_safety(row):
+    """src/panel_contract.rs `safety`."""
+    return row.get("essential") is True or row.get("style") in ("warn", "error") or row.get("type") == "composer"
+
+
+def contract_interactive(row):
+    """src/panel_contract.rs `interactive`, exactly (keys, toggle/select, nested rows, detail panel, fallback)."""
+    if not isinstance(row, dict):
+        return False
+    if contract_safety(row) or row.get("type") in ("toggle", "select"):
+        return True
+    if any(key in row for key in ("command", "input", "options", "pick", "actions", "menu", "column_actions",
+                                  "on_toggle", "title_actions")):
+        return True
+    if any(isinstance(row.get(key), list) and any(contract_interactive(child) for child in row[key])
+           for key in NESTED_ROW_KEYS):
+        return True
+    if "detail_panel" in row and contract_interactive(row["detail_panel"]):
+        return True
+    fallback = row.get("fallback")
+    if isinstance(fallback, list):
+        return any(contract_interactive(child) for child in fallback)
+    return "fallback" in row and contract_interactive(fallback)
+
+
+def contract_variant(value, row):
+    """src/panel_contract.rs `variant`: "omit" only for non-interactive rows; text variants never for safety rows."""
+    if value == "omit":
+        return not contract_interactive(row)
+    if contract_safety(row) or not isinstance(value, dict) or not set(value) <= {"text", "description", "fold"}:
+        return False
+    def short(text):
+        return isinstance(text, str) and len(text.encode()) <= 8192
+    fold = value.get("fold", 1)
+    return (short(value.get("text")) and ("description" not in value or short(value["description"]))
+            and type(fold) is int and 1 <= fold <= 65535)
+
+
+def enforce_presentation_contract(rows):
+    """Last-step guard before publication: drop any optional compact/presentation variant the core
+    would refuse, so one row can never make the core reject the WHOLE panel (composer included).
+    The row itself stays, always shown: dropping an optional hint never hides content or actions."""
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        if "compact" in row and not contract_variant(row["compact"], row):
+            row.pop("compact")
+        presentation = row.get("presentation")
+        if isinstance(presentation, dict) and "otherwise" in presentation \
+                and not contract_variant(presentation["otherwise"], row):
+            row["presentation"] = {key: value for key, value in presentation.items() if key != "otherwise"}
+        enforce_presentation_contract(row.get("children"))
+        detail = row.get("detail_panel")
+        if isinstance(detail, dict):
+            for key in ("items", "toolbar"):
+                enforce_presentation_contract(detail.get(key))
+    return rows
+
+
 def read_only_row(row):
     """A display-only copy of a row: no commands, lazy toggles or menus, at any depth."""
     if not isinstance(row, dict):

@@ -57,6 +57,14 @@ class AgentsPanelRealContract(unittest.TestCase):
                         self.assertEqual(result['outcome'], 'accepted')
                         snapshot = sandbox.client.call('workspace.snapshot')
                         self.assertEqual(snapshot['live']['agents-contract'], panel)
+                # A multiline warn/error notice: its blank line is a safety row, never omittable.
+                for severity in ('warn', 'error'):
+                    with self.subTest(notice=severity):
+                        fixture.feed(source.snapshot({('notice', 'n'): {
+                            'position': 1, 'text': 'first\n\nlast', 'severity': severity}}))
+                        panel = fixture.agents.panel(fixture.core.resources['r2'])
+                        result = sandbox.client.call('view.publish', {'view': 'agents-contract', 'content': panel})
+                        self.assertEqual(result['outcome'], 'accepted')
             finally:
                 sandbox.cleanup()
             self.assertEqual(sandbox.leftovers, [], 'private core must leave no processes behind')

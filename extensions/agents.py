@@ -3287,6 +3287,9 @@ class Agents:
                     row["essential"] = True
                 if row.get("essential"):
                     row.pop("group", None)
+            # After `essential` is final: never publish an optional variant the core would refuse
+            # (it rejects the whole panel, composer included). See agent_transcript.
+            agent_transcript.enforce_presentation_contract(content["items"])
         working_at_end(content["items"])
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
