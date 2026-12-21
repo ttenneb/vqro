@@ -657,9 +657,12 @@ class AgentsTests(unittest.TestCase):
         models = [r for r in rows if r.get('command') == 'agents.configure' and r['args']['id'] == 'model']
         self.assertEqual([r['text'] for r in models], ['Model · Anthropic', 'Model · OpenAI'])
         self.assertEqual([[o['value'] for o in r['options']] for r in models], [['p/a', 'p/b'], ['q/luna']])
-        self.assertTrue(all('switchable now' in o['label'] for r in models for o in r['options']))
+        self.assertTrue(all(o['label'].endswith(' — Can select') for r in models for o in r['options']))
         self.assertTrue(all(r['args']['resource'] == 'r2' and r['args']['rev'] == 3 for r in models))
-        self.assertTrue(any('Accounts' in r.get('text', '') and 'Restart agent…' in r.get('text', '') for r in rows))
+        details = next(row for row in rows if row.get('text') == 'Details')
+        self.assertFalse(details['expanded'])
+        self.assertIn('Accounts', str(details['children']))
+        self.assertIn('Restart agent…', str(details['children']))
         self.command('configure', **models[-1]['args'], value='q/luna')
         self.assertEqual(self.native()[-1][1]['args']['value'], 'q/luna')
 
@@ -671,11 +674,12 @@ class AgentsTests(unittest.TestCase):
                               {'value': 'other/luna', 'label': 'Luna', 'group': 'Other', 'status': 'not_usable_with_account'}])
         popup = self.command('config', resource='r2')
         rows = self.core.live[popup['client']['popup']['view']]['items']
-        blocked = next(o for row in rows for o in row.get('options', []) if o['value'] == 'other/luna')
-        self.assertIn('not usable with this account', blocked['label'])
-        self.assertIn('new input would be refused', blocked['label'])
-        self.assertNotIn('switchable now', blocked['label'])
-        self.assertTrue(any('New Pi agent…' in row.get('text', '') for row in rows))
+        self.assertFalse(any(o['value'] == 'other/luna' for row in rows for o in row.get('options', [])))
+        blocked = next(row for row in rows if row.get('text') == 'Luna — Needs another account')
+        self.assertNotIn('command', blocked)
+        details = next(row for row in rows if row.get('text') == 'Details')
+        self.assertFalse(details['expanded'])
+        self.assertIn('New Pi agent…', str(details['children']))
 
     def test_current_unoffered_model_is_named_but_never_selectable(self):
         self.declare_settings()

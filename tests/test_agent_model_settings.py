@@ -55,9 +55,10 @@ class ModelSettings(unittest.TestCase):
         old = self.model_selects(self.panel())[0]
         self.entry['choices'][1]['status'] = 'not_usable_with_account'
         for request in ({'resource':'r2','id':'model','value':'p/b'},dict(old['args'],value='p/b')):
-            with self.subTest(request=request), self.assertRaises(VqroError) as caught:
-                self.agents.configure(request)
-            self.assertEqual(caught.exception.kind, 'unsupported')
+            with self.subTest(request=request):
+                with self.assertRaises(VqroError) as caught:
+                    self.agents.configure(request)
+                self.assertEqual(caught.exception.kind, 'unsupported')
         self.assertFalse(any(m=='resource.invoke' for m,_ in self.core.calls))
 
     def test_unknown_and_missing_status_are_access_unreported_not_other_account(self):
@@ -67,7 +68,7 @@ class ModelSettings(unittest.TestCase):
                 self.entry['choices'][0].pop('status', None)
                 if status is not None:self.entry['choices'][0]['status']=status
                 panel=self.panel();text=json.dumps(panel)
-                self.assertIn('A — Access unreported', text)
+                self.assertIn('A — Access unreported', [o['label'] for s in self.model_selects(panel) for o in s['options']])
                 self.assertNotIn('Needs another account', text)
                 self.assertNotIn('Needs restart', text)
                 self.assertTrue(self.model_selects(panel), 'native declared membership remains usable absent a negative fact')
@@ -120,12 +121,52 @@ class ModelSettings(unittest.TestCase):
         self.assertFalse(any(m=='resource.invoke' for m,_ in self.core.calls))
         self.assertTrue(any(m=='workspace.get' and p.get('key')=='doc/settings/accounts' for m,p in self.core.calls))
 
+    def test_missing_credential_routes_are_not_counted_or_merged_as_alternatives(self):
+        self.accounts()
+        invalid={'id':'unknown-1','label':'Unknown','runtime':'pi','kind':'subscription','provider':'anthropic'}
+        self.core.entries['doc/settings/accounts']['value']['accounts'].extend([invalid,dict(invalid,id='unknown-2')])
+        panel=self.panel();text=json.dumps(panel)
+        self.assertIn('2 configured credential references',text)
+        self.assertNotIn('Unknown',text)
+        self.assertIn('Needs another account',text)
+
     def test_invalid_registry_does_not_invent_account_access_or_hide_native_restriction(self):
         self.accounts();self.core.entries['doc/settings/accounts']['value']['accounts'][0]['kind']='future-kind'
         panel=self.panel();text=json.dumps(panel)
         self.assertIn('Needs another account',text)
         self.assertIn('Account references unreported',text)
         self.assertFalse(any(o['value']=='p/b' for s in self.model_selects(panel) for o in s['options']))
+
+    def test_contradictory_native_account_metadata_stays_unreported(self):
+        for field,value in (('runtime','claude'),('provider','openai-codex'),('kind','api_key'),('native_provider','contradictory-alias')):
+            with self.subTest(field=field):
+                self.accounts();self.resource['data']['agent']['account'][field]=value
+                panel=self.panel();text=json.dumps(panel)
+                self.assertIn('Account references unreported',text)
+                self.assertNotIn('configured credential references',text)
+                self.assertIn('Needs another account',text)
+
+    def test_positive_restriction_does_not_depend_on_an_accounts_service(self):
+        self.entry['choices'][1]['status']='not_usable_with_account'
+        self.resource['data']['agent']['account']={'id':'not-in-registry'}
+        text=json.dumps(self.panel())
+        self.assertIn('Needs another account',text)
+        self.assertIn('Account references unreported',text)
+
+    def test_status_override_and_group_names_never_infer_restriction(self):
+        self.entry.update(choice_status='not_usable_with_account')
+        self.entry['choices'][0].update(status='switchable_now',group='Another account')
+        panel=self.panel()
+        option=next(o for s in self.model_selects(panel) for o in s['options'] if o['value']=='p/a')
+        self.assertEqual(option['label'],'A — Can select')
+        self.assertFalse(any(o['value']=='p/b' for s in self.model_selects(panel) for o in s['options']))
+
+    def test_settings_draw_creates_no_notices_transactions_or_native_operations(self):
+        self.accounts();notices=list(self.core.notices);transactions=list(self.core.transactions)
+        self.panel()
+        self.assertEqual(self.core.notices,notices)
+        self.assertEqual(self.core.transactions,transactions)
+        self.assertFalse(any(m=='resource.invoke' for m,_ in self.core.calls))
 
     def test_other_settings_and_declared_unknown_status_still_have_native_guards(self):
         panel=self.panel()
