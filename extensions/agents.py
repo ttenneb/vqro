@@ -1834,6 +1834,7 @@ class Agents:
                                                 presentation=presentation,
                                                 thinking_state=self.thinking_pager(r, c) if alias else saved[1]) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
+            out += agent_transcript.status_rows(c.view.entities, r['id'])
             gap_seen, unique = False, []
             for row in out:
                 if row.get('id') == agent_transcript.HISTORY_GAP['id']:

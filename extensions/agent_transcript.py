@@ -1387,10 +1387,43 @@ def oversized_status_item(value, agent):
             'children': [{'type': 'text', 'text': detail, 'style': 'dim', 'wrap': True}], 'expanded': False}
 
 
+TESTING_STATES = {'out_of_date': ('Tests out of date', 'Tests outdated', 'warn'),
+                  'unavailable': ('Tests unavailable', '⚠ Tests unavail.', 'warn'),
+                  'failed': ('Tests failed', '⚠ Tests failed', 'error'), 'ok': None}
+
+
+def testing_state(value):
+    """Only the bridge's structured observation qualifies; never infer a state from prose."""
+    status = value.get('vqro_status') if isinstance(value, dict) else None
+    if (isinstance(status, dict) and set(status) == {'id', 'state'} and status['id'] == 'testing'
+            and isinstance(status['state'], str) and status['state'] in TESTING_STATES):
+        return status['state']
+    return None
+
+
+def status_rows(entities, resource):
+    observations = [(value.get('position', -1), index, value) for index, ((kind, _), (_, value)) in enumerate(entities.items())
+                    if kind == 'notice' and testing_state(value) is not None]
+    if not observations:
+        return []
+    value = max(observations, key=lambda item: (item[0] if type(item[0]) is int else -1, item[1]))[2]
+    display = TESTING_STATES[testing_state(value)]
+    if display is None:
+        return []
+    headline, short, style = display
+    action = {'text': 'Open testing', 'style': 'control', 'command': 'test.unit.show', 'args': {}}
+    return [{'id': f'agents:{resource}:testing', 'type': 'text', 'text': headline, 'short': short,
+             'style': style, 'display_hint': 'status', 'command': action['command'], 'args': {}, 'actions': [action],
+             'expanded': False, 'children': lines(preview_body(value), 'dim', ENTITY_LINES) +
+             [{'type': 'chips', 'chips': [dict(action)]}]}]
+
+
 def entity_rows(kind, eid, value, who="Agent"):
     """An entity of a kind the pane has no special view for (a `notice`, a kind added later): its `text` and typed
     `content`, styled by `severity`, with the kind named unless it is a notice. Hidden metadata (`native`, ids) is
     never shown and never stands in for text: an entity with nothing to say shows nothing."""
+    if kind == 'notice' and testing_state(value) is not None:
+        return []  # The latest structured condition is presented once outside the reply flow.
     if kind == 'notice' and value.get('display_hint') == 'conversation_gap' and isinstance(value.get('text'), str) and value['text'].strip():
         return [dict(HISTORY_GAP)]
     style = severity_style(value)

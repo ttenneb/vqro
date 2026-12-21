@@ -15,6 +15,37 @@ class ProducerStatusTests(unittest.TestCase):
 
     feed = pane.AgentPane.feed
 
+    def test_testing_status_uses_structured_evidence_and_removes_old_reply_blocks(self):
+        for state, headline, style in (('out_of_date', 'Tests out of date', 'warn'),
+                                       ('unavailable', 'Tests unavailable', 'warn'),
+                                       ('failed', 'Tests failed', 'error')):
+            self.feed(pane.snapshot({('notice', 'testing-status'): {'position': 1,
+                'text': 'private testing evidence and receipt', 'vqro_status': {'id': 'testing', 'state': state}}}))
+            rows = self.core.live['agents-r2']['items']
+            statuses = [row for row in rows if row.get('display_hint') == 'status']
+            self.assertEqual(len(statuses), 1)
+            status = statuses[0]
+            self.assertEqual((status['text'], status['style']), (headline, style))
+            self.assertEqual(status['id'], 'agents:r2:testing')
+            self.assertEqual(status['command'], 'test.unit.show')
+            self.assertLessEqual(len(status['short']), 16)
+            self.assertNotIn('requires', status)
+            self.assertNotIn('essential', status)
+            self.assertFalse(status['expanded'])
+            self.assertIn('private testing evidence', str(status['children']))
+            self.assertFalse(any('private testing evidence' in row.get('text', '') for row in rows))
+        self.feed(pane.snapshot({
+            ('notice', 'old'): {'position': 1, 'text': 'private old error', 'vqro_status': {'id': 'testing', 'state': 'failed'}},
+            ('notice', 'new'): {'position': 2, 'text': 'private current receipt', 'vqro_status': {'id': 'testing', 'state': 'ok'}}}))
+        self.assertFalse(any(row.get('display_hint') == 'status' for row in self.core.live['agents-r2']['items']))
+        self.assertFalse(any('private old error' in row.get('text', '') for row in self.core.live['agents-r2']['items']))
+
+    def test_unstructured_third_party_testing_words_are_never_classified(self):
+        self.feed(pane.snapshot({('notice', 'third-party'): {'position': 1, 'text': '[vqro-testing] Tests failed'}}))
+        rows = self.core.live['agents-r2']['items']
+        self.assertFalse(any(row.get('display_hint') == 'status' for row in rows))
+        self.assertTrue(any('[vqro-testing] Tests failed' in row.get('text', '') for row in rows))
+
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):
             record = self.agents.send_queue.admit(self.resource, 'private send fixture', 'start')
