@@ -187,6 +187,27 @@ class Launches:
             self.changed.notify_all()
         self.wake.set()
 
+    def wait_resource(self, predicate, *, timeout, deadline):
+        """Observe publication in the SDK cache; never poll or replay an effect.
+
+        The listener is installed before launch. Holding changed across the cache
+        check and Condition.wait prevents a resource event from being lost between
+        them. SDK listeners run after releasing cache_lock (including missed reloads).
+        This stays on the command thread and shares its remaining reply budget.
+        """
+        end = min(time.monotonic() + timeout, deadline - REPLY_MARGIN)
+        with self.changed:
+            while True:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return None
+                with self.ext.cache_lock:
+                    if not self.ext.__dict__.get('_degraded'):
+                        row = next((row for row in self.ext.resources.values() if predicate(row)), None)
+                        if row is not None:
+                            return copy.deepcopy(row)
+                self.changed.wait(left)
+
     def addresses(self):
         with self.ext.cache_lock:
             return {key[len(PREFIX):]: (copy.deepcopy(entry), locator(entry.get('value'), key[len(PREFIX):]))

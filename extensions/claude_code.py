@@ -7,7 +7,6 @@ and native user settings remain in the backend-owned, explicit Claude executable
 import json
 from pathlib import Path
 import sys
-import time
 import threading
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,6 +14,7 @@ from vqro_ext import Extension, VqroError
 from vqro_display import label
 from account_credentials import snapshot as account_snapshot, choose as choose_account, environment as account_environment, runtime_environment, require_fresh, credential_backend
 from agent_restore import launch_metadata
+from agent_launch_wait import command_deadline, rpc_budget
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 SETTINGS = 'doc/settings/claude-code'
 DEFAULTS = {'runtimes': [{'name': 'claude', 'argv': ['claude']}]}
@@ -112,6 +112,11 @@ class ClaudeCode:
         return result
 
     def restore(self, args):
+        deadline = command_deadline(self.ext)
+        with rpc_budget(self.ext, deadline):
+            return self._restore(args, deadline)
+
+    def _restore(self, args, deadline):
         """One reboot attempt; never use cutover admission or open coordination permits."""
         host = None
         def failed(reason):
@@ -190,16 +195,14 @@ class ClaudeCode:
                 return failed('launch outcome unconfirmed; do not retry')
             # Fresh endpoints have no permit (coordination_engine Engine.permits starts empty).
             # Neither route initialization nor coord.scope resume is invoked here.
-            end = time.monotonic() + 12
-            while True:
-                rows = self.ext.vqro.call('resource.list', {'host': host}).get('resources', [])
-                for row in rows:
-                    data = row.get('data', {}).get('agent', {})
-                    if row.get('kind') == 'agent' and row.get('available') and (data.get('session') or {}).get('id') == session:
-                        return {'outcome': 'resumed', 'resource': row['id'], 'host': host}
-                if time.monotonic() >= end:
-                    return failed('native resume not confirmed; no prompt sent; do not retry')
-                time.sleep(.1)
+            def published(row):
+                data = (row.get('data') or {}).get('agent') or {}
+                return (row.get('kind') == 'agent' and row.get('available') and row.get('host') == host
+                        and (data.get('session') or {}).get('id') == session)
+            row = self.ext._agent_launches.wait_resource(published, timeout=12, deadline=deadline)
+            if row is None:
+                return failed('native resume not confirmed; no prompt sent; do not retry')
+            return {'outcome': 'resumed', 'resource': row['id'], 'host': host}
         except VqroError as error:
             return failed(str(error) + '; no automatic retry')
 

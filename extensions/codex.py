@@ -7,7 +7,6 @@ or credential file. Optional profile paths are passed literally on the terminal 
 import json
 from pathlib import Path
 import sys
-import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,6 +15,7 @@ from vqro_display import label
 from account_credentials import choose as choose_account, environment as account_environment, runtime_environment, require_fresh, snapshot, fact, selection_problem
 from codex_cutover import Cutover
 from agent_restore import launch_metadata
+from agent_launch_wait import command_deadline, identity, rpc_budget
 from codex_restore import Restore
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 
@@ -138,35 +138,43 @@ class Codex:
     def initialize_session(self, agent, cwd):
         # A2 intentionally starts with an empty slot. One explicit empty session
         # makes this daily launch usable; thread/start is not a user prompt.
+        deadline = command_deadline(self.ext)
         try:
-            def facts():
-                rows = self.ext.vqro.call('resource.list', {'id': agent}).get('resources', [])
-                row = next((row for row in rows if row.get('id') == agent), {})
-                return (row.get('data') or {}).get('agent') or {}
-            native = facts()
-            if isinstance(native.get('session'), dict) and native['session'].get('id'):
-                return {'confirmed': True, 'created': False}
-            caps = native.get('caps') or {}
-            if native.get('v') != 0 or not isinstance(native.get('epoch'), str) or type(caps.get('rev')) is not int \
-                    or 'new' not in caps.get('agent.session', {}).get('actions', []):
-                raise VqroError('native new-session declaration unavailable', 'unavailable')
-            args = {'v': 0, 'epoch': native['epoch'], 'caps_rev': caps['rev'], 'action': 'new'}
-            if cwd: args['cwd'] = cwd
-            result = self.ext.vqro.call('resource.invoke', {'resource': agent, 'op': 'agent.session', 'args': args, 'deadline_ms': 8000})
-            if not isinstance(result, dict) or result.get('outcome') not in ('observed', 'accepted', 'dispatched'):
-                raise VqroError('native session outcome unconfirmed', 'indeterminate')
-            end = time.monotonic() + 3
-            while True:
-                observed = facts().get('session')
-                if isinstance(observed, dict) and isinstance(observed.get('id'), str) and observed['id']:
-                    return {'confirmed': True, 'created': True}
-                if time.monotonic() >= end:
-                    raise VqroError('native session observation unavailable', 'unavailable')
-                time.sleep(.05)  # read-only publication observation, never effect replay
+            with rpc_budget(self.ext, deadline):
+                return self._initialize_session(agent, cwd, deadline)
         except VqroError as error:
-            self.ext.notify('Codex agent ' + agent + ' exists; native session setup unconfirmed (' + error.kind
-                            + '). Do not replay this launch or session creation.', 'warn')
+            try:
+                with rpc_budget(self.ext, deadline):
+                    self.ext.notify('Codex agent ' + agent + ' exists; native session setup unconfirmed (' + error.kind
+                                    + '). Do not replay this launch or session creation.', 'warn')
+            except VqroError:
+                pass  # an exhausted callback cannot spend more time reporting
             return {'confirmed': False}
+
+    def _initialize_session(self, agent, cwd, deadline):
+        rows = self.ext.vqro.call('resource.list', {'id': agent}).get('resources', [])
+        initial = next((row for row in rows if row.get('id') == agent), {})
+        native = (initial.get('data') or {}).get('agent') or {}
+        if isinstance(native.get('session'), dict) and native['session'].get('id'):
+            return {'confirmed': True, 'created': False}
+        caps = native.get('caps') or {}
+        if native.get('v') != 0 or not isinstance(native.get('epoch'), str) or type(caps.get('rev')) is not int \
+                or 'new' not in caps.get('agent.session', {}).get('actions', []):
+            raise VqroError('native new-session declaration unavailable', 'unavailable')
+        args = {'v': 0, 'epoch': native['epoch'], 'caps_rev': caps['rev'], 'action': 'new'}
+        if cwd: args['cwd'] = cwd
+        result = self.ext.vqro.call('resource.invoke', {'resource': agent, 'op': 'agent.session', 'args': args, 'deadline_ms': 8000})
+        if not isinstance(result, dict) or result.get('outcome') not in ('observed', 'accepted', 'dispatched'):
+            raise VqroError('native session outcome unconfirmed', 'indeterminate')
+        expected = ((result.get('data') or {}).get('session') or {}).get('id')
+        def published(row):
+            session = ((row.get('data') or {}).get('agent') or {}).get('session') or {}
+            return (row.get('kind') == 'agent' and identity(row) == identity(initial) and row.get('host') == initial.get('host')
+                    and row.get('available') and isinstance(session.get('id'), str) and session['id']
+                    and (expected is None or session['id'] == expected))
+        if self.ext._agent_launches.wait_resource(published, timeout=3, deadline=deadline) is None:
+            raise VqroError('native session observation unavailable', 'unavailable')
+        return {'confirmed': True, 'created': True}
 
     def settings(self, args):
         self.ext.fresh()

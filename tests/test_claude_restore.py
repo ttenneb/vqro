@@ -1,6 +1,7 @@
 """Reboot restore uses fake public primitives, no login or native files."""
 import copy
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,15 @@ class RestoreTests(unittest.TestCase):
         self.existing = []
         self.confirm = True
         self.obj.ext.vqro.call = self.call
+        # The real launcher installs this manager before effects. This policy
+        # fixture bypasses __init__, so provide its cache/condition explicitly.
+        from agent_launch_wait import Launches
+        ext = self.obj.ext
+        ext.cache_lock = threading.RLock()
+        ext.resources = {}
+        manager = Launches.__new__(Launches)
+        manager.ext, manager.changed = ext, threading.Condition()
+        ext._agent_launches = manager
 
     def call(self, method, args):
         self.calls.append((method, args))
@@ -27,6 +37,9 @@ class RestoreTests(unittest.TestCase):
                 return {'value': self.durable}
             return {'value': {'runtimes': [{'name': 'claude', 'argv': ['claude']}]}}
         if method == 'resource.spawn':
+            self.obj.ext.resources['agent-new'] = {'id': 'agent-new', 'host': 'host-new',
+                'kind': 'agent', 'available': True,
+                'data': {'agent': {'session': {'id': 'exact-session' if self.confirm else 'wrong'}}}}
             return {'resource': {'id': 'host-new'}}
         if method == 'resource.list':
             if not args:
@@ -162,8 +175,8 @@ class RestoreTests(unittest.TestCase):
 
     def test_wrong_native_readback_is_not_success_or_retried(self):
         self.confirm = False
-        with patch.object(MODULE.time, 'monotonic', side_effect=[0, 13]):
-            result = self.restore()
+        self.obj.ext.command_deadline = lambda **_: time.monotonic() + .25
+        result = self.restore()
         self.assertEqual(result['outcome'], 'could_not_resume')
         self.assertEqual(result['host'], 'host-new')
         self.assertEqual(sum(m == 'resource.spawn' for m, _ in self.calls), 1)
