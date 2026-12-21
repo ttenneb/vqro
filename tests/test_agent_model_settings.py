@@ -161,6 +161,16 @@ class ModelSettings(unittest.TestCase):
         self.assertEqual(option['label'],'A — Can select')
         self.assertFalse(any(o['value']=='p/b' for s in self.model_selects(panel) for o in s['options']))
 
+    def test_open_settings_reference_summary_updates_on_registry_change_without_probes(self):
+        self.accounts();self.agents.settings({'resource':'r2'})
+        self.assertIn('2 configured credential references',json.dumps(self.core.live['agents-settings-r2']))
+        registry=self.core.entries['doc/settings/accounts']
+        registry['value']['accounts']=[row for row in registry['value']['accounts'] if row['id']!='b']
+        registry['version']+=1
+        self.agents.event('entries',{'changes':[{'key':'doc/settings/accounts'}]})
+        self.assertIn('1 configured credential references',json.dumps(self.core.live['agents-settings-r2']))
+        self.assertFalse(any(m=='resource.invoke' for m,_ in self.core.calls))
+
     def test_settings_draw_creates_no_notices_transactions_or_native_operations(self):
         self.accounts();notices=list(self.core.notices);transactions=list(self.core.transactions)
         self.panel()
