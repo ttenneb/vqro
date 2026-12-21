@@ -152,6 +152,19 @@ class ProducerStatusTests(unittest.TestCase):
                 self.assertEqual(len(self.agents.send_queue.records), before)
                 self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
+    def test_same_family_labels_preserve_mode_and_summary_choices(self):
+        composer = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
+        control = composer['controls'][0]
+        self.assertEqual(control['text'], 'Send option')
+        self.assertEqual(control['value'], 'auto')
+        self.assertEqual(control['options'][0], {'label': 'Auto', 'value': 'auto'})
+        rows = self.agents.view_rows('r2', self.agents.view_of('r2'), {})
+        summary = next(row for row in rows if row.get('args', {}).get('set') == 'summary')
+        self.assertEqual(summary['text'], 'Summary…')
+        self.assertEqual(summary['detail'], 'time, tokens, tools')
+        self.assertEqual([option['value'] for option in summary['options']],
+                         ['time', 'tokens', 'tools', 'lines', 'words', 'files'])
+
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):
             record = self.agents.send_queue.admit(self.resource, 'private send fixture', 'start')

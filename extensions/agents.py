@@ -1402,8 +1402,9 @@ class Agents:
             row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
                 [{"label": ("hidden: " if key in hidden else "shown: ") + name, "value": key} for key, name in seen.items()]
                 or [{"label": "no senders yet", "value": ""}]),
-            row("Summary: " + (", ".join(view["summary"]) or "title only"), "summary",
-                [{"label": ("✓ " if f in view["summary"] else "  ") + f, "value": f} for f in agent_transcript.SUMMARY_FIELDS]),
+            dict(row("Summary…", "summary",
+                     [{"label": ("✓ " if f in view["summary"] else "  ") + f, "value": f} for f in agent_transcript.SUMMARY_FIELDS]),
+                 detail=", ".join(view["summary"]) or "title only"),
             {"text": "Make these the default for agent panes", "command": "agents.view", "args": {"resource": rid, "set": "defaults"}}]
 
     def gear_panel(self, r):
@@ -1750,7 +1751,7 @@ class Agents:
         if composing:
             inventory_rev, _, _, inventory_epoch, _ = self.invocation_inventory(r)
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
-            options = [{"label": "auto (select declared mode)", "value": "auto"}] + [
+            options = [{"label": "Auto", "value": "auto"}] + [
                 {"label": mode_label(m, modes[m]), "value": m} for m in modes if m not in ("start", "admit")]
             rows.append({"type": "composer", "id": self.composer_row_id(r, inventory_epoch), "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
@@ -1760,7 +1761,7 @@ class Agents:
                          "autofocus": True, "clear_on_submit": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
                          # Then the pane's ⚙ (the human, 17:00: no top bar; the settings button at the bottom).
-                         "controls": [{"type": "select", "arg": "mode", "text": "Input", "value": "auto", "options": options},
+                         "controls": [{"type": "select", "arg": "mode", "text": "Send option", "value": "auto", "options": options},
                                       {"type": "button", **gear}],
                          "fallback": {"text": f"Message {name}…", "command": "agents.compose",
                                       "args": {"resource": rid, "mode": "auto", "caps_rev": caps(r).get("rev"),

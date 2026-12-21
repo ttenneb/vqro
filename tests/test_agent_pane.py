@@ -1498,7 +1498,7 @@ class AgentPane(unittest.TestCase):
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
         self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
-                                                         "Summary: time, tokens, tools",
+                                                         "Summary…",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Delivery details", agents_module.RETENTION_NOTE, "Message queue…",
                                                          "Bridge terminal (pi-bridge-1)", "Restart agent…", "Stop agent…"])
