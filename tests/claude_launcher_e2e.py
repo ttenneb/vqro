@@ -24,7 +24,16 @@ class ClaudeLaunch(E2E):
         # barrier, not a sleep or another native send.
         self.call('command.invoke', {'name': 'agents.show', 'args': {'resource': rid}})
         panel = self.snapshot()['live']['agents-' + rid]
-        assert set(panel['presentation']['axes']) == {'tools', 'thinking'}, panel
+        # Modes are producer-resolved from placement; adaptation is size-only.
+        # Assert the actual ordinary rows, not the superseded client-axis header.
+        assert 'presentation' not in panel, panel
+        top = panel['items']
+        assert sum(row.get('type') == 'composer' for row in top) == 1, top
+        assert not any(row.get('id', '').startswith(('t:', 'th:', 'pager:')) for row in top), top
+        tools = [row for row in top if row.get('id', '').startswith('g:')]
+        assert all(row.get('expanded') is False for row in tools), tools
+        if complete:
+            assert tools, 'Tools Summary must be a collapsed group for the observed permission tool'
         def walk(rows):
             for row in rows:
                 yield row
@@ -40,8 +49,10 @@ class ClaudeLaunch(E2E):
         assert all(row['text'] == 'Earlier messages not shown' and not row.get('essential') for row in gaps)
         if complete:
             assert not gaps, gaps
-        self.log.append({'relay104_presentation': {'axes': list(panel['presentation']['axes']),
-                                                 'gap_count': len(gaps), 'complete': complete}})
+        assert any('first synthetic block' in text for text in labels), labels
+        assert any('second synthetic block' in text for text in labels), labels
+        self.log.append({'relay104_presentation': {'producer_modes': panel.get('view_modes'),
+                                                 'tool_groups': len(tools), 'gap_count': len(gaps), 'complete': complete}})
 
     def run(self):
         self.env['VQRO_PRINCIPAL'] = 'owner'
