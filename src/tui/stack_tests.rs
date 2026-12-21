@@ -30,6 +30,27 @@ fn line(buf: &Buffer, y: u16) -> String {
 }
 
 #[tokio::test]
+async fn stack_status_chip_preserves_title_controls_and_falls_back_when_narrow() {
+    for width in [12,40,80] {for count in [1,2] {
+        let mut app=setup();
+        app.ws.entries.insert("layout/main".into(),json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":6},"node":{"view":"p"}}]}));
+        let mut items=vec![json!({"id":"older","display_hint":"status","text":"Tests unavailable","short":"Tests unavail.","style":"warn","command":"client.panel","args":{"action":"last"}})];
+        if count==2 {items.push(json!({"id":"newer","display_hint":"status","text":"Send failed","style":"error","command":"client.panel","args":{"action":"last"}}));}
+        items.extend([json!({"id":"a","text":"first reply"}),json!({"id":"b","text":"last reply"})]);
+        app.ws.entries.insert("view/p".into(),json!({"kind":"panel","title_right":"● idle","items":items}));
+        let buf=paint(&mut app,width,16);let key=app.leaves[0].clone();
+        assert!(line(&buf,1).contains('▾'));assert!(line(&buf,1).contains('●'));
+        let chip=app.hit.title_actions.iter().find(|(_,v,a)|v==&key&&a["args"]["action"]=="status").cloned();
+        if width==12 {assert!(chip.is_none());assert!(app.hit.panels[&key].row_ids.values().any(|id|id=="older"));continue;}
+        let (rect,_,_)=chip.expect("Stack title status control");assert_eq!(rect.y,1);
+        assert!(line(&buf,1).contains(if count==1 {"Tests"}else{"Send failed +1"}));
+        assert!(!app.hit.panels[&key].row_ids.values().any(|id|id=="older"));
+        tests::panel_mouse(&mut app,MouseEventKind::Down(MouseButton::Left),rect.x,rect.y);
+        if count==1 {assert_eq!(app.pstate[&key].sel,1);}else{assert!(matches!(app.overlay,Some(Overlay::Popup{..})));}
+    }}
+}
+
+#[tokio::test]
 async fn stack_full_viewport_heading_vectors_match_c_fixture() {
     let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
     assert_eq!(fixture["heading_rows"], 1);

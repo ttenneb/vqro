@@ -37,6 +37,30 @@ async fn tiny_refused_key_enter_and_paste_paint_the_same_warn_headline_at_50_col
     }
 }
 #[tokio::test]
+async fn tiny_details_title_and_stack_fallback_keep_draft_and_recovery() {
+    for stacked in [false,true] {
+        let mut app=setup();
+        if !stacked { app.ws.entries.insert("layout/main".into(),json!({"split":"v","sizes":[{"cells":6},1],"children":[{"view":"p"},{"view":"other"}]}));
+            app.ws.entries.insert("view/other".into(),json!({"kind":"panel","items":[]})); }
+        let buf=paint(&mut app);let key=app.leaves[0].clone();
+        if !stacked {
+            assert!(line(&buf,0).contains("[Zoom] [Details]"),"{}",line(&buf,0));
+            let rect=app.hit.title_actions.iter().find(|(_,_,a)|a["args"]["action"]=="size_details").unwrap().0;
+            tests::panel_mouse(&mut app,MouseEventKind::Down(MouseButton::Left),rect.x,rect.y);
+        } else {
+            assert!((0..5).any(|y|line(&buf,y).contains("Agent")),"Stack child title is unchanged");
+            let rect=app.hit.panels[&key].tiny_details[0];
+            let ctx=app.ctx_leaf(0);assert!(app.panel_click(&key,&key,Position::new(rect.x,rect.y),MouseButton::Left,ctx));
+        }
+        assert!(matches!(app.overlay,Some(Overlay::Popup{..})));
+        let buf=paint(&mut app);let all=(0..12).map(|y|line(&buf,y)).collect::<Vec<_>>().join("\n");
+        for text in ["More room needed","Your draft is kept.","Choose Zoom to continue.","Or make this pane taller.","Esc close"] {assert!(all.contains(text),"{text}: {all}");}
+        app.on_key(KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE));assert!(app.overlay.is_none());
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"retained draft");assert!(app.command_submissions.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn tiny_history_command_keeps_the_draft_and_cursor_without_sending() {
     let mut app=setup(); paint(&mut app);
     let key=app.leaves[0].clone();

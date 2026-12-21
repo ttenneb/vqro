@@ -1470,6 +1470,11 @@ impl App {
             Some(_) => return self.on_overlay_key(k),
             None => {}
         }
+        if k.code==KeyCode::Esc && self.zoomed.is_some() && !self.child_capture() {
+            let editing = self.leaves.get(self.focus).and_then(|v|self.pstate.get(v)).is_some_and(|s|
+                s.editing.is_some() || !s.search.is_empty() || (s.detail_focus && s.detail.as_deref().is_some_and(|d|d.editing.is_some() || !d.search.is_empty())));
+            if !editing { self.unzoom(); return; }
+        }
         if let Some(until) = self.repeat_until.take() {
             let repeat = keys::name(&k).filter(|_| std::time::Instant::now() < until && !is_prefix)
                 .and_then(|n| self.binding_for(&n, &self.ctx_leaf(self.focus))).filter(|b| b["repeat"] == true);
@@ -1574,7 +1579,7 @@ impl App {
 
     /// The kind actually drawn for a view: its own, or its fallback's when this client can't render it.
     fn view_kind(&self, view: &str) -> String {
-        if view == SAFE_MODE_VIEW { return "panel".into(); }
+        if view == SAFE_MODE_VIEW || view == panel::SIZE_DETAILS_VIEW || view.starts_with("@status:") { return "panel".into(); }
         let Some(shown) = self.shown_view(view).0 else {
             // Keep existing unsupported views distinct from missing views (popup replies may await the latter).
             return if self.ws.entries.contains_key(&format!("view/{}",self.real_view(view))) { "placeholder".into() } else { String::new() };
@@ -1625,6 +1630,12 @@ impl App {
 
     fn panel_source(&self, view: &str) -> Arc<Value> {
         if view=="@popup"{let source=self.input_source_id(view);if source!=view{return self.panel_source(&source);}}
+        if let Some(source) = view.strip_prefix("@status:") {
+            let value = self.panel_value(source);
+            let state = self.pstate.get(source).cloned().unwrap_or_default();
+            return Arc::new(panel::status_panel(&panel::status_items(&value, &state)));
+        }
+        if view==panel::SIZE_DETAILS_VIEW { return Arc::new(panel::size_details()); }
         if view==SAFE_MODE_VIEW { return Arc::new(self.safe_chooser_value()); }
         if let Some(value) = self.panel_values.lock().unwrap().get(view).cloned() { return value; }
         // A pane keeps its view id; its content may come from the view's fallback (D29).
@@ -2207,6 +2218,18 @@ impl App {
 
     /// Run one of a panel's `title_actions` (a click on it, or `client.panel {action: "title"}`): its menu, or its
     /// command in the panel's context.
+    fn status_action(&mut self, view: &str, mut ctx: Value, at: Option<Position>) {
+        let value = self.panel_value(view);
+        let state = self.pstate.get(view).cloned().unwrap_or_default();
+        let items = panel::status_items(&value, &state);
+        ctx["panel"] = json!(view); ctx["panel_view"] = json!(self.real_view(view));
+        if let Some(action) = items.first().filter(|_|items.len()==1).and_then(panel::status_action) { self.activate_item(Item::from_entry(&action), ctx, at); }
+        else if !items.is_empty() {
+            self.pstate.remove("@popup");
+            self.open_over(Overlay::Popup { view:format!("@status:{view}"), width:72, ctx });
+        }
+    }
+
     fn title_action(&mut self, view: &str, action: &Value, ctx: Value, at: Option<Position>) {
         let mut ctx = ctx;
         ctx["panel"] = json!(view);
@@ -2961,6 +2984,10 @@ impl App {
 
     /// Run an item: prompt or pick first if it asks to.
     fn activate_item(&mut self, item: Item, ctx: Value, at: Option<Position>) {
+        let mut ctx = ctx;
+        if let Some(source) = ctx["panel_view"].as_str().and_then(|s| s.strip_prefix("@status:")).map(String::from) {
+            ctx["panel"] = json!(source); ctx["panel_view"] = json!(self.real_view(&source));
+        }
         if let Some(prompt) = item.input.clone() {
             // Input is empty unless its author explicitly supplies text or a context source.
             let text = item.prefill.as_str().or_else(|| item.prefill["context"].as_str().and_then(|field| ctx[field].as_str())).unwrap_or_default().to_string();
@@ -3153,6 +3180,8 @@ impl App {
                         }
                     }
                     "activate" => { let (key, view) = (key.clone(), view.clone()); self.panel_key(&key, &view, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx.clone()); }
+                    "status" => { self.status_action(&key.clone(), ctx.clone(), None); }
+                    "size_details" => {self.pstate.remove("@popup");self.open_over(Overlay::Popup{view:panel::SIZE_DETAILS_VIEW.into(),width:48,ctx:ctx.clone()});}
                     // One of the panel's `title_actions` (`index`, default the first), for a key.
                     "title" => {
                         let i = args["index"].as_u64().unwrap_or(0) as usize;
@@ -3360,6 +3389,15 @@ impl App {
     fn on_mouse_inner(&mut self, m: MouseEvent) -> bool {
         let pos = Position { x: m.column, y: m.row };
 
+        // A Stack child's title is outside its body leaf. Its explicit status control takes precedence over
+        // the surrounding title's collapse action, but never over an overlay or a captured gesture.
+        if self.overlay.is_none() && self.stack_drag.is_none() && !self.child_capture() && matches!(m.kind,MouseEventKind::Down(MouseButton::Left))
+            && !self.hit.leaves.iter().any(|(_,outer,_)|outer.contains(pos)) {
+            if let Some((_,view,action))=self.hit.title_actions.iter().find(|(r,_,_)|r.contains(pos)).cloned() {
+                let ctx=if let Some(idx)=self.hit.leaves.iter().position(|(key,_,_)|key==&view){self.focus=idx;self.stack_title=None;self.ctx_leaf(idx)}else{json!({"view":self.real_view(&view)})};
+                self.title_action(&view,&action,ctx,Some(pos));return true;
+            }
+        }
         if let Some(changed)=self.stack_mouse(m){return changed;}
 
         // Resizing a split: preview locally, commit once on release.
@@ -3769,6 +3807,11 @@ impl App {
         ctx["panel"] = json!(key);
         ctx["panel_view"] = json!(view);
         let Some(root_hits) = self.hit.panels.get(key) else { return false };
+        let details = root_hits.tiny_details.iter().chain(root_hits.detail.iter().flat_map(|hits| &hits.tiny_details)).any(|rect|rect.contains(pos));
+        if details {
+            if button==MouseButton::Left {self.pstate.remove("@popup");self.open_over(Overlay::Popup{view:panel::SIZE_DETAILS_VIEW.into(),width:48,ctx});}
+            return true;
+        }
         let zoom = root_hits.zooms.iter().chain(root_hits.detail.iter().flat_map(|hits| &hits.zooms)).any(|rect|rect.contains(pos));
         if zoom {
             if button==MouseButton::Left {self.run_command("client.zoom",json!({"view":key}),ctx,Some(pos));}
@@ -4289,6 +4332,7 @@ impl App {
 
     fn draw_view_buffer(&mut self, f: &mut Paint, view: &str, rect: Rect, focused: bool, pal: &Palette, icons: &Icons) -> Option<(u16, u16)> {
         let border = pal.border(focused);
+        let zoomed = self.zoomed.as_deref() == Some(view);
         let unframed=self.hit.viewports.get(view).is_some_and(|v|v.unframed);
         let frame_title_visible=self.hit.viewports.get(view).is_none_or(|v|v.crop.y==0);
         let Some(original) = self.ws.entries.get(&format!("view/{}",self.real_view(view))).cloned() else {
@@ -4327,7 +4371,13 @@ impl App {
                     None => format!(" {rid} (gone) "),
                 };
                 let title_style = if title.contains("unknown command") { Style::new().fg(pal.dim) } else { Style::new() };
-                let block = if unframed {Block::default()}else if frame_title_visible{Block::bordered().title(Span::styled(title, title_style)).border_style(border)}else{Block::bordered().border_style(border)};
+                let mut block = if unframed {Block::default()}else if frame_title_visible{Block::bordered().title(Span::styled(title, title_style)).border_style(border)}else{Block::bordered().border_style(border)};
+                if zoomed && !unframed && frame_title_visible && rect.width >= 14 {
+                    let label = if rect.width >= 30 { " [Unzoom] Esc back " } else { " [Unzoom] " };
+                    let start = rect.right().saturating_sub(label.len() as u16 + 1);
+                    block = block.title(Line::styled(label,pal.style(Some("control"))).right_aligned());
+                    self.hit.title_actions.push((Rect::new(start+1,rect.y,8,1),view.into(),json!({"command":"client.zoom","args":{"enabled":false}})));
+                }
                 let mut inner = block.inner(rect);
                 let (block,frame_rect)=clip_frame(block,rect,f.buffer_mut().area,unframed);
                 f.render_widget(block, frame_rect);
@@ -4457,8 +4507,28 @@ impl App {
                 let mut block = if frame_title_visible{Block::bordered().title(format!(" {title} ")).border_style(border)}else{Block::bordered().border_style(border)};
                 // The frame's right end: `title_actions` as small buttons, then `title_right`, a short status (an
                 // agent's state) in `title_right_style`. One right-aligned title, so the buttons' cells are known.
-                let actions: Vec<Value> = v["title_actions"].as_array().into_iter().flatten()
+                let mut actions: Vec<Value> = v["title_actions"].as_array().into_iter().flatten()
                     .filter(|a| a["text"].as_str().is_some_and(|t| !t.is_empty()) && (a["command"].is_string() || a["menu"].is_array())).cloned().collect();
+                if zoomed {
+                    actions.retain(|a|a["command"]!="client.zoom");
+                    actions.insert(0,json!({"text":"Unzoom","style":"control","command":"client.zoom","args":{"enabled":false}}));
+                }
+                let state = self.pstate.get(view).cloned().unwrap_or_default();
+                let tiny = panel::rows(&v,&state).iter().any(|r|panel::kind(&r.item)=="composer"&&r.item["_tui_tiny"]==true);
+                let tiny_title = tiny && !unframed && frame_title_visible && rect.width >= 32 + icons::width(v["title_right"].as_str().unwrap_or(""));
+                if tiny_title {
+                    if !zoomed {actions.insert(0,json!({"text":"Zoom","style":"control","command":"client.zoom","args":{"view":view,"enabled":true}}));}
+                    actions.push(json!({"text":"Details","style":"control","command":"client.panel","args":{"action":"size_details"}}));
+                }
+                let status = panel::status_items(&v, &state);
+                let reserved = unicode_width::UnicodeWidthStr::width(v["title_right"].as_str().unwrap_or("")) + 10
+                    + actions.iter().map(|a|unicode_width::UnicodeWidthStr::width(a["text"].as_str().unwrap_or(""))+3).sum::<usize>();
+                if let Some(control)=panel::status_control(&status,(rect.width as usize).saturating_sub(reserved),rect.width<60,icons) {actions.push(control);}
+                let hint_width: usize = actions.iter().map(|a| unicode_width::UnicodeWidthStr::width(a["text"].as_str().unwrap_or(""))+3).sum::<usize>()
+                    + unicode_width::UnicodeWidthStr::width(v["title_right"].as_str().unwrap_or("")) + 14;
+                let zoom_hint = zoomed && rect.width as usize > hint_width;
+                let mut status_lifted = self.hit.title_actions.iter().any(|(_,key,a)|key==view&&a["args"]["action"]=="status");
+                let mut tiny_title_drawn = false;
                 let mut right: Vec<Span> = Vec::new();
                 let mut spots: Vec<(u16, u16, Value)> = Vec::new();
                 let mut at = 0u16;
@@ -4467,8 +4537,14 @@ impl App {
                     let w = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
                     right.push(Span::raw(" "));
                     spots.push((at + 1, w, a.clone()));
-                    right.push(Span::styled(label, pal.style(Some(a["style"].as_str().unwrap_or("accent")))));
+                    let style = pal.style(Some(a["style"].as_str().unwrap_or("accent")));
+                    if let Some(glyph) = a["_status_glyph"].as_str() {
+                        right.push(Span::styled("[", style));
+                        right.push(Span::styled(glyph.to_string(),pal.style(a["_status_style"].as_str())));
+                        right.push(Span::styled(label[1+glyph.len()..].to_string(),style));
+                    } else { right.push(Span::styled(label, style)); }
                     at += 1 + w;
+                    if zoom_hint && a["text"]=="Unzoom" { right.push(Span::styled(" Esc back",pal.style(Some("dim")))); at+=9; }
                 }
                 if let Some(status) = v["title_right"].as_str().filter(|s| !s.is_empty()) {
                     let style = v["title_right_style"].as_str().map(|s| pal.style(Some(s))).unwrap_or_else(|| pal.style(None));
@@ -4481,7 +4557,7 @@ impl App {
                     // Drawn ending one cell before the frame's corner.
                     let start = (rect.x + rect.width).saturating_sub(1 + at);
                     if rect.width > at + 4 {
-                        for (dx, w, a) in spots { self.hit.title_actions.push((Rect::new(start + dx, rect.y, w, 1), view.to_string(), a)); }
+                        for (dx, w, a) in spots { status_lifted |= a["args"]["action"] == "status"; tiny_title_drawn |= a["args"]["action"] == "size_details"; self.hit.title_actions.push((Rect::new(start + dx, rect.y, w, 1), view.to_string(), a)); }
                     }
                     block = block.title(Line::from(right).right_aligned());
                 }
@@ -4492,6 +4568,8 @@ impl App {
                 f.render_widget(block, frame_rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
                 st.spinner_frame = self.spinner.frame;
+                let v = if !status_lifted && !status.is_empty() { Arc::new(panel::inline_status(&v)) } else { v };
+                let v = if tiny_title_drawn {Arc::new(panel::title_recovery(&v))}else{v};
                 let hits = self.render_panel(view, f.buffer_mut(), inner, &v, &mut st, focused, pal, icons);
                 if !self.hit.viewports.contains_key(view) {self.highlight_panel(view, &hits, f.buffer_mut());}
                 self.pstate.insert(view.to_string(), st);
@@ -4547,6 +4625,13 @@ impl App {
             spans.push(Span::styled(format!(" {}",panel::PANE_TOO_SMALL),pal.style(Some("warn"))));
             f.render_widget(Paragraph::new(Line::from(spans)),area);
             return;
+        }
+        if area.width <= 40 && self.connected && !self.ws.safe_mode && !self.owner_unset && !self.recovery_only && self.snapshot_retries==0
+            && self.ws.backend_notice.is_none() && self.ws.extensions.values().all(|e|e["status"]!="failed") && self.message.is_empty()
+            && self.leaves.get(self.focus).and_then(|v|self.hit.viewports.get(v)).is_none_or(|v|v.safe) {
+            spans.truncate(1);
+            spans.push(Span::styled(format!("{} menu",self.key_labels(&self.prefix())),pal.style(Some("muted"))));
+            f.render_widget(Paragraph::new(Line::from(spans)),area); return;
         }
         if self.ws.safe_mode {
             spans.push(Span::styled(" SAFE MODE ", pal.badge(Some("warn"))));
@@ -4663,7 +4748,7 @@ impl App {
         let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.bottom().saturating_sub(rows + 3), width: w, height: rows + 2 };
         cover_panel_spinners(&mut self.hit.panels, r);
         f.render_widget(Clear, r);
-        let block = Block::bordered().title(format!(" {prompt} ")).title_bottom(if keys::shift_enter_reported() { " Enter send · Shift-Enter new line · Escape cancel " } else { " Enter send · Alt-Enter new line · Escape cancel " }).border_style(Style::new().fg(pal.prompt));
+        let block = Block::bordered().title(format!(" {prompt} ")).title_bottom(if keys::shift_enter_reported() { " Enter send · Shift-Enter new line · Esc close " } else { " Enter send · Alt-Enter new line · Esc close " }).border_style(Style::new().fg(pal.prompt));
         let inner = block.inner(r);
         f.render_widget(block, r);
         let first = cl.saturating_sub(inner.height as usize - 1);
@@ -4681,7 +4766,8 @@ impl App {
     fn draw_popup(&mut self, f: &mut Frame, area: Rect, pal: &Palette, icons: &Icons, view: &str, width: u16) {
         {
             let view = view.to_string();
-            let v = self.panel_value(&view);
+            let source = self.panel_value(&view);
+            let v = if panel::status_items(&source,&self.pstate.get("@popup").cloned().unwrap_or_default()).is_empty() {source}else{Arc::new(panel::inline_status(&source))};
             let mut st = self.pstate.remove("@popup").unwrap_or_default();
             let w = width.max(20).min(area.width);
             // Size to the largest page so switching pages doesn't jump.
@@ -4698,7 +4784,7 @@ impl App {
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .title(Span::styled(format!(" {title} "), pal.style(Some("heading")).add_modifier(Modifier::BOLD)))
                 .title_bottom(Line::from(Span::styled(
-                    self.key_labels(if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "}else if panel::page_titles(&v).is_empty() { " ↑↓ move · Enter select · / filter · Esc close " } else { " ↑↓ move · Tab page · Enter select · / filter · Esc close " }),
+                    self.key_labels(if w < 60 {" Enter select · Esc close "}else if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "}else if panel::page_titles(&v).is_empty() { " ↑↓ move · Enter select · / filter · Esc close " } else { " ↑↓ move · Tab page · Enter select · / filter · Esc close " }),
                     pal.style(Some("dim")),
                 )).right_aligned())
                 .border_style(pal.border(true));
@@ -4783,7 +4869,7 @@ impl App {
         };
         cover_panel_spinners(&mut self.hit.panels, rect);
         f.render_widget(Clear, rect);
-        let block = Block::bordered().title(title).border_style(pal.border(true));
+        let block = Block::bordered().title(title).title_bottom(Line::from(" Esc close ").right_aligned()).border_style(pal.border(true));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
         let list_area = match query {
@@ -7478,6 +7564,59 @@ mod tests {
         assert!(!rows[0].expanded, "only the expander opens");
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
         assert_eq!(app.message, "running workspaces.open…", "keyboard activation is unchanged");
+    }
+
+    #[tokio::test]
+    async fn zoom_title_and_narrow_footer_name_the_way_back() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","title":"Pi","items":[{"text":"Hello"}]}}}}));
+        app.leaves=vec!["p".into()]; app.zoomed=Some("p".into());
+        for width in [20,40,80] {
+            app.hit=Hit::default();
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,10)).unwrap();
+            terminal.draw(|f| {app.draw_view(f,"p",Rect::new(0,0,width,9),true,&Palette::default(),&Icons::new(None,false));app.draw_status(f,Rect::new(0,9,width,1),&Palette::default(),&Icons::new(None,false));}).unwrap();
+            let line=|y| (0..width).map(|x|terminal.backend().buffer()[(x,y)].symbol()).collect::<String>();
+            assert!(line(0).contains("[Unzoom]"),"{}",line(0)); assert!(!line(0).contains("[Zoom]"));
+            assert_eq!(line(0).contains("Esc back"),width>=30);
+            if width==40 {assert!(line(9).contains("vqro ▾ Ctrl-g menu"),"{}",line(9));}
+            let rect=app.hit.title_actions.iter().find(|(_,_,a)|a["command"]=="client.zoom").unwrap().0;
+            app.hit.leaves=vec![("p".into(),Rect::new(0,0,width,9),Rect::new(1,1,width-2,7))];
+            app.on_mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:rect.x,row:rect.y,modifiers:KeyModifiers::NONE});
+            assert!(app.zoomed.is_none(),"Unzoom click");app.zoomed=Some("p".into());
+        }
+        app.on_key(KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE));assert!(app.zoomed.is_none());
+    }
+
+    #[tokio::test]
+    async fn status_chip_is_in_top_border_click_and_pane_key_open_same_list() {
+        let (mut app, _) = app();
+        let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/status-chip.json")).unwrap();
+        let mut panel = fixture["panel"].clone(); panel["kind"] = json!("panel"); panel["title_right"] = json!("● idle");
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":panel}}}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+        terminal.draw(|f| { app.draw_view(f,"p",Rect::new(0,0,40,10),true,&Palette::default(),&Icons::new(None,false)); }).unwrap();
+        let top: String = (0..40).map(|x| terminal.backend().buffer()[(x,0)].symbol()).collect();
+        assert!(top.contains("[✗ Send failed +2]"),"{top}");
+        assert!(top.find("Send failed").unwrap()<top.find("● idle").unwrap());
+        let (r,_,a) = app.hit.title_actions.iter().find(|(_,_,a)|a["args"]["action"]=="status").cloned().expect("status hit");
+        app.hit.leaves = vec![("p".into(),Rect::new(0,0,40,10),Rect::new(1,1,38,8))];
+        app.on_mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Left),column:r.x,row:r.y,modifiers:KeyModifiers::NONE});
+        assert!(matches!(app.overlay,Some(Overlay::Popup{..})),"several items open a client-local panel");
+        app.on_key(KeyEvent::new(KeyCode::Esc,KeyModifiers::NONE)); assert!(app.overlay.is_none());
+        app.leaves=vec!["p".into()];
+        app.ws.entries.insert("binding/status".into(),json!({"scope":"pane","key":"Enter","command":"client.panel","args":{"action":"status"}}));
+        app.on_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+        assert!(matches!(app.overlay,Some(Overlay::Popup{..})));
+        app.overlay=None;
+        app.ws.live.insert("p".into(),json!({"items":[{"id":"one","display_hint":"status","text":"Tests unavailable","style":"warn","command":"client.panel","args":{"action":"last"}},{"id":"a","text":"a"},{"id":"b","text":"b"}]}));
+        app.invalidate_panel("p");
+        app.title_action("p",&a,json!({"panel":"p","panel_view":"p"}),None);
+        assert!(app.overlay.is_none()); assert_eq!(app.pstate["p"].sel,1);
+        app.ws.live.insert("p".into(),json!({"items":[{"id":"one","display_hint":"status","text":"Tests unavailable","short":"⚠ Tests unavail.","style":"warn","command":"testing.show"}]}));
+        app.invalidate_panel("p"); app.hit=Hit::default();
+        terminal.draw(|f| {app.draw_view(f,"p",Rect::new(0,0,40,10),true,&Palette::default(),&Icons::new(None,false));}).unwrap();
+        let top: String=(0..40).map(|x|terminal.backend().buffer()[(x,0)].symbol()).collect();
+        assert!(top.contains("[⚠ Tests unavail.]"),"{top}");assert!(!top.contains("⚠ ⚠"));
     }
 
     #[tokio::test]

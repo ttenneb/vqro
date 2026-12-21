@@ -11,13 +11,17 @@ import { Palette } from "./theme";
 import { Terminals } from "./terminal";
 import { Spinner, labels as spinnerLabels, requested as spinnerRequested } from "./spinner";
 
-export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "fold", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer", "layout_stack@1", "adaptive_panel@1", "presentation_profile@1"];
+export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "fold", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer", "layout_stack@1", "adaptive_panel@1", "presentation_profile@1", "status_chip@1", "title_actions"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 const TINY_COMPOSER_HINT = "Pane too small — zoom to use";
+const SIZE_DETAILS_VIEW = "@size-details";
+const sizeDetails = () => ({kind:"panel",title:"Pane details",items:[
+  {type:"text",text:"More room needed",style:"heading",wrap:true},
+  ...["Your draft is kept.","Choose Zoom to continue.","Or make this pane taller."].map(text=>({type:"text",text,wrap:true}))]});
 
 export interface Rect { x: number; y: number; w: number; h: number }
-export interface Leaf { view: string; rect: Rect; inner: Rect; path: number[]; key?:string; clip?:Rect; title?:Rect; label?:Rect; chain?:string[]; profiles?:Json[]; stackId?:string; entryId?:string; plain?:boolean; paintToken?:string }
+export interface Leaf { view: string; rect: Rect; inner: Rect; path: number[]; key?:string; clip?:Rect; title?:Rect; label?:Rect; chain?:string[]; profiles?:Json[]; stackId?:string; entryId?:string; plain?:boolean; paintToken?:string; statusLifted?:boolean; tinyTitleRecovery?:boolean }
 interface WalkContext {chain:string[];leafPath:number[];clip:Rect;profiles:Json[];title?:Rect;label?:Rect;stackId?:string;entryId?:string;plain?:boolean}
 interface StackFrame { node:Json; path:number[]; rect:Rect; clip:Rect; outerClip:Rect; list:Rect; entries:Json[]; geometry:ReturnType<typeof stack.allocate>; state:stack.Local }
 interface StackHandle {rect:Rect; stackId:string; entryId:string; rows:number}
@@ -31,7 +35,7 @@ type Overlay =
   | { kind: "pick"; item: Json; ctx: Json; sel: number }
   | { kind: "popup"; view: string; width: number; ctx: Json }
   | { kind: "filter"; key: string; search?: string };  // search: typing a search in that view (feature search)
-type Hit = { rect: Rect; act: (e: MouseEvent) => void };
+type Hit = { rect: Rect; act: (e: MouseEvent) => void; statusKey?:string };
 type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number; foldToggle?:boolean };
 
 /** How long a popup waits for its view's entries event (see App.openPopup). */
@@ -401,12 +405,14 @@ export class App {
   }
 
   viewKind(view: string): string {
-    if (view === m.SAFE_MODE_VIEW) return "panel";
+    if (view === m.SAFE_MODE_VIEW || view===SIZE_DETAILS_VIEW || view.startsWith("@status:")) return "panel";
     const shown = this.shownView(view) ?? view;
     return this.ws.entries.get(`view/${shown}`)?.kind ?? "";
   }
 
   panelValue(view: string, dependencies?: Set<string>): Json {
+    if (view.startsWith("@status:")) { const source=view.slice(8); return m.statusPanel(m.statusItems(this.panelValue(this.viewForKey(source)),this.state(source).page)); }
+    if (view===SIZE_DETAILS_VIEW)return sizeDetails();
     if (view === m.SAFE_MODE_VIEW) return m.safeChooser(this.ws, this.safeSelected);
     const shown = this.shownView(view, dependencies) ?? view;
     if (!this.ws.entries.has(`view/${shown}`)) return {};
@@ -657,6 +663,7 @@ export class App {
 
   /** Run an item (menu entry, binding, row): prompt, pick or options first when it asks. */
   activate(item: Json, ctx: Json) {
+    if(typeof ctx.panel_view==="string"&&ctx.panel_view.startsWith("@status:")){const source=ctx.panel_view.slice(8);ctx={...ctx,panel:source,panel_view:this.viewForKey(source)};}
     if (Array.isArray(item.options)) {
       this.openOver({ kind: "menu", title: item.text ?? "", ctx, sel: 0, items: item.options.map((o: Json) => ({
         label: (o.value === item.value ? "● " : "  ") + (o.label ?? String(o.value)), command: item.command,
@@ -672,6 +679,18 @@ export class App {
     }
     if (item.pick === "resource") { this.openOver({ kind: "pick", item, ctx, sel: 0 }); return; }
     void this.run(item.command, item.args ?? {}, ctx);
+  }
+
+  statusAction(key: string, view: string, ctx: Json) {
+    const items=m.statusItems(this.panelValue(view),this.state(key).page);
+    const action=items.length===1?m.statusAction(items[0]):null;
+    if(action)this.activate(action,{...ctx,panel:key,panel_view:view});
+    else if(items.length){this.pstate.delete("@popup");this.openOver({kind:"popup",view:`@status:${key}`,width:72,ctx});}
+  }
+
+  titleAction(item: Json, ctx: Json) {
+    if(Array.isArray(item.menu))this.openOver({kind:"menu",title:"",items:item.menu,ctx,sel:0});
+    else this.activate(item,ctx);
   }
 
   openOver(o: Overlay) {
@@ -853,6 +872,9 @@ export class App {
             }
           }
         }
+        else if (args.action === "status") this.statusAction(outerKey,view,ctx);
+        else if (args.action === "size_details") {this.pstate.delete("@popup");this.openOver({kind:"popup",view:SIZE_DETAILS_VIEW,width:48,ctx});}
+        else if (args.action === "title") {const item=this.panelValue(view).title_actions?.[args.index??0];if(item)this.titleAction(item,ctx);else this.message=`client.panel: this panel has no title action ${args.index??0}`;}
         else if (args.action === "filter") this.overlay = { kind: "filter", key };
         else if (args.action === "search") { st.search = ""; st.searchHit = 0; this.overlay = { kind: "filter", key, search: ctx.panel_view ?? key }; }
         else if (args.action === "search_next" || args.action === "search_prev") this.searchStep(key, ctx.panel_view ?? key, args.action === "search_next" ? 1 : -1);
@@ -946,6 +968,10 @@ export class App {
     if (isPrefix && o?.kind !== "prefix") {this.stackDrag=null;if(this.mouseOwner){this.mouseOwner=null;this.message="Terminal capture ended locally for recovery; nothing replayed";} if (o?.kind === "input") this.closeOverlay(); this.overlay = { kind: "prefix", sel: 0 }; this.redraw(); return; }
     if(this.stackDrag){this.message="Resizing — release or Escape to cancel";this.redraw();return;}
     if (o) { this.overlayKey(o, name, k); this.redraw(); return; }
+    if(name==="Esc"&&this.zoomed&&!this.mouseOwner){
+      const key=this.leaves[this.focus]?this.keyOf(this.leaves[this.focus]):"",root=this.pstate.get(key),detail=root?.detailFocus?this.pstate.get(`${key}#detail`):null;
+      if(!root?.editing&&!root?.search&&!detail?.editing&&!detail?.search){this.zoomed=null;this.redraw();return;}
+    }
     // After a `repeat` binding: its key (or another `repeat` key) runs again without the prefix for a moment.
     const until = this.repeatUntil;
     this.repeatUntil = 0;
@@ -1704,7 +1730,10 @@ export class Screen extends Renderable {
       const titleVisible=intersect(title,clip),viewId=typeof entry.node?.view==="string"?a.shownView(entry.node.view)??entry.node.view:null;
       const v=viewId?m.merged(viewId,a.ws.entries,a.ws.live):null,resource=v?a.ws.resources.get(v.resource):null;
       const status=stack.titleStatus(entry,v,resource),badge=stack.declaredBadge({title_right:status.status,title_right_style:status.style})??{glyph:"●",role:"dim",text:""},word=clean(badge.text);
-      const statusW=Math.min(Math.max(0,title.w-5),width(word)),nameW=Math.max(0,title.w-5-statusW-(statusW?3:0)),name=clean(status.title),shownName=fit(name,nameW);
+      const sourceKey=typeof entry.node?.view==="string"?stack.occurrence(a.win.shown(a.ws)??"",[...(inherited?.chain??[]),node.id,entry.id],[],entry.node.view):null;
+      const control=sourceKey?statusControl(a,a.panelValue(entry.node.view),a.state(sourceKey).page,Math.max(0,title.w-10),title.w<60):null;
+      const chip=control&&!control.text.includes("…")?`[${clean(control.text)}]`:"",chipW=width(chip),rowW=title.w-(chipW?chipW+1:0);
+      const statusW=Math.min(Math.max(0,rowW-5),width(word)),nameW=Math.max(0,rowW-5-statusW-(statusW?3:0)),name=clean(status.title),shownName=fit(name,nameW);
       const label={x:title.x+5,y:title.y,w:nameW<2&&width(name)>nameW?0:Math.min(nameW,width(name)),h:1};
       if(titleVisible.h&&titleVisible.w) {
         const prefix=`${entry.expanded===false?"▸":"▾"} `;
@@ -1721,6 +1750,13 @@ export class Screen extends Renderable {
             {label:"Resize body…",input:`Body rows (${entry.min_rows??1}–${v?.kind==="terminal"?9999:65535})`,prefill:String(geometry.body_rows[i]),command:"client.stack",args:{action:"resize",stack_id:node.id,entry_id:entry.id}},
             ...a.ws.menuEntries("stack_child",a.stackContext(node.id,entry.id))]});
         }});
+        if(chip&&control&&sourceKey){
+          const rect={x:title.x+title.w-chipW,y:title.y,w:chipW,h:1};
+          if(intersect(rect,titleVisible).w===chipW){
+            text(buf,rect.x,rect.y,chip,a.pal.color("control"),a.pal.color("surface"));text(buf,rect.x+1,rect.y,control._status_glyph,a.pal.color(control._status_style),a.pal.color("surface"));
+            a.hits.push({rect,statusKey:sourceKey,act:()=>{const index=a.leaves.findIndex(l=>a.keyOf(l)===sourceKey);if(index>=0)a.focus=index;a.titleFocus=null;a.statusAction(sourceKey,entry.node.view,{...(index>=0?a.ctxLeaf(index):a.stackContext(node.id,entry.id)),panel:sourceKey,panel_view:entry.node.view});}});
+          }
+        }
       }
       const inner={x:list.x,y:title.y+1,w:geometry.width,h:geometry.body_rows[i]};
       this.walk(buf,entry.node,inner,[...path,i],out,{chain:[...(inherited?.chain??[]),node.id,entry.id],leafPath:[],clip,profiles:[node.profiles??{},...(inherited?.profiles??[])],title,label,stackId:node.id,entryId:entry.id,plain:true});
@@ -1755,12 +1791,37 @@ export class Screen extends Renderable {
     let title = (leaf.stackId?a.stacks.get(leaf.stackId)?.entries.find(e=>e.id===leaf.entryId)?.title:null)??a.viewTitle(leaf.view);
     if (kind === "panel"&&!leaf.stackId) title = a.panelValue(leaf.view).title ?? title;
     if (kind === "terminal") title = a.terminals.title(a.keyOf(leaf), title,leaf.view,!!leaf.stackId);
+    leaf.statusLifted=a.hits.some(h=>h.statusKey===a.keyOf(leaf));leaf.tinyTitleRecovery=false;
     if(!leaf.plain) {
       const badge=kind==="panel"?stack.declaredBadge(a.panelValue(leaf.view)):null;
       const badgeW=badge?Math.min(Math.max(0,leaf.rect.w-4),width(badge.text)+2):0;
-      text(buf, leaf.rect.x + 1, leaf.rect.y, fit(` ${clean(title)} `, Math.max(0,leaf.rect.w-2-(badgeW?badgeW+1:0))), title.startsWith("unknown command") ? a.pal.color("dim") : border);
+      const value=kind==="panel"?a.panelValue(leaf.view):{},ctx={...a.ctxLeaf(i),panel:a.keyOf(leaf),panel_view:leaf.view};
+      const zoomed=a.zoomed===a.keyOf(leaf);
+      const actions=(value.title_actions??[]).filter((item:Json)=>item.text&&(item.command||Array.isArray(item.menu))&&!(zoomed&&item.command==="client.zoom"));
+      if(zoomed)actions.unshift({text:"Unzoom",style:"control",command:"client.zoom",args:{enabled:false}});
+      const projected=kind==="panel"?a.effectiveValue(a.keyOf(leaf),leaf.view):{},tiny=(adaptive.isCompact(projected)||leaf.stackId)&&(leaf.inner.h<6||leaf.inner.w<12)&&m.declaredComposers(projected,FEATURES).rows.size>0;
+      if(tiny&&leaf.rect.w>=32+badgeW){
+        if(!zoomed)actions.unshift({text:"Zoom",style:"control",command:"client.zoom",args:{panel:a.keyOf(leaf),enabled:true}});
+        actions.push({text:"Details",style:"control",command:"client.panel",args:{action:"size_details"}});
+      }
+      const statuses=m.statusItems(value,a.state(a.keyOf(leaf)).page),status=statuses[0];
+      if(status){
+        const available=Math.max(0,leaf.rect.w-badgeW-10-actions.reduce((w:number,a:Json)=>w+width(a.text)+3,0));
+        const control=statusControl(a,value,a.state(a.keyOf(leaf)).page,available,leaf.rect.w<60);if(control)actions.push(control);
+      }
+      const hintWidth=actions.reduce((w:number,a:Json)=>w+width(a.text)+3,0)+badgeW+14;
+      if(zoomed&&leaf.rect.w>hintWidth)actions[0]={...actions[0],_hint:" Esc back"};
+      let end=leaf.rect.x+leaf.rect.w-1-(badgeW?badgeW+1:0);
+      for(const item of actions.slice().reverse()){const button=`[${clean(item.text)}]`,label=button+(item._hint??""),w=width(label);if(end-w<leaf.rect.x+4)continue;
+        const x=end-w;text(buf,x,leaf.rect.y,label,a.pal.color(item.style??"control"),a.pal.color("surface"));
+        if(item.args?.action==="status"){leaf.statusLifted=true;text(buf,x+1,leaf.rect.y,item._status_glyph,a.pal.color(item._status_style),a.pal.color("surface"));}
+        if(item.args?.action==="size_details")leaf.tinyTitleRecovery=true;
+        if(item._hint)text(buf,x+width(button),leaf.rect.y,item._hint,a.pal.color("dim"));
+        a.hits.push({rect:{x,y:leaf.rect.y,w:width(button),h:1},act:()=>a.titleAction(item,ctx)});end=x-1;
+      }
+      text(buf, leaf.rect.x + 1, leaf.rect.y, fit(` ${clean(title)} `, Math.max(0,end-leaf.rect.x-1)), title.startsWith("unknown command") ? a.pal.color("dim") : border);
       if(badge&&badgeW)paintStatus(a,buf,leaf.rect.x+leaf.rect.w-1-badgeW,leaf.rect.y,badgeW,badge);
-      leaf.label={x:leaf.rect.x+2,y:leaf.rect.y,w:Math.min(width(clean(title)),Math.max(0,leaf.rect.w-4-(badgeW?badgeW+1:0))),h:1};
+      leaf.label={x:leaf.rect.x+2,y:leaf.rect.y,w:Math.min(width(clean(title)),Math.max(0,end-leaf.rect.x-3)),h:1};
     }
     const first=a.hits.length;
     a.hits.push({ rect: visible, act: (e) => {
@@ -1979,6 +2040,12 @@ export class Screen extends Renderable {
   }
 }
 
+function statusControl(a:App,value:Json,page:number,cells:number,narrow:boolean):Json|null {
+  const items=m.statusItems(value,page),status=items[0];if(!status||cells<4)return null;
+  const error=status.style==="error",glyph=iconText(a,{name:error?"error":"blocked",text:error?"✗":"⚠"});
+  const item=narrow&&typeof status.short==="string"&&status.short.length>0&&[...status.short].length<=16?{...status,text:status.short}:status;
+  return {text:m.statusLabel(item,items.length-1,cells,glyph,width),style:"control",_status_glyph:glyph,_status_style:error?"error":"warn",command:"client.panel",args:{action:"status"}};
+}
 function iconText(a: App, icon: Json): string {
   if (typeof icon === "string") return icon;
   if (!isObj(icon)) return "";
@@ -2015,7 +2082,9 @@ function paintStatus(a:App,buf:OptimizedBuffer,x:number,y:number,w:number,badge:
 /** A panel: page bar, pinned toolbar, rows with selection and scrolling, descriptions, badges, chips, toggles. */
 function drawPanel(a: App, buf: OptimizedBuffer, area: Rect, key: string, view: string, focused: boolean) {
   a.paintedTinyComposers.delete(key);
-  const value=a.effectiveValue(key,view),leaf=a.leaves.find(l=>a.keyOf(l)===key);
+  const leaf=a.leaves.find(l=>a.keyOf(l)===key);
+  let value=a.effectiveValue(key,view);
+  if((!leaf||!leaf.statusLifted)&&m.statusItems(value,a.state(key).page).length)value=m.inlineStatus(value);
   if((leaf?.stackId||adaptive.isCompact(value))&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
     drawTooSmall(a,buf,area,key);return;
   }
@@ -2024,10 +2093,11 @@ function drawPanel(a: App, buf: OptimizedBuffer, area: Rect, key: string, view: 
 function drawTooSmall(a:App,buf:OptimizedBuffer,area:Rect,key:string) {
   a.paintedTinyComposers.add(key);
   if(area.h>0)text(buf,area.x,area.y,fit(TINY_COMPOSER_HINT,area.w),a.pal.color("warn"));
-  if(area.h>1&&area.w>0) {
+  if(area.h>1&&area.w>0&&!a.leaves.find(l=>a.keyOf(l)===key)?.tinyTitleRecovery) {
     const label=fit(area.w>=6?"[Zoom]":"Zoom",area.w);
     text(buf,area.x,area.y+1,label,a.pal.color("control"));
     a.hits.push({rect:{x:area.x,y:area.y+1,w:width(label),h:1},act:()=>a.clientCommand("client.zoom",{panel:key.replace(/#detail$/,""),enabled:true},{})});
+    if(area.w>=16){text(buf,area.x+7,area.y+1,"[Details]",a.pal.color("control"));a.hits.push({rect:{x:area.x+7,y:area.y+1,w:9,h:1},act:()=>{a.pstate.delete("@popup");a.openOver({kind:"popup",view:SIZE_DETAILS_VIEW,width:48,ctx:{panel:key,panel_view:a.viewForKey(key)}});}});}
   }
   if(area.h>2)text(buf,area.x,area.y+2,fit("Draft retained · read-only",area.w),a.pal.color("dim"));
 }
@@ -2141,7 +2211,7 @@ function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, v
   if(badge&&rw)paintStatus(a,buf,detail.x+detail.w-rw,detail.y,rw,badge);
   else if(rw) text(buf,detail.x+detail.w-rw,detail.y,fit(right,rw),p.color("badge_text"),p.color(selected.value.title_right_style ?? "surface"));
   const dbody = { x: detail.x, y: detail.y + 1, w: detail.w, h: detail.h - 1 };
-  drawValue(a, buf, dbody, `${key}#detail`, selected.value, focused && st.detailFocus);
+  drawValue(a, buf, dbody, `${key}#detail`, m.inlineStatus(selected.value), focused && st.detailFocus);
   const dl = a.listed.get(`${key}#detail`);
   if (dl) dl.area = dbody;
 }

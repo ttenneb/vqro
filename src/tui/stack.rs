@@ -720,6 +720,21 @@ impl App {
                 };
                 if title.height > 0 {
                     let status = self.stack_status(t);
+                    let chip = t["node"]["view"].as_str().and_then(|view| {
+                        let mut child_chain=chain.clone();child_chain.push((id.into(),entry.clone(),path.clone()));
+                        let candidate=occurrence_key(self.window.shown(&self.ws).as_deref().unwrap_or(""),&child_chain,&[],view);
+                        let candidate=self.occurrence_instance(&candidate);
+                        let source=if self.occurrences.contains_key(&candidate){candidate}else{view.to_string()};
+                        let value=self.panel_source(&source);
+                        let state=self.pstate.get(&source).cloned().unwrap_or_default();
+                        let items=panel::status_items(&value,&state);
+                        let action=panel::status_control(&items,usize::from(title.width.saturating_sub(10)),title.width<60,icons)?;
+                        let label=format!("[{}]",action["text"].as_str()?);
+                        if label.contains('…'){return None;}
+                        let w=icons::width(&label);
+                        let rect=Rect::new(title.right().saturating_sub(w),title.y,w,1);
+                        (rect.intersection(title)==rect&&title.width>=w+8).then_some((source,action,label,rect))
+                    });
                     let marker = if self.stack_title.as_ref() == Some(&(key.clone(), entry.clone()))
                     {
                         ">"
@@ -744,7 +759,7 @@ impl App {
                     let separator = if narrow { " " } else { " · " };
                     let separation = usize::from(icons::width(separator));
                     let fixed = usize::from(icons::width(&prefix)) + 1;
-                    let width = usize::from(title.width);
+                    let width = usize::from(title.width).saturating_sub(chip.as_ref().map(|(_,_,_,r)|usize::from(r.width)+1).unwrap_or(0));
                     let name_reserve =
                         if !status.title.is_empty() && width >= fixed + separation + 7 {
                             4
@@ -782,6 +797,11 @@ impl App {
                         title,
                         buf,
                     );
+                    if let Some((source,action,label,rect))=chip {
+                        buf.set_string(rect.x,rect.y,label,pal.style(Some("control")));
+                        if let Some(glyph)=action["_status_glyph"].as_str(){buf.set_string(rect.x+1,rect.y,glyph,pal.style(action["_status_style"].as_str()));}
+                        hit.title_actions.push((rect,source,action));
+                    }
                 }
                 if handle.height > 0 {
                     let active = self

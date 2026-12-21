@@ -16,6 +16,20 @@ test("fixed-cell split sizes use the shared wide/narrow allocation contract", as
   }
 });
 
+test("status chip lifts only for capable clients and preserves narrow conditions", async () => {
+  const f = await fixture("status-chip.json");
+  expect(m.statusItems(f.panel).map(i => i.id)).toEqual(f.order);
+  expect(m.rows(f.panel,0,"",{},[...m.BASE_FEATURES,"status_chip@1"]).map(r=>r.id)).toEqual(f.inline);
+  expect(m.rows(f.panel).map(r=>r.id)).toEqual(f.legacy);
+  const popup=m.rows(m.statusPanel(m.statusItems(f.panel)));
+  expect(popup.some(r=>r.item.text==="[Open testing]")).toBe(true);
+  expect(popup.filter(r=>r.item.text==="Details").every(r=>r.has_children&&!r.expanded)).toBe(true);
+  expect(m.rows(m.inlineStatus(f.panel),0,"",{},[...m.BASE_FEATURES,"status_chip@1"]).map(r=>r.id)).toEqual(f.legacy);
+  expect(m.statusLabel(f.panel.items[1],2,40,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavailable +2");
+  expect(m.statusLabel(f.panel.items[1],2,19,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavail. +2");
+  expect(m.statusLabel(f.panel.items[1],2,16,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavail.");
+});
+
 test("panels", async () => {
   const doc = await fixture("panels.json");
   expect(doc.base_features).toEqual(m.BASE_FEATURES);
@@ -392,6 +406,39 @@ test("OpenTUI hello binds owner or configured principal before sends", async () 
     Peer.connect=connect;
     if(original===undefined)delete process.env.VQRO_PRINCIPAL;else process.env.VQRO_PRINCIPAL=original;
   }
+});
+
+test("zoomed title offers Unzoom and Esc back at 40 and 80 columns", async () => {
+  mockRenderer();const {App,Screen}=await import("./app");
+  const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("view/p",{kind:"panel",title:"Pi",items:[{text:"Hello"}]});a.zoomed="p";
+  for(const w of [20,40,80]){
+    const leaf={view:"p",rect:{x:0,y:0,w,h:12},inner:{x:1,y:1,w:w-2,h:10},path:[]};a.leaves=[leaf];a.hits=[];
+    const drawn:any[]=[];(screen as any).pane({drawText:(s:string,x:number,y:number)=>drawn.push({s,x,y}),fillRect(){}} as any,leaf,0);
+    expect(drawn.some(d=>d.y===0&&d.s.includes("[Unzoom]"))).toBe(true);
+    expect(drawn.some(d=>d.y===0&&d.s.includes("Esc back"))).toBe(w>=30);
+    const control=drawn.find(d=>d.y===0&&d.s.includes("[Unzoom]"));
+    a.onMouse({type:"down",button:0,x:control.x,y:control.y,modifiers:{},preventDefault(){}} as any);
+    expect(a.zoomed).toBeNull();a.zoomed="p";
+  }
+  a.onKey({name:"escape"} as any);expect(a.zoomed).toBeNull();
+});
+
+test("status chip top-border button uses click and pane-scoped keyboard and Esc", async () => {
+  mockRenderer();const {App,Screen,FEATURES}=await import("./app");
+  const f=await fixture("status-chip.json");
+  const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("view/p",{...f.panel,kind:"panel",title_right:"● idle"});
+  expect(FEATURES).toContain("status_chip@1");
+  const leaf={view:"p",rect:{x:0,y:0,w:40,h:12},inner:{x:1,y:1,w:38,h:10},path:[]};a.leaves=[leaf];
+  const drawn:any[]=[];(screen as any).pane({drawText:(s:string,x:number,y:number)=>drawn.push({s,x,y}),fillRect(){}} as any,leaf,0);
+  const chip=drawn.find(d=>d.y===0&&d.s.includes("[✗ Send failed +2]"));expect(chip).toBeDefined();
+  const hit=a.hits.find(h=>h.rect.y===0&&h.rect.x===chip.x);expect(hit).toBeDefined();hit!.act({type:"down",button:0} as any);
+  expect(a.overlay?.kind).toBe("popup");a.onKey({name:"escape"} as any);expect(a.overlay).toBeNull();
+  a.ws.entries.set("binding/status",{scope:"pane",key:"Enter",command:"client.panel",args:{action:"status"}});
+  a.onKey({name:"return"} as any);expect(a.overlay?.kind).toBe("popup");
+  a.overlay=null;a.ws.entries.set("view/p",{kind:"panel",items:[{display_hint:"status",text:"One",command:"client.panel",args:{action:"last"}},{text:"a"},{text:"b"}]});
+  a.clientCommand("client.panel",{action:"status"},{panel:"p",panel_view:"p"});expect(a.state("p").sel).toBe(1);expect(a.overlay).toBeNull();
 });
 
 // Ledger/identity unit cases do not run a renderer loop. Give each deliberate submission a real, fully
@@ -936,9 +983,10 @@ test("painted tiny compact composers refuse local input with a readable 50-colum
       const area=a.leaves[a.focus].inner;
       if(surface==="value"){a.paintedTinyComposers.delete("p");drawValue(a,buf as any,area,"p",a.panelValue("p"),true);expect(a.paintedTinyComposers.has("p")).toBe(true);}
       expect(cells[area.y].slice(area.x,area.x+area.w).join("").trimEnd()).toBe(fit(hint,area.w));
-      const zoom=fit(area.w>=6?"[Zoom]":"Zoom",area.w);
-      expect(cells[area.y+1].slice(area.x,area.x+area.w).join("").trimEnd()).toBe(zoom);
-      const actionPaint=draws.findLast(d=>d.s===zoom&&d.x===area.x&&d.y===area.y+1);expect(actionPaint?.fg).toBe(a.pal.color("control"));expect(actionPaint?.attr).toBe(attributes.NONE);
+      const zoom=fit(area.w>=6?"[Zoom]":"Zoom",area.w),titleZoom=draws.findLast(d=>d.s==="[Zoom]"&&d.y<area.y);
+      const zoomX=titleZoom?.x??area.x,zoomY=titleZoom?.y??area.y+1;
+      if(!titleZoom)expect(cells[area.y+1].slice(area.x,area.x+area.w).join("").trimEnd().startsWith(zoom)).toBe(true);
+      const actionPaint=draws.findLast(d=>d.s===(titleZoom?"[Zoom]":zoom)&&d.x===zoomX&&d.y===zoomY);expect(actionPaint?.fg).toBe(a.pal.color("control"));expect(actionPaint?.attr).toBe(attributes.NONE);
       c.recordSubmission("old submission");
       if(action==="history")a.composerCommand({panel:"p",row:"c",action:"previous"},{});
       else if(action==="paste")a.onPaste({bytes:new TextEncoder().encode("new text")} as any);
@@ -948,13 +996,54 @@ test("painted tiny compact composers refuse local input with a readable 50-colum
       a.ws.safeMode=true;(screen as any).status(buf,{x:0,y:height-1,w:50,h:1});const footer=cells[height-1].join("");
       expect(footer).toContain(hint);expect(footer.indexOf("vqro")).toBeLessThan(footer.indexOf("safe mode"));expect(footer.indexOf("safe mode")).toBeGreaterThanOrEqual(0);expect(footer.indexOf("safe mode")).toBeLessThan(footer.indexOf(hint));a.ws.safeMode=false;
       expect(a.guardComposer("p","c")).toBe(false);expect(a.message).toBe(hint);
-      a.onMouse({type:"down",button:0,x:area.x,y:area.y+1,modifiers:{},preventDefault(){}} as any);expect(a.zoomed).toBe("p");expect(calls).toEqual([]);
+      a.onMouse({type:"down",button:0,x:zoomX,y:zoomY,modifiers:{},preventDefault(){}} as any);expect(a.zoomed).toBe("p");expect(calls).toEqual([]);
       a.onKey({name:"g",sequence:"\u0007",ctrl:true} as any);expect(a.overlay?.kind).toBe("prefix");
       if(height===40) {
         a.overlay=null;a.ws.entries.set("layout/main",{view:"p"});(screen as any).renderSelf(buf);expect(a.paintedTinyComposers.has("p")).toBe(false);
         a.onKey({name:"x",sequence:"x"} as any);expect(c.editor.string()).toBe("retained draftx");expect(calls).toEqual([]);
       }
     } finally {a.spinner.finish();}
+  }
+});
+
+test("Stack status chip keeps caret and dot, with one/two conditions and narrow inline fallback",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const w of [12,40,80])for(const count of [1,2]){
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:w,height:16});
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",{presentation:"stack",id:"s",title:"Helpers",tabs:[{id:"a",title:"Agent",size:{cells:6},node:{view:"p"}}]});
+    const items:any[]=[{id:"older",display_hint:"status",text:"Tests unavailable",short:"Tests unavail.",style:"warn",command:"client.panel",args:{action:"last"}}];
+    if(count===2)items.push({id:"newer",display_hint:"status",text:"Send failed",style:"error",command:"client.panel",args:{action:"last"}});
+    items.push({id:"a",text:"first reply"},{id:"b",text:"last reply"});a.ws.entries.set("view/p",{kind:"panel",title_right:"● idle",items});
+    const drawn:any[]=[],buf={drawText:(s:string,x:number,y:number)=>drawn.push({s,x,y}),fillRect(){}};
+    try{
+      (screen as any).renderSelf(buf);const key=a.keyOf(a.leaves[0]),chip=drawn.find(d=>d.y===1&&d.s.startsWith(count===1?"[⚠ Tests":"[✗ Send failed +1]"));
+      expect(drawn.some(d=>d.y===1&&d.s==="●")).toBe(true);expect(drawn.some(d=>d.y===1&&d.s.includes("▾"))).toBe(true);
+      if(w===12){expect(chip).toBeUndefined();expect(a.listed.get(key)!.rows.some(r=>r.id==="older")).toBe(true);continue;}
+      expect(chip).toBeDefined();expect(a.listed.get(key)!.rows.some(r=>r.id==="older")).toBe(false);
+      a.onMouse({type:"down",button:0,x:chip.x,y:chip.y,modifiers:{},preventDefault(){}} as any);
+      if(count===1)expect(a.state(key).sel).toBe(1);else expect(a.overlay?.kind).toBe("popup");
+    }finally{a.spinner.finish();}
+  }
+});
+
+test("tiny Details uses title controls or Stack body fallback without losing the draft",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const stacked of [false,true]){
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:40,height:12});
+    a.ws.entries.set("workspace/active",{layout:"main"});
+    a.ws.entries.set("layout/main",stacked?{presentation:"stack",id:"s",title:"Helpers",tabs:[{id:"a",title:"Agent",size:{cells:3},node:{view:"p"}}]}:{split:"v",sizes:[{cells:6},1],children:[{view:"p"},{view:"other"}]});
+    a.ws.entries.set("view/p",{kind:"panel",title:"Pi",adaptive:{below_rows:18,below_cols:72},items:[{id:"c",type:"composer",prefill:"retained draft",command:"send",pin:"bottom",autofocus:true}]});a.ws.entries.set("view/other",{kind:"panel",items:[]});
+    const drawn:any[]=[],buf={drawText:(s:string,x:number,y:number)=>drawn.push({s,x,y}),fillRect(){}};
+    try{
+      (screen as any).renderSelf(buf);
+      a.composerOf(a.state(a.keyOf(a.leaves[0])),m.rows(a.panelValue("p")).find(r=>r.id==="c")!);
+      const detail=drawn.find(d=>d.s==="[Details]");expect(detail).toBeDefined();
+      if(!stacked)expect(detail.y).toBe(0);else expect(drawn.some(d=>d.s.includes("Agent"))).toBe(true);
+      a.onMouse({type:"down",button:0,x:detail.x,y:detail.y,modifiers:{},preventDefault(){}} as any);expect(a.overlay?.kind).toBe("popup");
+      const value=a.panelValue((a.overlay as any).view),body=JSON.stringify(value);
+      for(const line of ["More room needed","Your draft is kept.","Choose Zoom to continue.","Or make this pane taller."])expect(body).toContain(line);
+      a.onKey({name:"escape"} as any);expect(a.overlay).toBeNull();expect(a.state(a.keyOf(a.leaves[0])).composers.get("c")!.editor.string()).toBe("retained draft");
+    }finally{a.spinner.finish();}
   }
 });
 

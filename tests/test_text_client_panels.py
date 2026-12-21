@@ -28,6 +28,19 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_status_heading_has_actions_and_legacy_keeps_inline_rows(self):
+        import json
+        with open(os.path.join(ROOT, 'tests/fixtures/client/status-chip.json'), encoding='utf-8') as stream:
+            f = json.load(stream)
+        self.assertEqual([i['id'] for i in model.status_items(f['panel'])], f['order'])
+        self.assertEqual([r['id'] for r in model.rows(f['panel'])], f['legacy'])
+        c = client(f['panel'])
+        output = '\n'.join(c.view_lines('p'))
+        self.assertIn('status:', output)
+        self.assertIn('Open', output)
+        self.assertIn('do ', output)
+        self.assertNotIn('display_hint', output)
+
     def test_real_agent_source_has_you_without_a_history_setting_or_notice(self):
         import json
         with open(os.path.join(ROOT, 'tests/fixtures/client/agent-adaptive.json'), encoding='utf-8') as stream:

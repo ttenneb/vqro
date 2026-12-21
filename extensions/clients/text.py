@@ -22,7 +22,7 @@ import vqro_client_model as model  # noqa: E402
 from vqro_ext import Vqro, VqroError  # noqa: E402
 
 FEATURES = model.BASE_FEATURES + ["icon_names", "current_when", "markdown", "pin", "composer", "multiline", "facets", "sort", "columns",
-                                  "message", "fold", "card", "layout_stack"]
+                                  "message", "fold", "card", "layout_stack", "status_chip@1"]
 WIDTH = 100  # formatted text is laid out at this width
 HELP = """commands (numbers refer to the last listing):
   show                    this client's layout: stacks, tabs and numbered panes (* = focused)
@@ -434,6 +434,19 @@ class TextClient:
         missing = model.missing_for(value, FEATURES)
         if missing:
             return lines + [f"(missing: {', '.join(missing)}) this client cannot show this panel"]
+        for item in model.status_items(value, st['page']):
+            lines.append('status: ' + text_of(item.get('text')))
+            declared = model.status_action(item)
+            action = {k: v for k, v in (declared or {}).items() if k not in ('display_hint', 'children', 'actions')}
+            actions = [dict(type='chips', chips=[action], id=str(item.get('id', 'status')))] if declared else []
+            details = [{'id': str(item.get('id', 'status')) + '/details', 'text': 'Details', 'children': item['children'], 'expanded': False}] if item.get('children') else []
+            for row in model.rows({'items': actions + details}, open=st['open'], features=FEATURES):
+                if model.selectable(row['item']):
+                    self.listed.append(row)
+                line = self.row_line(len(self.listed), row, row['expanded'])
+                if row['item'].get('type') == 'chips':
+                    line += f'  (do {len(self.listed)}.1)'
+                lines.append(line)
         pages = value.get("pages") if isinstance(value.get("pages"), list) else []
         if pages:
             lines.append("pages: " + "  ".join(f"[{i + 1}:{text_of(p.get('title'))}{'*' if i == min(st['page'], len(pages) - 1) else ''}]" for i, p in enumerate(pages)))

@@ -65,6 +65,30 @@ pub fn list_detail(v: &Value, st: &State) -> bool { list_detail_for(v, st, SUPPO
 pub fn selected_detail(v: &Arc<Value>, st: &State) -> Option<(String, Value)> { selected_detail_for(v, st, SUPPORTED) }
 
 pub(super) const PANE_TOO_SMALL: &str = "Pane too small — zoom to use";
+pub(super) const SIZE_DETAILS_VIEW: &str = "@size-details";
+pub(super) fn status_control(items: &[Value], width: usize, narrow: bool, icons: &Icons) -> Option<Value> {
+    let mut item=items.first()?.clone(); if width<4{return None;}
+    let error=item["style"]=="error";
+    let icon=serde_json::json!({"name":if error{"error"}else{"blocked"},"text":if error{"✗"}else{"⚠"}});
+    let glyph=icons.resolve(&icon).unwrap_or("!");
+    if narrow {if let Some(short)=item["short"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=16){item["text"]=serde_json::json!(short);}}
+    Some(serde_json::json!({"text":status_label(&item,items.len()-1,width,glyph),"style":"control","_status_glyph":glyph,"_status_style":if error{"error"}else{"warn"},"command":"client.panel","args":{"action":"status"}}))
+}
+pub(super) fn size_details() -> Value {
+    serde_json::json!({"kind":"panel","title":"Pane details","items":[
+        {"type":"text","text":"More room needed","style":"heading","wrap":true},
+        {"type":"text","text":"Your draft is kept.","wrap":true},
+        {"type":"text","text":"Choose Zoom to continue.","wrap":true},
+        {"type":"text","text":"Or make this pane taller.","wrap":true}]})
+}
+pub(super) fn title_recovery(value: &Value) -> Value {
+    fn walk(value: &mut Value) {
+        if !value.is_object(){return;}
+        if value["type"]=="composer" {value["_tui_title_recovery"]=Value::Bool(true);}
+        for field in ["items","toolbar","pages","children"] {if let Some(rows)=value[field].as_array_mut(){for row in rows {walk(row);}}}
+    }
+    let mut value=value.clone();walk(&mut value);value
+}
 
 #[derive(Default)]
 pub struct Hits {
@@ -99,6 +123,7 @@ pub struct Hits {
     pub latest: Option<Rect>,
     /// Local recovery controls, independent of a composer's refused input hits.
     pub zooms: Vec<Rect>,
+    pub tiny_details: Vec<Rect>,
     /// Inline row buttons (`actions`): rect, row index, action index.
     pub actions: Vec<(Rect, usize, usize)>,
     /// Table action overflow labels: rect and row index; opens the row's complete menu.
@@ -133,6 +158,7 @@ impl Hits {
         self.column_sorts.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.zooms.retain_mut(|r|rect(r,clip,dx,dy));
+        self.tiny_details.retain_mut(|r|rect(r,clip,dx,dy));
         self.column_actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.composers.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.surfaces.retain_mut(|(r,_,complete)|{*complete &= r.intersection(clip)==*r;rect(r,clip,dx,dy)});
@@ -498,7 +524,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
                 let mut child=st.detail.take().unwrap_or_default();
                 child.spinner_frame = st.spinner_frame;
                 hits.detail_owner=Some(id.clone());
-                hits.detail=Some(Box::new(render(buf,body,&Arc::new(value),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
+                hits.detail=Some(Box::new(render(buf,body,&Arc::new(inline_status(&value)),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
                 st.detail=Some(child);hits.detail_area=Some(detail);
             }else{buf.set_string(detail.x,detail.y,"Select an item for details",pal.style(Some("dim")));}
         }
@@ -1003,6 +1029,8 @@ pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>
         draw_compact_composer(&mut canvas,rect,&item,index,&mut recovery,pal,state.composers.get(&row.id).map(|c|(c,false)));
         hits.zooms.retain(|zoom|!zoom.intersects(rect));
         hits.zooms.extend(recovery.zooms);
+        hits.tiny_details.retain(|r|!r.intersects(rect));
+        hits.tiny_details.extend(recovery.tiny_details);
         hits.text.lines.retain(|line|line.rect.intersection(rect).height==0);
     }}
     hits.rows.retain(|(_,i)|!paused.contains(i));hits.composers.retain(|(_,i,_)|!paused.contains(i));hits.chips.retain(|(_,i,_)|!paused.contains(i));hits.actions.retain(|(_,i,_)|!paused.contains(i));
@@ -1021,11 +1049,16 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
     if row.height==0{return;}
     if item["_tui_tiny"]==true {
         buf.set_stringn(row.x,row.y,PANE_TOO_SMALL,row.width as usize,pal.style(Some("warn")));
-        if row.height>1&&row.width>0 {
+        if row.height>1&&row.width>0&&item["_tui_title_recovery"]!=true {
             let zoom=Rect::new(row.x,row.y+1,row.width.min(6),1);
             let label=if row.width>=6{"[Zoom]"}else{"Zoom"};
             buf.set_stringn(zoom.x,zoom.y,label,zoom.width as usize,pal.style(Some("control")));
             hits.zooms.push(zoom);
+            if row.width>=16 {
+                let details=Rect::new(row.x+7,row.y+1,9,1);
+                buf.set_stringn(details.x,details.y,"[Details]",9,pal.style(Some("control")));
+                hits.tiny_details.push(details);
+            }
         }
         let mut preview=2;
         if let Some(status)=c.status(){if row.height>preview{buf.set_stringn(row.x,row.y+preview,status,row.width as usize,pal.style(Some("warn")));preview+=1;}}

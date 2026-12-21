@@ -1777,6 +1777,10 @@ reconcile later with their full set (`exclusive=True`). Other runtimes should fo
   `tab_title` is the current/innermost tab's title, or null when none exists. Use `layout_version` as `expect`.
 - Client-side commands (mechanism, never sent to the core): `client.menu {where}`, `client.prefix`, `client.palette`,
   `client.zoom` (toggle: the focused pane fills this window; per window, not workspace state; moving focus leaves it).
+  Rust and OpenTUI label the zoomed pane's title control Unzoom, with Esc back when room permits. Esc leaves zoom
+  after any active popup, search or composer editing state has been dismissed. Tiny-pane recovery offers Zoom and
+  Details in the title when they fit; unframed Stack children and narrow frames keep body controls instead.
+  Details is a read-only client-local panel; it never changes or submits the retained draft.
 - More client-side commands, so bindings can reach what the prefix keys do: `client.focus {dir: next|prev|left|right|
   up|down|last}` (directions pick the adjacent pane; `last` returns to the pane focused before this one, if it is
   still shown), `client.tab {to: next|prev|<n>}` (n counts from 1, in the tab group
@@ -2060,6 +2064,27 @@ New row types, components and view kinds are progressive enhancements: every cli
 - **Chips `align: "right"`**: in a chips row (a toolbar's, typically), these chips sit at the right end of the
   line when all fit on one; otherwise every chip wraps in order. Buttons go left and filters right, on one line.
 - **Chip `short`**: a short label (an icon, "/") used when the row's chips don't fit on one line.
+- **Status items** (optional feature `status_chip@1`): an ordinary panel item may carry
+  `display_hint: "status"`, `text` (the condition headline), `short` (optional, at most 16 characters),
+  `style: "warn"|"error"`, an optional ordinary `command` + `args` action, and collapsed `children` (Details).
+  An optional single `actions:[{label, command, args?}]` supplies the button label (e.g. Open testing); existing
+  `text` labels are accepted too. With none, the button says Open and uses the item's command/args.
+  If both forms are supplied, they must name the same action. No count field or duplicate inline copy is needed.
+  Rust and OpenTUI lift these items from the current page's item flow into **one** bracketed control in the
+  pane's top border, immediately before `title_right`. Unframed Stack children use the right side of the existing
+  child title row, without moving its caret or status dot. If even the short condition cannot fit there, the
+  item stays inline rather than disappearing. Its glyph resolves through the active icon set
+  (`blocked` / `error`, fallback `⚠` / `✗`) and semantic palette; no producer colour or glyph is required.
+  Errors precede warnings; within a severity the last declared item is newest. Producers order items accordingly.
+  The headline (or `short` in narrow panes) is followed by `+N` for additional conditions. Clients drop the count
+  before clipping the condition, at grapheme boundaries. Clicking it or invoking pane-scoped
+  `client.panel {action:"status"}` (bind Enter in the desired pane scope) runs the one item's action; several
+  items open a small client-local Problems panel, with each headline, action button and collapsed Details.
+  Esc closes that panel. Actions retain the originating pane context, not a new core view's identity.
+  The text client puts all status items and their numbered `do` actions in its heading/status area.
+  No core API, transaction or persisted view is added. Unsupported clients ignore the hint and show the ordinary
+  inline item with its ordinary action and children; do not publish a duplicate inline copy. A single item without
+  a command opens its Details instead. Do not put the entire panel behind `requires:["status_chip@1"]` merely to use the hint.
 - **Panel `title_right`** (and `title_right_style`, a semantic style): a short status at the right end of the
   pane's frame, e.g. an agent's "● idle".
 - **Panel `title_actions`** (feature `title_actions`): `[{text, command, args?, input?} | {text, menu}]`. Small
@@ -2093,7 +2118,8 @@ New row types, components and view kinds are progressive enhancements: every cli
 - **"↓ Latest · End"**: the client draws it at the bottom right of a following list (`follow: true`) scrolled away
   from its newest rows. A click or End goes back and follows again. Panels need nothing for it.
 - Clients without these show chips in order with their full labels, the plain title, and no buttons (the menu
-  stays). The Rust TUI implements them all; the text client and OpenTUI do not draw `title_actions` yet.
+  stays). The Rust TUI implements them all; OpenTUI also draws `title_actions`. The text client does not draw
+  title buttons.
 
 ### Formatted text and bottom-pinned rows (D29)
 
