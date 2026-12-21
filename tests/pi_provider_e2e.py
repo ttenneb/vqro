@@ -573,16 +573,61 @@ class E2E:
         self.ui('new-session', '-d', '-s', 'ui', '-x', '150', '-y', '36', '/usr/bin/env', '-i',
                 *[key+'='+value for key, value in self.env.items()], str(self.args.vqro), 'tui')
         self.ui_running = True
-        self.ui_frame('gone-agent', 'Agent gone')  # its tab is drawn dim (tabs `state` hint), title unchanged
-        self.call('command.invoke', {'name': 'sidebar.toggle'})
-        self.ui_frame('ended-sidebar', 'ended')
-        self.call('command.invoke', {'name': 'sidebar.close_ended'})
-        def cleaned():
+        panel_view = 'agents-' + rid
+        def agent_tabs(node):
+            for tab in node.get('tabs', []):
+                if tab['node'].get('view') == panel_view:
+                    yield tab
+                yield from agent_tabs(tab['node'])
+            for child in node.get('children', []):
+                yield from agent_tabs(child)
+        def gone_panel():
             snap = self.snapshot()
-            rows = snap.get('live', {}).get('sidebar', {}).get('items', [])
-            return not any(row.get('args', {}).get('resource') == host for row in sidebar_rows(rows))
-        self.wait(cleaned, 'ended host hidden after explicit cleanup')
-        self.ui_frame('cleaned-ended', 'main')
+            panel = snap.get('live', {}).get(panel_view, {})
+            tabs = [tab for key, entry in snap['entries'].items() if key.startswith('layout/')
+                    for tab in agent_tabs(entry['value'])]
+            # Resource absence + warning publication establish gone state; the
+            # tab hint drives dimming, without changing its title or adding a badge.
+            return panel if (self.resource(rid) is None and tabs
+                and all(tab.get('state') == 'gone' and tab['title'] == 'Pi '+rid for tab in tabs)
+                and any(row.get('style') == 'warn' and 'no longer connected' in row.get('text', '')
+                        for row in panel.get('items', []))) else None
+        gone = self.wait(gone_panel, 'gone agent publication and dim-tab state')
+        screen = self.ui_frame('gone-agent', 'no longer connected', 'Pi '+rid)
+        assert '[gone]' not in screen and '[ended]' not in screen, screen
+        self.log.append({'gone_panel': gone, 'tab_state': 'gone', 'tab_title': 'Pi '+rid})
+        prefs = self.snapshot()['entries'].get('doc/settings/sidebar', {}).get('value') or {}
+        old_width = prefs.get('width', 30)
+        if type(old_width) is not int or not 1 <= old_width <= 65535:
+            old_width = 30  # sidebar_width()'s fallback
+        # The old pass matched "Close ended tabs." in the agent pane, not this badge.
+        # Attribution: agent-restart/relay103-e2e/attribution/explanation.md (qualification evidence).
+        # Give this private fixture's long bridge name room for a REAL visible badge.
+        try:
+            self.call('command.invoke', {'name': 'sidebar.width', 'args': {'value': 40}})
+            self.call('command.invoke', {'name': 'sidebar.toggle'})
+            def ended_sidebar():
+                rows = self.snapshot().get('live', {}).get('sidebar', {}).get('items', [])
+                return [row for row in sidebar_rows(rows) if row.get('args', {}).get('resource') == host
+                        and row.get('style') == 'dim'
+                        and any(badge.get('text') == 'ended' for badge in row.get('badges', []))]
+            ended_rows = self.wait(ended_sidebar, 'dim ended host in sidebar publication')
+            screen = self.ui_frame('ended-sidebar', 'ended', 'Pi '+rid+' bridge')
+            label_prefix = ended_rows[0]['text'][:12]
+            assert any('ended' in line[:40] and label_prefix in line[:40]
+                       for line in screen.splitlines()), screen
+            self.log.append({'ended_sidebar': ended_rows, 'visible_badge': True, 'fixture_width': 40})
+            self.call('command.invoke', {'name': 'sidebar.close_ended'})
+            def cleaned():
+                snap = self.snapshot()
+                rows = snap.get('live', {}).get('sidebar', {}).get('items', [])
+                return not any(row.get('args', {}).get('resource') == host for row in sidebar_rows(rows))
+            self.wait(cleaned, 'ended host hidden after explicit cleanup')
+            self.ui_frame('cleaned-ended', 'main')
+        finally:
+            self.call('command.invoke', {'name': 'sidebar.width', 'args': {'value': old_width}})
+        assert self.snapshot()['entries']['doc/settings/sidebar']['value']['width'] == old_width
+        self.log.append({'sidebar_width_restored': old_width})
         self.log.append({'ended_ui': 'PASS', 'gone_agent': rid, 'ended_host': host, 'explicit_cleanup': True})
         self.stop_ui()
 
