@@ -2189,7 +2189,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   not workspace state, a transcript or delivery evidence. After local submission guards pass, before invoking
   the command, record trimmed nonempty submitted text, suppress consecutive duplicates and retain the newest
   100 entries. Send arguments remain literal and unchanged. Each entry is bounded by the existing input limit
-  (at most 64 KiB); no new disk persistence or transcript reads. Another client/window, client restart, or a
+  (at most 64 KiB); oversized submissions (including oversized prefills) refuse whole before invocation,
+  recovery admission or history mutation, and history recording independently rejects source text over 64 KiB.
+  No new disk persistence or transcript reads. Another client/window, client restart, or a
   new input identity starts with empty history; hiding/folding preserves it. Session/incarnation replacement
   never transfers history or drafts. Unknown/rejected outcomes do not remove submission history.
   Up/Down move through visual rows first (hard lines in the line-oriented text client). At the top visual row,
@@ -2198,8 +2200,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   browsing; otherwise it moves to hard-line end. Up recall positions the cursor at text start, Down recall at
   text end. First recall snapshots the unsent draft and cursor exactly; Down past the newest entry restores
   both. Oldest/newest boundaries are no-ops. Recall over the current input limit refuses whole without changing
-  draft, cursor or browsing position. Typing, deletion or paste exits browsing: the displayed edited entry
-  becomes the new draft and the saved draft is discarded; stored entries never change. Esc leaves editing
+  draft, cursor or browsing position. Successful typing, deletion or paste exits browsing: the displayed edited entry
+  becomes the new draft and the saved draft is discarded; refused/ignored edits preserve the saved draft and
+  browsing position, and stored entries never change. Esc leaves editing
   with displayed draft and browsing position kept. Recall changes text only, never controls, targets or send
   arguments, and never invokes a command. Tiny/paused input guards apply before recall; scoped bindings and
   recovery prefix keep precedence. This matches installed Pi's editor navigation/storage semantics, except

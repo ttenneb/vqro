@@ -749,11 +749,14 @@ class TextClient:
                     return self.ctx(i)
         return self.ctx()
 
+    def listed_occurrence_current(self):
+        occurrence = getattr(self, 'shown_identity', None)
+        return not occurrence or any(r['kind'] == 'view' and r['occurrence'] == occurrence for r in self.layout_outline())
+
     def activate(self, spec, rest):
         if not self.listed:
             return ["nothing listed: `view` a panel first"]
-        occurrence = getattr(self, 'shown_identity', None)
-        if occurrence and not any(r['kind'] == 'view' and r['occurrence'] == occurrence for r in self.layout_outline()):
+        if not self.listed_occurrence_current():
             self.listed = []
             return ['Stack occurrence is hidden; reveal and view that same child before acting (nothing sent)']
         row, _, chip = spec.partition(".")
@@ -859,6 +862,12 @@ class TextClient:
         target = args.get('panel') or ctx.get('panel') or self.shown
         if not target or self.kind_of(target) != 'panel':
             return ['no composer here']
+        if args.get('action') in ('previous', 'next'):
+            selector = ctx.get('occurrence')
+            if selector is not None and len(self.occurrence_matches(selector, target, layout=ctx.get('layout'))) != 1:
+                return ['input occurrence is hidden or stale; reveal and view that same input first']
+            if target == self.shown and not self.listed_occurrence_current():
+                return ['listed input occurrence is hidden or stale; view that same input first']
         declarations = model.declared_composers(self.panel_value(target), FEATURES)
         rid = args.get('row') or next(iter(declarations), None)
         if rid not in declarations:
@@ -913,6 +922,8 @@ class TextClient:
             return [f"composer: give the text after the row number (`\\n` for a new line); `set` chooses {', '.join(c['arg'] for c in model.composer_controls(item)) or 'controls'}"]
         if rest and c.insert(rest.replace("\\n", "\n")) == "refused":
             return ["too long: over the composer's size limit; nothing sent"]
+        if c.submission_error():
+            return [c.submission_error()]
         if not isinstance(item.get("command"), str):
             return ["this composer has no command"]
         ctx, args = self.action_context(), c.submit_args(item)
@@ -1051,6 +1062,9 @@ class TextClient:
                 spec, _, arg = rest.partition(" ")
                 return self.activate(spec, arg.strip())
             if cmd == "history":
+                if not self.listed_occurrence_current():
+                    self.listed = []
+                    return ['Stack occurrence is hidden; reveal and view that same child before acting (nothing sent)']
                 parts = rest.split()
                 if len(parts) != 2 or not parts[0].isdigit() or not 0 < int(parts[0]) <= len(self.listed) or parts[1] not in ('up', 'down'):
                     return ['history <row> up|down']

@@ -967,6 +967,11 @@
     }
   ],
   "history_cases": [
+    {"name":"refused paste preserves saved draft","history":["old"],"row":{"prefill":"draft","max_bytes":5},"keys":["previous","paste:TOO LONG","next"],"expect":{"text":"draft","cursor":5,"outcomes":["edit","refused","edit"]}},
+    {"name":"refused character preserves saved draft","history":["old"],"row":{"prefill":"abc","max_bytes":3},"keys":["previous","x","next"],"expect":{"text":"abc","cursor":3,"outcomes":["edit","refused","edit"]}},
+    {"name":"refused newline preserves saved draft","history":["old"],"row":{"prefill":"abc","max_bytes":3},"keys":["previous","C-j","next"],"expect":{"text":"abc","cursor":3,"outcomes":["edit","refused","edit"]}},
+    {"name":"oversized prefill refuses submission whole","history":[],"row":{"prefill":"four","max_bytes":3},"keys":["Enter"],"expect":{"text":"four","cursor":4,"outcomes":["refused"]}},
+    {"name":"defensive history byte bound","history":["old"],"oversize_history":70000,"row":{},"keys":["previous"],"expect":{"text":"old","cursor":0,"outcomes":["edit"]}},
     {
       "name": "Pi trim preserves NEL",
       "history": ["\u0085entry\u0085"],

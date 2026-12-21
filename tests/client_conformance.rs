@@ -221,13 +221,18 @@ fn composer_history_is_shared() {
     check_group("composer.json", "history_cases", |case| {
         let mut c = composer::Composer::new(&case["row"]);
         for text in case["history"].as_array().unwrap() { c.record_submission(text.as_str().unwrap()); }
+        if let Some(bytes) = case["oversize_history"].as_u64() { c.record_submission(&"x".repeat(bytes as usize)); }
+        let mut outcomes = Vec::new();
         for key in case["keys"].as_array().unwrap().iter().filter_map(Value::as_str) {
-            if key == "previous" { c.navigate_history(-1); }
-            else if key == "next" { c.navigate_history(1); }
-            else if let Some(text) = key.strip_prefix("paste:") { c.insert(text); }
-            else { c.key(key); }
+            let outcome = if key == "previous" { c.navigate_history(-1) }
+                else if key == "next" { c.navigate_history(1) }
+                else if let Some(text) = key.strip_prefix("paste:") { c.insert(text) }
+                else { c.key(key) };
+            outcomes.push(outcome.name());
         }
-        json!({"text":c.editor.string(),"cursor":c.editor.cursor})
+        let mut result = json!({"text":c.editor.string(),"cursor":c.editor.cursor});
+        if case["expect"]["outcomes"].is_array() { result["outcomes"] = json!(outcomes); }
+        result
     });
 }
 

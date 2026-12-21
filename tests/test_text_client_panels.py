@@ -62,6 +62,28 @@ class TextPanels(unittest.TestCase):
                 self.assertEqual(c.handle(f'do {number}.1'), ['activated'])
                 self.assertTrue(calls[0][0].startswith('agents.send_'))
 
+    def test_review_hidden_history_occurrence_never_mutates_another_draft(self):
+        from test_text_client_stack import stack_client
+        c = stack_client(); c.ws.entries['layout/main']['tabs'][0]['node'] = {'view': 'p'}
+        c.handle('view 1'); first = c.composer(c.listed[0])
+        first['composer'].record_submission('FIRST HISTORY'); first['editor'].insert('FIRST DRAFT')
+        c.handle('view 2'); second = c.composer(c.listed[0])
+        second['composer'].record_submission('SECOND HISTORY'); second['editor'].insert('SECOND DRAFT')
+        c.ws.entries['layout/main']['tabs'][1]['expanded'] = False; c.settle_window()
+        result = c.handle('history 1 up')
+        self.assertEqual(first['editor'].string(), 'FIRST DRAFT')
+        self.assertEqual(second['editor'].string(), 'SECOND DRAFT')
+        self.assertIn('hidden', ' '.join(result))
+
+    def test_review_oversized_prefill_never_invokes_or_records(self):
+        c = client({'items': [{'type': 'composer', 'id': 'c', 'command': 'fixture.send',
+                              'max_bytes': 65536, 'prefill': 'x' * 70000}]})
+        c.view_lines('p'); c.ctx = lambda: {}
+        c.invoke = lambda *_: self.fail('oversized submission must not invoke')
+        state = c.composer(c.listed[0]); c.compose(c.listed[0], '')
+        self.assertEqual(state['composer'].history, [])
+        self.assertEqual(state['editor'].string(), 'x' * 70000)
+
     def test_history_commands_restore_exact_draft_without_invoking_or_crossing_inputs(self):
         c = client({'items': [{'type': 'composer', 'id': 'c', 'prefill': ' draft '},
                               {'type': 'composer', 'id': 'd'}]})

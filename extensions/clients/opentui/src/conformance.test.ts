@@ -308,13 +308,9 @@ test("composer history shared fixture", async () => {
   for(const c of (await fixture("composer.json")).history_cases) {
     const comp=new m.Composer(c.row);
     for(const text of c.history)comp.recordSubmission(text);
-    for(const key of c.keys) {
-      if(key==="previous")comp.navigateHistory(-1);
-      else if(key==="next")comp.navigateHistory(1);
-      else if(key.startsWith("paste:"))comp.insert(key.slice(6));
-      else comp.key(key);
-    }
-    expect({text:comp.editor.string(),cursor:comp.editor.cursor},c.name).toEqual(c.expect);
+    if(c.oversize_history)comp.recordSubmission("x".repeat(c.oversize_history));
+    const outcomes=c.keys.map((key:string)=>key==="previous"?comp.navigateHistory(-1):key==="next"?comp.navigateHistory(1):key.startsWith("paste:")?comp.insert(key.slice(6)):comp.key(key));
+    expect({text:comp.editor.string(),cursor:comp.editor.cursor,...(c.expect.outcomes?{outcomes}:{})},c.name).toEqual(c.expect);
   }
 });
 
@@ -1595,6 +1591,35 @@ test("trailing Working follows output above the composer without disturbing manu
   draw(); expect(selected()).toBe("m:20");
   await a.run("client.panel", { action: "end" }, { panel: "p" });
   draw(); expect(selected()).toBe("working:u");
+});
+
+test("review: paused Up must retain its draft and detail history guards its own presentation", async () => {
+  mockRenderer(); const {App,Screen}=await import("./app");
+  for(const detail of [false,true]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    a.ws.entries.set("view/p",detail?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:{items:[{type:"composer",id:"c",prefill:"draft"}]}}]}:{kind:"panel",items:[{type:"composer",id:"c",prefill:"draft"}]});
+    const leaf={view:"p",rect:{x:0,y:0,w:120,h:30},inner:{x:1,y:1,w:118,h:28},path:[]};a.leaves=[leaf] as any;
+    const paint=()=>(screen as any).pane({drawText(){},fillRect(){}},leaf,0);paint();
+    if(detail)a.state("p").detailFocus=true;
+    a.composerCommand({panel:"p",row:"c",action:"focus"},{});paint();
+    const c=a.state(detail?"p#detail":"p").composers.get("c")!;c.recordSubmission("old");c.editor.cursor=0;
+    if(detail) {
+      expect(a.guardComposer("p#detail","c","owner")).toBe(true);
+      a.composerCommand({panel:"p",row:"c",action:"previous"},{});expect(c.editor.string()).toBe("old");
+    } else {
+      a.invalidateInput();expect(a.guardComposer("p","c")).toBe(false);
+      a.onKey({name:"up",sequence:"\u001b[A"} as any);expect(c.editor.string()).toBe("draft");
+    }
+  }
+});
+
+test("review: oversized submission and refused paste preserve history state", () => {
+  const c=new m.Composer({max_bytes:5,prefill:"draft"});c.recordSubmission("old");c.navigateHistory(-1);
+  expect(c.insert("TOO LONG")).toBe("refused");c.navigateHistory(1);expect(c.editor.string()).toBe("draft");
+  const row={max_bytes:65536,prefill:"x".repeat(70000),clear_on_submit:true};
+  const oversized=new m.Composer(row);expect(oversized.beginSend(row)).not.toBeNull();
+  expect(oversized.sending).toBeNull();expect(oversized.recoveries).toEqual([]);
+  oversized.editor=new m.Editor("");expect(oversized.navigateHistory(-1)).toBe("ignored");
 });
 
 test("history arrows and public actions are input-local drafts, never sends", async () => {

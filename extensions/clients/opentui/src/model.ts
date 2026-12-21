@@ -1346,6 +1346,7 @@ export class Composer {
   private historyDraft: {text:string;cursor:number} | null = null;
   private exitHistory() { this.historyIndex=null; this.historyDraft=null; }
   recordSubmission(text:string) {
+    if(utf8(text)>MAX_BYTES)return;
     this.exitHistory(); text=text.trim();
     if (!text || this.history.at(-1)===text) return;
     this.history.push(text); if(this.history.length>100)this.history.shift();
@@ -1364,7 +1365,8 @@ export class Composer {
   }
   insert(text:string):Outcome {
     if(this.blocked())return "refused";
-    if(text)this.exitHistory(); return this.editor.insert(text);
+    const outcome=this.editor.insert(text);
+    if(outcome==="edit")this.exitHistory(); return outcome;
   }
   key(key:string):Outcome { return this.keyWithWidth(key); }
   keyWrapped(key:string,width:number):Outcome { return this.keyWithWidth(key,width); }
@@ -1381,13 +1383,17 @@ export class Composer {
       }
       if(key==="Down"&&row===last)return this.historyIndex!==null?this.navigateHistory(1):this.editor.key("End");
     }
-    if(["Backspace","Delete","Space","S-Enter","M-Enter","C-j"].includes(key)||[...key].length===1||key==="Enter"&&this.editor.submitCtrl)this.exitHistory();
-    return width===undefined?this.editor.key(key):this.editor.keyWrapped(key,width);
+    const editing=["Backspace","Delete","Space","S-Enter","M-Enter","C-j"].includes(key)||[...key].length===1||key==="Enter"&&this.editor.submitCtrl;
+    const outcome=width===undefined?this.editor.key(key):this.editor.keyWrapped(key,width);
+    if(outcome==="submit"&&utf8(this.editor.string())>this.editor.maxBytes)return "refused";
+    if(outcome==="edit"&&editing)this.exitHistory();
+    return outcome;
   }
   blocked(): boolean { return this.sending != null && this.sending.clear_on_submit !== true; }
   beginSend(row: Json): string | null {
     if(this.blocked())return "still sending…";
     const text = this.editor.string();
+    if(utf8(text)>this.editor.maxBytes)return "text exceeds the input size limit; nothing sent";
     if (row.clear_on_submit === true && (this.recoveries.length >= 16 ||
         this.recoveries.reduce((bytes,r)=>bytes+utf8(r.text),utf8(text)) > 256*1024)) {
       return "submitted recovery list is full; edit or remove a recovery first; nothing sent";

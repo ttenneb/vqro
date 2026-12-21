@@ -1537,6 +1537,8 @@ class Composer:
         self.history_index = self.history_draft = None
 
     def record_submission(self, text):
+        if len(text.encode()) > MAX_BYTES:
+            return
         self.exit_history()
         # ECMAScript String.trim (Pi), not Python's additional control whitespace.
         text = text.strip('\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
@@ -1562,10 +1564,14 @@ class Composer:
             self.history_index = next_index
         return 'edit'
 
+    def submission_error(self):
+        return 'text exceeds the input size limit; nothing sent' if len(self.editor.string().encode()) > self.editor.max_bytes else None
+
     def insert(self, text):
-        if text:
+        outcome = self.editor.insert(text)
+        if outcome == 'edit':
             self.exit_history()
-        return self.editor.insert(text)
+        return outcome
 
     def key(self, key):
         if key == 'Up' and self.editor._start(self.editor.cursor) == 0:
@@ -1575,9 +1581,13 @@ class Composer:
             return self.editor.key('Home')
         if key == 'Down' and self.editor._end(self.editor.cursor) == len(self.editor.text):
             return self.navigate_history(1) if self.history_index is not None else self.editor.key('End')
-        if key in ('Backspace', 'Delete', 'Space', 'S-Enter', 'M-Enter', 'C-j') or len(key) == 1 or key == 'Enter' and self.editor.submit_ctrl:
+        editing = key in ('Backspace', 'Delete', 'Space', 'S-Enter', 'M-Enter', 'C-j') or len(key) == 1 or key == 'Enter' and self.editor.submit_ctrl
+        outcome = self.editor.key(key)
+        if outcome == 'submit' and self.submission_error():
+            return 'refused'
+        if outcome == 'edit' and editing:
             self.exit_history()
-        return self.editor.key(key)
+        return outcome
 
     def submit_args(self, row):
         args = dict(row["args"]) if isinstance(row.get("args"), dict) else {}

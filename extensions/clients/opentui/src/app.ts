@@ -1295,7 +1295,7 @@ export class App {
     const at = rows.findIndex((r) => m.kind(r.item) === "composer" && (args.row == null || args.row === r.id));
     if (at < 0) { this.message = "no composer here"; return; }
     if (["previous","next"].includes(args.action) &&
-        (this.refuseTinyComposerInput(key) || !this.guardComposer(rootKey, rows[at].id, detail?.id))) return;
+        (this.refuseTinyComposerInput(key) || !this.guardComposer(key, rows[at].id, detail?.id))) return;
     const c = this.composerOf(st, rows[at]);
     if (c.blocked()) { this.message = "still sending…"; return; }
     c.notice = null;
@@ -1370,6 +1370,8 @@ export class App {
         if (!c.blocked()) c.notice = null;
         if (name === "Tab") { st.editing = null; st.chip = r.item._compact_composer?0:1;if(r.item._compact_composer)this.message="Zoom this occurrence to change input choice";return; }
         if (c.blocked()) { if (name === "Esc") st.editing = null; else this.message = "still sending…"; return; }
+        if ((name === "Up" || name === "Down") && !this.guardComposer(key, r.id,
+            key.endsWith("#detail") ? this.state(key.replace(/#detail$/, "")).detailFor : undefined)) return;
         const draft = this.listed.get(key)?.hits.find(h => h.visual !== undefined && rows[h.i]?.id === r.id);
         const outcome = draft ? c.keyWrapped(name, draft.w) : c.key(name);
         if (outcome === "submit") this.sendComposer(key, r, c, ctx);

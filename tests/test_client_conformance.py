@@ -178,16 +178,23 @@ class Conformance(unittest.TestCase):
                 c = model.Composer(case['row'])
                 for text in case['history']:
                     c.record_submission(text)
+                if case.get('oversize_history'):
+                    c.record_submission('x' * case['oversize_history'])
+                outcomes = []
                 for key in case['keys']:
                     if key == 'previous':
-                        c.navigate_history(-1)
+                        outcome = c.navigate_history(-1)
                     elif key == 'next':
-                        c.navigate_history(1)
+                        outcome = c.navigate_history(1)
                     elif key.startswith('paste:'):
-                        c.insert(key[6:])
+                        outcome = c.insert(key[6:])
                     else:
-                        c.key(key)
-                self.assertEqual({'text': c.editor.string(), 'cursor': c.editor.cursor}, case['expect'])
+                        outcome = c.key(key)
+                    outcomes.append(outcome)
+                result = {'text': c.editor.string(), 'cursor': c.editor.cursor}
+                if 'outcomes' in case['expect']:
+                    result['outcomes'] = outcomes
+                self.assertEqual(result, case['expect'])
 
     def test_tab_mark(self):
         for case in fixture("tabmark.json")["cases"]:

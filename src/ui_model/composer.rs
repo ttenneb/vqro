@@ -297,6 +297,7 @@ impl Composer {
 
     /// Record only after local submission guards pass. Preserve literal send arguments separately.
     pub fn record_submission(&mut self, text: &str) {
+        if text.len() > MAX_BYTES { return; }
         self.exit_history();
         // ECMAScript String.trim, as used by Pi: BOM is whitespace, NEL is not.
         let text = text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
@@ -326,8 +327,9 @@ impl Composer {
 
     pub fn insert(&mut self, text: &str) -> Outcome {
         if self.blocked() { return Outcome::Refused; }
-        if !text.is_empty() { self.exit_history(); }
-        self.editor.insert(text)
+        let outcome = self.editor.insert(text);
+        if outcome == Outcome::Edited { self.exit_history(); }
+        outcome
     }
 
     pub fn key(&mut self, key: &str) -> Outcome { self.key_with_width(key, None) }
@@ -350,10 +352,11 @@ impl Composer {
                 return if self.history_index.is_some() { self.navigate_history(1) } else { self.editor.key("End") };
             }
         }
-        if matches!(key, "Backspace" | "Delete" | "Space" | "S-Enter" | "M-Enter" | "C-j") || key.chars().count() == 1 || (key == "Enter" && self.editor.submit_ctrl) {
-            self.exit_history();
-        }
-        width.map(|w| self.editor.key_wrapped(key, w)).unwrap_or_else(|| self.editor.key(key))
+        let editing = matches!(key, "Backspace" | "Delete" | "Space" | "S-Enter" | "M-Enter" | "C-j") || key.chars().count() == 1 || (key == "Enter" && self.editor.submit_ctrl);
+        let outcome = width.map(|w| self.editor.key_wrapped(key, w)).unwrap_or_else(|| self.editor.key(key));
+        if outcome == Outcome::Submit && self.editor.bytes() > self.editor.max_bytes { return Outcome::Refused; }
+        if outcome == Outcome::Edited && editing { self.exit_history(); }
+        outcome
     }
 
     /// Closing a box discards its draft and send guard, with one brief report, never archival/replay.
@@ -368,6 +371,7 @@ impl Composer {
     pub fn begin_send(&mut self, row: &Value) -> Result<(), &'static str> {
         if self.blocked() { return Err("still sending…"); }
         let text = self.editor.string();
+        if text.len() > self.editor.max_bytes { return Err("text exceeds the input size limit; nothing sent"); }
         if row["clear_on_submit"] == true && (self.recoveries.len() >= MAX_RECOVERIES ||
             self.recoveries.iter().map(|r| r.text.len()).sum::<usize>() + text.len() > MAX_RECOVERY_BYTES) {
             return Err("submitted recovery list is full; edit or remove a recovery first; nothing sent");
@@ -492,6 +496,17 @@ mod tests {
         c.key_wrapped("Up",5); assert_eq!(c.editor.cursor,0);
         c.key_wrapped("Up",5); assert_eq!(c.editor.string(),"old");
         c.key_wrapped("Down",5); assert_eq!(c.editor.string(),"one two three"); assert_eq!(c.editor.cursor,0);
+    }
+
+    #[test]
+    fn history_rejects_oversized_submission_before_any_state_changes() {
+        let row=json!({"prefill":"x".repeat(70000),"max_bytes":65536,"clear_on_submit":true});
+        let mut c=Composer::new(&row);
+        assert_eq!(c.key("Enter"),Outcome::Refused);
+        assert!(c.begin_send(&row).is_err());
+        assert!(c.history.is_empty()); assert!(c.recoveries.is_empty()); assert!(c.sending.is_none());
+        assert_eq!(c.editor.text.len(),70000);
+        c.record_submission(&"x".repeat(70000)); assert!(c.history.is_empty());
     }
 
     #[test]
