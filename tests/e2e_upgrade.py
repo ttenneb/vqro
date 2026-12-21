@@ -297,8 +297,8 @@ class Upgrade:
     def startup_blocks(self, phase):
         # relay-109: every agent pane shows its start-up block (identity line) after the upgrade,
         # including adaptive/Stack panes; hidden start-up rows were a released regression.
-        # Scope: the published panel of every upgraded agent. Rendering in both clients and a
-        # fresh post-upgrade launch are covered by ui-owner's native startup check, not here.
+        # Scope: the published panel of every upgraded agent. clients() checks the rendering in both
+        # clients; a fresh post-upgrade launch is covered by ui-owner's native startup check.
         agents = list(getattr(self, 'agents', []))
         def missing():
             live = self.snapshot().get('live', {})
