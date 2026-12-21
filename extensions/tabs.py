@@ -838,6 +838,7 @@ def tab_set(args):
 
 
 ext.contribute({
+    "view/" + CLOSE_CONFIRM: {"kind": "panel", "title": "Close?", "items": []},
     "view/tabs-settings": {"kind": "panel", "title": "Tabs", "items": []},
     "view/tabs-empty": EMPTY_PANEL,
     "view/tabs.migrate-stack": {"kind": "panel", "title": "Convert one tab group to Stack", "items": []},
