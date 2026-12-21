@@ -62,7 +62,7 @@ def refusal_text(reason):
     return next((text for patterns, text in groups if any(value in reason for value in patterns)), None)
 
 
-def confirmation_details(rows, items):
+def confirmation_details(rows, items, job):
     """Short safety/placement facts; protocol diagnostics remain in the full report."""
     result = [{'type':'text','text':'No earlier input is resent.'}]
     if any(row.get('state') == 'waiting' for row in rows):
@@ -88,6 +88,8 @@ def confirmation_details(rows, items):
             result.append({'type':'text','text':'Missing safe restart check: messages sent another way could be interrupted.'})
             if row['path'] == LEGACY_PATH:
                 result.append({'type':'text','text':'Waits for a new idle report or your own idle confirmation.'})
+    result.append({'text':'Full diagnostics','command':'agents.restart.report',
+                   'args':{'job':job,'details':True}})
     result.extend(row for row in items if row.get('command') == 'agents.restart.cancel')
     return result
 
@@ -170,7 +172,7 @@ def compact_panel(job, items, *, confirmation=False):
         details.append({'type': 'text', 'text': 'You can keep using this agent. To restart it, switch the agent back to '
                         + original + ', then choose Restart again. Restart will still check the account; '
                         + "if it can't be confirmed, nothing will be stopped."})
-    for row in confirmation_details(rows, items) if confirmation else items:
+    for row in confirmation_details(rows, items, job.get('job')) if confirmation else items:
         if unverified_account and row.get('command') != 'agents.restart.report' and row.get('command'):
             continue
         if primary and row.get('command') == primary.get('command') and row.get('args') == primary.get('args'):
