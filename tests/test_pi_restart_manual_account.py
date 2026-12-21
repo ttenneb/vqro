@@ -162,6 +162,24 @@ class ManualAccount(unittest.TestCase):
         self.assertEqual(params['argv'][params['argv'].index('--thinking')+1],'high')
         self.assertEqual(sum(name=='fake.launch' for name,_ in f.ext.calls),1)
 
+    def test_source_alias_comes_from_verified_reference_not_an_optional_account_field(self):
+        case=self.fixture();case.native['account'].pop('native_provider')
+        result=self.prepare(case)
+        self.assertEqual(result['restart_account']['id'],'b')
+        self.assertEqual(result['current_account'],'a')
+
+    def test_real_bridge_account_shape_has_id_provider_but_alias_is_in_model(self):
+        case=self.fixture();prepared=self.prepare(case);original=case.launch
+        def native(ext,params,**kwargs):
+            answer=original(ext,params,**kwargs)
+            n=ext.resources['new']['data']['agent']
+            n['account']={'id':'b','provider':'fake-provider','kind':'subscription'}
+            n['session']['model']['native']['provider']='alias-b'
+            return answer
+        with patch('pi_restart.launch',side_effect=native):result=case.flow.restart({'ticket':prepared['ticket']})
+        self.assertEqual(result['state'],'restarted',result)
+        self.assertEqual(case.ext.value('doc/agent-restore/views/pane')['account']['account'],'b')
+
     def test_popup_has_selector_one_named_account_button_and_collapsed_details(self):
         row={'resource':'old','state':'waiting','path':'native guarded','current_model':{'id':'custom','effort':'high'},
              'restart_account':{'id':'b','label':'B'},'account_choices':[{'label':'B','value':'b'}],'account_revision':7}
