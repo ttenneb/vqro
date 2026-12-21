@@ -33,6 +33,11 @@ class AccountPopup(unittest.TestCase):
         self.f.flow.confirm({'job':second['job']})
         self.assertEqual(self.f.executed,['r1'])
 
+    def test_bulk_with_one_agent_still_does_not_offer_account_selection(self):
+        self.f.ext.resources={key:value for key,value in self.f.ext.resources.items() if key=='r1'}
+        self.f.flow.prepare({})
+        self.assertFalse(any(row.get('type')=='select' for row in self.f.ext.live['agents-restart-confirm']['items']))
+
     def test_unknown_cancel_cannot_prepare_another_target(self):
         first=self.f.flow.prepare({'resource':'r1'});self.uncertain_cancel=True
         with self.assertRaises(VqroError):self.f.flow.select_account({'job':first['job'],'value':'b','_account_revision':7})
