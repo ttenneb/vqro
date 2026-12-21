@@ -25,6 +25,7 @@ from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings,
 import agent_display
 import agent_work
 import agent_context
+import agent_model_settings
 from agent_send_queue import SendQueue, RETENTION_NOTE
 from coordination_store import OperationalStore
 import vqro_send_timing
@@ -1953,7 +1954,9 @@ class Agents:
         return rows
 
     def has_settings(self, r):
-        return bool(parent_notice(self.ext, r) or self.customization_rows(r) or (self.supported(r, "configure") and advertised(r, "config")) or (self.supported(r, "command") and advertised(r, "commands")))
+        return bool(parent_notice(self.ext, r) or self.customization_rows(r) or agent_model_settings.catalogue_unreported(r)
+                    or (self.supported(r, "configure") and advertised(r, "config"))
+                    or (self.supported(r, "command") and advertised(r, "commands")))
 
     def guarded(self, fn):
         def command(args):
@@ -3151,7 +3154,12 @@ class Agents:
         commands = advertised(r, "commands") if self.supported(r, "command") else []
         if config:
             items.append({"type": "header", "text": "Settings", "style": "heading"})
+        if agent_model_settings.catalogue_unreported(r):
+            items.append({'type':'text','text':'Model catalogue not reported','style':'dim'})
         for entry in config:
+            if agent_model_settings.is_model(entry):
+                items.extend(agent_model_settings.model_rows(self.ext, r, entry))
+                continue
             if entry.get('value') is not None and not any(c.get('value') == entry['value'] for c in entry.get('choices') or [] if isinstance(c, dict)) and entry.get('value_label'):
                 items.append({'type': 'text', 'text': label(entry.get('label') or entry['id'], 80) + ': ' + label(entry['value_label'], 220) +
                               ' (current, not offered as a switch in this list)', 'style': 'dim', 'wrap': True})
@@ -3229,6 +3237,10 @@ class Agents:
             isinstance(c, dict) and c.get("value") == value for c in entry.get("choices") or [])
         if not valid:
             raise VqroError("choose one of the declared values; nothing sent", "invalid")
+        if agent_model_settings.is_model(entry) and any(
+                isinstance(choice, dict) and choice.get('value') == value and agent_model_settings.restricted(entry, choice)
+                for choice in entry.get('choices') or []):
+            raise VqroError('This model needs another account; nothing sent.', 'unsupported')
         native = {"v": 0, "id": entry["id"], "value": value, **({"rev": args["rev"]} if isinstance(args.get("rev"), int) else {})}
         result = self.invoke_agent({"resource": r["id"], "op": "agent.configure", "args": native})
         outcome = result.get("outcome", "unknown")
@@ -3714,6 +3726,11 @@ class Agents:
             if kind in ("resource", "resource.removed", "missed") and self.tier1:
                 self.prune_tier1()
             if kind == "entries":
+                if agent_model_settings.ACCOUNT_SETTINGS in keys:
+                    for rid in tuple(self.open_settings):
+                        resource = self.ext.resources.get(rid)
+                        if resource:
+                            self.publish('agents-settings-' + rid, self.settings_panel(resource))
                 return
             changed = event.get("id") if kind in ("resource", "resource.removed") else None
             selected = [r for r in self.ext.resources.values() if r.get("kind") == "agent" and (r["id"] == changed or r.get("host") == changed)] if changed else None

@@ -80,6 +80,21 @@ Restart agent… line, with no promise any action enables a model. Restart prese
 it is not a model/account-switch workaround. A complete unauthenticated/other-account native catalogue with
 qualified per-model requirements remains a separate future adapter/plugin seam, not part of this fix.
 
+## Existing-facts Settings labels (#174 option 1, 2026-12-21)
+
+The agents extension renders native offers as **Can select**, future-turn intent as **Next turn** (Codex), and
+positive `not_usable_with_account` restrictions as read-only **Needs another account** badges. Restricted values
+are absent from selects and `agents.configure` refuses both direct and stale actions before resource invocation.
+Absent/unknown status is **Access unreported**; explicit config without a model declaration (including Claude's
+empty config) exposes a read-only **Model catalogue not reported** row without inventing a native setting.
+Current-only values and exact omission counts remain visible; long source explanations are in collapsed Details.
+
+Account Details reuses `snapshot`, `selection_problem` and `credential_identity` only for nonsecret reference
+metadata: duplicate references count once within the current declared runtime/issuer/kind/host namespace, invalid
+routes do not count, and unknown/contradictory registry context stays unreported. Counts do not claim alternatives,
+authentication, capacity or model entitlement. No names/prefix heuristics, private-reference output, new models,
+credential/native probes, launch/restart action or input replay is added. The full native-catalogue seam is deferred.
+
 ## Offline regressions
 
 - `tests/pi_configuration.rs`: all457 recorded choices are switchable; unoffered current model refuses; bounded

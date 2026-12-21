@@ -89,6 +89,17 @@ Ordinary/manual/error-account restart producers share one physical-source claim/
 notice authorization; unknown ACK sends nothing. Existing positive-exit/unused-slot error recovery remains fenced.
 RED tests precede implementation; targeted/native qualification and independent review are still required.
 
+## Agent model settings labels from existing facts (#174 option 1, 2026-12-21, candidate)
+
+Settings uses short **Can select**, **Next turn**, **Needs another account** and **Access unreported** labels;
+only a positive native current-binding restriction produces the account badge. Such choices are read-only,
+removed from selects and refused by direct/stale `agents.configure` before native invocation. Explicit config without a
+model declaration shows **Model catalogue not reported** (including Claude), not an invented catalogue. Current-only
+values and exact omission counts remain; source explanations and metadata-only deduplicated reference counts move
+to collapsed Details. No full-registry seam, inferred restart requirement, probe, launch or new account action.
+RED-first tests cover labels, controller refusal, context/identity unknowns and other native settings. Review and
+exact dual-profile-clean quick precede offer; no installation or live effects in this stream.
+
 ## Keep Pi conversation through private UI churn (2026-12-20, candidate)
 
 Fire-and-forget status/widget/title/editor publications previously minted fresh private `_ui` entities and

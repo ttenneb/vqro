@@ -1239,11 +1239,15 @@ any connected client may use them, as with every other agent op.
 Optional config-choice `group` strings produce separate select rows without changing the original
 resource/option/value/revision guards. Optional config `choice_status:"switchable_now"` is an explicit adapter
 observation rendered on each choice; a choice's optional `status` overrides that default. The known
-`not_usable_with_account` status qualifies named-account input restrictions; absent/unknown statuses add no
-availability claim. `value_label` preserves a read-only current value outside choices, and `omitted_choices`
-counts the undisplayed models alongside a retained plain-text notice. None of these hints authorizes
-a write or infers provider/account access. Pi uses them for its running native availability snapshot; settings
-show omission counts and general Accounts → Sign in… / Restart agent… guidance, never guessed per-model requirements.
+`not_usable_with_account` status is a positive current-binding restriction: bundled Settings shows that model as
+read-only **Needs another account**, and `agents.configure` refuses it before invoking the resource. Native setter
+guards remain authoritative for raw invokes. Model choices with `switchable_now` show **Can select**; declared
+`applies_from:"next_turn"` shows **Next turn**. Absent/unknown statuses show **Access unreported**, never an inferred
+restart/account requirement. Explicit v0 config without a model declaration shows **Model catalogue not reported**.
+`value_label` preserves a read-only current value outside choices, and `omitted_choices` retains an exact visible
+count. Native explanations and metadata-only account-reference counts are under collapsed Details; reference
+equality is not authenticated identity, capacity or model entitlement. None of these hints authorizes a write.
+Pi still uses only its running native availability snapshot: no full-catalogue seam, hidden launch or auth probe.
 
 A provider may expose an optional, explicitly declared conditional-admission capability and bind its lifetime
 into the existing agent `caps_rev` plus epoch/session guards. A client using that condition must preserve the

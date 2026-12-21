@@ -94,6 +94,10 @@
       "destination": "agent_display.py"
     },
     {
+      "source": "extensions/agent_model_settings.py",
+      "destination": "agent_model_settings.py"
+    },
+    {
       "source": "extensions/agent_view_settings.py",
       "destination": "agent_view_settings.py"
     },
