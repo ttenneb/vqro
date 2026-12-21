@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import plugin, { installTesting, executeTestingHelper } from "../integrations/pi/vqro-testing";
+import plugin, { installTesting, executeTestingHelper, testingStatus } from "../integrations/pi/vqro-testing";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, watch, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +51,28 @@ function fixture(initial: any = status()) {
 }
 
 describe("model-free Pi testing policy", () => {
+  test("relay105 structured status follows evidence, not notice text", () => {
+    expect(testingStatus(undefined, "private checker failure")).toEqual({ id: "testing", state: "unavailable" });
+    expect(testingStatus(status())).toEqual({ id: "testing", state: "ok" });
+    expect(testingStatus(status("a", 0, { unit: { state: "stale", current: false } }))).toEqual({ id: "testing", state: "out_of_date" });
+    expect(testingStatus(status("a", 0, { unit: { state: "fail", current: true } }))).toEqual({ id: "testing", state: "failed" });
+    expect(testingStatus(status("a", 0, { unit: { state: "fail", current: false } }))).toEqual({ id: "testing", state: "out_of_date" });
+    expect(testingStatus(status("a", 0, { unit: { state: "pending" } }))).toEqual({ id: "testing", state: "unavailable" });
+    expect(testingStatus(status(), "newer read failed")).toEqual({ id: "testing", state: "unavailable" });
+  });
+  test("relay105 settle exposes status changes and clears a recovered condition without inference", async () => {
+    const f = fixture();
+    f.read(async () => { throw new Error("private checker failure"); });
+    const failed = await f.emit("agent_before_settle", { entries: [], outcome: "completed" });
+    expect(failed.entries[0].details.vqro_status).toEqual({ id: "testing", state: "unavailable" });
+    expect(failed.entries[0].content).toContain("private checker failure");
+    f.read(async () => status());
+    const recovered = await f.emit("agent_before_settle", { entries: [], outcome: "completed" });
+    expect(recovered.entries[0].details.vqro_status).toEqual({ id: "testing", state: "ok" });
+    const aborted = await f.emit("agent_before_settle", { entries: [], outcome: "aborted" });
+    expect(aborted?.entries?.at(-1)?.details?.vqro_status).toBeUndefined();
+    expect(f.providerRequests).toBe(0);
+  });
   test("optional baseline cannot hold native RPC startup behind an unavailable checker", async () => {
     const f = fixture();
     let release!: (value: unknown) => void;

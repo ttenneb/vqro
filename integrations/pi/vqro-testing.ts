@@ -185,6 +185,18 @@ function summary(status?: Status, error?: string): string {
     (status.performance.recommended ? `; Performance recommended: ${status.performance.why} (never blocking)` : "") + evidenceDetails(status);
 }
 
+// Small structured display observation; arbitrary summary prose is never classified by a client.
+export function testingStatus(status?: Status, error?: string): { id: string; state: "out_of_date" | "unavailable" | "failed" | "ok" } {
+  const suites = status ? [status.unit, status.integration] : [];
+  const state = error || !status ? "unavailable"
+    : suites.some(result => result.state === "stale" || result.current === false) ? "out_of_date"
+    : suites.some(result => result.state === "fail" && result.current === true) ? "failed"
+    : status.unit.state === "pass" && status.unit.current === true &&
+      (status.integration.state === "pass" && status.integration.current === true || status.integration.state === "skipped") ? "ok"
+    : "unavailable";
+  return { id: "testing", state };
+}
+
 // Exported dependency seam: model-free tests exercise the actual hooks, not a reimplementation.
 export function installTesting(pi: any, deps: Dependencies) {
   let previous: string | undefined;
@@ -195,6 +207,7 @@ export function installTesting(pi: any, deps: Dependencies) {
   let failure: string | undefined;
   let notice: string | undefined;
   let reporting = false;
+  let reportedStatus: string | undefined;
   let livePolicyContext: string | undefined;
   let serial: Promise<void> = Promise.resolve();
   let promptCheck: Promise<void> | undefined;
@@ -386,6 +399,7 @@ export function installTesting(pi: any, deps: Dependencies) {
     lifetime = newLifetime();
     previous = attempted = undefined;
     reporting = false;
+    reportedStatus = undefined;
     livePolicyContext = undefined;
     current = undefined;
     policy = undefined;
@@ -424,13 +438,18 @@ export function installTesting(pi: any, deps: Dependencies) {
     // Background setup runs are session-scoped; turn aborts do not cancel them.
     // Native abort may skip this boundary entirely. Only explicit turn-bound reads/waits use ctx.signal.
     if (!aborted) await check(ctx, "settle", 0, ctx?.signal);
-    if (!reporting && !failure) return;
+    const vqroStatus = aborted ? undefined : testingStatus(current, failure);
+    const statusChanged = vqroStatus !== undefined && vqroStatus.state !== reportedStatus &&
+      (reportedStatus !== undefined || vqroStatus.state !== 'ok');
+    if (!reporting && !failure && !statusChanged) return;
     reporting = false;
+    if (vqroStatus) reportedStatus = vqroStatus.state;
     const content = aborted ? "Turn aborted; background setup runs continue for this session. No fresh finish approval asserted."
       : notice || summary(undefined, failure);
     notice = undefined;
     return { entries: [...event.entries, { type: "custom_message", customType: KEY, content, display: true,
-      details: { finish_ok: !aborted && current?.finish_ok === true, status: current || null, error: failure || null } }] };
+      details: { finish_ok: !aborted && current?.finish_ok === true, status: current || null, error: failure || null,
+        ...(vqroStatus ? { vqro_status: vqroStatus } : {}) } }] };
     // Deliberately no continue field: preserve other plugins' proposals without requesting inference.
   });
   pi.registerTool({
