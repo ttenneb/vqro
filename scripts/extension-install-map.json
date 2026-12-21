@@ -98,6 +98,10 @@
       "destination": "agent_launch_wait.py"
     },
     {
+      "source": "extensions/agent_launch_timing.py",
+      "destination": "agent_launch_timing.py"
+    },
+    {
       "source": "extensions/agent_notices.py",
       "destination": "agent_notices.py"
     },

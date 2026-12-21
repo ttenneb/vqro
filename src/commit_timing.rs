@@ -31,6 +31,9 @@ impl Identity {
 #[derive(Clone,Copy,Default)]
 pub(crate) struct Context { submitted_unix_ms:u64, identity:Identity }
 impl Context {
+    pub(crate) fn diagnostic(self)->serde_json::Value {
+        serde_json::json!({"connection":self.identity.connection,"request":self.identity.request.to_string(),"ts_unix_ms":self.submitted_unix_ms})
+    }
     pub(crate) fn submit(identity:Identity)->Self {
         // Sample once before Core locking/admission; only the detached writer formats it.
         let submitted_unix_ms=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
@@ -127,7 +130,7 @@ impl Times {
 
 /// Fixed-size handoff: no formatting or sink access on committer progress.
 #[derive(Clone, Copy)]
-struct Record { total: Duration, times: Times, suppressed: u64, context:Context, snapshot:Option<SnapshotRecord> }
+struct Record { total: Duration, times: Times, suppressed: u64, context:Context, snapshot:Option<SnapshotRecord>, identity:Option<crate::identity_timing::Times> }
 #[derive(Clone,Copy)]
 pub(crate) enum SnapshotMethod {Workspace,Operational,Page}
 impl SnapshotMethod {
@@ -144,6 +147,12 @@ impl Record {
     fn line(&self) -> String {
         let (total, times) = (self.total, &self.times);
         let ms = |time: Duration| time.as_millis().min(u32::MAX as u128) as u32;
+        if let Some(identity)=self.identity {
+            let line=format!("vqro: slow_identity total_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} core_lock_ms={} core_wait_ms={} writes={} suppressed={} ts_unix_ms={} conn={} req={}",
+                ms(total),ms(identity.persist),ms(identity.io.temp_sync),ms(identity.io.rename),ms(identity.io.dir_sync),ms(identity.lock_hold),ms(identity.lock_wait),identity.writes,self.suppressed,
+                self.context.submitted_unix_ms,self.context.identity.connection.map(|id|id.to_string()).unwrap_or_else(||"none".into()),self.context.identity.request);
+            debug_assert!(line.len()+1<=MAX_LINE_BYTES);return line;
+        }
         if let Some(snapshot)=self.snapshot {
             let line=format!("vqro: slow_snapshot_admission wait_ms={} method={} pool={} state={} suppressed={} ts_unix_ms={} conn={} req={}",
                 ms(total),snapshot.method.name(),if snapshot.provider {"provider"}else{"ordinary"},snapshot.state.name(),self.suppressed,
@@ -185,6 +194,9 @@ impl Sink {
         });
         if spawned.is_ok() { Self(Some(sender)) } else { Self(None) }
     }
+    pub(crate) fn identity(&self,context:Context,total:Duration,identity:crate::identity_timing::Times,suppressed:u64)->bool {
+        self.try_send(Record {total,times:Times::default(),suppressed,context,snapshot:None,identity:Some(identity)})
+    }
     fn try_send(&self, record: Record) -> bool {
         self.0.as_ref().is_some_and(|sender| sender.try_send(record).is_ok())
     }
@@ -205,11 +217,11 @@ impl Reporter {
     }
     fn record_context(&mut self, now: Instant, total: Duration, times: Times, context:Context) -> bool {
         if total <= THRESHOLD { return false; }
-        self.send(now,Record {total,times,suppressed:0,context,snapshot:None})
+        self.send(now,Record {total,times,suppressed:0,context,snapshot:None,identity:None})
     }
     fn record_snapshot(&mut self,now:Instant,total:Duration,context:Context,snapshot:SnapshotRecord)->bool {
         if total < THRESHOLD {return false;}
-        self.send(now,Record {total,times:Times::default(),suppressed:0,context,snapshot:Some(snapshot)})
+        self.send(now,Record {total,times:Times::default(),suppressed:0,context,snapshot:Some(snapshot),identity:None})
     }
     fn send(&mut self,now:Instant,mut record:Record)->bool {
         if self.last.is_some_and(|last| now.saturating_duration_since(last) < INTERVAL) {
@@ -291,6 +303,15 @@ mod tests {
     }
 
     #[test]
+    fn identity_line_is_bounded_and_keeps_sanitized_request_locator() {
+        let context=Context {submitted_unix_ms:17,identity:Identity::rpc(42,&serde_json::json!("PRIVATE_REQUEST_SECRET"))};
+        let line=Record {total:Duration::MAX,times:Times::default(),suppressed:u64::MAX,context,snapshot:None,
+            identity:Some(crate::identity_timing::Times {persist:Duration::MAX,io:IoTimes {temp_sync:Duration::MAX,rename:Duration::MAX,dir_sync:Duration::MAX},lock_hold:Duration::MAX,lock_wait:Duration::MAX,writes:u32::MAX})}.line();
+        assert!(line.len()+1<=MAX_LINE_BYTES);assert!(line.contains("slow_identity"));assert!(line.contains("conn=42 req=h:"));
+        assert!(!line.contains("PRIVATE_REQUEST_SECRET"));assert_eq!(context.diagnostic()["connection"],42);
+    }
+
+    #[test]
     fn slow_line_has_submit_wall_milliseconds() {
         let (mut log,receiver)=reporter();
         log.record(Instant::now(),Duration::from_secs(2),Times::default());
@@ -306,7 +327,7 @@ mod tests {
                               (serde_json::json!(1.5),"1.5e0"),
                               (serde_json::json!("abc"),"h:ba7816bf")] {
             let context=Context {submitted_unix_ms:1709251199123,identity:Identity::rpc(42,&id)};
-            let line=Record {total:Duration::from_secs(2),times:Times::default(),suppressed:0,context,snapshot:None}.line();
+            let line=Record {total:Duration::from_secs(2),times:Times::default(),suppressed:0,context,snapshot:None,identity:None}.line();
             assert!(line.contains(&format!("conn=42 req={expected}")),"{line}");
             assert!(line.contains("ts_unix_ms=1709251199123"),"{line}");
             assert!(!line.contains("abc"));
@@ -375,7 +396,7 @@ mod tests {
         let huge = Duration::from_millis(u32::MAX as u64);
         let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge, active:Some(Stage::Receipt),
                             io: IoTimes { temp_sync: huge, rename: huge, dir_sync: huge } };
-        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX,context:Context {submitted_unix_ms:u64::MAX,identity:Identity {connection:Some(u64::MAX),request:RequestId::Float(-f64::MIN_POSITIVE)}},snapshot:None}.line();
+        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX,context:Context {submitted_unix_ms:u64::MAX,identity:Identity {connection:Some(u64::MAX),request:RequestId::Float(-f64::MIN_POSITIVE)}},snapshot:None,identity:None}.line();
         assert!(line.len() + 1 <= MAX_LINE_BYTES, "{} bytes: {line}", line.len() + 1);
         assert!(!line.contains('\n'));
         assert_eq!(line.split_whitespace().count(), 18);

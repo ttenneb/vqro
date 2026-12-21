@@ -200,7 +200,7 @@ impl Connection {
         let host = claim.as_ref().map(|claim| claim.host.clone());
         self.peer.set_max_record_bytes(MAX_RECORD_BYTES)?;
         let (commands, inbox) = mpsc::unbounded_channel();
-        let mut c = core.lock().unwrap();
+        let mut c = crate::identity_timing::lock(core);
         // Revalidate both stop and recovery admission after a pending host-token wait.
         if c.shutdown.is_requested() { return Err(provider::rejected("unavailable","core stopping; provider registration not admitted")); }
         if owner.as_ref().is_some_and(|owner| !crate::ext::owner_valid(&c,owner)) { return Err(crate::provider::rejected("forbidden","supervised extension lifetime ended before registration")); }
@@ -311,7 +311,7 @@ impl WireProvider {
     fn publish_locked(&self,core:&Shared,inventory:&mut Inventory,facts:ResourceFacts) -> Result<(),RpcError> {
         // Inventory admission and publication are one critical section: concurrent effect
         // observations cannot consume the last local slot between checking and recording.
-        let mut c=core.lock().unwrap();
+        let mut c=crate::identity_timing::lock(core);
         if !self.current_locked(&c) { return Err(RpcError::new("stale_generation","provider changed before facts publication")); }
         if let Err(error)=c.upsert_resource(&self.name,facts.clone()) {
             if !matches!(error.kind(),"io"|"durability_unconfirmed") { return Err(error); }
@@ -336,7 +336,7 @@ impl WireProvider {
             for reference in removed{inventory.creations.observe("",&reference,None);}
         }
         {
-            let mut c=core.lock().unwrap();
+            let mut c=crate::identity_timing::lock(core);
             if !self.current_locked(&c){return Err(RpcError::new("stale_generation","provider changed before sync publication"));}
             if let Err(error)=c.upsert_resources(&self.name,records,final_chunk){if !matches!(error.kind(),"io"|"durability_unconfirmed"){return Err(error);}}
         }
@@ -369,7 +369,7 @@ impl WireProvider {
                     if inventory.current.get(&reference).is_some_and(|f| f.incarnation == incarnation) { inventory.current.remove(&reference); }
                     if inventory.seen.get(&reference).is_some_and(|f| f.incarnation == incarnation) { inventory.seen.remove(&reference); }
                 }
-                let mut c = core.lock().unwrap();
+                let mut c = crate::identity_timing::lock(core);
                 if !c.providers.get(&self.name).is_some_and(|p| p.source == self.source && p.generation == self.generation && p.owner.as_ref().is_none_or(|o|crate::ext::owner_valid(&c,o))) {
                     return Err(RpcError::new("stale_generation", "provider changed before retirement publication"));
                 }

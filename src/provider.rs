@@ -396,7 +396,7 @@ impl IdentityMap {
         if let Some(path) = &self.path {
             #[cfg(test)] {self.writes+=1;}
             let bytes = serde_json::to_vec(&candidate).map_err(|e| RpcError::new("io", e.to_string()))?;
-            if let Err(error) = (self.writer)(path, &bytes) {
+            if let Err(error) = crate::identity_timing::write(||(self.writer)(path, &bytes)) {
                 if !error.renamed {
                     self.needs_sync = true;
                     return Err(RpcError::new("io", format!("could not persist resource identities: {error}")));

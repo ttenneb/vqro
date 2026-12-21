@@ -224,7 +224,7 @@ causes input, launches, restarts, acceptance transitions or replay. Missing reco
 - Required: `kind`, `level` (`debug|info|warn|error`), `source` (`client|extension|bridge`), `source_instance` (producer-lifetime id, exactly 32 lowercase hex digits), `source_seq` (u64, allocated before local offer), `ts_unix_ms` (producer observation time, u64).
 - Kind allowlist: `client.action`, `message.send`, `message.admit`, `message.deliver`, `message.report`, `launch.request`, `launch.result`, `agent.idle`, `agent.done`, `agent.epoch`, `slow.step`. These are producer observations, not authoritative core facts. Core-only kinds are not accepted from producers.
 - Optional identifier references: `workspace`, `agent`, `resource`, `provider`, `extension`, `agent_epoch`, `effect`, `operation`, `trace`; `delivery` only on `message.*`; `run` only on `message.*` or `agent.*`. Each is a nonempty string of at most256 UTF-8 bytes, hashed with full SHA-256 at core admission (including strings that already look like `h:<digest>`). `operation` is an opaque operation/command identifier, **not arguments**. Never supply secrets as identifiers; secrets are not eligible logging input, not even for hashing. `author`, `actor`, `principal`, `initiator`, `writer`, `writer_category`, `core_epoch`, `event_id`, `txn`, `reverts`, `changes`, `dropped` are not producer inputs.
-- Optional `provider_generation`: u64. Optional `stage`, `outcome`, `error_kind`, `provenance`: bounded enum-category strings; unknown strings become `unknown`, never raw text. Source-instance claims confer no authority. Stage categories: `unknown`, `command`, `submit`, `focus_workspace`, `requested`, `admitted`, `inserted`, `delivered`, `reported`, `idle`, `done`, `start`, `stop`, `restart`, `exit`, `connect`, `disconnect`, `queue`, `persist`, `adopt`, `hook`, `receipt`, `snapshot`, `inventory`, `lock_wait`, `lock_hold`, `second_snapshot`, `invoke`, `notify`, `owner`, `preflight`, `write`, `ack`, `reply`, `other`. Outcomes: `unknown`, `requested`, `recorded`, `dispatched`, `accepted`, `observed`, `indeterminate`, `rejected`, `failed`, `unconfirmed`, `durability_unconfirmed`, `deferred`, `running`, `stopped`, `restarting`, `connected`, `disconnected`, `enabled`, `disabled`, `previous_tail_may_be_incomplete`. Error categories: `unknown`, `invalid`, `conflict`, `not_found`, `unavailable`, `forbidden`, `backend`, `disconnected`, `io`, `durability_unconfirmed`, `timeout`, `overloaded`, `unsupported`, `stale_generation`, `too_large`, `startup`, `crash_budget`, `shutdown`. Provenance: `unknown|asserted|adapter|native`; it qualifies an asserted link and is never inferred from timing.
+- Optional `provider_generation`: u64. Optional `stage`, `outcome`, `error_kind`, `provenance`: bounded enum-category strings; unknown strings become `unknown`, never raw text. Source-instance claims confer no authority. Stage categories: `unknown`, `command`, `submit`, `focus_workspace`, `requested`, `admitted`, `inserted`, `delivered`, `reported`, `idle`, `done`, `start`, `stop`, `restart`, `exit`, `connect`, `disconnect`, `queue`, `persist`, `adopt`, `hook`, `receipt`, `snapshot`, `inventory`, `lock_wait`, `lock_hold`, `second_snapshot`, `invoke`, `notify`, `owner`, `preflight`, `write`, `ack`, `reply`, `other`, `spawn`, `registration`, `setup`. Outcomes: `unknown`, `requested`, `recorded`, `dispatched`, `accepted`, `observed`, `indeterminate`, `rejected`, `failed`, `unconfirmed`, `durability_unconfirmed`, `deferred`, `running`, `stopped`, `restarting`, `connected`, `disconnected`, `enabled`, `disabled`, `previous_tail_may_be_incomplete`. Error categories: `unknown`, `invalid`, `conflict`, `not_found`, `unavailable`, `forbidden`, `backend`, `disconnected`, `io`, `durability_unconfirmed`, `timeout`, `overloaded`, `unsupported`, `stale_generation`, `too_large`, `startup`, `crash_budget`, `shutdown`. Provenance: `unknown|asserted|adapter|native`; it qualifies an asserted link and is never inferred from timing.
 - Optional `parent`: a qualified object `{kind,id,provenance,epoch?,endpoint?,boot?}` with `kind` category `entity|request|effect|unknown`; entity/request require epoch and endpoint, effect requires boot. All reference strings are separately hashed. No arbitrary cause extras are accepted or copied. Unknown parent kind/provenance becomes `unknown`.
 - Only `slow.step` accepts `duration_ms` and `suppressed` (u64), and `durations` (at most16 stage→u32 milliseconds): `queue`, `persist`, `temp_sync`, `rename`, `dir_sync`, `adopt`, `hook`, `receipt`, `snapshot`, `inventory`, `invoke`, `notify`, `owner`, `preflight`, `write`, `ack`.
 
@@ -239,6 +239,37 @@ Bounds: a maximum **2,048 encoded bytes including LF** per stored event (reject,
 One core worker owns rotation, guarded by a private stable root lock independently of workspace embedding. Four generations at most16MiB each (**64MiB total**), no oversize-record exception. Startup and at most once per minute (including idle) prune generations whose oldest receive time is older than seven days; size dominates, so actual retention can be far shorter. Expiring an old active/generation can discard newer events early. Clock rollback is not a forensic retention guarantee. Crash tails may be incomplete. No per-event fsync. All lock/open/trim/append/rename/prune operations are relative to one retained, verified user-owned directory handle; replacement of its pathname cannot redirect them. Unsafe ownership, namespace-write permissions, linked/nonregular/reparse entries are refused before mutation. New Unix files grant no permissions beyond0600; a restrictive umask may remove owner bits; existing owned singly linked files may only have permissions removed, never added. New Windows files use the TokenUser owner and protected user-only DACL; existing owner/DACL safety is verified, never replaced or broadened (native Windows/macOS rotation qualification remains separate from Linux tests). These pseudonymous files remain sensitive owner-only data: predictable identifiers are guessable and equality is visible. No name dictionary, transcript import, automatic bundle/export or live-session recovery is created.
 
 Rust SDK: `client::LogEmitter::new(endpoint, hello, event_log::Source::Bridge)` (also `event_log::client::Emitter`), then `try_emit(metadata_value)`; Python: `vqro_ext.LogEmitter(endpoint, hello=..., source="extension")` (also `vqro_logs.Emitter`), then `try_emit(metadata_dict)`. Construct before operations. Both use a separate detached worker, four queued records plus one in flight, and a dedicated connection, never the command peer/write lock. Python/Rust supervision remains explicit: pass `supervision_hello(...)` only for a managed lifetime. Producer observation time/lifetime/sequence are assigned before queue offer; return true means **local offer only**. Unknown cores skip diagnostics after a positive ability check fails. Failed sends and their backlog are discarded, never replayed; at most one connection attempt on a new event with one-second backoff, no timer reconnect. SDK-local `dropped` counters and source-sequence gaps expose local loss. Disconnected/offline events are expendable. The SDK wire handoff retains only bounded validated metadata references/categories, never content or credentials; the core independently validates and hashes references **before its recorder queue**.
+
+### Slow resource identity and launch observations
+
+`serve.log` can report `slow_identity` after a resource-identity write in a request/provider-event
+scope lasting at least one second. Fields are `total_ms`, `persist_ms` (the identity writer, not encoding),
+`temp_sync_ms`, `rename_ms`, `dir_sync_ms`, `core_lock_ms` and `core_wait_ms` (cumulative observed core
+mutex holds/admission waits), `writes`, `suppressed`, submission `ts_unix_ms`, `conn` and `req`.
+Numeric request ids remain numeric; string ids use the same bounded hash as `slow_commit`. Native adapter
+notifications without an RPC request report an unknown locator. Startup/direct internal calls outside an
+observed scope do not gain fabricated request attribution. These are elapsed times, including descheduling,
+not CPU time or proof of device contention. The instrumentation does not move, omit or retry writes.
+
+Only fixed timing counters are updated on the identity-write/core-lock path. The enclosing request/event
+scope offers its record **after** synchronous writers and core guards have ended. Formatting and stderr I/O
+use the existing detached slow-commit sink (one queued record plus one in flight, at most one output/second,
+400-byte line cap). Offers never wait; loss is counted in the next successful identity offer. No scope joins
+or drains that worker, and cancellation can lose the observation. Lock timing covers the observed spawn,
+effect-result, cached-forget, provider registration/sync/notification and native-adapter event sections; it
+is not a general profiler of every core mutex acquisition.
+
+Bundled launchers publish lossy `slow.step` events for `spawn`, event-driven `registration`, and `setup`
+when a phase lasts at least one second (`operation: agent.launch`). They also observe slow individual SDK
+RPCs in those phases (`operation: agent.launch.rpc`), after the reply-table lock is released, without an
+extra command-peer request. Both use the existing bounded `logs.emit` worker; no logging transport work,
+proof inheritance, retry or launch/setup effect is added. Stage duration is observation only, never readiness.
+An aggregate phase's qualified `parent` is its command's diagnostic request; an individual RPC's parent is
+its actual core connection/request. Parent ids are `<connection>:<bounded request label>`, endpoint `core`,
+qualified by the core epoch and hashed normally at recorder admission. Thus a numeric `slow_identity` or
+`slow_commit` locator `conn=31 req=73` in that core can be joined with `vqro logs --id 31:73`; timestamps and
+stage duration bracket the stall. Nested commands in other connections remain separate observations, not
+an inferred complete call graph. Missing records mean unknown.
 
 ## Workspace (vqro-owned state, D15)
 
@@ -1544,6 +1575,11 @@ The owner precondition is not principal delegation, does not grant authority and
 ### Command attribution and undo (D24)
 
 A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation,deadline_ms?}`.
+Hello may include diagnostic-only `{diagnostic:{connection:<u64>}}`. Forwarded callbacks may include
+`diagnostic:{connection:<u64>,request:<bounded label>,ts_unix_ms:<u64>}` for the invoking core request;
+`request` is numeric text or a bounded hash for a string wire id, never its raw contents. Python
+`Extension.command_diagnostic()` returns only that bounded envelope metadata, not anything from `args`.
+These optional locators are not invocation proofs, identity or authority. Older peers ignore/omit them.
 The optional `deadline_ms` is the remaining callback budget in whole milliseconds at forwarding time, already
 limited by the command's own expiry and every ancestor's expiry (zero means no whole millisecond remains).
 It is an observation, not an extension of the proof's lifetime; transport/scheduling consumes budget too.

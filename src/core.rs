@@ -928,13 +928,17 @@ pub fn add_adapter(core: &Shared, handle: AdapterHandle, events: mpsc::Unbounded
     let mut events = events;
     tokio::spawn(async move {
         while let Some((sender, event)) = events.recv().await {
-            let mut core = core.lock().unwrap();
-            if sender == name && core.providers.get(&name).is_some_and(|p| p.source == source) { core.on_adapter_event(&name, event); }
+            crate::identity_timing::sync_scope(crate::commit_timing::Identity::default(),||{
+                let mut core = crate::identity_timing::lock(&core);
+                if sender == name && core.providers.get(&name).is_some_and(|p| p.source == source) { core.on_adapter_event(&name, event); }
+            });
         }
-        let mut core = core.lock().unwrap();
-        if core.providers.get(&name).is_some_and(|p| p.source == source) {
-            core.on_adapter_event(&name, AdapterEvent::Connected(false, Some("provider event connection closed".into())));
-        }
+        crate::identity_timing::sync_scope(crate::commit_timing::Identity::default(),||{
+            let mut core = crate::identity_timing::lock(&core);
+            if core.providers.get(&name).is_some_and(|p| p.source == source) {
+                core.on_adapter_event(&name, AdapterEvent::Connected(false, Some("provider event connection closed".into())));
+            }
+        });
     });
 }
 

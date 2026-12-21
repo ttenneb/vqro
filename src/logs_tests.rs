@@ -77,10 +77,12 @@ fn legacy_time_id_filters_and_rotated_history() {
 #[test]
 fn legacy_projection_never_echoes_arbitrary_text_or_controls() {
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("serve.log"), "secret prompt\nvqro: slow_commit total_ms=1001 ts_unix_ms=1000 conn=4 req=h:aaaaaaaaaaaaaaaa secret=credential slow=\u{1b}[31m\n").unwrap();
+    fs::write(root.path().join("serve.log"), "secret prompt\nvqro: slow_commit total_ms=1001 ts_unix_ms=1000 conn=4 req=h:aaaaaaaaaaaaaaaa secret=credential slow=\u{1b}[31m\nvqro: slow_identity total_ms=3100 persist_ms=3000 temp_sync_ms=1000 dir_sync_ms=2000 core_lock_ms=3050 core_wait_ms=50 writes=1 ts_unix_ms=1001 conn=31 req=h:1234abcd secret=credential\n").unwrap();
     let mut reader = Reader::new(root.path().into(), &args(&["--source", "serve"])).unwrap();
     let page = reader.poll().unwrap();
-    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(page.records[1]["core_lock_ms"],3050);
+    assert_eq!(page.records[1]["req"],"h:1234abcd");
     let rendered = serde_json::to_string(&page.records).unwrap();
     assert!(!rendered.contains("secret"));
     assert!(!rendered.contains("credential"));

@@ -11,6 +11,7 @@ import time
 import weakref
 
 from vqro_ext import VqroError
+from agent_launch_timing import phase, install as install_timing
 
 PREFIX = 'doc/agent-launch/pending/'
 IDENTITY = ('id', 'provider', 'instance', 'backend_ref', 'incarnation')
@@ -127,6 +128,7 @@ def finish(ext, args):
 
 class Launches:
     def __init__(self, ext):
+        install_timing(ext)
         self.ext, self.command = ext, ext.name + '.finish_launch'
         self.changed = threading.Condition()
         self.records, self.completed = collections.OrderedDict(), collections.OrderedDict()
@@ -448,7 +450,7 @@ class Launches:
     def wait(self, record):
         try:
             with rpc_budget(self.ext, record['deadline']):
-                with self.changed:
+                with phase(self.ext, 'registration', record['host']['id']), self.changed:
                     while True:
                         state, resource = self.state(record)
                         if state not in ('starting', 'ready', 'unknown'):
@@ -472,7 +474,8 @@ class Launches:
 
     def complete(self, record, resource, *, deferred):
         try:
-            answer = record['complete'](resource, deferred=deferred)
+            with phase(self.ext, 'setup', record['host']['id']):
+                answer = record['complete'](resource, deferred=deferred)
             if record['cancel'].is_set() or not answer.get('setup_confirmed', True):
                 raise VqroError('setup confirmation unavailable', 'unavailable')
             record['stage'] = 'set_up'

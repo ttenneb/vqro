@@ -433,11 +433,11 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
                 conn.diagnostics.emit(&params,&conn.actual_author,&conn.actor(),category,live);
             }
             Incoming::Notification { method, params } if conn.wire.is_provider() || matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") => {
-                let result = if matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") {
+                let result = crate::identity_timing::sync_scope(crate::commit_timing::Identity::rpc(conn.id,&Value::Null),||if matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") {
                     // Notification validation includes the EOF-safe retirement
                     // path; do not reject an accepted tail before it can drain.
                     conn.wire.notification(&core, &method, params)
-                } else { conn.wire.validate(&core, &params).map(|_| ()) };
+                } else { conn.wire.validate(&core, &params).map(|_| ()) });
                 if result.is_err() { conn.peer.close(); }
             }
             // Stream input is handled in order, inline: keystrokes must not be reordered.
@@ -645,7 +645,10 @@ impl DispatchReply {
 async fn dispatch(core:&Shared,conn:&Arc<Conn>,method:&str,p:Value)->Result<DispatchReply,RpcError> {
     dispatch_identified(core,conn,method,p,&Value::Null).await
 }
-async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value, request_id:&Value) -> Result<DispatchReply,RpcError> {
+async fn dispatch_identified(core:&Shared,conn:&Arc<Conn>,method:&str,p:Value,request_id:&Value)->Result<DispatchReply,RpcError> {
+    crate::identity_timing::scope(crate::commit_timing::Identity::rpc(conn.id,request_id),dispatch_observed(core,conn,method,p,request_id)).await
+}
+async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value, request_id:&Value) -> Result<DispatchReply,RpcError> {
     conn.admit_method(method,&p,true)?;
     crate::limits::json_depth(&p,crate::limits::MESSAGE_DEPTH)?;
     crate::causality::Causality::check_method(method,&p)?;
@@ -734,7 +737,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             let me = json!({"id": conn.id, "author": conn.author(), "client": h.client, "version": h.version, "build": h.build, "features": h.features, "profiles": h.profiles,"actor":conn.actor(),"label":context.attribution.label,"actual_author":conn.actual_author});
             c.clients.insert(conn.id, me);
             let mut reply=json!({
-                "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(),
+                "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(), "diagnostic":{"connection":conn.id},
                 "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1","ability/vqro.command-owner@1",crate::extension_names::ABILITY,crate::event_log::ABILITY],
                 "extension_names":if projection==2{"canonical"}else{"legacy"},
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
@@ -815,7 +818,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
             let (effect, mut result) = effect(core, caller.clone(), context.attribution, route, "resource.kill", json!({"resource":id,"op":"terminal.kill"}), deadline, |value: &crate::adapter::EffectResult| value.outcome, move |context| async move {
                 let mut result = handle.for_effect(context).kill(reference).await.map_err(|e| e.rpc())?;
-                let mut c=c.lock().unwrap();
+                let mut c=crate::identity_timing::lock(&c);
                 if !operation.valid() { return Err(provider::indeterminate("provider changed before kill result was recorded")); }
                 let gone = life.as_ref().is_some_and(|l| !*l.borrow());
                 if let Some(facts) = result.facts.take().filter(|_| !gone) { c.upsert_resource(&operation.handle.name, facts)?; }
@@ -1126,7 +1129,7 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
             let mut error=e.rpc();if let Some(observation)=&observation{crate::observation::redact_error(&mut error,&observation.token);}error
         })?;
         let id = {
-            let mut c = c.lock().unwrap();
+            let mut c = crate::identity_timing::lock(&c);
             if !operation.valid() { return Err(provider::indeterminate("provider changed before spawn result was recorded")); }
             let id=c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge,&creation)?;
             if let Some(observation)=&mut observation{observation.bind_locked(&mut c,&id).map_err(|mut error|{
@@ -1156,7 +1159,7 @@ async fn invoke_resource(core: &Shared, author: &Caller, p: Value, attribution:A
     let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
     let (effect, result) = effect(core, author.into(), attribution, route, "resource.invoke", json!({"resource":id,"op":op}), deadline, |value: &crate::adapter::EffectResult| value.outcome, move |context| async move {
         let mut result = handle.for_effect(context).invoke(op, reference, incarnation, args).await.map_err(|e| e.rpc())?;
-        let mut c=c.lock().unwrap();
+        let mut c=crate::identity_timing::lock(&c);
         if !operation.valid() { return Err(provider::indeterminate("provider changed before effect result was recorded")); }
         if let Some(facts) = result.facts.take() { c.upsert_resource(&operation.handle.name, facts)?; }
         Ok(result)
@@ -1167,7 +1170,7 @@ async fn invoke_resource(core: &Shared, author: &Caller, p: Value, attribution:A
 /// Ask the owning backend to release a finished resource, then retire its id (never reused).
 fn forget_cached(core:&Shared,author:&Caller,p:Value,attribution:Attribution)->RpcResult {
     let id=p["resource"].as_str().ok_or_else(||RpcError::invalid("needs `resource`"))?;
-    let mut c=core.lock().unwrap();author.check(&c)?;let effect=c.effect_id();let result=c.forget_cached_resource(id);
+    let mut c=crate::identity_timing::lock(core);author.check(&c)?;let effect=c.effect_id();let result=c.forget_cached_resource(id);
     let outcome=if result.is_ok(){"observed"}else{result.as_ref().err().and_then(|e|e.data.as_ref()).and_then(|d|d["outcome"].as_str()).unwrap_or("indeterminate")};
     let mut audit=json!({"effect":effect,"provider":null,"generation":null,"method":"resource.forget_cached","resource":id,"op":"resource.forget_cached","author":author,"actor":attribution.actor,"principal":attribution.principal,"initiator":attribution.initiator,"label":attribution.label,"scope":"cached_facts","outcome":outcome,"error":result.as_ref().err()});
     attribution.causality.annotate(&mut audit);
@@ -1196,7 +1199,7 @@ async fn forget(core: &Shared, author: &Caller, p: Value, attribution:Attributio
     let (handle, operation, c) = (route.handle.clone(), route.clone(), core.clone());
     let (effect, result) = effect(core, author.into(), attribution, route, "resource.forget", json!({"resource":id,"op":"resource.forget"}), deadline, |value: &crate::adapter::EffectResult| value.outcome, move |context| async move {
         let result = handle.for_effect(context).invoke("resource.forget".into(), reference.clone(), incarnation.clone(), json!({})).await.map_err(|e| e.rpc())?;
-        let mut c=c.lock().unwrap();
+        let mut c=crate::identity_timing::lock(&c);
         if !operation.valid() { return Err(provider::indeterminate("provider changed before forget result was recorded")); }
         if result.outcome == "observed" {
             c.on_adapter_event(&operation.handle.name, crate::adapter::AdapterEvent::Removed { reference, incarnation, reason:json!({"reason":"forgotten"}) });
@@ -1669,7 +1672,8 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             let remaining = scope.remaining()?;
             let result = peer.call_with_timeout("command.invoke", json!({"name": name, "args": args, "caller": author,
                 "principal":context.attribution.effective().unwrap_or(principal::UNDECLARED),"actor":context.attribution.actor,"initiator":context.attribution.initiator.as_deref().or(context.attribution.effective()),"author":author,"label":context.attribution.label, "invocation":scope.token(),
-                "deadline_ms":remaining.as_millis() as u64}), deadline).await;
+                "deadline_ms":remaining.as_millis() as u64,
+                "diagnostic":crate::commit_timing::Context::submit(author.diagnostic).diagnostic()}), deadline).await;
             drop(scope);
             result
         }

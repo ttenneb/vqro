@@ -369,6 +369,7 @@ class Vqro:
     def _call(self, method, params=None, on_result=None, *, dispatch_guard=None):
         """`on_result(result)` runs on the reader thread as the reply arrives, before anything after it is read
         (used to register a stream's sink before its first data)."""
+        timing_started = time.monotonic()
         if getattr(self, "_observation_only", False) and method not in ("hello", "terminal.observe"):
             raise VqroError("observation client permits only hello/publication", "forbidden")
         if params is None or isinstance(params, dict):
@@ -429,6 +430,12 @@ class Vqro:
         finally:
             with self.lock:
                 self.waiting.pop(i, None)
+            observer = getattr(getattr(self, '_command_context', None), 'rpc_timing', None)
+            if observer is not None:
+                try:
+                    observer(i, time.monotonic() - timing_started)
+                except Exception:
+                    pass  # bounded diagnostic observers cannot replace an RPC outcome
 
     def _queue_note(self, msg, wire_bytes):
         charge = max(64, wire_bytes)
@@ -606,11 +613,13 @@ class Vqro:
         previous_caller = getattr(context, "caller", None)
         previous_deadline = getattr(context, "deadline", None)
         previous_received_at = getattr(context, "received_at", None)
+        previous_diagnostic = getattr(context, 'diagnostic', None)
         previous_budget = getattr(context, 'budget_deadline', None), getattr(context, 'budget_cancel', ())
         context.budget_deadline, context.budget_cancel = None, ()
         params = msg.get("params") or {}
         command = msg.get("method") == "command.invoke" and isinstance(params, dict)
         context.invocation = params.get("invocation") if command else None
+        context.diagnostic = params.get('diagnostic') if command else None
         # The core's record of who invoked this command (D24 envelope): never read from args.
         context.caller = {k: params.get(k) for k in ("author", "actor", "principal", "initiator")} if command else None
         budget = params.get('deadline_ms') if command else None
@@ -664,6 +673,7 @@ class Vqro:
             context.caller = previous_caller
             context.deadline = previous_deadline
             context.received_at = previous_received_at
+            context.diagnostic = previous_diagnostic
             context.budget_deadline, context.budget_cancel = previous_budget
 
 
@@ -923,6 +933,18 @@ class Extension:
         outside a command. `principal` is the effective principal. Never taken from the command's args."""
         context = getattr(self.vqro, "_command_context", None)
         return getattr(context, "caller", None) if context is not None else None
+
+    def command_diagnostic(self):
+        """Bounded core request locator for logs only, never a proof or caller authority."""
+        value = getattr(getattr(self.vqro, '_command_context', None), 'diagnostic', None)
+        if not isinstance(value, dict) or set(value) != {'connection', 'request', 'ts_unix_ms'}:
+            return None
+        if any(type(value[key]) is not int or not 0 <= value[key] < 2**64 for key in ('connection', 'ts_unix_ms')):
+            return None
+        request = value['request']
+        if not isinstance(request, str) or not 0 < len(request) <= 32 or any(c not in '0123456789abcdefh:.-+no' for c in request):
+            return None
+        return dict(value)
 
     def command_deadline(self, *, default_ms=None):
         """Local monotonic callback deadline, or None outside commands/on older cores.

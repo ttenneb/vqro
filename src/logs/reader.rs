@@ -461,6 +461,7 @@ fn parse_legacy(source: Source, line: &str) -> Option<Value> {
         Source::Serve => [
             "slow_send_agents",
             "slow_commit",
+            "slow_identity",
             "slow_snapshot_admission",
             "slow_rpc",
             "slow_step",
@@ -499,6 +500,9 @@ fn parse_legacy(source: Source, line: &str) -> Option<Value> {
             "inventory_ms",
             "lock_wait_ms",
             "lock_hold_ms",
+            "core_lock_ms",
+            "core_wait_ms",
+            "writes",
             "second_snapshot_ms",
             "invoke_ms",
             "notify_ms",
@@ -521,7 +525,7 @@ fn parse_legacy(source: Source, line: &str) -> Option<Value> {
             }
         } else if ["send", "delivery", "req"].contains(&key) {
             if value.strip_prefix("h:").is_some_and(|s| {
-                [16, 64].contains(&s.len())
+                ([16, 64].contains(&s.len()) || (key=="req" && s.len()==8))
                     && s.bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             }) {

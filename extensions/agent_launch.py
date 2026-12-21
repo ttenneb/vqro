@@ -258,7 +258,9 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     launches = install(ext)
     ticket = launches.reserve()
     try:
-        result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
+        from agent_launch_timing import phase
+        with phase(ext, 'spawn'):
+            result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
         if not isinstance(result, dict) or not isinstance(result.get('resource'), dict) or not isinstance(result['resource'].get('id'), str):
             raise VqroError('Launch result is unconfirmed; do not blindly retry.', 'indeterminate')
     except Exception:
