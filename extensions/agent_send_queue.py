@@ -17,8 +17,8 @@ MAX_BYTES = 256 * 1024
 MUTABLE_RESERVE = 4096  # stage/mode, <=128-byte operation, <=300-character error, choice revision, echo flag
 MAX_PRUNED_BYTES = 4096
 QUEUE_TABLE_BYTES = 16 * 1024
-QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'sortable': True},
-                 {'width': 7, 'sortable': True}]
+QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'min_width': 8, 'sortable': True},
+                 {'width': 7, 'priority': 1, 'sortable': True}]
 RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript message (no expiry timer); '
                   f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
                   'Restart clears this live history; unresolved sends are never automatically resent.')

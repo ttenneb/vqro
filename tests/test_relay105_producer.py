@@ -185,6 +185,25 @@ class ProducerStatusTests(unittest.TestCase):
         self.resource['data']['agent']['queue'] = []
         self.assertFalse(any(row.get('id') == 'send-queue' for row in self.agents.bottom_rows(self.resource)))
 
+    def test_queue_column_hints_keep_preview_readable_in_40_column_acceptance_budget(self):
+        from clients import vqro_client_model as model
+        self.agents.send_queue.admit(self.resource, 'private readable preview', 'start')
+        group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
+        columns = group['child_table']['columns']
+        self.assertEqual(columns[1]['min_width'], 8)
+        self.assertIn('priority', columns[2])
+        self.assertNotIn('priority', columns[0], 'keep State rather than dropping it')
+        self.assertNotIn('priority', columns[1], 'Message must not be the dropped column')
+        rows = [{'item': row} for row in group['children'] if 'columns' in row]
+        # Acceptance's 40-column pane leaves 26 cells for columns after chrome/actions:
+        # the previous fixed 16/7 plus two gaps squeezed Message to one cell.
+        widths = model.column_widths(columns, rows, 40 - 14)
+        self.assertEqual(widths, [16, 9, 0])
+        self.assertGreaterEqual(widths[1], 8)
+        wide = model.column_widths(columns, rows, 80 - 14)
+        self.assertEqual(wide[2], 7, 'Time returns when it fits without squeezing Message')
+        self.assertGreaterEqual(wide[1], 8)
+
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):
             record = self.agents.send_queue.admit(self.resource, 'private send fixture', 'start')
