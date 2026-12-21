@@ -412,6 +412,13 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                       + '; ' + error['message'] + '.' if error else '')
         notice = ('Terminal ' + host + ' spawned; ' + brand + ' agent not ready (' + detail + ').'
                   + diagnostic + ' Do not blindly retry.')
+        notice_fields = {}
+        if brand == 'Pi' and state == 'ended':
+            details = notice + ' Status source: ' + error['status_source'] + '.'
+            if code == 75:
+                details += ' Exit 75 can also come from Pi itself; the exit code alone does not identify the cause.'
+            notice = 'Pi could not finish starting. Nothing was sent.'
+            notice_fields = {'headline': notice, 'details': details}
         shown = None
         if report:
             try:
@@ -420,7 +427,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             except VqroError:
                 pass  # Known failure is still returned; never block/replay to show it.
         return {'outcome': result['outcome'], 'host': host, 'ready': False, 'state': state, 'notice': notice,
-                **({'launch_error': error} if error else {}),
+                **notice_fields, **({'launch_error': error} if error else {}),
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
                 **({'membership': shown['membership']} if shown and 'membership' in shown else {}),
                 'client': (shown or {}).get('client', {})}

@@ -46,14 +46,18 @@ class Ext(FakeCore):
         super().__init__('pi')
         self.vqro, self.notices = Core(**kwargs), []
         self.notice_seen = threading.Event()
+        self.notice_styles, self.shown = [], []
         self.resources['bridge-fixture'] = {'id': 'bridge-fixture', 'kind': 'terminal',
             'state': self.vqro.state, 'available': self.vqro.available, 'exit': self.vqro.exit}
     def command_deadline(self, **kwargs): return time.monotonic() + 5
     def notify(self, text, style):
         self.notices.append(text)
+        self.notice_styles.append(style)
         self.notice_seen.set()
     def close_stream(self, stream): pass
-    def invoke(self, command, args): return {}
+    def invoke(self, command, args):
+        self.shown.append((command, args))
+        return {}
 
 
 class LaunchError(unittest.TestCase):
@@ -70,7 +74,47 @@ class LaunchError(unittest.TestCase):
         self.assertNotIn('private native output', str(result) + str(ext.notices))
         self.assertNotIn('output_tail', result['launch_error'])
         self.assertIn('open the launch terminal to see its last output', result['launch_error']['message'])
-        self.assertTrue(any('open the launch terminal to see its last output' in notice for notice in ext.notices))
+        if 'headline' in result:
+            self.assertIn(result['headline'], ext.notices)
+            self.assertIn('open the launch terminal to see its last output', result['details'])
+        else:
+            self.assertTrue(any('open the launch terminal to see its last output' in notice for notice in ext.notices))
+    def test_ended_pi_has_plain_warn_headline_and_retains_evidence_under_details(self):
+        for code in (23, 75):
+            with self.subTest(code=code):
+                ext = Ext(exit={'code': code, 'success': False})
+                result = self.launch(ext)
+                headline = 'Pi could not finish starting. Nothing was sent.'
+                self.assertEqual(result['notice'], headline)
+                self.assertEqual(result['headline'], headline)
+                self.assertEqual(ext.notices, [headline])
+                self.assertEqual(ext.notice_styles, ['warn'])
+                for internal in ('bridge-fixture', 'bridge_nonzero', str(code), 'resource-event', 'Do not blindly retry'):
+                    self.assertNotIn(internal, headline)
+                self.assertEqual(result['launch_error']['classification'], 'bridge_nonzero')
+                self.assertEqual(result['launch_error']['bridge_exit'], {'code': code, 'success': False})
+                self.assertEqual(result['launch_error']['status_source'], 'resource-event')
+                self.assertIsNone(result['launch_error']['native_exit_if_observed'])
+                self.assertIn('bridge_nonzero', result['details'])
+                self.assertIn('bridge exit ' + str(code), result['details'])
+                self.assertIn('resource-event', result['details'])
+                self.assertIn('Do not blindly retry', result['details'])
+                if code == 75:
+                    self.assertIn('75 can also come from Pi itself', result['details'])
+                    self.assertIn('does not identify the cause', result['details'])
+                self.assertEqual(ext.shown, [('tabs.show', {'resource': 'bridge-fixture'})])
+
+    def test_other_brands_keep_existing_failure_notice(self):
+        for brand in ('Codex', 'Claude Code'):
+            with self.subTest(brand=brand):
+                ext = Ext(exit={'code': 75, 'success': False})
+                result = agent_launch.launch(ext, {}, brand=brand, initialize_route=lambda _: self.fail('no agent'))
+                self.assertEqual(result['notice'], 'Terminal bridge-fixture spawned; ' + brand
+                                 + ' agent not ready (host ended). Do not blindly retry.')
+                self.assertNotIn('headline', result)
+                self.assertNotIn('details', result)
+                self.assertNotIn('launch_error', result)
+
     def test_failed_host_reports_only_readonly_bridge_status_and_classification(self):
         ext = Ext(exit={'code': 23, 'success': False})
         result = self.launch(ext)

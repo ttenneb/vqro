@@ -353,6 +353,8 @@ class LaunchEventTests(unittest.TestCase):
         self.assertNotIn('agent', answer)
         self.assertEqual(answer['launch_error']['classification'], 'bridge_nonzero')
         self.assertEqual(answer['launch_error']['bridge_exit'], {'code': 23, 'success': False})
+        self.assertEqual(answer['headline'], 'Pi could not finish starting. Nothing was sent.')
+        self.assertIn('resource-event', answer['details'])
         self.assertTrue(self.core.listeners, 'host completion must end an event wait, not a clock cutoff')
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
