@@ -217,6 +217,21 @@ fn composer_edits_like_the_model() {
 }
 
 #[test]
+fn composer_history_is_shared() {
+    check_group("composer.json", "history_cases", |case| {
+        let mut c = composer::Composer::new(&case["row"]);
+        for text in case["history"].as_array().unwrap() { c.record_submission(text.as_str().unwrap()); }
+        for key in case["keys"].as_array().unwrap().iter().filter_map(Value::as_str) {
+            if key == "previous" { c.navigate_history(-1); }
+            else if key == "next" { c.navigate_history(1); }
+            else if let Some(text) = key.strip_prefix("paste:") { c.insert(text); }
+            else { c.key(key); }
+        }
+        json!({"text":c.editor.string(),"cursor":c.editor.cursor})
+    });
+}
+
+#[test]
 fn composer_layout_is_shared() {
     check_group("composer.json", "layout_cases", |case| {
         let mut editor = composer::Editor::new(case["text"].as_str().unwrap(), None, None);

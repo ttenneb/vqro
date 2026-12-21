@@ -172,6 +172,23 @@ class Conformance(unittest.TestCase):
                     outcomes.append(outcome)
                 self.assertEqual({"outcomes": outcomes, "text": c.editor.string(), "cursor": c.editor.cursor, "args": args}, case["expect"])
 
+    def test_composer_history(self):
+        for case in fixture('composer.json')['history_cases']:
+            with self.subTest(case['name']):
+                c = model.Composer(case['row'])
+                for text in case['history']:
+                    c.record_submission(text)
+                for key in case['keys']:
+                    if key == 'previous':
+                        c.navigate_history(-1)
+                    elif key == 'next':
+                        c.navigate_history(1)
+                    elif key.startswith('paste:'):
+                        c.insert(key[6:])
+                    else:
+                        c.key(key)
+                self.assertEqual({'text': c.editor.string(), 'cursor': c.editor.cursor}, case['expect'])
+
     def test_tab_mark(self):
         for case in fixture("tabmark.json")["cases"]:
             self.assertEqual(model.tab_mark(case.get("setting"), case["now"], case["seen"], case["reached"]), case["expect"], case["name"])

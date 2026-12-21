@@ -272,6 +272,10 @@ pub struct Composer {
     pub notice: Option<String>,
     /// Individually addressed pending/unconfirmed submissions. Never overwritten, restored or replayed.
     pub recoveries: Vec<SubmittedText>,
+    /// Volatile submitted text, oldest first. Never delivery evidence or a resend target.
+    history: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: Option<(Vec<char>, usize)>,
 }
 
 impl Composer {
@@ -289,6 +293,69 @@ impl Composer {
         Composer { editor: Editor::new(row["prefill"].as_str().unwrap_or(""), row["max_bytes"].as_u64(), row["submit"].as_str()), values, label: row["text"].as_str().or_else(|| row["id"].as_str()).unwrap_or("composer").into(), ..Self::default() }
     }
 
+    fn exit_history(&mut self) { self.history_index = None; self.history_draft = None; }
+
+    /// Record only after local submission guards pass. Preserve literal send arguments separately.
+    pub fn record_submission(&mut self, text: &str) {
+        self.exit_history();
+        // ECMAScript String.trim, as used by Pi: BOM is whitespace, NEL is not.
+        let text = text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+        if text.is_empty() || self.history.last().is_some_and(|last| last == text) { return; }
+        self.history.push(text.into());
+        if self.history.len() > 100 { self.history.remove(0); }
+    }
+
+    /// Explicit previous (-1) / next (1), independent of cursor position; never submits.
+    pub fn navigate_history(&mut self, direction: i32) -> Outcome {
+        if self.blocked() { return Outcome::Refused; }
+        let current = self.history_index.unwrap_or(self.history.len());
+        let next = if direction == -1 { current.checked_sub(1) }
+            else if direction == 1 && current < self.history.len() { Some(current + 1) } else { None };
+        let Some(next) = next else { return Outcome::Ignored; };
+        let text = if next == self.history.len() {
+            self.history_draft.as_ref().map(|(text, _)| text.iter().collect::<String>()).unwrap_or_default()
+        } else { self.history[next].clone() };
+        if text.len() > self.editor.max_bytes { return Outcome::Refused; }
+        if self.history_index.is_none() { self.history_draft = Some((self.editor.text.clone(), self.editor.cursor)); }
+        self.editor.text = text.chars().collect();
+        self.editor.cursor = if next == self.history.len() { self.history_draft.as_ref().map(|(_, cursor)| *cursor).unwrap_or(0) }
+            else if direction == -1 { 0 } else { self.editor.text.len() };
+        if next == self.history.len() { self.exit_history(); } else { self.history_index = Some(next); }
+        Outcome::Edited
+    }
+
+    pub fn insert(&mut self, text: &str) -> Outcome {
+        if self.blocked() { return Outcome::Refused; }
+        if !text.is_empty() { self.exit_history(); }
+        self.editor.insert(text)
+    }
+
+    pub fn key(&mut self, key: &str) -> Outcome { self.key_with_width(key, None) }
+    pub fn key_wrapped(&mut self, key: &str, width: usize) -> Outcome { self.key_with_width(key, Some(width)) }
+
+    fn key_with_width(&mut self, key: &str, width: Option<usize>) -> Outcome {
+        if self.blocked() { return if key == "Esc" { Outcome::Leave } else { Outcome::Refused }; }
+        if matches!(key, "Up" | "Down") {
+            let (row, last) = width.map(|w| { let l = self.editor.layout(w); (l.cursor.0, l.rows.len() - 1) })
+                .unwrap_or_else(|| { let (lines, cursor) = self.editor.lines(); (cursor.0, lines.len() - 1) });
+            // One-line switch for immediate edge recall, if requested; no user setting.
+            const PI_TWO_STAGE_UP: bool = true;
+            if key == "Up" && row == 0 {
+                if !PI_TWO_STAGE_UP || self.history_index.is_some() || self.editor.cursor == 0 {
+                    return self.navigate_history(-1);
+                }
+                return self.editor.key("Home");
+            }
+            if key == "Down" && row == last {
+                return if self.history_index.is_some() { self.navigate_history(1) } else { self.editor.key("End") };
+            }
+        }
+        if matches!(key, "Backspace" | "Delete" | "Space" | "S-Enter" | "M-Enter" | "C-j") || key.chars().count() == 1 || (key == "Enter" && self.editor.submit_ctrl) {
+            self.exit_history();
+        }
+        width.map(|w| self.editor.key_wrapped(key, w)).unwrap_or_else(|| self.editor.key(key))
+    }
+
     /// Closing a box discards its draft and send guard, with one brief report, never archival/replay.
     pub fn closed_notice(&self) -> Option<String> {
         let outcome = if self.sending.is_some() || !self.recoveries.is_empty() { "send outcome unknown" }
@@ -299,11 +366,13 @@ impl Composer {
     pub fn blocked(&self) -> bool { self.sending.as_ref().is_some_and(|row| row["clear_on_submit"] != true) }
 
     pub fn begin_send(&mut self, row: &Value) -> Result<(), &'static str> {
+        if self.blocked() { return Err("still sending…"); }
         let text = self.editor.string();
         if row["clear_on_submit"] == true && (self.recoveries.len() >= MAX_RECOVERIES ||
             self.recoveries.iter().map(|r| r.text.len()).sum::<usize>() + text.len() > MAX_RECOVERY_BYTES) {
             return Err("submitted recovery list is full; edit or remove a recovery first; nothing sent");
         }
+        self.record_submission(&text);
         self.sending = Some(row.clone());
         self.notice = None;
         if row["clear_on_submit"] == true {
@@ -323,6 +392,7 @@ impl Composer {
         if !self.editor.text.is_empty() { return Err("input already has a newer draft; keep or clear it first"); }
         let mut editor = Editor::new("", Some(self.editor.max_bytes as u64), Some(if self.editor.submit_ctrl { "C-Enter" } else { "Enter" }));
         if editor.insert(text) == Outcome::Refused { return Err("text exceeds the input size limit"); }
+        self.exit_history();
         self.editor = editor; self.notice = None;
         Ok(())
     }
@@ -390,6 +460,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_matches_pi_without_sending_or_changing_entries() {
+        let row = json!({"prefill":" draft ","clear_on_submit":true});
+        let mut c = Composer::new(&row);
+        c.record_submission(" first "); c.record_submission("first");
+        c.record_submission("second\nline");
+        assert_eq!(c.key("Up"), Outcome::Edited);
+        assert_eq!(c.editor.string(), " draft "); assert_eq!(c.editor.cursor, 0);
+        c.key("Up"); assert_eq!(c.editor.string(), "second\nline"); assert_eq!(c.editor.cursor, 0);
+        c.key("Up"); assert_eq!(c.editor.string(), "first");
+        c.key("Down"); assert_eq!(c.editor.string(), "second\nline"); assert_eq!(c.editor.cursor, 11);
+        c.key("Down"); assert_eq!(c.editor.string(), " draft "); assert_eq!(c.editor.cursor, 0);
+        c.navigate_history(-1); c.insert("edited "); c.navigate_history(1);
+        assert_eq!(c.editor.string(), "edited second\nline");
+        c.navigate_history(-1); assert_eq!(c.editor.string(), "second\nline");
+        assert!(c.recoveries.is_empty()); assert!(c.sending.is_none());
+        c.editor.max_bytes=1;
+        let before=c.editor.string(); assert_eq!(c.navigate_history(-1),Outcome::Refused);
+        assert_eq!(c.editor.string(),before);
+        for i in 0..110 { c.record_submission(&format!("item{i}")); }
+        assert_eq!(c.history.len(),100);
+        assert_eq!(c.history.first().map(String::as_str),Some("item10"));
+    }
+
+    #[test]
+    fn history_arrows_move_visual_rows_before_recalling_and_keep_draft_cursor() {
+        let mut c=Composer::new(&json!({"prefill":"one two three"}));
+        c.record_submission("old");
+        c.key_wrapped("Up",5); assert_eq!(c.editor.string(),"one two three");
+        c.key_wrapped("Up",5); assert_eq!(c.editor.string(),"one two three");
+        c.key_wrapped("Up",5); assert_eq!(c.editor.cursor,0);
+        c.key_wrapped("Up",5); assert_eq!(c.editor.string(),"old");
+        c.key_wrapped("Down",5); assert_eq!(c.editor.string(),"one two three"); assert_eq!(c.editor.cursor,0);
+    }
+
+    #[test]
     fn every_unconfirmed_submission_has_its_own_bounded_recovery() {
         let row = json!({"clear_on_submit":true,"max_bytes":65536});
         for reverse in [false,true] {
@@ -405,6 +510,9 @@ mod tests {
         c.editor.insert("held");
         assert!(c.begin_send(&row).is_err());assert_eq!(c.editor.string(),"held");
         assert_eq!(c.recoveries.len(),4);
+        assert_eq!(c.history.len(),1); // Consecutive duplicates collapse; refused submissions never record.
+        c.navigate_history(-1); assert_eq!(c.editor.text.len(),65536);
+        c.navigate_history(1); assert_eq!(c.editor.string(),"held");
     }
 
     #[test]

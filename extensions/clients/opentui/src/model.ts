@@ -1341,13 +1341,58 @@ export class Composer {
   sendId = 0;
   notice: string | null = null;
   recoveries: {id:number;text:string;pending:boolean}[] = [];
+  private history: string[] = [];
+  private historyIndex: number | null = null;
+  private historyDraft: {text:string;cursor:number} | null = null;
+  private exitHistory() { this.historyIndex=null; this.historyDraft=null; }
+  recordSubmission(text:string) {
+    this.exitHistory(); text=text.trim();
+    if (!text || this.history.at(-1)===text) return;
+    this.history.push(text); if(this.history.length>100)this.history.shift();
+  }
+  navigateHistory(direction:number):Outcome {
+    if(this.blocked())return "refused";
+    const current=this.historyIndex??this.history.length, next=current+direction;
+    if(![-1,1].includes(direction)||next<0||next>this.history.length||next===current||current===this.history.length&&direction===1)return "ignored";
+    const text=next===this.history.length?this.historyDraft?.text??"":this.history[next];
+    if(utf8(text)>this.editor.maxBytes)return "refused";
+    if(this.historyIndex===null)this.historyDraft={text:this.editor.string(),cursor:this.editor.cursor};
+    this.editor.text=[...text];
+    this.editor.cursor=next===this.history.length?this.historyDraft?.cursor??0:direction===-1?0:this.editor.text.length;
+    if(next===this.history.length)this.exitHistory();else this.historyIndex=next;
+    return "edit";
+  }
+  insert(text:string):Outcome {
+    if(this.blocked())return "refused";
+    if(text)this.exitHistory(); return this.editor.insert(text);
+  }
+  key(key:string):Outcome { return this.keyWithWidth(key); }
+  keyWrapped(key:string,width:number):Outcome { return this.keyWithWidth(key,width); }
+  private keyWithWidth(key:string,width?:number):Outcome {
+    if(this.blocked())return key==="Esc"?"leave":"refused";
+    if(key==="Up"||key==="Down") {
+      const layout=width===undefined?null:this.editor.layout(width);
+      const before=this.editor.text.slice(0,this.editor.cursor),row=layout?.cursor[0]??before.filter(c=>c==="\n").length;
+      const last=layout?layout.rows.length-1:this.editor.text.filter(c=>c==="\n").length;
+      const PI_TWO_STAGE_UP=true; // One-line switch, not a user setting.
+      if(key==="Up"&&row===0) {
+        if(!PI_TWO_STAGE_UP||this.historyIndex!==null||this.editor.cursor===0)return this.navigateHistory(-1);
+        return this.editor.key("Home");
+      }
+      if(key==="Down"&&row===last)return this.historyIndex!==null?this.navigateHistory(1):this.editor.key("End");
+    }
+    if(["Backspace","Delete","Space","S-Enter","M-Enter","C-j"].includes(key)||[...key].length===1||key==="Enter"&&this.editor.submitCtrl)this.exitHistory();
+    return width===undefined?this.editor.key(key):this.editor.keyWrapped(key,width);
+  }
   blocked(): boolean { return this.sending != null && this.sending.clear_on_submit !== true; }
   beginSend(row: Json): string | null {
+    if(this.blocked())return "still sending…";
     const text = this.editor.string();
     if (row.clear_on_submit === true && (this.recoveries.length >= 16 ||
         this.recoveries.reduce((bytes,r)=>bytes+utf8(r.text),utf8(text)) > 256*1024)) {
       return "submitted recovery list is full; edit or remove a recovery first; nothing sent";
     }
+    this.recordSubmission(text);
     this.sending = structuredClone(row); this.notice = null;
     if (row.clear_on_submit === true) {
       this.recoveries.push({id:this.sendId,text,pending:true});
@@ -1364,7 +1409,7 @@ export class Composer {
     if (this.editor.string()) return "input already has a newer draft; keep or clear it first";
     const editor = new Editor("", this.editor.maxBytes, this.editor.submitCtrl ? "C-Enter" : "Enter");
     if (editor.insert(text) === "refused") return "text exceeds the input size limit";
-    this.editor = editor; this.notice = null;
+    this.exitHistory(); this.editor = editor; this.notice = null;
     return null;
   }
   status(): string | null { return this.blocked() ? "Sending…" : this.notice; }

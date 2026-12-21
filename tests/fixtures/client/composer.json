@@ -965,5 +965,497 @@
       "text": "  one  two   \nthree  ",
       "width": 5
     }
+  ],
+  "history_cases": [
+    {
+      "name": "Pi trim preserves NEL",
+      "history": ["\u0085entry\u0085"],
+      "row": {},
+      "keys": ["previous"],
+      "expect": {"text": "\u0085entry\u0085", "cursor": 0}
+    },
+    {
+      "name": "Pi trim includes BOM but excludes NEL",
+      "history": ["\ufefffirst\ufeff", "\u0085second\u0085"],
+      "row": {},
+      "keys": ["previous", "previous"],
+      "expect": {"text": "first", "cursor": 0}
+    },
+    {
+      "name": "two-stage Up and exact bottom draft",
+      "history": [
+        "first",
+        "second"
+      ],
+      "row": {
+        "prefill": " draft "
+      },
+      "keys": [
+        "Up",
+        "Up",
+        "Up",
+        "Down",
+        "Down"
+      ],
+      "expect": {
+        "text": " draft ",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "Up starts recalled entry at beginning",
+      "history": [
+        "a",
+        "multi\nline"
+      ],
+      "row": {
+        "prefill": ""
+      },
+      "keys": [
+        "Up"
+      ],
+      "expect": {
+        "text": "multi\nline",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "Down ends recalled entry",
+      "history": [
+        "a",
+        "multi\nline"
+      ],
+      "row": {
+        "prefill": ""
+      },
+      "keys": [
+        "Up",
+        "Up",
+        "Down"
+      ],
+      "expect": {
+        "text": "multi\nline",
+        "cursor": 10
+      }
+    },
+    {
+      "name": "multiline draft moves before recall",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": "one\ntwo"
+      },
+      "keys": [
+        "Up",
+        "Up",
+        "Up",
+        "Down"
+      ],
+      "expect": {
+        "text": "one\ntwo",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "dedicated actions preserve draft cursor",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": "draft"
+      },
+      "keys": [
+        "previous",
+        "next"
+      ],
+      "expect": {
+        "text": "draft",
+        "cursor": 5
+      }
+    },
+    {
+      "name": "editing recalled text makes new draft",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": "draft"
+      },
+      "keys": [
+        "previous",
+        "paste:new ",
+        "next"
+      ],
+      "expect": {
+        "text": "new old",
+        "cursor": 4
+      }
+    },
+    {
+      "name": "historical entry is not edited",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": "draft"
+      },
+      "keys": [
+        "previous",
+        "paste:new ",
+        "previous"
+      ],
+      "expect": {
+        "text": "old",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "Esc retains browsing and displayed draft",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": "draft"
+      },
+      "keys": [
+        "previous",
+        "Esc",
+        "next"
+      ],
+      "expect": {
+        "text": "draft",
+        "cursor": 5
+      }
+    },
+    {
+      "name": "oldest boundary no-op",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": ""
+      },
+      "keys": [
+        "previous",
+        "previous"
+      ],
+      "expect": {
+        "text": "old",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "newest boundary no-op",
+      "history": [],
+      "row": {
+        "prefill": "draft"
+      },
+      "keys": [
+        "next"
+      ],
+      "expect": {
+        "text": "draft",
+        "cursor": 5
+      }
+    },
+    {
+      "name": "trim and consecutive dedupe",
+      "history": [
+        " a ",
+        "a",
+        "b",
+        "b"
+      ],
+      "row": {
+        "prefill": ""
+      },
+      "keys": [
+        "previous",
+        "previous"
+      ],
+      "expect": {
+        "text": "a",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "history limit keeps newest hundred",
+      "history": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22",
+        "23",
+        "24",
+        "25",
+        "26",
+        "27",
+        "28",
+        "29",
+        "30",
+        "31",
+        "32",
+        "33",
+        "34",
+        "35",
+        "36",
+        "37",
+        "38",
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "50",
+        "51",
+        "52",
+        "53",
+        "54",
+        "55",
+        "56",
+        "57",
+        "58",
+        "59",
+        "60",
+        "61",
+        "62",
+        "63",
+        "64",
+        "65",
+        "66",
+        "67",
+        "68",
+        "69",
+        "70",
+        "71",
+        "72",
+        "73",
+        "74",
+        "75",
+        "76",
+        "77",
+        "78",
+        "79",
+        "80",
+        "81",
+        "82",
+        "83",
+        "84",
+        "85",
+        "86",
+        "87",
+        "88",
+        "89",
+        "90",
+        "91",
+        "92",
+        "93",
+        "94",
+        "95",
+        "96",
+        "97",
+        "98",
+        "99",
+        "100",
+        "101",
+        "102",
+        "103",
+        "104",
+        "105",
+        "106",
+        "107",
+        "108",
+        "109"
+      ],
+      "row": {
+        "prefill": ""
+      },
+      "keys": [
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous",
+        "previous"
+      ],
+      "expect": {
+        "text": "10",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "oversized recall refuses whole",
+      "history": [
+        "too long"
+      ],
+      "row": {
+        "prefill": "ok",
+        "max_bytes": 2
+      },
+      "keys": [
+        "previous"
+      ],
+      "expect": {
+        "text": "ok",
+        "cursor": 2
+      }
+    },
+    {
+      "name": "empty submissions excluded",
+      "history": [
+        "",
+        " \n ",
+        "a"
+      ],
+      "row": {
+        "prefill": ""
+      },
+      "keys": [
+        "previous",
+        "previous"
+      ],
+      "expect": {
+        "text": "a",
+        "cursor": 0
+      }
+    },
+    {
+      "name": "unicode exact unsent draft",
+      "history": [
+        "old"
+      ],
+      "row": {
+        "prefill": "  界 é\n "
+      },
+      "keys": [
+        "previous",
+        "next"
+      ],
+      "expect": {
+        "text": "  界 é\n ",
+        "cursor": 8
+      }
+    }
   ]
 }

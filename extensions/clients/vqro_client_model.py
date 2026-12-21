@@ -1529,6 +1529,55 @@ class Composer:
             else:
                 self.values[c["arg"]] = c.get("value")
         self.editor = Editor(row.get("prefill") if isinstance(row.get("prefill"), str) else "", row.get("max_bytes"), row.get("submit"))
+        self.history = []
+        self.history_index = None
+        self.history_draft = None
+
+    def exit_history(self):
+        self.history_index = self.history_draft = None
+
+    def record_submission(self, text):
+        self.exit_history()
+        # ECMAScript String.trim (Pi), not Python's additional control whitespace.
+        text = text.strip('\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
+        if text and (not self.history or self.history[-1] != text):
+            self.history.append(text)
+            self.history = self.history[-100:]
+
+    def navigate_history(self, direction):
+        current = len(self.history) if self.history_index is None else self.history_index
+        next_index = current + direction
+        if direction not in (-1, 1) or not 0 <= next_index <= len(self.history) or current == len(self.history) and direction == 1:
+            return 'ignored'
+        text = self.history_draft[0] if next_index == len(self.history) and self.history_draft else self.history[next_index]
+        if len(text.encode()) > self.editor.max_bytes:
+            return 'refused'
+        if self.history_index is None:
+            self.history_draft = (self.editor.string(), self.editor.cursor)
+        self.editor.text = list(text)
+        self.editor.cursor = self.history_draft[1] if next_index == len(self.history) else 0 if direction == -1 else len(self.editor.text)
+        if next_index == len(self.history):
+            self.exit_history()
+        else:
+            self.history_index = next_index
+        return 'edit'
+
+    def insert(self, text):
+        if text:
+            self.exit_history()
+        return self.editor.insert(text)
+
+    def key(self, key):
+        if key == 'Up' and self.editor._start(self.editor.cursor) == 0:
+            PI_TWO_STAGE_UP = True  # One-line switch, not a user setting.
+            if not PI_TWO_STAGE_UP or self.history_index is not None or self.editor.cursor == 0:
+                return self.navigate_history(-1)
+            return self.editor.key('Home')
+        if key == 'Down' and self.editor._end(self.editor.cursor) == len(self.editor.text):
+            return self.navigate_history(1) if self.history_index is not None else self.editor.key('End')
+        if key in ('Backspace', 'Delete', 'Space', 'S-Enter', 'M-Enter', 'C-j') or len(key) == 1 or key == 'Enter' and self.editor.submit_ctrl:
+            self.exit_history()
+        return self.editor.key(key)
 
     def submit_args(self, row):
         args = dict(row["args"]) if isinstance(row.get("args"), dict) else {}
