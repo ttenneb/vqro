@@ -152,4 +152,53 @@ class RestartUIContext(unittest.TestCase):
         self.assertFalse(any(k.startswith('restart-intents/') for k in self.coordination.engine.store.view()))
 
 
+class NoticeUIContext(unittest.TestCase):
+    """Same public coordination boundary, other protected exact notice schemas."""
+    import test_coordination_launch_notices as fixture
+    setUp=fixture.LaunchNoticeTests.setUp
+    fresh=fixture.LaunchNoticeTests.fresh
+    launch=fixture.LaunchNoticeTests.launch
+    arm=fixture.LaunchNoticeTests.arm
+    settled=fixture.LaunchNoticeTests.settled
+    native=fixture.LaunchNoticeTests.native
+
+    def command(self,name,args,principal='p:lead',author='client:boot:pi'):
+        if getattr(self,'ui_context',True):args=dict(args,context={'layout':'fixture-workspace'})
+        return self.fixture.LaunchNoticeTests.command(self,name,args,principal,author)
+
+    def test_ui_launch_receipt_keeps_exact_semantics(self):
+        self.assertIn('receipt',self.launch())
+
+    def test_ui_list_keeps_exact_semantics(self):
+        self.assertEqual(self.command('notice.list',{'children':['r2']})['receipts'],[])
+
+    def test_ui_arm_keeps_exact_semantics(self):
+        self.ui_context=False;receipt=self.launch()['receipt'];self.ui_context=True
+        self.assertIn('arm',self.arm(receipt))
+
+    def test_ui_settlement_keeps_exact_semantics(self):
+        self.ui_context=False;receipt=self.launch()['receipt'];arm=self.arm(receipt)['arm'];self.native(1)
+        self.ui_context=True
+        self.assertIn('delivery',self.settled(receipt,arm,1))
+
+    def test_unknown_notice_semantics_still_reject_with_ui_metadata(self):
+        with self.assertRaises(self.fixture.fixture.PolicyError):self.launch(extra_semantic='not allowed')
+
+
+class AccountsContinuationUIContext(unittest.TestCase):
+    def test_context_does_not_block_or_authorize_continuation_claim(self):
+        from accounts import Accounts
+        from types import SimpleNamespace
+        calls=[]
+        owner=object.__new__(Accounts)
+        owner.dispatch=SimpleNamespace(confirm_continuation=lambda claim: calls.append(claim) or {'state':'owner-check-delegated'})
+        result=owner.confirm_continuation({'claim':'fixture-claim','context':{'layout':'fixture-workspace'}})
+        self.assertEqual(result,{'state':'owner-check-delegated'})
+        self.assertEqual(calls,['fixture-claim'])
+        for invalid in ({'claim':'fixture-claim','extra_semantic':True,'context':{}},
+                        {'claim':'fixture-claim','context':'not-an-envelope'}):
+            with self.assertRaises(VqroError):owner.confirm_continuation(invalid)
+        self.assertEqual(calls,['fixture-claim'])
+
+
 if __name__=='__main__':unittest.main()
