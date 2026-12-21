@@ -478,6 +478,15 @@ class PiRestarts:
         actual = facts(resumed)
         actual_session = actual.get('session') or {}
         actual_model = actual_session.get('model') or {}
+        observed_account = account_observation(resumed)
+        same_account = (observed_account == expected_account)
+        if plan.get('manual_account'):
+            # Account metadata's optional native_provider/rev fields vary by
+            # runtime. Require positive selected id/base plus the EXACT model
+            # alias below and current opaque references; reject contradictions.
+            same_account = (all(observed_account['account'].get(key) == expected_account['account'].get(key)
+                                for key in ('id','provider'))
+                            and not binding_conflicts(plan['record']['account'], observed_account))
         provider = self.ext.providers.get(resumed.get('provider')) or {}
         if not idle(resumed):
             raise VqroError('The replacement is not idle yet. Finish restart after its current turn.', 'busy')
@@ -487,7 +496,7 @@ class PiRestarts:
                 or (actual_session.get('native') or {}).get('file') != (session.get('native') or {}).get('file')
                 or actual.get('epoch') in (None, '', native['epoch'])
                 or actual.get('tool_principal') != native['tool_principal']
-                or account_observation(resumed) != expected_account
+                or not same_account
                 or actual_session.get('cwd') != session.get('cwd')
                 or resumed.get('host') != answer['host'] or provider.get('role') != 'runtime'
                 or provider.get('host') != answer['host']):
@@ -516,7 +525,7 @@ class PiRestarts:
         saved = plan['entries'][PREFIX + view]
         binding = plan['entries']['view/' + view]
         record = dict(plan['record'], resource=resumed['id'], host=answer['host'], session=actual_session,
-                      model=actual_model, notice_parent=None, resume_current_model=True)
+                      model=actual_model, account_observation=observed_account, notice_parent=None, resume_current_model=True)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
         if result.get('binding_attempted') and not result.get('bound'):

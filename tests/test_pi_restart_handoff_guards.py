@@ -33,7 +33,8 @@ class HandoffGuards(unittest.TestCase):
                     launch.assert_not_called()
                 self.assertEqual(journal.lookup(token)['blocked_mode'],'notify')
                 self.assertEqual(stops,[])
-                self.assertTrue(all(row['value']['state']=='rejected' for row in core.physical_entries.values()))
+                expected='attempted' if stage=='pi.resume.dispatch' else 'rejected'
+                self.assertTrue(all(row['value']['state']==expected for row in core.physical_entries.values()))
 
     def test_manual_catalogue_revocation_after_reserve_or_stop_admission_prevents_stop(self):
         for stage in ('reserve','stop_admitted'):
@@ -61,11 +62,11 @@ class HandoffGuards(unittest.TestCase):
         core,journal,frontend,token=errors.ResumeConsumption().fixture(automatic=False)
         source=core.resources['r1'];source.update(available=True);source.pop('exit')
         source['data']['agent']['lifecycle']='live'
-        frontend.claim_resume({'_claim':token});frontend.dispatch_resume({'_claim':token})
+        frontend.claim_resume({'_claim':token})
         managed=dict(core.caller_record)
         core.caller_record={'actor':'owner','principal':'owner','initiator':'owner'}
         with self.assertRaises(VqroError):frontend.reject_resume({'_claim':token})
-        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'attempted')
+        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'claimed')
         core.caller_record=managed
         self.assertTrue(frontend.reject_resume({'_claim':token})['rejected'])
         self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'rejected')
@@ -84,7 +85,7 @@ class HandoffGuards(unittest.TestCase):
         with self.assertRaises(VqroError):frontend.dispatch_resume({'_claim':token})
         core.call=call
         with self.assertRaises(VqroError):frontend.reject_resume({'_claim':token})
-        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'attempted')
+        self.assertIn(next(iter(core.physical_entries.values()))['value']['state'],('claimed_for_dispatch','attempted'))
 
     def test_manual_catalogue_drift_while_old_exit_settles_prevents_spawn_not_release(self):
         helper=manual.ManualAccount();case=helper.fixture();self.addCleanup(helper.doCleanups)

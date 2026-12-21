@@ -16,9 +16,13 @@ def prepare(ext, source, source_record, target_id=None, revision=None):
     potentially_idle = idle(source) or (source.get('available') is True and source.get('state') == 'live'
         and native.get('lifecycle') == 'live' and native.get('state') == 'idle'
         and native.get('requests') == [] and native.get('queue') is None)
+    # The real Pi bridge publishes id/provider account metadata; its positive
+    # native alias is in session.model. The already-validated source binding
+    # supplies the matching opaque alias reference, not an invented field.
+    source_alias = ((source_record.get('account') or {}).get('ref') or {}).get('native_provider')
     supported = (guarded and potentially_idle and isinstance(metadata.get('api'), str)
                  and metadata['api'] not in ('', 'pi-virtual')
-                 and metadata.get('provider') in (base, observed.get('native_provider')))
+                 and metadata.get('provider') in (base, observed.get('native_provider'), source_alias))
     try:
         rows, current_revision = snapshot(ext)
     except VqroError:
@@ -27,6 +31,7 @@ def prepare(ext, source, source_record, target_id=None, revision=None):
     source_id = (source_record.get('account') or {}).get('account')
     current = next((row for row in rows if row['id'] == source_id), None)
     current_identity = credential_identity(current) if current else None
+    supported = supported and (current is None or current.get('provider') == base)
     candidates = distinct_accounts([row for row in rows if supported and row['runtime'] == 'pi'
         and row['kind'] == 'subscription' and selection_problem(row) is None and row.get('provider') == base
         and row.get('native_provider') != metadata.get('provider')
@@ -44,7 +49,7 @@ def prepare(ext, source, source_record, target_id=None, revision=None):
     expected_model = copy.deepcopy(model)
     expected_model['native']['provider'] = target['native_provider']
     expected_account = account_observation({'data': {'agent': {'account': {
-        'id': target['id'], 'provider': target['provider'], 'native_provider': target['native_provider']}}}})
+        'id': target['id'], 'provider': target['provider']}}}})
     record = copy.deepcopy(source_record)
     record.update(account={'account': target['id'], 'revision': current_revision,
                           'ref': {key: copy.deepcopy(target[key]) for key in ('native_provider','login_ref','secret_ref','host') if key in target}},

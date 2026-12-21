@@ -278,8 +278,10 @@ model/history/principal, runtime argv and original backend checks before quiesce
 acknowledge Pi's shared physical-source claim/dispatch CAS before native stop. They do not borrow owner identity
 or relax error/AUTO policy. Ordinary and manual restarts cannot race this occupied source; an unknown ACK sends
 nothing. Policy/membership checks repeat after BOTH handoffs, immediately before native stop. Only the managed
-Accounts effect sender may use `pi.resume.reject {_claim}` to report its own known pre-effect refusal; a public
-owner or an unknown dispatch ACK cannot release that fence. This is a fresh sample, not an atomic policy lease.
+Accounts effect sender may use `pi.resume.reject {_claim}` ONLY for a known refusal BEFORE invoking public
+dispatch. The receiver marks `claimed_for_dispatch` before blocking validation, keeps no rejection handle after
+that handoff begins, and rejects cleanup of both that state and `attempted`. An unknown PUBLIC reply stays held
+even when its inner CAS succeeded; a public owner cannot override the fence. Fresh checks are not atomic leases.
 `pi.resume` also consumes one physical launch marker; pre-upgrade recovery may establish that marker only
 after its existing positive old exit and unused protected account-slot checks, never by repeating a stop.
 `pi.resume` repeats the same admission after confirmed old exit, then consumes its

@@ -42,10 +42,18 @@ class PhysicalRestarts:
         return self.write(key, entry['version'] if entry else 0, dict(value, state='claimed', core_epoch=self.ext.epoch),
                           'pi: claim physical restart source before authorization')
 
+    def prepare_dispatch(self, acknowledged):
+        key, entry = self.read(acknowledged['value']['source'])
+        if (entry is None or entry['version'] != acknowledged['version'] or entry['value'] != acknowledged['value']
+                or entry['value'].get('state') != 'claimed'):
+            raise VqroError('Physical dispatch preparation was consumed or changed; keep its fence.', 'conflict')
+        return self.write(key, entry['version'], dict(entry['value'], state='claimed_for_dispatch'),
+                          'pi: begin one public account dispatch handoff; no rejection release')
+
     def dispatch(self, acknowledged, **updates):
         key, entry = self.read(acknowledged['value']['source'])
         if (key != acknowledged['key'] or entry is None or entry['version'] != acknowledged['version']
-                or entry['value'] != acknowledged['value'] or entry['value'].get('state') != 'claimed'):
+                or entry['value'] != acknowledged['value'] or entry['value'].get('state') not in ('claimed', 'claimed_for_dispatch')):
             raise VqroError('Physical restart dispatch was consumed or changed; never replay.', 'conflict')
         return self.write(key, entry['version'], dict(entry['value'], **updates, state='attempted'),
                           'pi: consume acknowledged physical restart dispatch')
@@ -64,7 +72,7 @@ class PhysicalRestarts:
         key, entry = self.read(acknowledged['value']['source'])
         if (entry is None or entry['version'] != acknowledged['version'] or entry['value'] != acknowledged['value']
                 or entry['value'].get('purpose') != 'error_account'
-                or entry['value'].get('state') not in ('claimed', 'attempted')):
+                or entry['value'].get('state') != 'claimed'):
             raise VqroError('Account dispatch is uncertain or changed; its physical fence stays held.', 'indeterminate')
         return self.write(key, entry['version'], dict(entry['value'], state='rejected'),
                           'pi: managed account producer confirms refusal before any native stop')

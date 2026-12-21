@@ -51,6 +51,10 @@ current base provider, never a model/API/thinking change, shared-login/API-key t
 is in `accounts_manual`; it never classifies an error or authorizes AUTO. Source binding checks run first and
 cannot be overridden. The target remains a preview until the live owner claims it through normal authorization.
 Protected source A and expected B readback are separate; Finish/future restore keep the validated B references.
+The shipped bridge's account metadata carries id/base provider; its native alias is positively observed in the
+model. Source eligibility uses the already-verified opaque source alias reference, not a required extra account
+field. B readback requires its positive id/base, exact model alias/API/effort and current opaque references;
+contradictory optional account alias data still refuses. Ordinary same-account equality remains unchanged.
 
 The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation, waiting/cancellation and reports.
 `pi.restart.prepare {resource,view,allow_older?,allow_legacy?,target_account?,_account_revision?}` validates exact native/restore/configuration/account evidence and

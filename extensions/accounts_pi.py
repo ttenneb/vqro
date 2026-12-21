@@ -223,18 +223,20 @@ class PiCutover:
             # change. Sample them AFTER it, not only before the first claim.
             if self.prepare(args)!=plan:raise VqroError('Pi preparation changed during physical claim','stale')
             source=self.source(args);self.claimed(args,source,plan)
-            dispatched=self.ext.invoke('pi.resume.dispatch',{'_claim':args['_claim']})
-            if not isinstance(dispatched,dict) or dispatched.get('dispatched') is not True:
-                raise VqroError('Physical Pi dispatch acknowledgement unconfirmed; nothing stopped','indeterminate')
-            if self.prepare(args)!=plan:raise VqroError('Pi preparation changed during dispatch handoff','stale')
-            source=self.source(args);self.claimed(args,source,plan)
         except Exception:
-            # This catch ends BEFORE any native invocation. Only our managed
-            # effect actor can attest that positive no-effect fact. Unknown
-            # claim/dispatch receipts have no local handle and remain fenced.
+            # The claim ACK is known and NO public dispatch was even invoked.
+            # Only this positively known pre-dispatch refusal permits release.
             try:self.ext.invoke('pi.resume.reject',{'_claim':args['_claim']})
             except Exception:pass
             raise
+        dispatched=self.ext.invoke('pi.resume.dispatch',{'_claim':args['_claim']})
+        if not isinstance(dispatched,dict) or dispatched.get('dispatched') is not True:
+            raise VqroError('Physical Pi dispatch acknowledgement unconfirmed; nothing stopped','indeterminate')
+        # Never reject after invoking public dispatch: even an inner CAS ACK is
+        # not evidence that its PUBLIC reply reached this caller. A later policy
+        # refusal still sends no stop, but its consumed source remains fenced.
+        if self.prepare(args)!=plan:raise VqroError('Pi preparation changed during dispatch handoff','stale')
+        source=self.source(args);self.claimed(args,source,plan)
         native=policy.facts(source);model=native['session']['model'];record=error_record(source)
         request={'v':0,'caps_rev':native['caps']['rev'],'epoch':native['epoch'],
                  'guard':{'session':native['session']['id']},'name':COMMAND,

@@ -214,23 +214,35 @@ class Pi:
         claim = context['claim']
         acknowledged = self.restarts.physical.claim({'source':context['source'], 'purpose':'error_account',
             'ticket':'account:'+token, 'account_claim':token, 'target_account':claim['account'],
-            'account_revision':claim['_account_revision']})
+            'account_revision':claim['_account_revision'],
+            'dispatch_caller':{key:(self.ext.caller() or {}).get(key) for key in ('actor','principal','initiator')}})
         with self.restarts.lock:
             self.resume_claims[token] = acknowledged
         return {'claimed':True}
 
     def dispatch_resume(self,args):
-        context = {}
-        self._resume_parameters(args, require_exit=False, physical_metadata=context)
+        args=command_payload(args)
+        if not isinstance(args,dict) or set(args)!={'_claim'}:
+            raise VqroError('Public dispatch accepts only its protected claim reference.','invalid')
         token = args['_claim']
         with self.restarts.lock:
             acknowledged = self.resume_claims.get(token)
-            if not acknowledged or acknowledged['value']['source'] != context['source']:
+            if not acknowledged or acknowledged['value'].get('state') != 'claimed':
                 raise VqroError('Acknowledged exact physical account claim is required.', 'conflict')
-            self.resume_claims[token] = None  # lost consumption ACK never permits retry
-        dispatched = self.restarts.physical.dispatch(acknowledged)
-        with self.restarts.lock:
-            self.resume_claims[token] = dispatched
+            caller={key:(self.ext.caller() or {}).get(key) for key in ('actor','principal','initiator')}
+            if caller != acknowledged['value'].get('dispatch_caller'):
+                raise VqroError('Physical dispatch belongs to another authenticated caller.', 'forbidden')
+            # This fingerprint only fences ownership; fresh protected claim/
+            # policy/credential authorization still runs after the phase CAS.
+            # The receiver cannot know whether its PUBLIC reply reaches Accounts.
+            # Retain no rejection handle once this handoff has begun.
+            self.resume_claims[token] = None
+        preparing = self.restarts.physical.prepare_dispatch(acknowledged)
+        context = {}
+        self._resume_parameters(args, require_exit=False, physical_metadata=context)
+        if context['source'] != preparing['value']['source']:
+            raise VqroError('Physical account source changed during dispatch preparation.','conflict')
+        self.restarts.physical.dispatch(preparing)
         return {'dispatched':True}
 
     def reject_resume(self,args):
