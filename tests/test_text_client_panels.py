@@ -31,7 +31,8 @@ class TextPanels(unittest.TestCase):
         import json
         with open(os.path.join(ROOT, 'tests/fixtures/client/agent-adaptive.json'), encoding='utf-8') as stream:
             panel = json.load(stream)
-        self.assertEqual(set(panel['presentation']['axes']), {'tools', 'thinking'})
+        self.assertNotIn('presentation', panel, 'producer applies modes, all clients share the same rows')
+        self.assertEqual(panel['view_modes']['values'], {'tools': 'summary', 'thinking': 'hide', 'system': 'show'})
         c = client(panel)
         output = '\n'.join(c.view_lines('p'))
         self.assertIn('You', output)
