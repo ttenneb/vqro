@@ -2777,8 +2777,8 @@ class Agents:
 
     def send_edit(self, args):
         r, record = self.queued_submission(args)
-        if record.get('echoed'):
-            raise VqroError('this message is now in the conversation; the queue entry changed', 'stale')
+        if record.get('echoed') or record['stage'] in ('inserted', 'read', 'completed'):
+            raise VqroError('this message was delivered; the queue entry changed', 'stale')
         if record['composer'] != self.composer_row_id(r, self.invocation_inventory(r)[3]):
             raise VqroError('the original input target changed; retained text is copy-only', 'stale')
         target = record['panel']

@@ -1403,7 +1403,7 @@ def testing_state(value):
 
 def status_rows(entities, resource):
     observations = [(value.get('position', -1), index, value) for index, ((kind, _), (_, value)) in enumerate(entities.items())
-                    if kind == 'notice' and testing_state(value) is not None]
+                    if kind in ('message', 'notice') and testing_state(value) is not None]
     if not observations:
         return []
     value = max(observations, key=lambda item: (item[0] if type(item[0]) is int else -1, item[1]))[2]
@@ -1411,10 +1411,11 @@ def status_rows(entities, resource):
     if display is None:
         return []
     headline, short, style = display
-    action = {'text': 'Open testing', 'style': 'control', 'command': 'test.unit.show', 'args': {}}
+    action = {'text': 'Open testing', 'label': 'Open testing', 'style': 'control', 'command': 'test.unit.show', 'args': {}}
     return [{'id': f'agents:{resource}:testing', 'type': 'text', 'text': headline, 'short': short,
              'style': style, 'display_hint': 'status', 'command': action['command'], 'args': {}, 'actions': [action],
-             'expanded': False, 'children': lines(preview_body(value), 'dim', ENTITY_LINES) +
+             'expanded': False, 'children': (lines(preview_body(value), 'dim', ENTITY_LINES) if value.get('text') else
+                                             content_rows(value.get('content'), 'dim', ENTITY_LINES)) +
              [{'type': 'chips', 'chips': [dict(action)]}]}]
 
 
@@ -2007,11 +2008,13 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 if kind == "receipt" and isinstance(v, dict) and isinstance(v.get("stage"), str)}
     timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
                        if isinstance(v, dict) and type(v.get("position")) is int
+                       and not (kind in ('message', 'notice') and testing_state(v) is not None)
                        and (kind in ("message", "tool", "plan", "compaction") or generic_kind(kind))),
                       key=lambda t: (t[0], t[1], t[2]))
     # Entities of other kinds without a position (a notice, say) are state, not timeline: shown after it, in id order.
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
-                      if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
+                      if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind)
+                      and not (kind == 'notice' and testing_state(v) is not None))
     thinking, runs, available = table_context(entities, names.agent, cwd)
     details = thinking_state if thinking_state is not None else pager
     if details is not None:
@@ -2024,6 +2027,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     active_header = None
 
     def ordinary_message(eid, value):
+        if testing_state(value) is not None:
+            return []  # Structured custom observations are shown once as status, not reply content.
         if value.get("role") == "user" and value.get("final") is False and names.sender(value)[2] == "user":
             return []  # still a turn boundary, never an invented typing indicator
         if value.get("final") is not False and not content_rows(value.get("content")) and not thought_text(value) \

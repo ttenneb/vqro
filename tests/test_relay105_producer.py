@@ -40,6 +40,29 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertFalse(any(row.get('display_hint') == 'status' for row in self.core.live['agents-r2']['items']))
         self.assertFalse(any('private old error' in row.get('text', '') for row in self.core.live['agents-r2']['items']))
 
+    def test_live_custom_testing_message_uses_the_same_status_without_system_reply(self):
+        self.feed(pane.snapshot({('message', 'custom'): {'position': 1, 'role': 'system', 'final': True,
+            'content': pane.text('private live testing detail'), 'vqro_status': {'id': 'testing', 'state': 'unavailable'}}}))
+        rows = self.core.live['agents-r2']['items']
+        status = next(row for row in rows if row.get('display_hint') == 'status')
+        self.assertEqual(status['text'], 'Tests unavailable')
+        self.assertIn('private live testing detail', str(status['children']))
+        self.assertFalse(any('private live testing detail' in row.get('text', '') for row in rows))
+        self.assertFalse(any(row.get('id', '').startswith('sys:') for row in rows))
+
+    def test_delivered_rows_linger_for_exact_echo_but_have_details_only(self):
+        record = self.agents.send_queue.admit(self.resource, 'private delivered fixture', 'start')
+        self.agents.send_queue.update(record, 'inserted')
+        self.agents.publish_panel(self.resource)
+        group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
+        row = group['children'][1]
+        self.assertEqual(row['columns'][0], 'Delivered')
+        self.assertEqual(row['actions'], [])
+        self.assertIn('waiting for the conversation to show it', str(row['children']))
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError):
+            self.agents.send_edit({'resource': 'r2', 'delivery': record['delivery']})
+
     def test_unstructured_third_party_testing_words_are_never_classified(self):
         self.feed(pane.snapshot({('notice', 'third-party'): {'position': 1, 'text': '[vqro-testing] Tests failed'}}))
         rows = self.core.live['agents-r2']['items']

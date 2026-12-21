@@ -192,7 +192,7 @@ class SendQueue:
     def status_rows(self, rid):
         """One ordinary status item per unresolved condition; old clients keep it inline."""
         rows = []
-        action = {'text': 'Open queue', 'style': 'control', 'command': 'agents.send_queue', 'args': {'resource': rid}}
+        action = {'text': 'Open queue', 'label': 'Open queue', 'style': 'control', 'command': 'agents.send_queue', 'args': {'resource': rid}}
         for stage, words, short, style in (
                 ('unknown', 'not confirmed', 'Send unconfirmed', 'warn'),
                 ('rejected', 'failed', '⚠ Send failed', 'error')):
@@ -223,7 +223,8 @@ class SendQueue:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
             args = {'resource': rid, 'delivery': delivery}
-            actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}]
+            delivered = stage in ('inserted', 'read', 'completed')
+            actions = [] if delivered else [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}]
             if self.retryable(record):
                 actions.append({'text': 'Send again…', 'command': 'agents.send_retry', 'args': args})
             choices = []
@@ -236,7 +237,8 @@ class SendQueue:
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
                       {'type': 'text', 'style': 'dim', 'wrap': True,
-                       'text': 'Edit loads a copy into the input; the original send is unchanged.'}]
+                       'text': 'Delivered; waiting for the conversation to show it.' if delivered else
+                               'Edit loads a copy into the input; the original send is unchanged.'}]
             if stage in ('admitted', 'accepted'):
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'Accepted by agent; not yet seen in conversation.'})
             if stage == 'unknown':
@@ -247,8 +249,9 @@ class SendQueue:
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
             if choices:
                 detail.append({'type': 'chips', 'text': 'Send option', 'chips': choices})
-            detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
-                           'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
+            if actions:
+                detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
+                               'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
             rows.append({'type': 'text', 'id': 'send:' + delivery, 'wrap': False,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],
