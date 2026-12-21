@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import subprocess
 import sys
@@ -130,6 +131,61 @@ class CheckTests(unittest.TestCase):
         latest = logs/'check-receipt.json'
         receipt = json.loads(latest.read_text()) if latest.exists() else None
         return result, receipt, logs
+
+    def leftover_evidence(self, *pids):
+        # Execute only the actual pre-kill capture block; no gate, cgroup setup
+        # or signals. Keep this bound to the production block, not a mirror.
+        start = SOURCE.index('  LEFT_LOG="$LOGS/leftovers.log"')
+        end = SOURCE.index('\n  if [ -n "$CGROUP" ]', start)
+        body = 'LOGS=$1; LEFT=$2\n' + SOURCE[start:end]
+        result = subprocess.run([BASH, '-c', body, 'leftover-evidence', str(self.root), ' '.join(map(str, pids))],
+                                capture_output=True, text=True, env=self.env, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return [json.loads(line) for line in (self.root / 'leftovers.log').read_text().splitlines()]
+
+    @unittest.skipUnless(sys.platform == 'linux', 'real process evidence requires Linux /proc')
+    def test_leftover_log_preserves_full_argv_parent_cwd_state_and_birth(self):
+        directory = self.root / ('private-cwd-' + 'x' * 120)
+        directory.mkdir()
+        marker = 'private-socket-' + 'y' * 1024
+        command = [sys.executable, '-c', 'import time; print("ready", flush=True); time.sleep(30)', marker, '']
+        process = subprocess.Popen(command, cwd=directory, env=self.env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True)
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 5)[0], 'private child did not start')
+            self.assertEqual(process.stdout.readline(), 'ready\n')
+            rows = self.leftover_evidence(process.pid, 999999999999)
+            self.assertEqual(len(rows), 2, 'each selected PID needs its own evidence row')
+            self.assertEqual(rows[1]['pid'], 999999999999)
+            self.assertIn('stat', rows[1]['errors'])
+            row = rows[0]
+            self.assertEqual(row['pid'], process.pid)
+            self.assertEqual(row['ppid'], os.getpid())
+            self.assertEqual(row['argv'], command, 'argv must not be cut at 100 or 120 bytes')
+            self.assertEqual(row['cwd'], str(directory.resolve()))
+            self.assertEqual(len(row['state']), 1)
+            self.assertGreater(row['start_ticks'], 0)
+            self.assertGreater(row['started_unix_ms'], 0)
+            self.assertGreaterEqual(row['observed_unix_ms'], row['started_unix_ms'])
+            self.assertEqual(row['errors'], {})
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+            process.stdout.close()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'process evidence requires Linux /proc')
+    def test_leftover_exit_during_capture_is_explicit_not_an_empty_line(self):
+        row = self.leftover_evidence(999999999999)[0]
+        self.assertEqual(row['pid'], 999999999999)
+        for field in ('argv', 'ppid', 'cwd', 'state', 'start_ticks', 'started_unix_ms'):
+            self.assertIsNone(row[field])
+        self.assertIn('stat', row['errors'])
+        self.assertIn('argv', row['errors'])
+        self.assertIn('cwd', row['errors'])
 
     def test_suspend_no_gap_preserves_pass_and_original_status(self):
         result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe true', mode='quick', clocks={})

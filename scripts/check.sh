@@ -545,7 +545,46 @@ if [ "$CHECK_SYSTEM" != Linux ]; then
   LEFT_RESULT=SKIP LEFT_DETAIL=' /proc leftover scan requires Linux'
 elif [ -n "$LEFT" ]; then
   LEFT_LOG="$LOGS/leftovers.log"
-  for pid in $LEFT; do printf '%s %s\n' "$pid" "$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | cut -c1-100)"; done > "$LEFT_LOG"
+  # Preserve attribution evidence before emergency cleanup. No argv truncation
+  # or environment dump; a process exiting during capture remains an explicit row.
+  python3 - $LEFT > "$LEFT_LOG" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+clock_error = None
+try:
+    boot = next(int(line.split()[1]) for line in Path('/proc/stat').read_text().splitlines() if line.startswith('btime '))
+    hz = os.sysconf('SC_CLK_TCK')
+except (OSError, ValueError, StopIteration) as error:
+    boot = hz = None
+    clock_error = repr(error)
+for value in sys.argv[1:]:
+    pid = int(value)
+    root = Path('/proc') / str(pid)
+    errors = {'clock': clock_error} if clock_error else {}
+    row = {'pid': pid, 'observed_unix_ms': time.time_ns() // 1_000_000, 'ppid': None, 'state': None,
+           'start_ticks': None, 'started_unix_ms': None, 'cwd': None, 'argv': None, 'errors': errors}
+    try:
+        # proc_pid_stat(5): fields 3, 4 and 22 after the final comm parenthesis.
+        stat = (root / 'stat').read_bytes().rsplit(b')', 1)[1].split()
+        row.update(state=stat[0].decode('ascii'), ppid=int(stat[1]), start_ticks=int(stat[19]))
+        if boot is not None and hz:
+            row['started_unix_ms'] = int((boot + row['start_ticks'] / hz) * 1000)
+    except (OSError, ValueError, IndexError) as error:
+        errors['stat'] = repr(error)
+    try:
+        raw = (root / 'cmdline').read_bytes()
+        parts = raw.split(b'\0') if raw else []
+        if parts and not parts[-1]:
+            parts.pop()  # Preserve an intentional empty final argument.
+        row['argv'] = [part.decode('utf-8', 'backslashreplace') for part in parts]
+    except OSError as error:
+        errors['argv'] = repr(error)
+    try:
+        row['cwd'] = os.readlink(root / 'cwd')
+    except OSError as error:
+        errors['cwd'] = repr(error)
+    print(json.dumps(row, sort_keys=True))
+PY
   if [ -n "$CGROUP" ]; then
     LEFT_RESULT=FAIL LEFT_DETAIL=" pids $LEFT (see $LEFT_LOG)"
     # Failure evidence is recorded before emergency cleanup of our own scoped processes.
