@@ -142,6 +142,11 @@ def error_turn(message, retries=0, recovered=False):
     settle()
 
 
+# Opt-in test-harness barrier: interpreter/fixture startup is not a Pi RPC
+# response latency. Do not make short request deadlines cover Python imports.
+if "--ready-event" in sys.argv:
+    emit({"type": "test_ready"})
+
 for line in sys.stdin.buffer:
     command = json.loads(line)
     timing("receive", command)

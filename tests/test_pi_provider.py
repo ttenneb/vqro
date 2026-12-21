@@ -13,7 +13,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "extensions"))
-from pi_bridge.client import Limits as PiLimits
+from pi_bridge.client import Limits as PiLimits, PiRpcClient
 from pi_bridge.control import model_value
 from pi_bridge.display import Fallback, Transcript, agent_data
 from pi_bridge.program import Bridge, CAPABILITIES
@@ -100,6 +100,17 @@ class Frames:
         pass
 
 
+async def fixture_ready(client):
+    """Wait for the fixture's actual stdin-loop boundary, without a startup sleep."""
+    cursor = 0
+    while True:
+        batch = client.events(cursor)
+        if any(row.get("type") == "test_ready" for row in batch["events"]):
+            return
+        cursor = batch["cursor"]
+        await client.wait_changed(cursor)
+
+
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.root = tempfile.TemporaryDirectory(prefix="pi-provider-")
@@ -121,7 +132,21 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                "HERDR_SOCKET_PATH": "must-not-inherit", "VQRO_BRIDGE_TOKEN": token,
                "VQRO_EXTENSION_LIFETIME": "stdin", "VQRO_EXTENSION": "wrong-parent"}
         env.update(env_extra or {})
-        self.bridge = Bridge([sys.executable, str(ROOT / "tests/fixtures/fake_pi.py"), *fixture_args],
+        native_start = PiRpcClient.start
+        async def start_fixture(*args, **kwargs):
+            client = await native_start(*args, **kwargs)
+            try:
+                # Preserve the existing ready budget and .5 s RPC deadline. Only
+                # hand Bridge the child once its real request loop is available.
+                await asyncio.wait_for(fixture_ready(client), 3)
+            except BaseException:
+                await client.close(grace=.5)
+                raise
+            return client
+        factory = mock.patch("pi_bridge.program.PiRpcClient.start", side_effect=start_fixture)
+        factory.start()
+        self.addCleanup(factory.stop)
+        self.bridge = Bridge([sys.executable, str(ROOT / "tests/fixtures/fake_pi.py"), "--ready-event", *fixture_args],
                              cwd=self.root.name, env=env, token=token, sock=self.sock,
                              provider=provider, fallback=self.frames, interval=interval,
                              transcript_bytes=transcript_bytes, pi_limits=PiLimits(deadline=.5),
@@ -638,17 +663,41 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.core.notes("provider.register")), 1)
         self.assertEqual(len(other.notes("provider.register")), 1)
 
+    async def test_fixture_ready_waits_for_native_event_not_spawn(self):
+        observing, release = asyncio.Event(), asyncio.Event()
+        class Native:
+            def events(self, after):
+                return {"cursor": 2 if release.is_set() else 1,
+                        "events": [{"type": "test_ready" if release.is_set() else "other_event"}]}
+            async def wait_changed(self, after):
+                if after != 1:
+                    raise AssertionError("wait must subscribe after the observed journal revision")
+                observing.set()
+                await release.wait()
+        waiting = asyncio.create_task(fixture_ready(Native()))
+        try:
+            await asyncio.wait_for(observing.wait(), 1)
+            self.assertFalse(waiting.done(), "a spawned child/other event is not request-loop readiness")
+            release.set()
+            await asyncio.wait_for(waiting, 1)
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+
     async def test_backoff_is_bounded_and_shutdown_interrupts_retry(self):
         attempts = []
+        first_attempt, retried = asyncio.Event(), asyncio.Event()
         async def offline(provider):
             attempts.append(asyncio.get_running_loop().time())
+            first_attempt.set()
+            if len(attempts) >= 3:
+                retried.set()
             raise ConnectionError("offline")
         with mock.patch("pi_bridge.program.random.uniform", side_effect=lambda low, high: high):
             bridge = await self.start(ready=False, connector=offline)
-            async def retries():
-                while len(attempts) < 3:
-                    await asyncio.sleep(.01)
-            await asyncio.wait_for(retries(), 1)
+            # Backoff observation begins at reconnect, not subprocess startup.
+            await asyncio.wait_for(first_attempt.wait(), 3)
+            await asyncio.wait_for(retried.wait(), 1)
         self.assertGreaterEqual(attempts[1] - attempts[0], .045)
         self.assertGreaterEqual(attempts[2] - attempts[1], .09)
         self.assertIsNone(bridge.pi.process.returncode)
