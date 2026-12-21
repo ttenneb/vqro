@@ -209,6 +209,23 @@ class CloseTab(unittest.TestCase):
                     self.assertEqual(self.core.resources['r2'], original_agent)
                     self.assertNotIn('term-r1', str(self.core.value('layout/main')))
 
+    def test_bridge_pane_close_with_ask_still_only_hides(self):
+        self.bridge_fixture(module_name='panes', agent_layout='layout/other')
+        reply = self.module['close']({'ask': True, 'context': {
+            'layout': 'main', 'layout_version': self.core.version('layout/main'),
+            'path': [0], 'view': 'term-r1'}})
+        self.assertNotIn('popup', (reply or {}).get('client', {}))
+        self.assertEqual(kills(self.core), [])
+        self.assertNotIn('term-r1', str(self.core.value('layout/main')))
+
+    def test_explicit_bridge_marker_protects_host_before_agent_registration(self):
+        self.bridge_fixture()
+        self.core.resources.pop('r2')
+        self.core.resources['r1']['bridge'] = True
+        reply = self.close(stop=True)
+        self.assertNotIn('popup', (reply or {}).get('client', {}))
+        self.assertEqual(kills(self.core), [])
+
     def test_a_bridge_like_name_without_a_known_agent_is_an_ordinary_program(self):
         self.bridge_fixture()
         self.core.resources.pop('r2')

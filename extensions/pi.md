@@ -19,6 +19,8 @@ Configure it through Settings → Extensions → Configure Pi runtimes, or the `
 
 Once the hosted agent appears, Pi invokes public `agents.show`: one launch opens one agent tab, not a separate bridge tab. The agent panel's **Bridge terminal** action opens the diagnostic terminal explicitly; it redraws a bounded screen rather than appending repeated state dumps. Status is readable, with queue counts only when nonzero. Explicit controls wake status publication without waiting for the transcript sampling timer. If agents is disabled/unavailable, it opens the real backend terminal through `tabs.show` instead. Disabling pi only removes its launcher/settings; existing bridges and agents continue running. Native provider output and bounded terminal fallback remain in the pi_bridge package.
 
+Closing a known bridge terminal's tab or pane only hides that diagnostic view; it does not stop Pi, even if the agent pane is not placed. Use **Stop agent…** to end the agent. For an older installation with a stuck close dialog, see the [agent-ID keep-only workaround](../docs/research/relay-111-bridge-tab-close.md).
+
 On first activation, existing `doc/settings/agents.runtimes` is copied to `doc/settings/pi` only if the destination is absent. The source is preserved and existing destination settings are never overwritten. No process starts during migration/configuration.
 
 Use the separate runtime-neutral agents extension for declared native controls, request answers and panels. No prompt is sent automatically by the launcher. Spawn/registration/tab failures report what happened without automatically repeating effects. Existing agents are unaffected by later settings changes.

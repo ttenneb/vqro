@@ -126,14 +126,15 @@ def close(args):
     if view in elsewhere:
         elsewhere.remove(view)  # this pane
     still_shown = any(view_resource(ext, v) == rid for v in elsewhere)
-    ending = (rid if rid and not agent_bridge(ext, rid) and not ended(ext.resources.get(rid))
+    bridge = agent_bridge(ext, rid)
+    ending = (rid if rid and not bridge and not ended(ext.resources.get(rid))
               and not still_shown and not args.get("keep") else None)
     agent = (ext.resources.get(ending) or {}).get("kind") == "agent" if ending else False
     # An agent pane uses agent-standard-coord's wording, OKed by the human (batch 6).
     confirmation_args = {'_close_targets': targets}
     if args.get('ask') is True or 'identities' in targets:
         confirmation_args['context'] = ctx  # a conflict card can be invoking for a DIFFERENT pane
-    if args.get('ask') is True and not ending and not args.get('stop') and not args.get('keep'):
+    if args.get('ask') is True and not ending and not bridge and not args.get('stop') and not args.get('keep'):
         raise VqroError('the program is already ended or is still shown in another pane; nothing stopped or closed', 'unavailable')
     confirm = dict(title_="Close pane?", command="panes.close", args=confirmation_args,
                    stop_label="Stop and close" if agent else "Close and stop it",

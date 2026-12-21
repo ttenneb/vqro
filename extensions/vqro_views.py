@@ -145,9 +145,9 @@ def agent_bridge(ext, rid):
     protected when its endpoint is unavailable or ended; Stop agent owns stopping.
     """
     resource = ext.resources.get(rid) or {}
-    return resource.get('kind') == 'terminal' and any(
+    return resource.get('kind') == 'terminal' and (resource.get('bridge') is True or any(
         agent.get('kind') == 'agent' and agent.get('host') == rid
-        for agent in ext.resources.values())
+        for agent in ext.resources.values()))
 
 
 def graceful(ext, rid):
