@@ -57,9 +57,11 @@ def model_rows(ext, resource, entry):
     result, groups = [], {}
     choices = [row for row in entry.get('choices') or [] if isinstance(row, dict)]
     current = entry.get('value')
-    if current is not None and not any(row.get('value') == current for row in choices) and entry.get('value_label'):
+    current_choice = next((row for row in choices if row.get('value') == current), None)
+    current_label = entry.get('value_label') or (current_choice or {}).get('label')
+    if current is not None and current_label and (current_choice is None or restricted(entry, current_choice)):
         result.append({'type':'text','style':'dim','wrap':True,
-                       'text':label(entry.get('label') or entry['id'],80) + ': ' + label(entry['value_label'],220)
+                       'text':label(entry.get('label') or entry['id'],80) + ': ' + label(current_label,220)
                               + ' (current, not offered as a switch in this list)'})
     for choice in choices:
         group = choice.get('group') if isinstance(choice.get('group'),str) else ''
