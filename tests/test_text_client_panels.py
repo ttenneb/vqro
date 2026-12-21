@@ -57,6 +57,19 @@ class TextPanels(unittest.TestCase):
             self.assertEqual(c.handle('do 1'), ['activated'])
             self.assertEqual(calls, [('fixture.open', {'target': 'one'})])
 
+    def test_status_contract_headings_follow_scoped_fallbacks(self):
+        import json
+        with open(os.path.join(ROOT, 'tests/fixtures/client/status-fallbacks.json'), encoding='utf-8') as stream:
+            fixture = json.load(stream)
+        for case in fixture['cases']:
+            with self.subTest(case=case['name']):
+                c = client(case['panel'])
+                output = '\n'.join(c.view_lines('p'))
+                self.assertEqual(output.count('status: '), len(case['lifted']))
+                for headline in case['lifted'] + case['inline']:
+                    self.assertIn(headline, output)
+                self.assertEqual(len(c.listed), len(case['lifted']) + len(case['inline']))
+
     def test_real_agent_source_has_you_without_a_history_setting_or_notice(self):
         import json
         with open(os.path.join(ROOT, 'tests/fixtures/client/agent-adaptive.json'), encoding='utf-8') as stream:

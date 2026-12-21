@@ -52,6 +52,7 @@ pub const SUPPORTED:&[&str]=&supported_features();
 // Keep projection and navigation on the same features this renderer advertises.
 // Model defaults intentionally remain unchanged for other clients.
 pub fn rows(v: &Value, st: &State) -> Vec<Flat> { rows_for(v, st, SUPPORTED) }
+pub fn status_items(v: &Value, st: &State) -> Vec<Value> { status_items_for(v,st,SUPPORTED) }
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
 pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> { reveal_for(v, st, target, SUPPORTED) }
 pub fn parent_ids(v: &Value, st: &State) -> Vec<String> { parent_ids_for(v, st, SUPPORTED) }
@@ -69,12 +70,13 @@ pub fn selected_detail(v: &Arc<Value>, st: &State) -> Option<(String, Value)> {
 pub(super) const PANE_TOO_SMALL: &str = "Pane too small — zoom to use";
 pub(super) const SIZE_DETAILS_VIEW: &str = "@size-details";
 pub(super) fn status_control(items: &[Value], width: usize, narrow: bool, icons: &Icons) -> Option<Value> {
-    let mut item=items.first()?.clone(); if width<4{return None;}
+    let mut item=items.first()?.clone();let original=item.clone();
     let error=item["style"]=="error";
     let icon=serde_json::json!({"name":if error{"error"}else{"blocked"},"text":if error{"✗"}else{"⚠"}});
     let glyph=icons.resolve(&icon).unwrap_or("!");
     if narrow {if let Some(short)=item["short"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=16){item["text"]=serde_json::json!(short);}}
-    Some(serde_json::json!({"text":status_label(&item,items.len()-1,width,glyph),"style":"control","_status_glyph":glyph,"_status_style":if error{"error"}else{"warn"},"command":"client.panel","args":{"action":"status"}}))
+    let text=status_label(&item,items.len()-1,width,glyph).or_else(||status_label(&original,items.len()-1,width,glyph))?;
+    Some(serde_json::json!({"text":text,"style":"control","_status_glyph":glyph,"_status_style":if error{"error"}else{"warn"},"command":"client.panel","args":{"action":"status"}}))
 }
 pub(super) fn size_details() -> Value {
     serde_json::json!({"kind":"panel","title":"Pane details","items":[

@@ -214,8 +214,9 @@ export class App {
   /** Paint and every row interaction share the same projection; only an actually painted title lifts rows. */
   statusProjection(key:string,value:Json):Json {
     if(this.leaves.find(l=>this.keyOf(l)===key)?.statusLifted)return value;
-    const contains=(items:Json)=>Array.isArray(items)&&items.some(m.isStatus);
-    return contains(value.items)||(Array.isArray(value.pages)&&value.pages.some((p:Json)=>contains(p.items)))?m.inlineStatus(value):value;
+    const pages=Math.max(1,Array.isArray(value.pages)?value.pages.length:1);
+    const hasStatus=Array.from({length:pages},(_,page)=>m.statusItems(value,page,FEATURES)).some(items=>items.length>0);
+    return hasStatus?m.inlineStatus(value):value;
   }
   /** The focused view at the last draw and the one before it (`client.focus {dir: "last"}`). */
   focusNow: string | null = null;
@@ -419,7 +420,7 @@ export class App {
   }
 
   panelValue(view: string, dependencies?: Set<string>): Json {
-    if (view.startsWith("@status:")) { const source=view.slice(8); return m.statusPanel(m.statusItems(this.panelValue(this.viewForKey(source)),this.state(source).page)); }
+    if (view.startsWith("@status:")) { const source=view.slice(8); return m.statusPanel(m.statusItems(this.panelValue(this.viewForKey(source)),this.state(source).page,FEATURES)); }
     if (view===SIZE_DETAILS_VIEW)return sizeDetails();
     if (view === m.SAFE_MODE_VIEW) return m.safeChooser(this.ws, this.safeSelected);
     const shown = this.shownView(view, dependencies) ?? view;
@@ -690,7 +691,7 @@ export class App {
   }
 
   statusAction(key: string, view: string, ctx: Json) {
-    const items=m.statusItems(this.panelValue(view),this.state(key).page);
+    const items=m.statusItems(this.panelValue(view),this.state(key).page,FEATURES);
     const action=items.length===1?m.statusAction(items[0]):null;
     if(action)this.activate(action,{...ctx,panel:key,panel_view:view});
     else if(items.length){this.pstate.delete("@popup");this.openOver({kind:"popup",view:`@status:${key}`,width:72,ctx});}
@@ -1741,7 +1742,7 @@ export class Screen extends Renderable {
       const status=stack.titleStatus(entry,v,resource),badge=stack.declaredBadge({title_right:status.status,title_right_style:status.style})??{glyph:"●",role:"dim",text:""},word=clean(badge.text);
       const sourceKey=typeof entry.node?.view==="string"?stack.occurrence(a.win.shown(a.ws)??"",[...(inherited?.chain??[]),node.id,entry.id],[],entry.node.view):null;
       const control=sourceKey?statusControl(a,a.panelValue(entry.node.view),a.state(sourceKey).page,Math.max(0,title.w-10),title.w<60):null;
-      const chip=control&&!control.text.includes("…")?`[${clean(control.text)}]`:"",chipW=width(chip),rowW=title.w-(chipW?chipW+1:0);
+      const chip=control?`[${clean(control.text)}]`:"",chipW=width(chip),rowW=title.w-(chipW?chipW+1:0);
       const statusW=Math.min(Math.max(0,rowW-5),width(word)),nameW=Math.max(0,rowW-5-statusW-(statusW?3:0)),name=clean(status.title),shownName=fit(name,nameW);
       const label={x:title.x+5,y:title.y,w:nameW<2&&width(name)>nameW?0:Math.min(nameW,width(name)),h:1};
       if(titleVisible.h&&titleVisible.w) {
@@ -1813,7 +1814,7 @@ export class Screen extends Renderable {
         if(!zoomed)actions.unshift({text:"Zoom",style:"control",command:"client.zoom",args:{panel:a.keyOf(leaf),enabled:true}});
         actions.push({text:"Details",style:"control",command:"client.panel",args:{action:"size_details"}});
       }
-      const statuses=m.statusItems(value,a.state(a.keyOf(leaf)).page),status=statuses[0];
+      const statuses=m.statusItems(value,a.state(a.keyOf(leaf)).page,FEATURES),status=statuses[0];
       if(status){
         const available=Math.max(0,leaf.rect.w-badgeW-10-actions.reduce((w:number,a:Json)=>w+width(a.text)+3,0));
         const control=statusControl(a,value,a.state(a.keyOf(leaf)).page,available,leaf.rect.w<60);if(control)actions.push(control);
@@ -2067,10 +2068,12 @@ export class Screen extends Renderable {
 }
 
 function statusControl(a:App,value:Json,page:number,cells:number,narrow:boolean):Json|null {
-  const items=m.statusItems(value,page),status=items[0];if(!status||cells<4)return null;
+  const items=m.statusItems(value,page,FEATURES),status=items[0];if(!status)return null;
   const error=status.style==="error",glyph=iconText(a,{name:error?"error":"blocked",text:error?"✗":"⚠"});
   const item=narrow&&typeof status.short==="string"&&status.short.length>0&&[...status.short].length<=16?{...status,text:status.short}:status;
-  return {text:m.statusLabel(item,items.length-1,cells,glyph,width),style:"control",_status_glyph:glyph,_status_style:error?"error":"warn",command:"client.panel",args:{action:"status"}};
+  const text=m.statusLabel(item,items.length-1,cells,glyph,width)??m.statusLabel(status,items.length-1,cells,glyph,width);
+  if(text===null)return null;
+  return {text,style:"control",_status_glyph:glyph,_status_style:error?"error":"warn",command:"client.panel",args:{action:"status"}};
 }
 function iconText(a: App, icon: Json): string {
   if (typeof icon === "string") return icon;

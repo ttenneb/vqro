@@ -26,8 +26,27 @@ test("status chip lifts only for capable clients and preserves narrow conditions
   expect(popup.filter(r=>r.item.text==="Details").every(r=>r.has_children&&!r.expanded)).toBe(true);
   expect(m.rows(m.inlineStatus(f.panel),0,"",{},[...m.BASE_FEATURES,"status_chip@1"]).map(r=>r.id)).toEqual(f.legacy);
   expect(m.statusLabel(f.panel.items[1],2,40,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavailable +2");
-  expect(m.statusLabel(f.panel.items[1],2,19,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavail. +2");
+  expect(m.statusLabel(f.panel.items[1],2,19,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavailable");
   expect(m.statusLabel(f.panel.items[1],2,16,"⚠",Bun.stringWidth)).toBe("⚠ Tests unavail.");
+  expect(m.statusLabel(f.panel.items[1],2,15,"⚠",Bun.stringWidth)).toBeNull();
+});
+
+test("status contract resolves scoped fallbacks before collection and activation",async()=>{
+  const f=await fixture("status-fallbacks.json");
+  for(const c of f.cases){
+    const items=m.statusItems(c.panel,0,f.features);
+    expect(items.map(i=>i.text),c.name).toEqual(c.lifted);
+    expect(items.map(m.statusAction).filter(Boolean).map(i=>i!.command),c.name).toEqual(c.actions);
+    expect(m.rows(m.statusPanel(items),0,"",{},f.features).filter(r=>r.item.command).map(r=>r.item.command),c.name).toEqual(c.actions);
+    expect(m.rows(c.panel,0,"",{},f.features).map(r=>r.item.text),c.name).toEqual(c.inline);
+    expect(items.every(i=>typeof i.id==="string"),c.name).toBe(true);
+  }
+});
+
+test("status contract commandless single opens expanded Details only",()=>{
+  const item={text:"Condition",children:[{type:"text",text:"Evidence"}]};
+  expect(m.rows(m.statusPanel([item])).find(r=>r.item.text==="Details")?.expanded).toBe(true);
+  expect(m.rows(m.statusPanel([item,item])).filter(r=>r.item.text==="Details").every(r=>!r.expanded)).toBe(true);
 });
 
 test("panels", async () => {
@@ -474,6 +493,31 @@ test("OpenTUI hello binds owner or configured principal before sends", async () 
   } finally {
     Peer.connect=connect;
     if(original===undefined)delete process.env.VQRO_PRINCIPAL;else process.env.VQRO_PRINCIPAL=original;
+  }
+});
+
+test("status contract renderer and action use resolved client features",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app"),f=await fixture("status-fallbacks.json");
+  const cases=[...f.cases,{name:"client-specific stand-in",panel:{items:[{id:"hidden",display_hint:"status",text:"Not shown",command:"client.palette",requires_absent:["layout_stack@1"]}]},lifted:[],inline:[],actions:[]}];
+  for(const c of cases)for(const w of [24,80]){
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    a.ws.entries.set("view/p",{kind:"panel",...c.panel});const leaf:any={view:"p",rect:{x:0,y:0,w,h:12},inner:{x:1,y:1,w:w-2,h:10},path:[]};a.leaves=[leaf];
+    const calls:any[]=[];a.run=(...args:any[])=>{calls.push(args);return Promise.resolve(true);};
+    (screen as any).pane({drawText(){},fillRect(){}},leaf,0);
+    const lifted=c.lifted.length>0&&w===80;
+    expect(leaf.statusLifted,c.name).toBe(lifted);
+    expect(a.listed.get("p")!.rows.length,c.name).toBe(c.inline.length+(lifted?0:c.lifted.length));
+    if(lifted){a.statusAction("p","p",{panel:"p",panel_view:"p"});expect(calls[0]?.[0]).toBe(c.actions[0]);}
+  }
+});
+
+test("status contract intermediate frame and Stack widths never lift a clipped condition",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const stacked of [false,true])for(const w of [24,40]){
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:w,height:16});
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",stacked?{presentation:"stack",id:"s",tabs:[{id:"a",title:"Agent",size:{cells:6},node:{view:"p"}}]}:{view:"p"});
+    a.ws.entries.set("view/p",{kind:"panel",items:[{id:"condition",display_hint:"status",text:"Lengthy condition",short:"Long condition",style:"warn",command:"fixture.open"}]});
+    try{(screen as any).renderSelf({drawText(){},fillRect(){}});const key=a.keyOf(a.leaves[0]);expect(a.listed.get(key)!.rows.some(r=>r.id==="condition")).toBe(w===24);}finally{a.spinner.finish();}
   }
 });
 

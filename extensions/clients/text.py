@@ -434,10 +434,10 @@ class TextClient:
         missing = model.missing_for(value, FEATURES)
         if missing:
             return lines + [f"(missing: {', '.join(missing)}) this client cannot show this panel"]
-        for item in model.status_items(value, st['page']) if 'status_chip@1' in FEATURES else []:
+        for item in model.status_items(value, st['page'], FEATURES) if 'status_chip@1' in FEATURES else []:
             lines.append('status: ' + text_of(item.get('text')))
             declared = model.status_action(item)
-            action = {k: v for k, v in (declared or {}).items() if k not in ('display_hint', 'children', 'actions')}
+            action = {k: v for k, v in (declared or {}).items() if k not in ('display_hint', 'children', 'actions', 'type', 'requires', 'requires_absent', 'fallback')}
             actions = [dict(type='chips', chips=[action], id=str(item.get('id', 'status')))] if declared else []
             details = [{'id': str(item.get('id', 'status')) + '/details', 'text': 'Details', 'children': item['children'], 'expanded': False}] if item.get('children') else []
             for row in model.rows({'items': actions + details}, open=st['open'], features=FEATURES):

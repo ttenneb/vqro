@@ -730,7 +730,6 @@ impl App {
                         let items=panel::status_items(&value,&state);
                         let action=panel::status_control(&items,usize::from(title.width.saturating_sub(10)),title.width<60,icons)?;
                         let label=format!("[{}]",action["text"].as_str()?);
-                        if label.contains('…'){return None;}
                         let w=icons::width(&label);
                         let rect=Rect::new(title.right().saturating_sub(w),title.y,w,1);
                         (rect.intersection(title)==rect&&title.width>=w+8).then_some((source,action,label,rect))

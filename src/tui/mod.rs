@@ -1637,8 +1637,8 @@ impl App {
 
     fn status_projection(&self, key: &str, value: Arc<Value>) -> Arc<Value> {
         if self.hit.title_actions.iter().any(|(_,view,a)|view==key&&a["args"]["action"]=="status") {return value;}
-        let contains = |items:&Value|items.as_array().is_some_and(|a|a.iter().any(panel::is_status));
-        let has_status=contains(&value["items"])||value["pages"].as_array().is_some_and(|pages|pages.iter().any(|p|contains(&p["items"])));
+        let pages=value["pages"].as_array().map(Vec::len).unwrap_or(1).max(1);
+        let has_status=(0..pages).any(|page|!panel::status_items(&value,&panel::State{page,..Default::default()}).is_empty());
         if has_status {Arc::new(panel::inline_status(&value))}else{value}
     }
 
@@ -7606,6 +7606,39 @@ mod tests {
         assert!(!rows[0].expanded, "only the expander opens");
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
         assert_eq!(app.message, "running workspaces.open…", "keyboard activation is unchanged");
+    }
+
+    #[tokio::test]
+    async fn status_contract_fallback_activation_uses_the_resolved_action() {
+        let fixture:Value=serde_json::from_str(include_str!("../../tests/fixtures/client/status-fallbacks.json")).unwrap();
+        for (index,case) in fixture["cases"].as_array().unwrap().iter().take(2).enumerate() {
+            let (mut app,_)=app();let mut panel=case["panel"].clone();panel["kind"]=json!("panel");
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":panel}}}));
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,12)).unwrap();
+            terminal.draw(|f|{app.draw_view(f,"p",Rect::new(0,0,80,12),true,&Palette::default(),&Icons::default());}).unwrap();
+            let lifted=app.hit.title_actions.iter().any(|(_,_,a)|a["args"]["action"]=="status");
+            assert_eq!(lifted,index==1,"{}",case["name"]);
+            if lifted {app.status_action("p",json!({}),None);}else{app.panel_key("p","p",KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE),json!({}));}
+            assert!(matches!(app.overlay,Some(Overlay::Prefix{..})),"the resolved action must win over unsupported original");
+        }
+        let (mut app,_)=app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"text":"Not shown","display_hint":"status","requires_absent":["layout_stack@1"],"command":"client.palette"}]}}}}));
+        let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(80,12)).unwrap();
+        terminal.draw(|f|{app.draw_view(f,"p",Rect::new(0,0,80,12),true,&Palette::default(),&Icons::default());}).unwrap();
+        assert!(app.hit.title_actions.is_empty(),"use the full TUI feature set when collecting statuses");
+    }
+
+    #[tokio::test]
+    async fn status_contract_intermediate_width_keeps_the_whole_condition_inline() {
+        for width in [24,40] {
+            let (mut app,_)=app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"id":"condition","display_hint":"status","text":"Lengthy condition","short":"Long condition","command":"client.prefix"}]}}}}));
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,12)).unwrap();
+            terminal.draw(|f|{app.draw_view(f,"p",Rect::new(0,0,width,12),true,&Palette::default(),&Icons::default());}).unwrap();
+            let lifted=app.hit.title_actions.iter().any(|(_,_,a)|a["args"]["action"]=="status");
+            assert_eq!(lifted,width==40,"a clipped condition must remain inline");
+            assert_eq!(app.hit.panels["p"].row_ids.values().any(|id|id=="condition"),width==24);
+        }
     }
 
     #[tokio::test]

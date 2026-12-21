@@ -51,6 +51,18 @@ async fn stack_status_chip_preserves_title_controls_and_falls_back_when_narrow()
 }
 
 #[tokio::test]
+async fn status_contract_stack_condition_must_fit_at_intermediate_width() {
+    for width in [24,40] {
+        let mut app=setup();
+        app.ws.entries.insert("layout/main".into(),json!({"presentation":"stack","id":"helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":6},"node":{"view":"p"}}]}));
+        app.ws.entries.insert("view/p".into(),json!({"kind":"panel","items":[{"id":"condition","display_hint":"status","text":"Lengthy condition","short":"Long condition","command":"client.prefix"}]}));
+        paint(&mut app,width,16);let key=app.leaves[0].clone();
+        assert_eq!(app.hit.title_actions.iter().any(|(_,_,a)|a["args"]["action"]=="status"),width==40);
+        assert_eq!(app.hit.panels[&key].row_ids.values().any(|id|id=="condition"),width==24);
+    }
+}
+
+#[tokio::test]
 async fn stack_full_viewport_heading_vectors_match_c_fixture() {
     let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
     assert_eq!(fixture["heading_rows"], 1);

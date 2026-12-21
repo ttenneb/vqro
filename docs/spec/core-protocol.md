@@ -2077,21 +2077,32 @@ New row types, components and view kinds are progressive enhancements: every cli
   An optional single `actions:[{label, command, args?}]` supplies the button label (e.g. Open testing); existing
   `text` labels are accepted too. With none, the button says Open and uses the item's command/args.
   If both forms are supplied, they must name the same action. No count field or duplicate inline copy is needed.
+  Collection, ordering, counting, lifting and activation use the **same feature-resolved items as ordinary rows**:
+  resolve `requires`, `requires_absent` and `fallback` first (Fallbacks, above), using this client's advertised
+  features. A status item resolving to an ordinary fallback stays inline; an ordinary row resolving to a status
+  fallback is eligible for lifting, with the inherited row id and the fallback's headline/action. Dropped items
+  never contribute to the count or supply an action.
   Rust and OpenTUI lift these items from the current page's item flow into **one** bracketed control in the
   pane's top border, immediately before `title_right`. Unframed Stack children use the right side of the existing
-  child title row, without moving its caret or status dot. If even the short condition cannot fit there, the
-  item stays inline rather than disappearing. Its glyph resolves through the active icon set
+  child title row, without moving its caret or status dot. The same whole-condition fit rule applies to both
+  placements; a condition that cannot fit remains inline rather than disappearing. Its glyph resolves through the active icon set
   (`blocked` / `error`, fallback `⚠` / `✗`) and semantic palette; no producer colour or glyph is required.
   Errors precede warnings; within a severity the last declared item is newest. Producers order items accordingly.
-  The headline (or `short` in narrow panes) is followed by `+N` for additional conditions. Clients drop the count
-  before clipping the condition, at grapheme boundaries. Clicking it or invoking pane-scoped
+  The headline (or valid `short`, at most 16 Unicode code points, in narrow panes) may be followed by `+N` for
+  additional conditions. Let B be the title's available label budget in display cells, **excluding the brackets**
+  and after reserving borders, other controls and status text. Lift only if
+  `width(glyph) + width(" ") + width(condition) <= B`, with the chosen condition shown **whole**. Try the headline
+  or a valid short form (clients may prefer short in narrow panes); if neither fits, keep the item inline.
+  Append ` +N` only if it also fits B; otherwise omit the count. Never ellipsize/truncate a condition to lift it,
+  and never replace a fitting condition merely to make the count fit. Clicking it or invoking pane-scoped
   `client.panel {action:"status"}` (bind Enter in the desired pane scope) runs the one item's action; several
   items open a small client-local Problems panel, with each headline, action button and collapsed Details.
   Esc closes that panel. Actions retain the originating pane context, not a new core view's identity.
   The text client puts all status items and their numbered `do` actions in its heading/status area.
   No core API, transaction or persisted view is added. Unsupported clients ignore the hint and show the ordinary
-  inline item with its ordinary action and children; do not publish a duplicate inline copy. A single item without
-  a command opens its Details instead. Do not put the entire panel behind `requires:["status_chip@1"]` merely to use the hint.
+  inline item with its ordinary action and children; do not publish a duplicate inline copy. A single item with
+  no declared action opens Problems with its Details already expanded (if present); no command is executed.
+  Do not put the entire panel behind `requires:["status_chip@1"]` merely to use the hint.
 - **Panel `title_right`** (and `title_right_style`, a semantic style): a short status at the right end of the
   pane's frame, e.g. an agent's "● idle".
 - **Panel `title_actions`** (feature `title_actions`): `[{text, command, args?, input?} | {text, menu}]`. Small
