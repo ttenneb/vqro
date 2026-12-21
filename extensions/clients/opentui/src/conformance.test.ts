@@ -474,12 +474,15 @@ test("compact popup f reaches each facet without new shortcuts", async () => {
       {id:"a",text:"alpha",facets:{show:"Off",kind:"runtime",category:"Agents"},sort:{name:"alpha"}}]});
   const ctx={panel:"@popup",panel_view:"test"};a.overlay={kind:"popup",view:"test",width:80,ctx};
   a.panelKey("@popup","test","f",ctx);
-  expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind!=="menu") throw Error("missing chooser");
-  expect(a.overlay.items.map(it=>it.label)).toEqual(["Show: All ▾","Kind: All ▾","Category: All ▾"]);
-  const entry=a.overlay.items[2], context=a.overlay.ctx;a.closeOverlay();a.clientCommand(entry.command,entry.args,context);
-  if(a.overlay?.kind!=="menu") throw Error("missing Category menu");
-  expect(a.overlay.items.map(it=>it.label)).toEqual(["All","Agents"]);
-  const pick=a.overlay.items[1];a.closeOverlay();a.clientCommand(pick.command,pick.args,context);
+  // Methods can replace the overlay; discard the assignment's stale control-flow narrowing.
+  const chooser=a.overlay as InstanceType<typeof App>["overlay"];
+  expect(chooser?.kind).toBe("menu");if(chooser?.kind!=="menu") throw Error("missing chooser");
+  expect(chooser.items.map(it=>it.label)).toEqual(["Show: All ▾","Kind: All ▾","Category: All ▾"]);
+  const entry=chooser.items[2], context=chooser.ctx;a.closeOverlay();a.clientCommand(entry.command,entry.args,context);
+  const categories=a.overlay as InstanceType<typeof App>["overlay"];
+  if(categories?.kind!=="menu") throw Error("missing Category menu");
+  expect(categories.items.map(it=>it.label)).toEqual(["All","Agents"]);
+  const pick=categories.items[1];a.closeOverlay();a.clientCommand(pick.command,pick.args,context);
   expect(a.state("@popup").facets.category).toBe("Agents");
   a.panelKey("@popup","test","s",ctx);expect(a.state("@popup").sel).toBe(1);
 });
@@ -1340,7 +1343,7 @@ test("composer reply status uses supplied text without inferring delivery", () =
     [{ message: "native message", status: "accepted" }, "native message"],
     [{ message: " ", notice: "notice", outcome: "accepted" }, "notice"],
     [{ status: { state: "accepted" } }, null], [{ client: { popup: { view: "choose" } } }, null],
-  ]) expect(m.composerReplyText(reply)).toBe(expected);
+  ] as Array<[m.Json,string|null]>) expect(m.composerReplyText(reply)).toBe(expected);
 });
 
 test("composer disconnect preserves drafts and ignores stale reply hints", async () => {
@@ -1678,7 +1681,7 @@ test("Edit from queue history transfers keyboard focus only after successful inp
     a.peer={call:async()=>({client:{composer:{panel:"p",row:"c",action:"edit",text:"restored"}}})} as any;
     await a.run("agents.send_edit",{}, {panel:"@popup",panel_view:"queue"});
     expect(a.state("p").composers.get("c")!.editor.string()).toBe(newer ? "newer" : "restored");
-    expect(a.overlay?.kind ?? null).toBe(newer ? "popup" : null);
+    expect<string|null>(a.overlay?.kind ?? null).toBe(newer ? "popup" : null);
     if(!newer) {paintComposerViewport(a,Screen);a.onKey({name:"x",sequence:"x"} as any);expect(a.state("p").composers.get("c")!.editor.string()).toBe("restoredx");}
   }
 });
@@ -1719,7 +1722,7 @@ test("spinner tick is client-local and armed only for painted, uncovered glyphs"
   const clock = new Spinner(() => redraws++, ((fn: () => void, ms: number) => {
     expect(ms).toBe(100); callback = fn; scheduled++; return 1;
   }) as any, (() => { callback = null; canceled++; }) as any);
-  const raw = { drawText() {}, fillRect() {} };
+  const raw = { drawText(..._args:unknown[]) {}, fillRect(..._args:unknown[]) {} };
   const item = { text: "Working", spinner: true };
   clock.begin(30, 10); clock.finish(); expect(clock.armed).toBe(false); expect(scheduled).toBe(0);
   const paint = () => {
