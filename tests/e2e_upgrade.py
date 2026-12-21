@@ -438,6 +438,7 @@ class Upgrade:
             return all('UPGRADE FINAL REPLY' in json.dumps(live.get('agents-' + rid, {})) for rid in self.agents)
         wait(ready, 30)
         snap = self.snapshot()
+        self.tool_groups = {}
         for index, rid in enumerate(self.agents):
             panel = snap.get('live', {}).get('agents-' + rid, {})
             items = panel.get('items', [])
@@ -448,6 +449,8 @@ class Upgrade:
             self.check(f'{phase}: agent {index:02} saved modes render groups, not inline steps',
                        len(tools) == 1 and len(thoughts) == int(expected_thinking == 'summary') and not inline,
                        {'tools': len(tools), 'thinking': len(thoughts), 'inline': [row.get('id') for row in inline]})
+            if tools:
+                self.tool_groups[rid] = tools[0]['id']
             pagers = [row for group in tools for row in group.get('children', [])
                       if row.get('id', '').startswith('pager:')]
             reply = next((i for i, row in enumerate(items) if row.get('text') == 'UPGRADE FINAL REPLY'), -1)
@@ -517,7 +520,12 @@ class Upgrade:
                             else:
                                 group['active'] = spec['agents'].index(index)
                             self.apply([{'op': 'set', 'key': 'layout/' + spec['name'], 'value': layout},
-                                        {'op': 'set', 'key': 'workspace/active', 'value': {'layout': spec['name']}}])
+                                        {'op': 'set', 'key': 'workspace/active', 'value': {'layout': spec['name']}},
+                                        {'op': 'set', 'key': 'binding/upgrade.view-modes', 'value': {
+                                            'key': 'm', 'priority': 10000, 'label': 'Upgrade mode proof',
+                                            'command': 'client.panel', 'args': {'action': 'reveal',
+                                                'panel': 'agents-' + self.agents[index],
+                                                'row': self.tool_groups.get(self.agents[index], 'missing-group')}}}])
                             name = f'{kind} {width}x{height}: agent {index:02}'
                             marker = f'UP{index:02}{width}{kind[0]}'
                             # Bound the expected pane by the seed's actual ordinary split geometry.
@@ -542,9 +550,18 @@ class Upgrade:
                                 x, y, text = wait(composer, 8)
                                 shown = not re.search(r'Too small|Input paused|fallback|not running', text, re.I)
                                 self.check(name + ' input visible without fallback', shown, text)
-                                pane_text = '\n'.join(line[left:right] for line in text.splitlines())
+                                # Summary groups are before the 100-line retained reply,
+                                # not necessarily in the bottom-following viewport. Reveal
+                                # the actual published group via the generic public command.
+                                self.tmux('send-keys', '-t', 'upgrade', 'C-g')
+                                wait(lambda: 'vqro (' in self.screen(), 8)
+                                self.tmux('send-keys', '-t', 'upgrade', 'm')
+                                def summary_visible():
+                                    pane = '\n'.join(line[left:right] for line in self.screen().splitlines())
+                                    return pane if 'Activity' in pane else None
+                                pane_text = wait(summary_visible, 8)
                                 self.check(name + ' renders collapsed summary, not inline steps',
-                                           'Activity' in pane_text and not re.search(r'Step [0-9]+', pane_text), pane_text)
+                                           not re.search(r'Step [0-9]+', pane_text), pane_text)
                                 self.tmux('send-keys', '-t', 'upgrade', '-l', f'\x1b[<0;{x+1};{y}M\x1b[<0;{x+1};{y}m')
                                 self.tmux('send-keys', '-t', 'upgrade', '-l', marker)
                                 def typed():
