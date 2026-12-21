@@ -41,8 +41,16 @@ class AgentsPanelRealContract(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'malformed optional panel adaptive/presentation declaration'):
                     sandbox.client.call('view.publish', {'view': 'omit-control', 'content': {
                         'items': [{'text': 'Cannot omit an action', 'command': 'unused', 'compact': 'omit'}]}})
-                for chunked in (False, True):
-                    with self.subTest(chunked=chunked):
+                for placement, chunked in ((p, c) for p in ('ordinary', 'stack') for c in (False, True)):
+                    with self.subTest(placement=placement, chunked=chunked):
+                        node = {'view': 'agents-r2'}
+                        if placement == 'stack':
+                            fixture.core.entries['doc/profile/contract'] = {'version': 1, 'value': {
+                                'values': {'thinking': 'show', 'tools': 'summary'}}}
+                            node = {'presentation': 'stack', 'id': 's', 'title': 'Contract',
+                                    'profiles': {'agent-view': 'doc/profile/contract'},
+                                    'tabs': [{'id': 'a', 'title': 'Agent', 'node': node}]}
+                        fixture.core.entries['layout/contract'] = {'version': 1, 'value': node}
                         text = 'Upgrade retained reasoning'
                         values = ({key: record[1] for key, record in entities(text).items()} if chunked else {
                             ('message', 'm'): {'position': 1, 'role': 'assistant', 'final': True,
@@ -51,8 +59,10 @@ class AgentsPanelRealContract(unittest.TestCase):
                         panel = fixture.agents.panel(fixture.core.resources['r2'])
                         self.assertIn('adaptive', panel)
                         thought = next(row for row in source.all_rows(panel['items']) if row.get('id') == 'th:m')
-                        self.assertEqual(thought['presentation'], {
-                            'when': {'thinking': ['show']}, 'otherwise': 'omit'})
+                        self.assertNotIn('presentation', thought)
+                        if chunked:
+                            self.assertEqual(thought['on_toggle']['command'], 'agents.thinking_detail')
+                            self.assertTrue(thought['menu'])
                         result = sandbox.client.call('view.publish', {'view': 'agents-contract', 'content': panel})
                         self.assertEqual(result['outcome'], 'accepted')
                         snapshot = sandbox.client.call('workspace.snapshot')

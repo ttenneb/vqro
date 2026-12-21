@@ -332,10 +332,7 @@ def thought_text(value):
     return text
 
 
-# Keys that make a panel row interactive for the core's optional-presentation contract
-# (src/panel_contract.rs `interactive`). A row with an "omit" variant must carry none of them.
-INTERACTIVE_KEYS = ("command", "input", "options", "pick", "actions", "menu", "column_actions",
-                    "on_toggle", "title_actions", "detail_panel", "fallback", "has_children")
+# Nested containers inspected by the publication contract guard (src/panel_contract.rs).
 NESTED_ROW_KEYS = ("children", "chips", "items", "toolbar", "pages")
 
 
@@ -406,22 +403,6 @@ def enforce_panel_contract(panel):
     if isinstance(panel.get("fallback"), dict):
         enforce_panel_contract(panel["fallback"])
     return panel
-
-
-def read_only_row(row):
-    """A display-only copy of a row: no commands, lazy toggles or menus, at any depth."""
-    if not isinstance(row, dict):
-        return row
-    out = {key: value for key, value in row.items() if key not in INTERACTIVE_KEYS}
-    for key in NESTED_ROW_KEYS:
-        if isinstance(out.get(key), list):
-            kept = [read_only_row(child) for child in out[key]
-                    if not (isinstance(child, dict) and child.get("type") in ("toggle", "select"))]
-            if kept:
-                out[key] = kept
-            else:
-                out.pop(key)
-    return out
 
 
 def hidden_rows(texts, style, line_bytes=LINE_BYTES):

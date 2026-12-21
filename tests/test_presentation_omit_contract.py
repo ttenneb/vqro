@@ -54,12 +54,12 @@ class PresentationOmitContract(unittest.TestCase):
         self.assertEqual(bad, [], "an omit variant on an interactive row makes the core refuse the whole panel")
         return rows
 
-    def test_whole_thought_in_adaptive_pane_is_display_only_when_omittable(self):
+    def test_whole_thought_show_preserves_lazy_details_without_an_omit_variant(self):
         rows = self.check(entities("line\n" * ((95 * 1024) // 5)))
         thought = next(row for row in walk(rows) if row.get("id") == "th:m")
-        self.assertEqual(thought["presentation"], {"when": {"thinking": ["show"]}, "otherwise": "omit"})
-        self.assertNotIn("on_toggle", thought)
-        self.assertNotIn("menu", thought)
+        self.assertNotIn('presentation', thought, 'axis semantics are producer-resolved, not interactive omit')
+        self.assertEqual(thought['on_toggle']['command'], 'agents.thinking_detail')
+        self.assertTrue(thought['menu'], 'the old hotfix inspection fallback stays reachable directly now')
 
     def test_full_panel_with_multiline_warn_or_error_notice_keeps_every_variant_legal(self):
         # rev-omit finding: a blank line inside a warn/error notice got compact "omit", then agents.py
@@ -101,7 +101,7 @@ class PresentationOmitContract(unittest.TestCase):
         rows = transcript.rows(data, self.names, presentation=True, view={"tools": "show", "thinking": "show"})
         self.assertEqual([row for row in walk(rows) if row.get("compact") == "omit" and row.get("style") in ("warn", "error")], [])
 
-    def test_opened_whole_thought_pager_chips_are_display_only_too(self):
+    def test_opened_whole_thought_pager_chips_never_have_an_illegal_omit_variant(self):
         data = entities("line\n" * ((95 * 1024) // 5))
         data["message", "m"][1]["__thinking_open__"] = True  # same flag the pager sets for an opened thought
         self.check(data)
