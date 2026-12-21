@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM, compact_panel
 from agent_restart_watch import LegacyWatches, facts
 from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
@@ -171,6 +171,7 @@ class AgentRestarts:
                 row.update(plan, view=view, state='waiting', readiness=plan['state'])
             except Exception as error:
                 row['reason'] = str(error)
+                row['reason_code'] = (getattr(error, 'data', None) or {}).get('restart_reason')
                 self.release(rid, row['reservation'])
             rows.append(row)
         with self.lock:
@@ -211,7 +212,7 @@ class AgentRestarts:
         else:
             items.append({'type':'text','style':'warn','text':'Nothing can be restarted from this selection; see the reasons above. No agent is waiting.'})
         items.append({'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
-        self.ext.publish('agents-restart-confirm', {'title': 'Restart agent' if args.get('resource') else 'Restart all agents', 'items': items})
+        self.ext.publish('agents-restart-confirm', compact_panel(self.jobs[job_id], items, confirmation=True))
         return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100}}}
 
     def confirm(self, args):
@@ -713,9 +714,10 @@ class AgentRestarts:
             return None
         job_id, row = match
         if row.get('reconnection_unconfirmed'):
-            return {'title':'Restart', 'items':[
-                {'type':'text', 'text':row['final_message']},
-                {'text':'Open running agent', 'command':'agents.show', 'args':{'resource':row['running_agent']}}]}
+            items = [{'type':'text', 'text':row['final_message']},
+                     {'text':'Open running agent', 'command':'agents.show', 'args':{'resource':row['running_agent']}},
+                     {'text':'Details', 'command':'agents.restart.report', 'args':{'job':job_id,'details':True}}]
+            return compact_panel({'job':job_id,'agents':[row]}, items)
         if row.get('startup_terminal'):
             items = [{'type': 'text', 'text': row['final_message'] + ' ' + row['next_step']}]
             if row.get('running_agent'):
@@ -728,7 +730,7 @@ class AgentRestarts:
                      {'text': 'Finish restart', 'command': 'agents.restart.finish',
                       'args': {'job': job_id, 'resource': rid}}]
         items.append({'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}})
-        return {'title': 'Restart', 'items': items}
+        return compact_panel({'job':job_id,'agents':[row]}, items)
 
     def publish(self, job_id):
         with self.lock:
@@ -782,7 +784,7 @@ class AgentRestarts:
                     items.append({'text': 'Reconnect inbox', 'command': 'agents.restart.move_inbox',
                                   'args': {'job': job_id, 'resource': row['resource']}})
         items.append({'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}})
-        self.ext.publish('agents-restart-report', {'title': 'Restart', 'items': items})
+        self.ext.publish('agents-restart-report', compact_panel(job, items))
         return job
 
     def publish_details(self, job_id):

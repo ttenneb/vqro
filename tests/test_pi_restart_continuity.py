@@ -340,10 +340,12 @@ class PiContinuityPipelineTests(unittest.TestCase):
                 agents.jobs['claim-job'] = {'job':'claim-job','state':'confirmed',
                     'owner':copy.deepcopy(self.ext.entries['doc/principals/owner']),'agents':[row]}
                 card = agents.pending_panel('r1')
-                self.assertIn('running', str(card))
-                self.assertIn('not confirmed', str(card))
-                self.assertNotIn('failed', str(card))
-                self.assertNotIn('claim', str(card))
+                visible = ' '.join(item.get('text', '') for item in card['items'])
+                self.assertIn('running', visible)
+                self.assertIn('unconfirmed', visible)
+                self.assertNotIn('failed', visible)
+                self.assertNotIn('claim', visible)  # internal job ids may occur in collapsed control args
+                self.assertFalse(next(item for item in card['items'] if item.get('text') == 'Details')['expanded'])
                 actions = [item for item in card['items'] if item.get('command')]
                 self.assertEqual(actions, [{'text':'Open running agent','command':'agents.show','args':{'resource':'r2'}}])
                 agents.publish('claim-job')

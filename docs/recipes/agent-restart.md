@@ -4,6 +4,12 @@ Use **Restart agent…** in an agent pane menu or the command palette. Use **Res
 **Settings → Agents** for the current core's observed agents across workspaces. Only the authenticated workspace
 owner can confirm. The confirmation freezes the list; newly launched agents are not silently added.
 
+The confirmation and report are popups with one short status headline, one visible primary action at most, and
+**Details** collapsed by default. Current model/thinking choices are named before confirmation. Raw evidence,
+per-agent controls and cancellation/recovery alternatives remain in Details; they are not appended below an
+agent's response. A current account that cannot be verified offers an explicit account choice, never an inferred
+credential binding. Missing-guard confirmations keep the concurrent-input risk in their headline.
+
 Pi resumes the same native conversation/history, configured account context, observed model and thinking level in
 the original pane. Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
 wait until fresh idle evidence is available; cancel waiting work in the report. Cancellation cannot recall an
