@@ -333,6 +333,7 @@ class StackPolicyTests(unittest.TestCase):
         before = copy.deepcopy(self.core.value('layout/main'))
         result = self.service.archive(args)
         self.assertEqual(self.core.value('layout/main'), before)
+        self.assertEqual(self.core.value('view/' + result['client']['popup']['view'])['kind'], 'panel')
         popup = self.core.live[result['client']['popup']['view']]
         actions = [row for row in popup['items'] if row.get('command')]
         self.assertEqual(actions[0]['text'], 'Cancel')

@@ -225,6 +225,7 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
         pass  # A slow/broken notification path cannot hide the observed resource.
     view = 'launch-membership-recovery-' + resource
     try:
+        ext.contribute({'view/' + view: {'kind': 'panel', 'title': 'Worker placement', 'items': []}}, exclusive=False)
         ext.publish(view, {'title': 'Worker exists — placement unavailable', 'items': [
             {'type': 'text', 'text': 'Resource ' + resource + ' already exists. ' + message, 'style': 'warn'},
             {'type': 'text', 'text': 'No launch, prompt or session setup will be replayed.'},

@@ -79,5 +79,6 @@ def open_inspector(ext, args):
         raise VqroError('missing key (or text): pass an entry key such as workspace/active', 'invalid')
     result = inspect_entry(ext.vqro, key, limit=args.get('limit', HISTORY_LIMIT))
     view = 'settings.entry-inspector-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
+    ext.contribute({'view/' + view: {'kind': 'panel', 'title': 'Entry inspector', 'items': []}}, exclusive=False)
     ext.publish(view, panel(result))
     return dict(result, client={'popup': {'view': view, 'width': 76}})

@@ -49,7 +49,8 @@ class Integrations:
         self.plans = {}
         self.unsupported_defaults = {}
         self.lock = threading.RLock()
-        ext.contribute({'view/agent-integrations.preview': {'kind': 'panel',
+        ext.contribute({'view/' + PAGE: {'kind': 'panel', 'title': 'The vqro plugin', 'items': []},
+                        'view/agent-integrations.preview': {'kind': 'panel',
                         'title': 'vqro plugin preview',
                         'items': [{'text': 'No preview requested. Choose a profile and Preview in The vqro plugin.'}]}})
         for name, method, title in [('show', self.show, 'Agent integrations: explicit per-profile Preview, Install and Remove'),

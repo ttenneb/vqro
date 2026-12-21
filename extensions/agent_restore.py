@@ -1068,6 +1068,7 @@ class Restore:
         self.remember_writers(view, rec, marker, cut)
         if args.get('action') == 'show':
             popup = 'agent-restore-conflicts-' + str(view)
+            self.ext.contribute({'view/' + popup: {'kind': 'panel', 'title': 'Conflicting writers', 'items': []}}, exclusive=False)
             self.ext.publish(popup, {'title': 'Conflicting writers', 'items': self.elsewhere_items(str(view), rec)})
             return {'client': {'popup': {'view': popup}}}
         row = next((r for r in cut['resources'] if isinstance(r, dict) and r.get('id') == rid), {})

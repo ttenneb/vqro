@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Cheap source-wide popup/declaration contract, including untested new emitters.
+
+Read actual contribute/set/declarations paths; expand literal loops and aliases,
+and compare dynamic names by their nonempty prefix patterns. No view-name list.
+"""
+import argparse
+import ast
+import itertools
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Scope:
+    def __init__(self, node, parent, filename):
+        self.node, self.parent, self.filename = node, parent, filename
+        self.bindings, self.subscripts = {}, {}
+        self.imports = {}
+
+    def bind(self, target, value):
+        if isinstance(target, ast.Name):
+            self.bindings.setdefault(target.id, []).append(value)
+        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+            self.subscripts.setdefault(target.value.id, []).append(target.slice)
+
+
+class Contract:
+    def __init__(self, sources):
+        self.scopes, self.modules, self.nodes, self.functions = [], {}, {}, {}
+        for filename, source in sources.items():
+            tree = ast.parse(source, filename=filename)
+            scope = self.index(tree, None, filename)
+            self.modules[filename.removesuffix('.py').replace('/', '.')] = scope
+            self.modules.setdefault(Path(filename).stem, scope)
+        for scope in self.scopes:
+            for node in self.local_nodes(scope.node):
+                if isinstance(node, ast.For):
+                    for env in self.environments(node.target, node.iter, scope, {}):
+                        for name, strings in env.items():
+                            for string in strings:
+                                scope.bind(ast.Name(id=name), ast.Constant(value=string))
+        self.declarations, self.popups = [], []
+        for scope in self.scopes:
+            for node in self.local_nodes(scope.node):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'contribute' and node.args:
+                    for key in self.keys(node.args[0], scope):
+                        if key.startswith('view/'):
+                            self.declarations.append((key[5:], scope))
+                if isinstance(node, ast.Dict):
+                    fields = {key.value: val for key, val in zip(node.keys, node.values) if isinstance(key, ast.Constant)}
+                    if isinstance(fields.get('op'), ast.Constant) and fields['op'].value == 'set' and 'key' in fields:
+                        self.declarations.extend((key[5:], scope) for key in self.strings(fields['key'], scope) if key.startswith('view/'))
+                    popup = fields.get('popup')
+                    if isinstance(popup, ast.Dict) and getattr(scope.node, 'name', '') != 'confirm_popup':
+                        for key, view in zip(popup.keys, popup.values):
+                            if isinstance(key, ast.Constant) and key.value == 'view':
+                                self.popups.extend((name, scope, node.lineno) for name in self.strings(view, scope))
+                if isinstance(node, ast.Call) and ((isinstance(node.func, ast.Name) and node.func.id == 'confirm_popup')
+                        or isinstance(node.func, ast.Attribute) and node.func.attr == 'confirm_popup') and len(node.args) > 1:
+                    self.popups.extend((name, scope, node.lineno) for name in self.strings(node.args[1], scope))
+
+    def local_nodes(self, node):
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            yield from self.local_nodes(child)
+
+    def index(self, node, parent, filename):
+        scope = Scope(node, parent, filename)
+        self.scopes.append(scope)
+        self.nodes[id(node)] = scope
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.functions.setdefault(node.name, []).append(scope)
+        for child in self.local_nodes(node):
+            if isinstance(child, ast.Assign):
+                for target in child.targets:
+                    scope.bind(target, child.value)
+            elif isinstance(child, ast.AnnAssign) and child.value:
+                scope.bind(child.target, child.value)
+            elif isinstance(child, ast.ImportFrom) and child.module:
+                for alias in child.names:
+                    scope.imports[alias.asname or alias.name] = (child.module, alias.name)
+        for child in ast.walk(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and id(child) not in self.nodes:
+                self.index(child, scope, filename)
+        return scope
+
+    def lookup(self, name, scope):
+        current = scope
+        while current:
+            if name in current.bindings:
+                return [(value, current) for value in current.bindings[name]]
+            if name in current.imports:
+                module, imported = current.imports[name]
+                owner = self.modules.get(module)
+                if owner:
+                    return self.lookup(imported, owner)
+            current = current.parent
+        return []
+
+    def strings(self, node, scope, env=None, seen=frozenset()):
+        env = env or {}
+        token = (id(node), id(scope))
+        if token in seen:
+            return {'{cycle}'}
+        seen = seen | {token}
+        if isinstance(node, ast.Constant):
+            return {str(node.value)} if isinstance(node.value, (str, int)) else set()
+        if isinstance(node, ast.Name):
+            if node.id in env:
+                return env[node.id]
+            values = self.lookup(node.id, scope)
+            return set().union(*(self.strings(value, owner, env, seen) for value, owner in values)) if values else {'{' + node.id + '}'}
+        if isinstance(node, ast.Attribute):
+            values = self.lookup(node.attr, scope)
+            return set().union(*(self.strings(value, owner, env, seen) for value, owner in values)) if values else {'{' + node.attr + '}'}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return {a + b for a in self.strings(node.left, scope, env, seen) for b in self.strings(node.right, scope, env, seen)}
+        if isinstance(node, ast.JoinedStr):
+            parts = [self.strings(part.value if isinstance(part, ast.FormattedValue) else part, scope, env, seen) for part in node.values]
+            return {''.join(row) for row in itertools.product(*parts)}
+        if isinstance(node, ast.IfExp):
+            return self.strings(node.body, scope, env, seen) | self.strings(node.orelse, scope, env, seen)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'str' and node.args:
+            return self.strings(node.args[0], scope, env, seen)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'replace' and len(node.args) == 2:
+            old, new = node.args
+            if isinstance(old, ast.Constant) and isinstance(new, ast.Constant):
+                return {s.replace(old.value, new.value) for s in self.strings(node.func.value, scope, env, seen)}
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            returns = [self.strings(statement.value, function, env, seen)
+                       for function in self.functions.get(node.func.id, []) if function.filename == scope.filename
+                       for statement in self.local_nodes(function.node) if isinstance(statement, ast.Return) and statement.value]
+            if returns:
+                return set().union(*returns)
+        if isinstance(node, ast.Subscript):
+            return {'{' + ast.unparse(node.value) + '.' + ast.unparse(node.slice) + '}'}
+        return {'{' + (node.func.attr if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) else 'dynamic') + '}'}
+
+    def rows(self, node, scope, env):
+        if isinstance(node, (ast.Tuple, ast.List)):
+            for element in node.elts:
+                if isinstance(element, ast.Starred):
+                    yield from self.rows(element.value, scope, env)
+                else:
+                    yield element, env
+        elif isinstance(node, ast.GeneratorExp):
+            environments = [env]
+            for generator in node.generators:
+                environments = [e for old in environments for e in self.environments(generator.target, generator.iter, scope, old)]
+            for environment in environments:
+                yield node.elt, environment
+        else:
+            yield ast.Name(id='item'), env
+
+    def environments(self, target, iterable, scope, env):
+        for row, row_env in self.rows(iterable, scope, env):
+            out = dict(row_env)
+            if isinstance(target, (ast.Tuple, ast.List)):
+                values = row.elts if isinstance(row, (ast.Tuple, ast.List)) else [ast.Name(id=getattr(name, 'id', 'item')) for name in target.elts]
+                for name, val in zip(target.elts, values):
+                    if isinstance(name, ast.Name):
+                        out[name.id] = self.strings(val, scope, row_env)
+            elif isinstance(target, ast.Name):
+                out[target.id] = self.strings(row, scope, row_env)
+            yield out
+
+    def keys(self, node, scope, env=None, seen=frozenset()):
+        env = env or {}
+        token = (id(node), id(scope))
+        if token in seen:
+            return set()
+        seen = seen | {token}
+        if isinstance(node, ast.Dict):
+            return set().union(*(self.keys(value, scope, env, seen) if key is None else self.strings(key, scope, env)
+                                 for key, value in zip(node.keys, node.values)))
+        if isinstance(node, ast.DictComp):
+            environments = [env]
+            for generator in node.generators:
+                environments = [e for old in environments for e in self.environments(generator.target, generator.iter, scope, old)]
+            return set().union(*(self.strings(node.key, scope, environment) for environment in environments))
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            values = self.lookup(name, scope)
+            # Class constants such as Collections.PANELS.
+            if not values:
+                values = [(value, owner) for owner in self.scopes if owner.filename == scope.filename
+                          and isinstance(owner.node, ast.ClassDef) for value in owner.bindings.get(name, [])]
+            keys = set().union(*(self.keys(value, owner, env, seen) for value, owner in values))
+            keys.update(key for expression in scope.subscripts.get(name, []) for key in self.strings(expression, scope, env))
+            return keys
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            keys = set()
+            for function in self.functions.get(node.func.attr, []):
+                if function.filename == scope.filename:
+                    for statement in self.local_nodes(function.node):
+                        if isinstance(statement, ast.Return) and statement.value:
+                            keys.update(self.keys(statement.value, function, env, seen))
+            return keys
+        return set()
+
+    def failures(self):
+        failures = set()
+        def regex(template):
+            return '^' + '.*'.join(re.escape(part) for part in re.split(r'\{[^}]*\}', template)) + '$'
+        def literal_prefix(template):
+            return re.sub(r'\{[^}]*\}', '', template)
+        for name, owner, line in self.popups:
+            matched = any((bool(literal_prefix(declared)) and bool(literal_prefix(name))
+                           and (re.fullmatch(regex(declared), name) or re.fullmatch(regex(name), declared)))
+                          or (declared == name and source is owner) for declared, source in self.declarations)
+            if not matched:
+                failures.add(f'{owner.filename}:{line}: undeclared popup {name}')
+        return sorted(failures)
+
+
+def sources(root):
+    return {str(path.relative_to(root / 'extensions')): path.read_text() for path in (root / 'extensions').rglob('*.py')}
+
+
+class PopupContractTests(unittest.TestCase):
+    def test_all_bundled_popup_declaration_paths(self):
+        contract = Contract(sources(ROOT))
+        self.assertFalse(contract.failures(), '\n'.join(contract.failures()))
+
+    def test_new_untested_popup_is_rejected(self):
+        code = "def new_command(ext):\n return {'client': {'popup': {'view': 'new-untested-popup'}}}\n"
+        self.assertIn('new-untested-popup', '\n'.join(Contract({'new.py': code}).failures()))
+        contract = Contract(sources(ROOT))
+        added = code.replace('new-untested-popup', 'agents-new-untested-r999')
+        contract.popups.extend(Contract({'new.py': added}).popups)
+        self.assertIn('agents-new-untested-r999', '\n'.join(contract.failures()))
+        declared = "ext.contribute({'view/new-untested-popup': {'kind': 'panel'}})\n" + code
+        self.assertEqual(Contract({'new.py': declared}).failures(), [])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=ROOT)
+    args = parser.parse_args()
+    contract = Contract(sources(args.root))
+    failures = contract.failures()
+    for failure in failures:
+        print(failure)
+    print(f'Popup contract: {len(contract.popups)} popup patterns, {len(failures)} missing declarations')
+    return bool(failures)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

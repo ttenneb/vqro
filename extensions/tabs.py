@@ -840,6 +840,8 @@ def tab_set(args):
 
 ext.contribute({
     "view/" + CLOSE_CONFIRM: {"kind": "panel", "title": "Close?", "items": []},
+    **{"view/" + base + suffix: {"kind": "panel", "title": "Move tabs", "items": []}
+       for base in (MOVE_WORKSPACE, "tabs.move-group", "tabs.move-stack-child") for suffix in ("", "-group")},
     "view/tabs-settings": {"kind": "panel", "title": "Tabs", "items": []},
     "view/tabs-empty": EMPTY_PANEL,
     "view/tabs.migrate-stack": {"kind": "panel", "title": "Convert one tab group to Stack", "items": []},

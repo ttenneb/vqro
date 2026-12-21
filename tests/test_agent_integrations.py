@@ -399,6 +399,9 @@ class SettingsProfiles(unittest.TestCase):
                              version_runner=lambda value, home: self.probes.append(value['id']) or 'fixture-version')
         self.app = Integrations(self.core, home=self.home, environment={}, assets=self.assets)
 
+    def test_direct_settings_popup_has_a_declared_panel(self):
+        self.assertEqual(self.core.value('view/settings.page.agent-integrations')['kind'], 'panel')
+
     def preview(self, identifier):
         return self.app.preview({'id': identifier})
 

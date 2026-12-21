@@ -68,6 +68,7 @@ class OriginalHold(ExplicitRetry):
         self.assertTrue(any('also open in' in item.get('text', '') for item in binding.get('agent_notice', [])))
         result = self.policy.elsewhere_action({'view': self.view, 'action': 'show'})
         self.assertIn('popup', result['client'])
+        self.assertEqual(self.ext.value('view/' + result['client']['popup']['view'])['kind'], 'panel')
         self.assertEqual(self.ext.value('view/' + self.view)['resource'], self.record['resource'])
         self.assertFalse(self.native); self.assertFalse(self.admitted)
 

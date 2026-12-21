@@ -556,6 +556,7 @@ def show(args):
 
 ext.contribute({
     "view/" + CLOSE_CONFIRM: {"kind": "panel", "title": "Close?", "items": []},
+    "view/" + MOVE_PICK: {"kind": "panel", "title": "Move pane to tab", "items": []},
     # Right-click menus hold only what the mouse can finish (human feedback batch 5): no item that asks for typing.
     # Rename stays in the command list; typing a tab number stays on the M key.
     # Clients that can zoom say whether the pane is zoomed (`zoomed` in the pane context); others show neither.

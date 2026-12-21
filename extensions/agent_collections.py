@@ -21,9 +21,14 @@ from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_
 
 
 class Collections:
+    PANELS = {'view/' + view: {'kind': 'panel', 'title': title, 'items': []} for view, title in (
+        ('collections-add-existing', 'Add existing'), ('collections-settings', 'Collection settings'),
+        ('collections-profile-picker', 'Choose Stack occurrence'), ('collections-agent-view', 'Agent view'))}
+
     def __init__(self, ext):
         self.ext = ext
         self.lock = threading.RLock()
+        ext.contribute(self.PANELS, exclusive=False)
         for name in ('list', 'get', 'observe', 'add_existing', 'done', 'archive', 'unarchive', 'configure', 'settings', 'apply_defaults', 'agent_view'):
             ext.command('collections.' + name, 'Collections: ' + name.replace('_', ' '))(getattr(self, name))
 
@@ -339,6 +344,7 @@ class Collections:
             if running and args.get('confirm') is not True:
                 popup = 'collections-archive-' + child['id']
                 saved = dict(args, annotation_version=self.ext.version(annotation_key))
+                self.ext.contribute({'view/' + popup: {'kind': 'panel', 'title': 'Archive worker?', 'items': []}}, exclusive=False)
                 self.ext.publish(popup, {'title': 'Archive ' + annotation['label'] + '?', 'items': [
                     {'type': 'text', 'style': 'warn', 'text': annotation['label'] + ' is still running or unavailable; this will not stop it.'},
                     {'type': 'text', 'text': 'Move from ' + stack['title'] + ' to Archived. Undo restores the organization, not execution.'},
@@ -491,6 +497,7 @@ def main():
     ext = Extension('collections', event_types=['entries', 'resource', 'resource.removed', 'provider'])
     Collections(ext)
     ext.contribute({
+        **Collections.PANELS,
         'menu/collections.add-existing': {'where': 'stack', 'label': 'Add existing…', 'command': 'collections.add_existing', 'order': 5},
         'menu/collections.agent-view': {'where': 'stack', 'label': 'Agent view…', 'command': 'collections.agent_view', 'order': 10},
         'menu/collections.settings': {'where': 'stack', 'label': 'Collection settings…', 'command': 'collections.settings', 'order': 20},
@@ -499,7 +506,7 @@ def main():
         'menu/collections.done': {'where': 'stack_child', 'label': 'Mark work done (by me)', 'command': 'collections.done', 'order': 40},
         'menu/collections.archive': {'where': 'stack_child', 'label': 'Archive… (does not stop)', 'command': 'collections.archive', 'order': 50},
         'menu/collections.unarchive': {'where': 'stack_child', 'label': 'Unarchive', 'command': 'collections.unarchive', 'order': 51},
-    })
+    }, exclusive=True)
     ext.run()
 
 
