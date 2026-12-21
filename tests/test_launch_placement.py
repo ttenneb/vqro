@@ -300,6 +300,7 @@ class LauncherPlacementTests(unittest.TestCase):
         args = {'placement':{'where':'tab','layout':'main','path':[],'expect':1},'context':{'layout':'main'}}
         _, popup = choose(core, args, 'pi', 'pi.new')
         self.assertIsNotNone(popup)
+        self.assertEqual(core.value('view/' + popup['client']['popup']['view'])['kind'], 'panel')
         for row in core.live['accounts-choice-pi-new']['items']:
             if row.get('command'):
                 self.assertEqual(row['args']['placement'], args['placement'])

@@ -7,6 +7,7 @@ and compare dynamic names by their nonempty prefix patterns. No view-name list.
 import argparse
 import ast
 import itertools
+from functools import cache
 from pathlib import Path
 import re
 import unittest
@@ -203,15 +204,36 @@ class Contract:
             return keys
         return set()
 
+    @staticmethod
+    def covers(declared, emitted):
+        """A declaration may generalize an emitter, never merely overlap it.
+
+        Treat each unresolved substitution as an indivisible wildcard token.
+        Declaration literals cannot consume an emitter's unresolved token;
+        declaration wildcards can consume either literals or wildcard tokens.
+        """
+        def tokens(template):
+            return tuple(token for part in re.split(r'(\{[^}]*\})', template) if part
+                         for token in ((None,) if part.startswith('{') and part.endswith('}') else tuple(part)))
+        declaration, emission = tokens(declared), tokens(emitted)
+
+        @cache
+        def match(i, j):
+            if i == len(declaration):
+                return j == len(emission)
+            if declaration[i] is None:
+                return match(i + 1, j) or j < len(emission) and match(i, j + 1)
+            return (j < len(emission) and emission[j] is not None and declaration[i] == emission[j]
+                    and match(i + 1, j + 1))
+        return match(0, 0)
+
     def failures(self):
         failures = set()
-        def regex(template):
-            return '^' + '.*'.join(re.escape(part) for part in re.split(r'\{[^}]*\}', template)) + '$'
         def literal_prefix(template):
             return re.sub(r'\{[^}]*\}', '', template)
         for name, owner, line in self.popups:
             matched = any((bool(literal_prefix(declared)) and bool(literal_prefix(name))
-                           and (re.fullmatch(regex(declared), name) or re.fullmatch(regex(name), declared)))
+                           and self.covers(declared, name))
                           or (declared == name and source is owner) for declared, source in self.declarations)
             if not matched:
                 failures.add(f'{owner.filename}:{line}: undeclared popup {name}')
@@ -226,6 +248,17 @@ class PopupContractTests(unittest.TestCase):
     def test_all_bundled_popup_declaration_paths(self):
         contract = Contract(sources(ROOT))
         self.assertFalse(contract.failures(), '\n'.join(contract.failures()))
+
+    def test_declaration_must_cover_the_whole_dynamic_emitter_pattern(self):
+        emitter = "def show(rid):\n return {'client': {'popup': {'view': 'agents-' + rid}}}\n"
+        for declaration in (
+            "ext.contribute({'view/agents-known': {'kind': 'panel'}})\n",
+            "def setup(ext, suffix):\n ext.contribute({'view/agents-known-' + suffix: {'kind': 'panel'}})\n",
+        ):
+            with self.subTest(declaration=declaration):
+                self.assertIn('agents-{rid}', '\n'.join(Contract({'new.py': declaration + emitter}).failures()))
+        covering = "def setup(ext, rid):\n ext.contribute({'view/agents-' + rid: {'kind': 'panel'}})\n"
+        self.assertEqual(Contract({'new.py': covering + emitter}).failures(), [])
 
     def test_new_untested_popup_is_rejected(self):
         code = "def new_command(ext):\n return {'client': {'popup': {'view': 'new-untested-popup'}}}\n"
