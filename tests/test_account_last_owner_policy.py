@@ -25,9 +25,9 @@ class LastOwnerPolicy(unittest.TestCase):
         case.core.call=revoke;failure=None
         try:case.callback.restart(dict(case.args(False),_claim='a'*32))
         except VqroError as error:failure=error
-        # Unchanged Pi now also checks after physical claim AND dispatch;
-        # a revocation on the second read still refuses before either effect.
-        self.assertEqual(len(reads),4 if mode=='auto_restart' else 2)
+        # Four policy checks plus two frontend owner snapshots on unchanged Pi;
+        # revocation on the second read still refuses before either effect.
+        self.assertEqual(len(reads),6 if mode=='auto_restart' else 2)
         if mode=='auto_restart':
             self.assertIsNone(failure);self.assertEqual(len(case.stops),1);self.assertEqual(len(case.resumes),1)
         else:

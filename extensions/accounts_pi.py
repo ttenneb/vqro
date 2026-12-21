@@ -190,7 +190,7 @@ class PiCutover:
         except Exception:slot='unconfirmed'
         if progress.get('resumed') or isinstance(slot,dict) and slot.get('state')=='observed':
             prefix='Replacement started; conversation confirmation failed'
-        elif progress.get('stopped') and slot is None:prefix='Stopped, not resumed'
+        elif progress.get('stopped') and (slot is None or (getattr(error,'data',None) or {}).get('replacement_not_launched') is True):prefix='Stopped, not resumed'
         elif progress.get('stopped'):prefix='Stopped; replacement launch unconfirmed'
         else:prefix='Stop outcome unconfirmed; replacement not confirmed'
         return VqroError(prefix+': '+str(error)+'. Original native session '+str(progress.get('session'))+

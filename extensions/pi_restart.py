@@ -210,7 +210,7 @@ class PiRestarts:
             plan = copy.deepcopy(plan)
         return plan, self.revalidate(plan)
 
-    def revalidate(self, plan):
+    def validate_context(self, plan):
         owner = self.owner(waiting=True)
         if plan['core_epoch'] != self.ext.epoch:
             raise VqroError('Restart belongs to another core epoch; nothing dispatched.', 'conflict')
@@ -219,6 +219,8 @@ class PiRestarts:
         for key, expected in plan['entries'].items():
             if self.ext.vqro.call('workspace.get', {'key': key}) != expected:
                 raise VqroError('Restart configuration or pane changed; nothing stopped.', 'conflict')
+    def revalidate(self, plan):
+        self.validate_context(plan)
         source = self.resource(plan['source']['id'])
         if identity(source) != plan['source']:
             raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
@@ -734,9 +736,11 @@ class PiRestarts:
             # Restart is not a new launch: a waiting worker has no configure
             # authority. Existing route/names/inbox handover belongs to the
             # current owner's separate, CAS-checked continuation in agents.
+            self.validate_context(plan)  # old exit/inventory can wait while references change
             answer = launch(self.ext, plan['params'], brand='Pi restart', initialize_route=lambda _rid: None,
                             show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1,
-                            restart_witness=lambda observed: self.continuity.witness(plan, observed))
+                            restart_witness=lambda observed: self.continuity.witness(plan, observed),
+                            before_spawn=lambda: self.validate_context(plan))
             result.update({key: answer[key] for key in ('host', 'agent') if key in answer})
             if answer.get('outcome') == 'observed' and answer.get('host') and (not answer.get('agent') or answer.get('ready') is False):
                 result['startup'] = self.startup_observation(answer)

@@ -236,7 +236,7 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
 
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
-           show_agent=None, placement_args=None, setup_fields=None, restart_witness=None):
+           show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None):
     import agent_launch_wait as waiting
     deadline = waiting.command_deadline(ext)
     if deadline - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
@@ -246,13 +246,15 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
         return _launch(ext, params, brand=brand, initialize_route=initialize_route, show_terminal=show_terminal,
                        expected_agents=expected_agents, restore=restore, show_agent=show_agent,
                        placement_args=placement_args, setup_fields=setup_fields, deadline=deadline,
-                       restart_witness=restart_witness)
+                       restart_witness=restart_witness, before_spawn=before_spawn)
 
 
 def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=None, expected_agents=None, restore=None,
-            show_agent=None, placement_args=None, setup_fields=None, restart_witness=None):
+            show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None):
     if restart_witness is not None and not callable(restart_witness):
         raise VqroError('Restart witness must be a trusted internal callable; nothing spawned.', 'invalid')
+    if before_spawn is not None and not callable(before_spawn):
+        raise VqroError('Spawn guard must be a trusted internal callable; nothing spawned.', 'invalid')
     from collections_state import prepare_launch
     choices = prepare_launch(ext, placement_args or {}) if show_agent is None else placement_args or {}
     prepared = prepare_placement(ext, choices)
@@ -265,6 +267,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     try:
         from agent_launch_timing import phase
         with phase(ext, 'spawn'):
+            if before_spawn is not None:
+                before_spawn()  # after placement/observation handoffs; no effect retry
             result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
         if not isinstance(result, dict) or not isinstance(result.get('resource'), dict) or not isinstance(result['resource'].get('id'), str):
             raise VqroError('Launch result is unconfirmed; do not blindly retry.', 'indeterminate')

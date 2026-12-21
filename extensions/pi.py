@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pi launch/runtime settings policy. Execution stays in the backend-owned bridge."""
 import json
+import copy
 from pathlib import Path
 import sys
 import time
@@ -186,7 +187,9 @@ class Pi:
             raise VqroError('protected Pi resume admission is unconfirmed','unavailable')
         if physical_metadata is not None:
             from agent_restart_watch import identity
-            physical_metadata.update(source=identity(source), claim=claim)
+            physical_metadata.update(source=identity(source), claim=claim, core_epoch=self.ext.epoch,
+                                     runtime_entry=copy.deepcopy(entry),
+                                     owner_entry=copy.deepcopy(self.ext.vqro.call('workspace.get', {'key':'doc/principals/owner'})))
         if restore_metadata is not None:
             # Carry the already-validated selection across one-shot consumption.
             # Never reread a potentially changed registry to label the new process.
@@ -251,6 +254,29 @@ class Pi:
     def recover_resume(self,args):
         return self._launch_resume(args,recovery=True)
 
+    def resume_spawn_guard(self, args, context, metadata, *, recovery):
+        # Compare the FROZEN selection; never reread a registry to relabel a
+        # consumed launch. A changed reference means no spawn, not a new target.
+        if self.ext.epoch != context['core_epoch'] or self.ext.vqro.call('workspace.get', {'key':SETTINGS}) != context['runtime_entry']:
+            raise VqroError('Pi runtime/core changed before native spawn; replacement not launched.', 'stale')
+        from pi_restore import resume_account
+        resume_account(self.ext, metadata)
+        claim = self.ext.invoke('accounts.claim.read', {'claim':args['_claim']})
+        if any(claim.get(key) != context['claim'].get(key) for key in ('account','_account_revision','resource','session','source_history','source_principal')):
+            raise VqroError('Protected Pi launch selection changed; replacement not launched.', 'stale')
+        if recovery:
+            caller=self.ext.caller() or {}
+            owner=self.ext.vqro.call('workspace.get', {'key':'doc/principals/owner'})
+            if owner != context['owner_entry'] or caller.get('principal') != (owner or {}).get('value') or caller.get('initiator') != (owner or {}).get('value'):
+                raise VqroError('Owner recovery authority changed before spawn.', 'forbidden')
+        else:
+            from accounts_cutover import validate_claim_authority, validate_offer_policy_after_owner
+            validate_claim_authority(self.ext, claim, claim['automatic'])
+            configured=policy.settings(self.ext);mode=configured['blocked']
+            if mode not in ('auto_restart','offer_restart') or claim['automatic'] and (mode!='auto_restart' or configured['auto_cutover_max_per_hour']==0):
+                raise VqroError('Account policy revoked before native spawn; no replacement launched.', 'policy_changed')
+            if not claim['automatic']:validate_offer_policy_after_owner(self.ext,mode)
+
     def _launch_resume(self,args,*,recovery):
         restore_metadata={}
         physical_metadata={}
@@ -260,9 +286,14 @@ class Pi:
         consumed=self.ext.invoke('accounts.claim.resume.consume',{'claim':args['_claim'],**({'recovery':True} if recovery else {})})
         if not isinstance(consumed,dict) or consumed.get('consumed') is not True:
             raise VqroError('Pi resume launch consumption unconfirmed; do not launch','indeterminate')
+        def guard():
+            try:self.resume_spawn_guard(args,physical_metadata,restore_metadata,recovery=recovery)
+            except VqroError as error:
+                raise VqroError(str(error),error.kind,data=dict(error.data or {},replacement_not_launched=True)) from error
+        guard()  # consumption is another blocking handoff before the spawn helper
         try:
             result=launch(self.ext,params,brand='Pi resume',initialize_route=self.initialize_request_route,
-                          show_terminal=self.terminal,expected_agents=1,restore=restore_metadata)
+                          show_terminal=self.terminal,expected_agents=1,restore=restore_metadata,before_spawn=guard)
         except Exception:
             self.ext.invoke('accounts.claim.resume.result',{'claim':args['_claim'],'observed':False})
             raise

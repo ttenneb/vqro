@@ -64,6 +64,8 @@ Pi error-account cutover/resume shares this source key. Verified Pi later reserv
 incoming/outgoing protected notice set immediately before stop. Owner/settings/catalogue/source checks repeat
 AFTER reservation and protected stop admission, before any native effect; a known refusal cancels that exact hold
 and rejects its physical claim. An unknown claim/dispatch receipt is not treated as a known refusal.
+After old exit/inventory, context is checked again at the shared helper's actual pre-spawn boundary. A changed
+owner/runtime/reference prevents the replacement; it does not release a fence for a stop that already happened.
 `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
 `pi.restart.cancel {ticket}` cancels an unstarted ticket/intent. `pi.restart {ticket,older_confirmed?}` consumes one
 attempt, observes old native exit, invokes the shared launch path once, checks the new session/account/model/
