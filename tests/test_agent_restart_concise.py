@@ -1,0 +1,66 @@
+"""Only the popup headline/action is visible; diagnostics stay collapsed."""
+import unittest
+import test_agent_restart as base
+from vqro_ext import VqroError
+
+class ConciseRestart(unittest.TestCase):
+    def setUp(self):
+        self.f=base.Bulk();self.f.setUp()
+
+    def compact(self, panel):
+        items=panel['items']
+        self.assertEqual(sum(row.get('type')=='text' for row in items),1)
+        self.assertLessEqual(sum(bool(row.get('command')) for row in items),1)
+        details=next(row for row in items if row.get('text')=='Details')
+        self.assertFalse(details.get('expanded',True))
+        self.assertTrue(details.get('children'))
+        self.assertLessEqual(len({row['style'] for row in items if row.get('style')}),1)
+        return items
+
+    def test_current_model_confirmation_is_one_headline_one_action_and_collapsed_details(self):
+        invoke=self.f.ext.invoke
+        def current(name,args):
+            reply=invoke(name,args)
+            if name=='pi.restart.prepare':reply.update(current_model={'id':'gpt-6.2-sol','label':'GPT-6.2 Sol','effort':'high'},values_changed=['model'])
+            return reply
+        self.f.ext.invoke=current
+        result=self.f.flow.prepare({'resource':'r1'})
+        panel=self.f.ext.live['agents-restart-confirm'];items=self.compact(panel)
+        self.assertIn('GPT-6.2 Sol',items[0]['text']);self.assertIn('high',items[0]['text'])
+        self.assertNotIn('Protected',items[0]['text'])
+        self.assertEqual(next(x for x in items if x.get('command'))['command'],'agents.restart.confirm')
+        self.assertIn('No earlier input',str(panel))
+        self.assertEqual(result['client']['popup']['view'],'agents-restart-confirm')
+
+    def test_account_refusal_has_one_owner_choice_not_a_dead_end(self):
+        invoke=self.f.ext.invoke
+        def refusal(name,args):
+            if name=='pi.restart.prepare':raise VqroError('Current account could not be verified; choose an account before restarting.','conflict',data={'restart_reason':'account_changed'})
+            return invoke(name,args)
+        self.f.ext.invoke=refusal
+        self.f.flow.prepare({'resource':'r1'})
+        items=self.compact(self.f.ext.live['agents-restart-confirm'])
+        self.assertIn('account',items[0]['text'].lower())
+        self.assertEqual(next(x for x in items if x.get('command'))['command'],'accounts.offer')
+
+    def test_all_skipped_has_a_real_refresh_action_and_no_verbose_top_level_fallback(self):
+        self.f.flow.prepare({'resource':'r3'})
+        items=self.compact(self.f.ext.live['agents-restart-confirm'])
+        self.assertNotIn('Nothing can',items[0]['text'])
+        self.assertTrue(any(x.get('command') for x in items))
+
+    def test_report_keeps_recovery_primary_and_all_other_controls_in_details(self):
+        plan=self.f.flow.prepare({'resource':'r1'})
+        row=self.f.flow.jobs[plan['job']]['agents'][0]
+        row.update(state='restarted',resumed=True,bound=False,binding_attempted=True,
+                   reconnection_unconfirmed=True,running_agent='r9',
+                   final_message='Agent restarted and is running; reconnection of this pane was not confirmed.')
+        reply=self.f.flow.report({'job':plan['job']})
+        items=self.compact(self.f.ext.live['agents-restart-report'])
+        actions=[x for x in items if x.get('command')]
+        self.assertEqual(len(actions),1);self.assertEqual(actions[0]['command'],'agents.show')
+        self.assertEqual(actions[0]['args']['resource'],'r9')
+        self.assertNotIn('failed',items[0]['text'].lower())
+        self.assertEqual(reply['client']['popup']['view'],'agents-restart-report')
+
+if __name__=='__main__':unittest.main()
