@@ -616,13 +616,16 @@ class Restore:
             cut, saved, settings, _ = self.reopen_cut(args['view'])
             if len(self.reopen_previews) >= 8:
                 raise VqroError('Cancel an earlier reopen confirmation first.', 'overloaded')
+            from vqro_placement import prepare
+            placement = prepare(self.ext, {'context': copy.deepcopy(mapping(args.get('context'))),
+                                           'placement': {'where': 'tab'}})
             token = uuid.uuid4().hex
             popup = 'agent-restore.reopen.' + token
             rec = saved['value']
             self.reopen_previews[token] = {'owner': owner, 'epoch': cut['epoch'], 'view': args['view'],
                 'saved': copy.deepcopy(saved), 'settings': copy.deepcopy(settings), 'popup': popup,
                 'owner_entry': copy.deepcopy(cut['entries']['doc/principals/owner']),
-                'context': copy.deepcopy(mapping(args.get('context')))}
+                'placement': placement}
             # Unique popup identity and first selectable Cancel also work on clients
             # without reveal; selection from an earlier confirmation cannot carry over.
             return self.reopen_popup(popup, [
@@ -675,6 +678,8 @@ class Restore:
                 if (saved != preview['saved'] or settings != preview['settings']
                         or cut['entries']['doc/principals/owner'] != preview['owner_entry']):
                     raise VqroError('Saved record or Pi configuration changed; confirm again.', 'stale')
+                from vqro_placement import prepare, place
+                placement = prepare(self.ext, preview['placement'])
                 rec = saved['value']
                 claim = {'state': 'reopen_prepared', 'epoch': cut['epoch'], 'view': view, 'source': rec['resource'],
                          'session': rec['session']['id'], 'record_version': saved['version'],
@@ -697,25 +702,22 @@ class Restore:
                              'resource': rec['resource'], 'agent_binding': True, 'publication_paused': True,
                              'items': [{'type': 'text', 'text': 'This agent pane is paused.'},
                                        {'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}
-                    receipt = self.ext.apply([{'op': 'set', 'key': 'view/' + view, 'value': panel, 'expect': 0}],
-                        'agent-restore: reopen closed saved pane', preconditions=[
-                            {'key': PREFIX + view, 'expect': saved['version']},
-                            {'key': SETTINGS['pi'], 'expect': settings['version']},
-                            {'key': 'doc/principals/owner', 'expect': preview['owner_entry']['version']}])
-                    version = next(row['version'] for row in receipt['changes'] if row['key'] == 'view/' + view)
+                    # Agents correctly prunes unplaced missing-resource panels.
+                    # Create this view AND its tab in the same guarded transaction,
+                    # before any native dispatch; never race a later tabs.show.
+                    placed = place(self.ext, view, panel['title'], panel, placement, preconditions=[
+                        {'key': 'view/' + view, 'expect': 0},
+                        {'key': PREFIX + view, 'expect': saved['version']},
+                        {'key': SETTINGS['pi'], 'expect': settings['version']},
+                        {'key': 'doc/principals/owner', 'expect': preview['owner_entry']['version']}])
+                    version = next(row['version'] for row in placed['changes'] if row['key'] == 'view/' + view)
                     self.ext.entries['view/' + view] = {'value': panel, 'version': version}
                     self.ext.entries[PREFIX + view] = copy.deepcopy(saved)
                     self.restore_view(view, rec, saved['version'], {'value': panel, 'version': version},
                                       {'epoch': cut['epoch']}, set(), selected=True, reopen_token=args['token'])
                     result = mapping(self.attempts.refresh(view))
-                    answer = {'state': result.get('state', 'unconfirmed'), 'view': view, 'resource': result.get('resource')}
-                    try:
-                        shown = self.ext.invoke('tabs.show', {'view': view, 'context': preview['context']})
-                        answer['client'] = dict(shown.get('client') or {}, close=True)
-                    except VqroError:
-                        answer['placement'] = 'unconfirmed'
-                        self.ext.notify('Opening the saved pane is unconfirmed; inspect its existing agent, never reopen again.', 'warn')
-                    return answer
+                    return {'state': result.get('state', 'unconfirmed'), 'view': view, 'resource': result.get('resource'),
+                            'client': dict(placed.get('client') or {}, close=True)}
                 except ViewSuperseded:
                     self.superseded(view, rec, cut['epoch'], self.pending_results.get(view))
                     return {'state': 'superseded', 'view': view, 'reason': SUPERSEDED}

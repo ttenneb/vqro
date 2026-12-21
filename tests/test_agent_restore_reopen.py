@@ -263,6 +263,12 @@ class ReopenTests(unittest.TestCase):
         self.assertIn(self.view, str(self.ext.value('layout/main')))
         self.assertIn('existing', str(self.ext.value('layout/main')))
 
+    def test_placement_read_fence_is_not_silently_ignored_for_an_existing_popup(self):
+        from vqro_placement import place
+        with self.assertRaises(VqroError):
+            place(self.ext, 'existing', 'Existing', None, {'placement': {'where': 'popup'}},
+                  preconditions=[{'key': 'doc/principals/owner', 'expect': 99}])
+
     def test_layout_change_after_preview_refuses_before_any_native_launch(self):
         _, args = self.prepare()
         self.ext.entries['layout/main']['version'] += 1

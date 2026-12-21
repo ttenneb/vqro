@@ -20,16 +20,18 @@ history. The file's current branch/recent bounded history is loaded; divergent c
 ## Refusals and uncertain outcomes
 
 - Only the human workspace owner can select, confirm or cancel. A confirmation is bound to that owner,
-  core epoch, exact record/version and selected runtime definition. Changing or replacing the pane wins.
+  core epoch, owner revision, exact record/version, selected runtime definition and destination layout
+  version. Changing or replacing the pane/layout wins.
 - Current backend inventory and environment capability are required. Any published managed holder of the
   session ID/file or original endpoint/host refuses, including unavailable or retained ended holders.
   Undeclared/pending bridges, path aliases and unmanaged normal Pis may not be visible. **This is not an
   atomic all-process file lock**; quitting outside copies and avoiding concurrent launches is essential.
 - Reopen is admitted at most once per original restore-record version. Protected claim ACK, view CAS and
-  normal restore admission precede native effects. Existing attempts are never reset, including old-epoch
+  normal restore admission precede native effects. View and tab are placed atomically before dispatch so
+  the normal stale-panel pruner cannot remove a transient unplaced pane. Existing attempts are never reset, including old-epoch
   or unknown ones. An uncertain reply, changed version or restarted extension does not authorize replay.
-- If a pane opens with an unconfirmed restore notice, or tab placement is unconfirmed, inspect the existing
-  resource/view. Do not keep pressing Reopen, edit restore claims, or restart the core to retry it. A confirmed
+- If a pane opens with an unconfirmed restore notice, or placement acknowledgement is unknown, inspect the
+  existing resource/view and claim. Placement uncertainty stops before this handler dispatches native resume. Do not keep pressing Reopen, edit restore claims, or restart the core to retry it. A confirmed
   native resume stays default-denied until the ordinary protected **Unpause** accepts.
 - Earlier input is not replayed. This action does not invoke account recovery, fabricate a cutover claim,
   borrow an owner callback, create a fixed `--session` runtime or send a model prompt.

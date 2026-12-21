@@ -95,8 +95,8 @@ def replaced_program(ext, view):
     return result
 
 
-def place(ext, view, title, view_value, args, *, tab_metadata=None):
-    """Place an existing view with optional tab metadata; no execution or absolute-path retry."""
+def place(ext, view, title, view_value, args, *, tab_metadata=None, preconditions=None):
+    """Place/create a view atomically; optional workspace read fences, never execution or retry."""
     if view_value is not None:
         view_value = redeclare_view(ext, view, view_value)
     args = prepare(ext, args, terminal=(view_value or ext.value('view/' + view) or {}).get('kind') == 'terminal')
@@ -104,8 +104,10 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
     ops = []
     if view_value is not None and ext.value('view/' + view) != view_value:
         ops.append({'op': 'set', 'key': 'view/' + view, 'value': view_value, 'expect': ext.version('view/' + view)})
+    fences = {'preconditions': preconditions} if preconditions is not None else {}
     if choice['where'] == 'popup':
-        if ops: ext.apply(ops, 'placement: popup ' + view)
+        if ops or preconditions is not None:
+            ext.apply(ops, 'placement: popup ' + view, **fences)
         return {'view': view, 'client': {'popup': {'view': view}}}
     key = 'layout/' + choice['layout']
     # prepare paired this copy/version; apply CAS still guards concurrent writes.
@@ -145,7 +147,7 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
         else:
             parent = parent['children'][index]
     ops.append({'op': 'set', 'key': key, 'value': root, 'expect': choice['expect']})
-    result = dict(ext.apply(ops, 'placement: ' + where + ' ' + view) or {})
+    result = dict(ext.apply(ops, 'placement: ' + where + ' ' + view, **fences) or {})
     if replaced:
         result['replaced'] = replaced
         if replaced.get('notice'):

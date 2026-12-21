@@ -5,8 +5,10 @@
 The stopped r276 retained its restore record but had no resource, host, pane or layout placement. Direct
 pi.restore plus a new pane recovered history but produced an adopted record without a future configuration
 or confirmed Unpause attempt. The owner-only Reopen command instead confirms with Cancel selected, fences
-the original record version in the protected restore domain, creates a paused view through guarded workspace
-transactions, and reuses the existing native restore/binding driver. It preserves configuration/account
+the original record version in the protected restore domain, atomically creates a paused view and new tab
+through the existing placement helper with workspace preconditions, then reuses the native restore/binding
+driver. Canonical paused declarations and pre-dispatch placement avoid Agents' declaration/pruning races
+without weakening version checks. It preserves configuration/account
 observation/testing, gives normal confirmed Unpause, and never replays input. Existing attempts and unknown
 ACKs are not reset by new epochs, changed records or presentation supersession. Matching managed session/file
 holders refuse; outside copies must be quit, not inferred absent from inventory. RED-first owner/race/unknown
