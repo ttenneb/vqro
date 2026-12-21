@@ -47,7 +47,37 @@ class GateTimeoutTests(unittest.TestCase):
         self.assertTrue(all(0 < p['deadline_ms'] < 25000 for p in commands))
         self.assertEqual(commands[1]['args'], {'host': 'host', 'launcher': 'pi'})
 
-    def test_partial_or_indeterminate_launch_is_never_finished_or_replayed(self):
+    def test_observed_identified_partial_is_seeded_without_finish_or_replay(self):
+        reply = {'host': 'host', 'agent': 'agent', 'outcome': 'observed', 'ready': False,
+                 'state': 'partial', 'setup_confirmed': False, 'notice': 'Setup cut short (unavailable)',
+                 'request_route': {'configured': 'human', 'confirmed': True}}
+        obj, calls = self.launcher([reply])
+        self.assertEqual(obj.launch_agent('upgrade-7'), reply)
+        self.assertEqual([p['name'] for method, p in calls if method == 'command.invoke'], ['pi.new'])
+
+    def test_partial_without_host_or_agent_is_refused_without_finish(self):
+        for missing in ('host', 'agent'):
+            reply = {'host': 'host', 'agent': 'agent', 'outcome': 'observed', 'ready': False, 'state': 'partial'}
+            reply.pop(missing)
+            obj, calls = self.launcher([reply])
+            with self.assertRaisesRegex(AssertionError, 'unidentified'):
+                obj.launch_agent('upgrade-7')
+            self.assertEqual(len(calls), 1)
+
+    def test_partial_receipt_evidence_keeps_notice_and_confirmation_bounded(self):
+        import harness_evidence as evidence
+        trace = evidence.Trace()
+        trace.sent('command.invoke', 1, 'owner', {'case': 'seed', 'loop_index': 6})
+        trace.launch_result(1, 'owner', {'outcome': 'observed', 'state': 'partial', 'host': 'host',
+            'agent': 'agent', 'setup_confirmed': False, 'notice': 'n' * 1000, 'args': 'NEVER_CAPTURE'})
+        row = trace.records[-1]
+        self.assertEqual((row['event'], row['loop_index']), ('launch.result', 6))
+        self.assertEqual(row['result']['state'], 'partial')
+        self.assertIs(row['result']['setup_confirmed'], False)
+        self.assertEqual(len(row['result']['notice']), 512)
+        self.assertNotIn('NEVER_CAPTURE', json.dumps(row))
+
+    def test_indeterminate_launch_is_never_finished_or_replayed(self):
         for state in ('partial', 'indeterminate', 'starting'):
             obj, calls = self.launcher([{'host': 'host', 'agent': 'agent', 'ready': False, 'state': state, 'outcome': 'indeterminate'}])
             with self.assertRaisesRegex(AssertionError, 'launch'):

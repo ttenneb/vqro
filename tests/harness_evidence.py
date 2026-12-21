@@ -64,6 +64,22 @@ class Trace:
             if row is not None:
                 self.records.append(dict(row, event='error' if error else 'reply', clock=clock()))
 
+    def launch_result(self, request_id, connection, result):
+        """Only the bounded launch receipt fields needed to distinguish seed outcomes."""
+        if not isinstance(result, dict):
+            return
+        fields = {}
+        for key in ('state', 'outcome', 'host', 'agent', 'notice'):
+            if isinstance(result.get(key), str):
+                fields[key] = result[key][:512 if key == 'notice' else 256]
+        for key in ('ready', 'setup_confirmed'):
+            if type(result.get(key)) is bool:
+                fields[key] = result[key]
+        with self.lock:
+            row = self.pending.get((connection, request_id))
+            if row is not None:
+                self.records.append(dict(row, event='launch.result', result=fields, clock=clock()))
+
     def capture(self, root, destination, phase):
         """Only known private-fixture files; bounded tails plus a workspace history summary."""
         root, destination = Path(root), Path(destination) / phase

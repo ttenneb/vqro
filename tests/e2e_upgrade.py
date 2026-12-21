@@ -83,7 +83,10 @@ def rpc(endpoint, method, params=None, *, trace=None, context=None, deadline=Non
                 except (OSError, ValueError) as error:
                     if trace: trace.failed(token, error)
                     raise
-                if trace: trace.received(ident, str(id(sock)), 'error' in reply)
+                if trace:
+                    trace.received(ident, str(id(sock)), 'error' in reply)
+                    if name == 'command.invoke' and args.get('name') in ('pi.new', 'agents.finish_launch') and 'result' in reply:
+                        trace.launch_result(ident, str(id(sock)), reply['result'])
                 if 'error' in reply:
                     if trace and (reply['error'].get('data') or {}).get('outcome') == 'indeterminate':
                         trace.failed(token, RuntimeError('indeterminate RPC outcome'))
@@ -174,7 +177,16 @@ class Upgrade:
             budget = min(20000, int((deadline - time.monotonic()) * 1000) - 250)
             assert budget > 0, 'launch fixture deadline exhausted; never replay'
             return self.call('command.invoke', {'name': name, 'args': args, 'deadline_ms': budget}, deadline=deadline)
+        def identified(reply):
+            return all(isinstance(reply.get(key), str) and reply[key] for key in ('host', 'agent'))
+        def observed_partial(reply):
+            return reply.get('state') == 'partial' and reply.get('outcome') == 'observed' and identified(reply)
         reply = invoke('pi.new', {'runtime': runtime, 'cwd': str(self.root)})
+        if reply.get('state') == 'partial':
+            # Historical BASEs can identify an agent despite incomplete setup.
+            # Seed it as before; the later composer barrier observes readiness.
+            assert observed_partial(reply), f'launch agent unidentified/indeterminate; never replay: {reply}'
+            return reply
         if reply.get('ready') is not True:
             assert reply.get('ready') is False and reply.get('state') == 'starting' and reply.get('outcome') == 'observed', f'launch partial/indeterminate; never finish or replay: {reply}'
             host = reply.get('host')
@@ -199,7 +211,7 @@ class Upgrade:
             observed = wait(registered, max(0, deadline - time.monotonic()))
             reply = invoke('agents.finish_launch', args)  # once, original owner; never spawn
             assert reply.get('host') == host and reply.get('agent') == observed['id'], 'finished agent identity differs'
-        assert reply.get('ready') is True and reply.get('setup_confirmed') is not False and reply.get('agent'), f'launch setup unconfirmed; never replay: {reply}'
+        assert identified(reply) and (reply.get('ready') is True or observed_partial(reply)) and reply.get('outcome') != 'indeterminate' and reply.get('state') != 'indeterminate', f'launch agent unidentified/indeterminate; never replay: {reply}'
         return reply
 
     def snapshot(self):
