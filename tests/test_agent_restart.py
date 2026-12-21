@@ -609,9 +609,10 @@ class Bulk(unittest.TestCase):
                    path='native guarded', reason='raw internal detail', old_exit={'code': 0})
         self.flow.report({'job': plan['job']})
         plain = str(self.ext.live['agents-restart-report'])
-        self.assertIn('Restart not finished', plain)
+        self.assertIn('Restart unfinished — agent stopped', plain)
         self.assertIn('Finish restart', plain)
-        self.assertIn('Details', plain)
+        self.assertIn('Full diagnostics', plain)
+        self.assertFalse(self.ext.live['agents-restart-report']['items'][0]['expanded'])
         for detail in ('native guarded', 'raw internal detail', 'Stop reply:', 'Launch-notice'):
             self.assertNotIn(detail, plain)
         report = self.flow.report({'job': plan['job'], 'details': True})

@@ -11,7 +11,7 @@ class ConciseRestart(unittest.TestCase):
         items=panel['items']
         self.assertEqual(sum(row.get('type')=='text' for row in items),1)
         self.assertLessEqual(sum(bool(row.get('command')) for row in items),1)
-        details=next(row for row in items if row.get('text')=='Details')
+        details=next(row for row in items if row.get('text')=='Details' or row.get('display_hint') == 'status')
         self.assertFalse(details.get('expanded',True))
         self.assertTrue(details.get('children'))
         self.assertLessEqual(len({row['style'] for row in items if row.get('style')}),1)
@@ -162,13 +162,42 @@ class ConciseRestart(unittest.TestCase):
         self.assertIsNone(refusal_text('a genuinely new refusal not yet classified'))
         self.assertIsNone(refusal_text(None))
 
+    def test_relay105_partial_restart_status_reports_observed_stop_only(self):
+        from agent_restart_text import compact_panel
+        for stopped in (False, True):
+            job = {'job': 'partial', 'agents': [{'resource': 'r1', 'finish_host': 'host', 'stopped': stopped,
+                    'reason': 'private protocol internals', 'resumed': False, 'bound': False}]}
+            action = {'text': 'Finish restart', 'command': 'agents.restart.finish', 'args': {'job': 'partial', 'resource': 'r1'}}
+            panel = compact_panel(job, [action, {'text': 'Details', 'command': 'agents.restart.report',
+                                               'args': {'job': 'partial', 'details': True}}])
+            self.assertEqual(len(panel['items']), 1, 'no second notice block below replies')
+            item = panel['items'][0]
+            self.assertEqual(item['display_hint'], 'status')
+            self.assertEqual(item['id'], 'agents:r1:restart')
+            self.assertEqual(item['text'], 'Restart unfinished — agent stopped' if stopped else 'Restart not confirmed')
+            self.assertEqual(item['style'], 'error' if stopped else 'warn')
+            self.assertEqual(item['actions'][0]['text'], 'Finish restart')
+            self.assertEqual(item['actions'][0]['style'], 'control')
+            self.assertFalse(item['expanded'])
+            self.assertNotIn('requires', item, 'old clients still render an ordinary inline item')
+            self.assertIn('does not start another copy', str(item['children']))
+            self.assertIn('Full diagnostics', str(item['children']))
+            self.assertNotIn('private protocol internals', str(item))
+
+    def test_relay105_completed_restart_does_not_keep_the_old_stop_problem(self):
+        from agent_restart_text import compact_panel
+        panel = compact_panel({'job': 'done', 'agents': [{'resource': 'r1', 'state': 'restarted',
+            'stopped': True, 'stop_requested': True, 'resumed': True, 'bound': True}]}, [])
+        self.assertFalse(any(row.get('display_hint') == 'status' for row in panel['items']))
+        self.assertEqual(panel['items'][0]['text'], 'r1 restarted.')
+
     def test_recovery_card_tolerates_missing_presentation_state_without_inventing_success(self):
         from agent_restart_text import compact_panel
         panel=compact_panel({'job':'partial','agents':[{'resource':'r1','finish_host':'host'}]},
             [{'type':'text','text':'Observed startup is pending.'},
              {'text':'Finish restart','command':'agents.restart.finish','args':{'job':'partial','resource':'r1'}}])
         items=self.compact(panel)
-        self.assertIn('not finished',items[0]['text'])
+        self.assertEqual('Restart not confirmed',items[0]['text'])
         self.assertNotIn('restarted.',items[0]['text'])
         self.assertEqual(next(row for row in items if row.get('command'))['command'],'agents.restart.finish')
 

@@ -185,6 +185,35 @@ def compact_panel(job, items, *, confirmation=False):
         if row.get('text') == 'Details':
             row = dict(row, text='Full diagnostics')
         details.append(row)
+    if (not confirmation and single and not single.get('reconnection_unconfirmed') and not single.get('startup_terminal')
+            and not (single.get('resumed') and single.get('bound'))
+            and (single.get('finish_host') or single.get('finish_reservation') or
+                 single.get('state') in ('failed', 'skipped') and (single.get('stopped') or single.get('stop_requested')))):
+        # A lost reply cannot establish that the old process exited or a replacement is running.
+        stopped = single.get('stopped') is True
+        headline = ('Pane reconnection unconfirmed' if single.get('resumed') else
+                    'Restart unfinished — agent stopped' if stopped else 'Restart not confirmed')
+        plain_details = [
+            {'type': 'text', 'style': 'dim', 'text': 'Old agent: stopped.' if stopped else 'Old agent: stop not confirmed.'},
+            {'type': 'text', 'style': 'dim', 'text': 'Replacement: running.' if single.get('resumed') else 'Replacement: not confirmed.'},
+            {'type': 'text', 'style': 'dim', 'text': 'Original pane: reconnected.' if single.get('bound') else 'Original pane: reconnection not confirmed.'}]
+        if single.get('finish_host'):
+            plain_details.append({'type': 'text', 'style': 'dim', 'wrap': True,
+                                  'text': 'Finish checks the existing launch; it does not start another copy.'})
+        controls = [row for row in details if row.get('command')]
+        if not any(row.get('command') == 'agents.restart.report' for row in controls):
+            controls.append({'text': 'Full diagnostics', 'command': 'agents.restart.report',
+                             'args': {'job': job.get('job'), 'details': True}})
+        item = {'id': 'agents:' + single['resource'] + ':restart', 'type': 'text', 'display_hint': 'status',
+                'text': headline, 'short': 'Pane unconfirmed' if single.get('resumed') else
+                                         'Restart stopped' if stopped else 'Restart unconf.',
+                'style': 'error' if stopped and not single.get('resumed') else 'warn',
+                'expanded': False, 'children': plain_details + controls}
+        if primary:
+            action = dict(primary, label=primary['text'], style='control')
+            item.update(command=action['command'], args=action.get('args', {}), actions=[action])
+            item['children'].append({'type': 'chips', 'chips': [dict(action)]})
+        return {'title': 'Restart', 'items': [item]}
     result = [{'type': 'text', 'style': style, 'text': headline}]
     if confirmation and single and single.get('state') == 'waiting' and single.get('account_choices'):
         result.append({'type':'select','text':'Account (same current model/provider)',
