@@ -41,6 +41,22 @@ class TextPanels(unittest.TestCase):
         self.assertIn('do ', output)
         self.assertNotIn('display_hint', output)
 
+    def test_status_heading_requires_the_advertised_feature(self):
+        from unittest.mock import patch
+        panel = {'items': [{'id': 'condition', 'text': 'Send not confirmed', 'style': 'warn',
+                            'display_hint': 'status', 'command': 'fixture.open', 'args': {'target': 'one'},
+                            'children': [{'type': 'text', 'text': 'Evidence only'}]}]}
+        c = client(panel)
+        old_features = [f for f in text.FEATURES if f not in ('status_chip@1', 'vqro.status_chip@1')]
+        with patch.object(text, 'FEATURES', old_features):
+            output = '\n'.join(c.view_lines('p'))
+            self.assertNotIn('status:', output, 'old clients keep only the ordinary inline item')
+            self.assertEqual([r['id'] for r in c.listed], ['condition'])
+            calls = []
+            c.invoke = lambda name, args, ctx: calls.append((name, args)) or ['activated']
+            self.assertEqual(c.handle('do 1'), ['activated'])
+            self.assertEqual(calls, [('fixture.open', {'target': 'one'})])
+
     def test_real_agent_source_has_you_without_a_history_setting_or_notice(self):
         import json
         with open(os.path.join(ROOT, 'tests/fixtures/client/agent-adaptive.json'), encoding='utf-8') as stream:
