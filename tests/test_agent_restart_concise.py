@@ -17,6 +17,24 @@ class ConciseRestart(unittest.TestCase):
         self.assertLessEqual(len({row['style'] for row in items if row.get('style')}),1)
         return items
 
+    def test_failed_prepare_unknown_reason_keeps_full_diagnostics_reachable(self):
+        original=self.f.ext.invoke
+        reason='specific new provider refusal XYZ'
+        def invoke(name,args):
+            if name=='pi.restart.prepare' and args['resource']=='r1':raise VqroError(reason,'conflict')
+            return original(name,args)
+        self.f.ext.invoke=invoke
+        result=self.f.flow.prepare({})
+        panel=self.f.ext.live['agents-restart-confirm'];self.compact(panel)
+        details=next(row for row in panel['items'] if row.get('text')=='Details')
+        action=next((row for row in details['children'] if row.get('text')=='Full diagnostics'),None)
+        self.assertIsNotNone(action)
+        self.assertEqual(action['command'],'agents.restart.report')
+        self.assertEqual(action['args'],{'job':result['job'],'details':True})
+        full=self.f.flow.report(action['args'])
+        self.assertIn(reason,str(self.f.ext.live[full['client']['popup']['view']]))
+        self.assertNotIn(reason,str(details['children']))
+
     def test_current_model_confirmation_is_one_headline_one_action_and_collapsed_details(self):
         invoke=self.f.ext.invoke
         def current(name,args):
