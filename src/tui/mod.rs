@@ -1503,7 +1503,8 @@ impl App {
                 }
             }
             "panel" => {
-                let typing=self.pstate.get(&view).is_some_and(|s|s.editing.is_some());
+                let typing=self.pstate.get(&view).is_some_and(|s|s.editing.is_some() ||
+                    (s.detail_focus && s.detail.as_deref().is_some_and(|detail|detail.editing.is_some())));
                 if typing&&!matches!(k.code,KeyCode::Esc|KeyCode::Tab|KeyCode::PageUp|KeyCode::PageDown){
                     if !self.stack_input_allowed(&view){return;}
                     if self.has_stack_ancestor(&view)&&!self.panel_context_visible(&view){self.message=if self.hit.viewports.get(&view).is_some_and(|v|!v.fits){panel::PANE_TOO_SMALL.into()}else{"Input paused — Zoom this occurrence / resize body; draft retained".into()};return;}
@@ -1511,7 +1512,6 @@ impl App {
                 let ctx = self.ctx_leaf(self.focus);
                 // Pane- and composer-scoped bindings (D29): keys without the prefix, before the panel's own keys.
                 if let Some(name) = keys::name(&k) {
-                    let typing = self.pstate.get(&view).is_some_and(|s| s.editing.is_some());
                     if let Some(b) = self.ws.scoped_binding(&name, if typing { "composer" } else { "pane" }, &ctx) {
                         let mut c = ctx.clone();
                         c["panel"] = json!(view);
@@ -5116,6 +5116,23 @@ fn effect_bytes(e: &Effect) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::ui_model::workspace::{builtin_bindings, resolve, BUILTIN};
+
+    #[tokio::test]
+    async fn review_history_detail_composer_binding_must_win() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "view/p":{"value":{"kind":"panel","list_detail":true,"items":[{"id":"owner","text":"Owner","detail_panel":{"items":[{"type":"composer","id":"c","prefill":"draft"}]}}]}},
+            "binding/review.up":{"value":{"key":"Up","scope":"composer","command":"client.palette"}}
+        }}));
+        app.leaves=vec!["p".into()];
+        app.pstate.entry("p".into()).or_default().detail_focus=true;
+        app.composer_command(&json!({"panel":"p","action":"focus"}), &json!({}));
+        let c=app.pstate.get_mut("p").unwrap().detail.as_deref_mut().unwrap().composers.get_mut("c").unwrap();
+        c.record_submission("old");c.editor.cursor=0;
+        app.on_event(Event::Key(KeyEvent::new(KeyCode::Up,KeyModifiers::NONE)));
+        assert_eq!(app.pstate["p"].detail.as_deref().unwrap().composers["c"].editor.string(),"draft","composer-scoped Up must take precedence in detail");
+        assert!(matches!(app.overlay,Some(Overlay::Palette{..})),"the scoped command must actually run");
+    }
 
     pub(super) fn app() -> (App, mpsc::UnboundedReceiver<Msg>) {
         let (peer, _) = Peer::spawn(tokio::io::empty(), tokio::io::sink());
