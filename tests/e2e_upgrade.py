@@ -283,6 +283,17 @@ class Upgrade:
                     attempts[rid][name] = {'capture_error': type(error).__name__}
         self.trace.health_failure(phase, snapshot, agents, attempts)
 
+    def startup_identity(self, rid):
+        # A distinguishing rendered prefix of the published identity line ("Pi · <model> · <cwd>"):
+        # runtime plus the next segment, so neither the pane title ("Pi rN · <cwd>") nor a model
+        # shown elsewhere satisfies it. Short enough for the narrowest split pane in the matrix.
+        # Fail closed (None) when the line has no second segment to distinguish it.
+        row = next((row for row in self.snapshot().get('live', {}).get('agents-' + rid, {}).get('items', [])
+                    if row.get('id') == 'startup:identity'), None)
+        text = row.get('text') if isinstance(row, dict) else None
+        parts = text.split(' · ') if isinstance(text, str) else []
+        return ' · '.join(parts[:2])[:28].rstrip() if len(parts) >= 2 else None
+
     def startup_blocks(self, phase):
         # relay-109: every agent pane shows its start-up block (identity line) after the upgrade,
         # including adaptive/Stack panes; hidden start-up rows were a released regression.
@@ -615,6 +626,27 @@ class Upgrade:
                                 pane_text = wait(summary_visible, 8)
                                 self.check(name + ' renders collapsed summary, not inline steps',
                                            not re.search(r'Step [0-9]+', pane_text), pane_text)
+                                # relay-109: a published start-up block was hidden by the client.
+                                # Reveal the identity row (the oldest output) and require it on screen.
+                                identity = self.startup_identity(self.agents[index])
+                                self.apply([{'op': 'set', 'key': 'binding/upgrade.view-modes', 'value': {
+                                    'key': 'm', 'priority': 10000, 'label': 'Upgrade start-up proof',
+                                    'command': 'client.panel', 'args': {'action': 'reveal',
+                                        'panel': 'agents-' + self.agents[index], 'row': 'startup:identity'}}}])
+                                self.tmux('send-keys', '-t', 'upgrade', 'C-g')
+                                wait(lambda: 'vqro (' in self.screen(), 8)
+                                self.tmux('send-keys', '-t', 'upgrade', 'm')
+                                def identity_visible():
+                                    pane = '\n'.join(line[left:right] for line in self.screen().splitlines())
+                                    return pane if identity and identity in pane else None
+                                try:
+                                    wait(identity_visible, 8)
+                                    (self.evidence / f'{kind}-{width}x{height}-agent-{index:02}-startup.txt').write_text(
+                                        identity + '\n' + self.screen())
+                                    self.check(name + ' renders its start-up identity', True)
+                                except AssertionError:
+                                    self.check(name + ' renders its start-up identity', False,
+                                               json.dumps({'expected': identity, 'screen': self.screen()}))
                                 self.tmux('send-keys', '-t', 'upgrade', '-l', f'\x1b[<0;{x+1};{y}M\x1b[<0;{x+1};{y}m')
                                 self.tmux('send-keys', '-t', 'upgrade', '-l', marker)
                                 def typed():
