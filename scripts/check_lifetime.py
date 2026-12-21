@@ -4,6 +4,8 @@
 Scopes outlive their launcher while any member survives. A service with ExitType=main and
 KillMode=control-group instead tears down the whole job when this supervisor exits, even by
 SIGKILL. Blocking pidfds also bind it to the original launcher and launcher's parent lifetime.
+A detached collection owner outside that job retains the target lock until native --wait
+--collect returns, even if the controller or gate dies and descendants closed all FDs.
 """
 import os
 from pathlib import Path
@@ -12,6 +14,9 @@ import signal
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_target import collection_owner, target_lock
 
 # Never serialize arbitrary caller/manager credentials or HERDR_* into ExecStart arguments.
 FORWARDED = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "VQRO_PYTHON", "CARGO_TARGET_DIR", "ZIG", "CHECK_JOBS",
@@ -60,19 +65,8 @@ def supervise(owners, command):
                 os.close(fd)
 
 
-def launch(command, owner=None):
-    parent = owner[0] if owner else os.getppid()
-    if parent <= 1 or (owner and not owner[1]):
-        print("check: no launcher-parent identity; refusing an unowned gate", file=sys.stderr)
-        return 143
-    try:
-        owners = [(os.getpid(), birth(os.getpid())), owner or (parent, birth(parent))]
-    except FileNotFoundError:
-        return 143
-    if not hasattr(os, "pidfd_open"):
-        print("check: scoped lifetime supervision requires Linux pidfds", file=sys.stderr)
-        return 2
-    unit = f"vqro-check-{os.getpid()}-{time.monotonic_ns()}.service"
+def launch_job(command, owners, unit):
+    """Wait for the native job, including descendant teardown and collection."""
     env = {name: os.environ[name] for name in FORWARDED if name in os.environ}
     env["VQRO_CHECK_UNIT"] = unit
     inside = [sys.executable, "-I", str(Path(__file__).resolve()), "--inside"]
@@ -92,10 +86,58 @@ def launch(command, owner=None):
     return exit_code(subprocess.call(args + inside))
 
 
+def launch(command, owner=None):
+    parent = owner[0] if owner else os.getppid()
+    if parent <= 1 or (owner and not owner[1]):
+        print('check: no launcher-parent identity; refusing an unowned gate', file=sys.stderr)
+        return 143
+    try:
+        owners = [(os.getpid(), birth(os.getpid())), owner or (parent, birth(parent))]
+    except FileNotFoundError:
+        return 143
+    if not hasattr(os, 'pidfd_open'):
+        print('check: scoped lifetime supervision requires Linux pidfds', file=sys.stderr)
+        return 2
+    checkout = Path(command[0]).resolve().parent.parent
+    target = Path(os.environ.get('CARGO_TARGET_DIR', checkout/'target'))
+    if not target.is_absolute():
+        target = checkout/target
+    target = target.resolve()
+    unit = f'vqro-check-{os.getpid()}-{time.monotonic_ns()}.service'
+    # Acquire before spawning the independent collection owner. A cancelled
+    # waiter has no detached waiter/job; an acquired FD survives controller death.
+    with target_lock(target) as fd:
+        if fd is None:
+            raise RuntimeError('a nested native gate cannot reuse its outer job target')
+        try:
+            if any(birth(pid) != started for pid, started in owners):
+                return 143
+        except FileNotFoundError:
+            return 143
+        args = [sys.executable, '-I', str(Path(__file__).resolve()), '--collect', str(target), unit]
+        for pid, started in owners:
+            args.extend([str(pid), started])
+        args.extend(['--', *command])
+        env = {name: os.environ[name] for name in FORWARDED if name in os.environ}
+        collector = subprocess.Popen(args, env=env, pass_fds=(fd,), start_new_session=True)
+        return exit_code(collector.wait())
+
+
 def main(args):
     # Reset inherited nohup/background dispositions as well: interruption must end the owner.
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, signal.SIG_DFL)
+    if args and args[0] == '--collect':
+        # Detached from terminal/controller signals. Native owner pidfds still
+        # stop the job on caller death; keep exclusion until --wait --collect ends.
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        split = args.index('--')
+        values = args[3:split]
+        owners = [(int(values[i]), values[i+1]) for i in range(0, len(values), 2)]
+        owners.append((os.getpid(), birth(os.getpid())))
+        with collection_owner(args[1], args[2]):
+            return launch_job(args[split+1:], owners, args[2])
     if args and args[0] == "--inside":
         split = args.index("--")
         values = args[1:split]

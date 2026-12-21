@@ -1,8 +1,10 @@
 """Protect a shared Cargo target from artifacts built by another checkout.
 
-check.sh holds the target-local lock for the whole workload, after service
-bootstrap; standalone preparation takes the same lock. Inherited descriptors
-are reused without unlocking the caller's open-file description. Legacy outer
+Native gates use an outside collection owner's lock through job collection;
+unscoped gates/standalone preparation hold the same lock themselves. Native
+ownership is verified by unit membership, owner birth and exclusive lock FD,
+not an environment claim. Inherited descriptors are reused without unlocking
+the caller's open-file description. Legacy outer
 <target>.lock wrappers may nest: external first, internal second; internal
 holders never acquire the external lock. The marker is not itself a lock.
 """
@@ -15,6 +17,71 @@ import re
 import subprocess
 import sys
 import tempfile
+
+
+def native_job_unit():
+    try:
+        rows = Path('/proc/self/cgroup').read_text().splitlines()
+        for row in rows:
+            if row.startswith('0::'):
+                return next((part for part in row[3:].split('/')
+                             if part.startswith('vqro-check-') and part.endswith('.service')), None)
+    except OSError:
+        pass
+    return None
+
+
+def job_lock_held(target):
+    """A service may use its outside collection owner's verified lock, not an env claim."""
+    unit = native_job_unit()
+    if unit is None:
+        return False
+    target = Path(target).resolve()
+    try:
+        with (target/'.vqro-check-owner.json').open() as source:
+            raw = source.read(16385)
+        if len(raw) > 16384:
+            return False
+        owner = json.loads(raw)
+        if (not isinstance(owner, dict) or owner.get('unit') != unit
+                or type(owner.get('pid')) is not int or type(owner.get('fd')) is not int):
+            return False
+        pid, fd = owner['pid'], owner['fd']
+        started = Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()[19].decode('ascii')
+        if started != owner.get('birth'):
+            return False
+        expected = (target/'.vqro-check.lock').stat()
+        actual = Path(f'/proc/{pid}/fd/{fd}').stat()
+        if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+            return False
+        info = Path(f'/proc/{pid}/fdinfo/{fd}').read_text()
+        return any(line.startswith('lock:') and 'FLOCK' in line.split() and 'WRITE' in line.split()
+                   for line in info.splitlines())
+    except (OSError, ValueError, IndexError, UnicodeError):
+        return False
+
+
+@contextmanager
+def collection_owner(target, unit):
+    """Called outside the native job; retain exclusion until its wait/collection returns."""
+    with target_lock(target) as fd:
+        if fd is None:
+            raise RuntimeError('collection owner must be outside its native job')
+        target = Path(target).resolve()
+        pid = os.getpid()
+        started = Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()[19].decode('ascii')
+        marker = target/'.vqro-check-owner.json'
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=target, prefix='.vqro-check-owner-', delete=False) as out:
+                temporary = Path(out.name)
+                json.dump({'pid': pid, 'birth': started, 'fd': fd, 'unit': unit}, out)
+            os.replace(temporary, marker)
+            yield
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
 
 
 def inherited_lock(target):
@@ -53,6 +120,9 @@ def inherited_lock(target):
 def target_lock(target):
     target = Path(target).resolve()
     target.mkdir(parents=True, exist_ok=True)
+    if job_lock_held(target):
+        yield None  # Native collection, not a gate/descendant FD, owns exclusion.
+        return
     borrowed = inherited_lock(target)
     if borrowed is not None:
         yield borrowed
@@ -126,10 +196,11 @@ def prepare_locked(checkout, target):
 if __name__ == '__main__':
     args = sys.argv[1:]
     if args[0] == '--lock-held':
-        raise SystemExit(0 if inherited_lock(args[1]) is not None else 1)
+        raise SystemExit(0 if job_lock_held(args[1]) or inherited_lock(args[1]) is not None else 1)
     if args[0] == '--lock-run':
         with target_lock(args[1]) as fd:
-            os.set_inheritable(fd, True)
+            if fd is not None:
+                os.set_inheritable(fd, True)
             os.execv(args[2], args[2:])
     else:
         prepare(*args)

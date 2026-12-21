@@ -237,15 +237,35 @@ class LifetimeUnitTests(unittest.TestCase):
 
     def test_failed_service_launch_is_not_replayed_unscoped(self):
         with patch.object(lifetime.subprocess, 'call', return_value=17) as run:
-            self.assertEqual(lifetime.launch(['/bin/true']), 17)
+            self.assertEqual(lifetime.launch_job(['/bin/true'], [(123, 'fixture')], 'vqro-check-fixture.service'), 17)
             self.assertEqual(run.call_count, 1)
+
+    def test_controller_spawns_detached_collection_owner_with_the_held_lock_only(self):
+        with tempfile.TemporaryDirectory(prefix='collector-launch-') as directory:
+            target = Path(directory)/'target'
+            env = {'HOME': directory, 'PATH': '/usr/bin:/bin', 'CARGO_TARGET_DIR': str(target),
+                   'HERDR_SOCKET': 'not-forwarded', 'API_TOKEN': 'not-forwarded'}
+            def spawn(args, **kwargs):
+                self.assertTrue(kwargs['start_new_session'])
+                self.assertEqual(len(kwargs['pass_fds']), 1)
+                self.assertNotIn('HERDR_SOCKET', kwargs['env'])
+                self.assertNotIn('API_TOKEN', kwargs['env'])
+                self.assertIn('--collect', args)
+                with (target/'.vqro-check.lock').open('a+b') as contender:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return Mock(wait=Mock(return_value=0))
+            with patch.dict(os.environ, env, clear=True), patch.object(lifetime.subprocess, 'Popen', side_effect=spawn):
+                self.assertEqual(lifetime.launch(['/bin/true']), 0)
+            with (target/'.vqro-check.lock').open('a+b') as contender:
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_service_uses_native_cleanup_and_does_not_forward_secrets(self):
         with patch.dict(os.environ, {'HOME': '/fixture', 'PATH': '/usr/bin:/bin', 'CHECK_JOBS': '2',
                                      'ZIG': '/fixture/compiler with spaces/zig',
                                      'HERDR_SOCKET': 'do-not-forward', 'API_TOKEN': 'secret'}, clear=True), \
              patch.object(lifetime.subprocess, 'call', return_value=0) as run:
-            self.assertEqual(lifetime.launch(['/bin/true']), 0)
+            self.assertEqual(lifetime.launch_job(['/bin/true'], [(123, 'fixture')], 'vqro-check-fixture.service'), 0)
         args = run.call_args.args[0]
         self.assertIn('--property=KillMode=control-group', args)
         self.assertIn('--property=WatchdogSignal=SIGKILL', args)  # no core dump for a stop timeout
@@ -301,7 +321,12 @@ while True: signal.pause()
 ''')
         self.forest = forest
 
-    def stage(self, resistant=True):
+    def stage(self, resistant=True, close_fds=False):
+        self.close_fds = close_fds
+        if close_fds:
+            leaf = '''import os,signal,sys\nfrom pathlib import Path\nstate=Path(sys.argv[1])\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n(state/'leaf-pid').write_text(str(os.getpid()))\nwith (state/'ready-fifo').open('w') as ready: ready.write(str(os.getpid())+'\\n')\nwhile True: signal.pause()\n'''
+            self.forest.write_text('import subprocess,sys\nchild=subprocess.Popen([sys.executable,"-c",' + repr(leaf) +
+                                   ',sys.argv[1]],close_fds=True,start_new_session=True)\nchild.wait()\n')
         source = (ROOT/'scripts/check.sh').read_text()
         prefix = source[:source.index('BEFORE=$(snapshot')]
         state = shlex.quote(str(self.state))
@@ -349,15 +374,19 @@ exit "$code"
         # The helper MainPID is an ancestor, not a leak. Only the already-detached leaf is reported.
         leaf = int((self.state/'leaf-pid').read_text())
         found = [int(line.split()[0]) for line in (self.state/'leftovers').read_text().splitlines()]
-        self.assertEqual(found, [leaf])
+        self.assertEqual(found, [] if self.close_fds else [leaf])
         with (self.repo/'target/.vqro-check.lock').open('a+b') as contender:
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for name in ('gate-pid', 'supervisor-pid', 'forest-pid', 'leaf-pid'):
             self.fds.append(os.pidfd_open(int((self.state/name).read_text())))
+        owner = json.loads((self.repo/'target/.vqro-check-owner.json').read_text())
+        self.assertNotIn('/'+self.unit, Path(f'/proc/{owner["pid"]}/cgroup').read_text(),
+                         'collection owner must be outside the job being torn down')
+        self.fds.append(os.pidfd_open(owner['pid']))
 
-    def launch(self, resistant=True, wrapped=False):
-        command = [str(self.stage(resistant)), 'quick']
+    def launch(self, resistant=True, wrapped=False, close_fds=False):
+        command = [str(self.stage(resistant, close_fds=close_fds)), 'quick']
         if wrapped:
             command = ['flock', str(self.repo/'target')+'.lock', *command]
         self.process = subprocess.Popen(command, cwd=self.repo, env=self.env,
@@ -407,6 +436,56 @@ exit "$code"
         self.launch(resistant=False, wrapped=True)
         (self.state/'finish-fifo').write_text('0\n')
         self.assertEqual(self.process.wait(timeout=10), 0, (self.root/'controller.log').read_text())
+        self.assert_stopped()
+
+    def test_close_fds_resistant_child_keeps_contender_excluded_until_collection(self):
+        self.close_fds_teardown_contender(kill_controller=False)
+
+    def test_controller_death_retains_lock_through_close_fds_child_collection(self):
+        self.close_fds_teardown_contender(kill_controller=True)
+
+    def close_fds_teardown_contender(self, kill_controller):
+        self.launch(close_fds=True)
+        lock = self.repo/'target/.vqro-check.lock'
+        owner = lock.stat()
+        leaf = int((self.state/'leaf-pid').read_text())
+        for entry in Path(f'/proc/{leaf}/fd').iterdir():
+            value = entry.stat()
+            self.assertNotEqual((value.st_dev, value.st_ino), (owner.st_dev, owner.st_ino),
+                                'the resistant child must not inherit the lock')
+        # Arm the contender before killing the gate, but let it attempt the lock
+        # only after gate and forest-parent death. This avoids a startup race
+        # consuming systemd's deliberately short forced-kill window.
+        code = ('import sys\nsys.path.insert(0,sys.argv[1])\nfrom check_target import target_lock\n'
+                'print("armed",flush=True)\nsys.stdin.buffer.read(1)\n'
+                'with target_lock(sys.argv[2]): print("entered",flush=True)\n')
+        contender = subprocess.Popen([sys.executable, '-c', code, str(ROOT/'scripts'), str(self.repo/'target')],
+                                     env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def cleanup():
+            if contender.poll() is None: contender.kill()
+            contender.communicate(timeout=5)
+        self.addCleanup(cleanup)
+        self.assertTrue(select.select([contender.stdout], [], [], 5)[0])
+        self.assertEqual(contender.stdout.readline(), b'armed\n')
+        if kill_controller:
+            self.process.kill()
+        else:
+            signal.pidfd_send_signal(self.fds[0], signal.SIGKILL)
+        for fd in (self.fds[0], self.fds[2]):
+            self.assertTrue(select.select([fd], [], [], 5)[0])
+        self.assertFalse(select.select([self.fds[3]], [], [], 0)[0], 'fixture did not cover the teardown interval')
+        contender.stdin.write(b'x'); contender.stdin.flush()
+        self.assertTrue(select.select([contender.stdout], [], [], 5)[0])
+        self.assertIn(b'waiting for target lock', contender.stdout.readline())
+        self.assertFalse(select.select([self.fds[3]], [], [], 0)[0], 'contender did not wait during teardown')
+        self.assertFalse(select.select([self.fds[4]], [], [], 0)[0], 'collection owner exited during teardown')
+        self.assertTrue(select.select([contender.stdout], [], [], 10)[0])
+        self.assertEqual(contender.stdout.readline(), b'entered\n')
+        events = Path('/sys/fs/cgroup'+(self.state/'cgroup').read_text().strip())/'cgroup.events'
+        self.assertTrue(collected_or_empty_cgroup(events, time.monotonic()), 'contender entered before native collection')
+        contender.communicate(timeout=5)
+        self.assertEqual(contender.returncode, 0)
+        self.process.wait(timeout=10)
         self.assert_stopped()
 
     def test_native_population_notification_waits_for_job_completion(self):
