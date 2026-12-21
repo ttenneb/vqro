@@ -1918,7 +1918,8 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
 - A command's reply may ask the invoking client for UI: `{"client": {"popup": {"view", "width"?, "reveal"?: "row-id"}}}`,
   `{"client": {"close": true}}`, `{"client": {"layout": "name"}}` (show that layout in this window; applied
   before `focus`), or `{"client": {"focus": {"view": "view-id"}}}`. These fields may be combined.
-  Per client and temporary; clients refuse terminal views as popups. A popup view the client doesn't know yet
+  Per client and temporary; clients refuse terminal views as popups. Extensions must declare the popup's
+  `view/<id>` with its renderer kind; publishing live content alone does not declare a popup. A popup view the client doesn't know yet
   (the command wrote it, and the entries event travels apart from the reply) waits for the following events, up to
   2 s or the user's next key, then opens; otherwise the client says `popup: no view <id>`. Asking for the popup already shown keeps the user's
   filter, page and selection in it, unless `reveal` requests a row: after opening (including the late-view

@@ -10,6 +10,17 @@ existing log enums, so a sub-second failure still points to its qualified attemp
 result/Details data, not a new core vocabulary. RED controls include the real adopter-wins restore-record CAS
 interleaving, all categories, cancellation, uncertain ACK and unknown-exception inverses, failed/absent logging,
 and zero promotion or repeated effects. CAS promotion stays deferred until an actual occurrence supplies proof.
+## Close confirmation declarations and diagnostic bridge hide (2026-12-21, candidate)
+
+Tab/pane close confirmations now have declared panel views; the same omission is repaired in move pickers,
+collection controls, entry inspection, launch-placement recovery, restore conflicts and plugin settings.
+Known bridge-terminal close is presentation-only, including explicit stop flags; Stop agent remains separate.
+A human-invoked agent-ID helper discovers its bridge references read-only, then uses guarded keep-only closes
+(tab close for bridge-only tabs, pane close inside mixed tabs). A source-wide static popup-declaration
+contract checks actual contribution/set paths, aliases and dynamic prefixes, including untested new popups. Real-core PTY regressions click Stop/Keep for ordinary
+tab/pane confirmations in both clients and prove a Pi bridge/fake native survives diagnostic-view close.
+See `research/relay-111-bridge-tab-close.md` for introducing/client-history evidence, the full popup audit and
+verification boundaries. No installation or release gate is part of this task.
 
 ## Owner reopens a closed saved Pi pane (2026-12-21, candidate)
 
