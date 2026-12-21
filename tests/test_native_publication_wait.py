@@ -102,6 +102,20 @@ class PublicationTests(unittest.TestCase):
                         self.assertIsNone(manager.wait_resource(lambda _: True, timeout=cap, deadline=deadline))
                     self.assertEqual(waits, [min(cap, deadline - agent_launch_wait.REPLY_MARGIN)] if deadline > .25 else [])
 
+    def test_final_cache_check_does_not_require_notification(self):
+        now = [0.0]
+        manager = agent_launch_wait.Launches.__new__(agent_launch_wait.Launches)
+        manager.ext = types.SimpleNamespace(cache_lock=threading.RLock(), resources={})
+        manager.changed = threading.Condition()
+        def timeout_without_signal(timeout):
+            manager.ext.resources['r2'] = {'id': 'r2'}
+            now[0] += timeout
+            return False
+        with patch.object(agent_launch_wait, 'time', types.SimpleNamespace(monotonic=lambda: now[0])), \
+             patch.object(manager.changed, 'wait', side_effect=timeout_without_signal):
+            self.assertEqual(manager.wait_resource(lambda r: r['id'] == 'r2', timeout=3, deadline=30), {'id': 'r2'})
+        self.assertEqual(now, [3])
+
     def test_codex_timeout_is_bounded_without_repeated_fact_rpc(self):
         result, core = self.run_wait('codex')
         self.assertEqual(result, {'confirmed': False})
@@ -130,7 +144,85 @@ class PublicationTests(unittest.TestCase):
                     result, _ = self.run_wait(kind, lambda c: self.publish(c, **values))
                     self.assertFalse(result.get('confirmed', result.get('outcome') == 'resumed'))
 
-    def test_fresh_snapshot_with_cursor_suppressed_event_is_observed_at_timeout(self):
+    def test_snapshot_hook_never_acquires_changed_under_cache_lock(self):
+        core = EventCore()
+        manager = agent_launch_wait.install(core)
+        installed = threading.Event()
+        errors = []
+        def refresh():
+            try:
+                core.fresh()
+                installed.set()
+            except BaseException as error:
+                errors.append(error)
+        thread = threading.Thread(target=refresh)
+        try:
+            # A snapshot on another thread must finish even while a waiter owns
+            # changed. A synchronous cache_lock -> changed callback deadlocks here.
+            with manager.changed:
+                thread.start()
+                self.assertTrue(installed.wait(2), 'snapshot hook tried to acquire changed')
+        finally:
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        if errors:
+            raise errors[0]
+
+    def test_registration_fresh_snapshot_wakes_before_setup_reserve_cutoff(self):
+        # The main135 repro: an available agent installed by fresh() must wake
+        # the original registration wait while its setup reserve remains intact.
+        for snapshot in (False, True):
+            with self.subTest(snapshot=snapshot):
+                core = EventCore()
+                core.inventory['r1'] = copy.deepcopy(core.host)
+                core.resources['r1'] = copy.deepcopy(core.host)
+                manager = agent_launch_wait.install(core)
+                completions = []
+                def complete(resource, *, deferred):
+                    completions.append(resource['id'])
+                    return {'ready': True, 'agent': resource['id'], 'host': 'r1'}
+                record = manager.add(core.host, complete, lambda *args, **kw: self.fail('host is live'),
+                                     ticket=manager.reserve(),
+                                     deadline=time.monotonic() + agent_launch_wait.SETUP_RESERVE + .6,
+                                     outcome='observed')
+                self.assertTrue(core.index_published.wait(2), 'initial locator worker did not run')
+                admitted = threading.Event()
+                original = manager.changed.wait
+                def wait(timeout=None):
+                    admitted.set()
+                    return original(timeout)
+                errors = []
+                def publisher():
+                    try:
+                        if not admitted.wait(2):
+                            raise AssertionError('registration wait not entered')
+                        if snapshot:
+                            row = {'id': 'r2', 'kind': 'agent', 'available': True, 'host': 'r1'}
+                            with core.cache_lock:
+                                core.inventory['r2'] = row
+                                core.event_seq += 1
+                                core.fresh()
+                            core._handle('event', {'epoch': core.epoch, 'seq': core.event_seq,
+                                                  'type': 'resource', 'data': row})
+                        else:
+                            core.register_agent()
+                    except BaseException as error:
+                        errors.append(error)
+                thread = threading.Thread(target=publisher)
+                thread.start()
+                try:
+                    with patch.object(manager.changed, 'wait', side_effect=wait):
+                        result = manager.wait(record)
+                finally:
+                    thread.join(3)
+                self.assertFalse(thread.is_alive())
+                if errors:
+                    raise errors[0]
+                self.assertTrue(result['ready'], result)
+                self.assertEqual(completions, ['r2'])
+                self.assertEqual(sum(m == 'resource.list' for m, _ in core.calls), 0)
+
+    def test_fresh_snapshot_with_cursor_suppressed_event_wakes_waiter(self):
         # Review repro: ordinary fresh() advances the SDK cursor without calling
         # event listeners. Its queued publication is then legitimately suppressed.
         for kind in ('codex', 'claude'):
@@ -139,10 +231,13 @@ class PublicationTests(unittest.TestCase):
                 core.command_deadline = lambda **_: time.monotonic() + .6
                 manager = core._agent_launches
                 waiting = threading.Event()
+                notifications = []
                 original = manager.changed.wait
                 def wait(timeout=None):
                     waiting.set()
-                    return original(timeout)
+                    notified = original(timeout)
+                    notifications.append(notified)
+                    return notified
                 errors = []
                 expected = 'exact' if kind == 'codex' else 'exact-session'
                 def publisher():
@@ -173,6 +268,7 @@ class PublicationTests(unittest.TestCase):
                     raise errors[0]
                 self.assertTrue(invoked.is_set())
                 self.assertEqual(core.resources['r2']['data']['agent']['session']['id'], expected)
+                self.assertIn(True, notifications, 'fresh() must notify, not wait for the timeout safeguard')
                 self.assertTrue(result.get('confirmed', result.get('outcome') == 'resumed'), result)
                 self.assertEqual(sum(m == 'resource.list' for m, _ in core.calls), 1)
 

@@ -140,6 +140,11 @@ class Launches:
         self.wake = threading.Event()
         ext.command(self.command, 'Finish your observed launch (host); never spawn or send a prompt')(self.finish)
         ext.on_event(self.event)
+        # Snapshot hooks run before replacement under cache_lock. Only set the
+        # worker Event here: waiters acquire changed -> cache_lock, never reverse.
+        # reconcile() reads the installed cache after cache_lock is released, then
+        # releases that lock before notifying changed (before any of its RPCs).
+        ext.on_snapshot(lambda _: self.wake.set())
         # The idle worker holds no strong reference to an abandoned test facade.
         weakref.finalize(self, self.wake.set)
         threading.Thread(target=self._worker, args=(weakref.ref(self), self.wake), daemon=True,
@@ -195,7 +200,7 @@ class Launches:
         them. SDK listeners run after releasing cache_lock (including missed reloads).
         This stays on the command thread and shares its remaining reply budget.
         Recheck even at expiry: a concurrent SDK fresh() can install matching facts
-        and suppress their queued event by advancing the cursor without signalling.
+        and suppress their queued event before the snapshot worker notifies changed.
         """
         end = min(time.monotonic() + timeout, deadline - REPLY_MARGIN)
         with self.changed:
