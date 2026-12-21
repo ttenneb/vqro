@@ -174,7 +174,8 @@ class ConciseRestart(unittest.TestCase):
             item = panel['items'][0]
             self.assertEqual(item['display_hint'], 'status')
             self.assertEqual(item['id'], 'agents:r1:restart')
-            self.assertEqual(item['text'], 'Restart unfinished — agent stopped' if stopped else 'Restart not confirmed')
+            self.assertEqual(item['text'], 'Restart unfinished — stopped' if stopped else 'Restart not confirmed')
+            self.assertLessEqual(len(item['text']), 28, 'headline must fit the narrow 40-column popup')
             self.assertEqual(item['style'], 'error' if stopped else 'warn')
             self.assertEqual(item['actions'][0]['text'], 'Finish restart')
             self.assertEqual(item['actions'][0]['style'], 'control')

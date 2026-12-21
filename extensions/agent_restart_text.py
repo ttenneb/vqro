@@ -192,7 +192,7 @@ def compact_panel(job, items, *, confirmation=False):
         # A lost reply cannot establish that the old process exited or a replacement is running.
         stopped = single.get('stopped') is True
         headline = ('Pane reconnection unconfirmed' if single.get('resumed') else
-                    'Restart unfinished — agent stopped' if stopped else 'Restart not confirmed')
+                    'Restart unfinished — stopped' if stopped else 'Restart not confirmed')
         plain_details = [
             {'type': 'text', 'style': 'dim', 'text': 'Old agent: stopped.' if stopped else 'Old agent: stop not confirmed.'},
             {'type': 'text', 'style': 'dim', 'text': 'Replacement: running.' if single.get('resumed') else 'Replacement: not confirmed.'},
