@@ -84,11 +84,10 @@ def screen_sgr(win):
 
 
 def marked_current(win, label):
-    """The switcher row for `label` is the highlighted current one: its text starts a bold run (accent and bold since
-    the "current" badge was dropped), and no "current" badge text is shown."""
+    """The current workspace has a reserved * marker, independently of the popup's selection band."""
     import re
-    bold_label = re.compile(r"\x1b\[1m(?:\x1b\[[0-9;:]*m)*" + re.escape(label) + r"(?=\x1b|\s)")
-    return bool(bold_label.search(screen_sgr(win))) and "current" not in screen(win)
+    marker = re.compile(r"\*\s+" + re.escape(label) + r"(?=\s|│|$)")
+    return bool(marker.search(screen(win))) and "current" not in screen(win)
 
 
 def status(win):

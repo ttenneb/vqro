@@ -204,10 +204,13 @@ class TextPanels(unittest.TestCase):
             {"text": "other", "current_when": {"layout": "other"}}]})
         c.ws.entries["layout/main"] = {"view": "p"}
         lines = "\n".join(c.handle("view p"))
-        self.assertIn("vqro *  [main]", lines)
+        self.assertIn("* vqro  [main]", lines)
         self.assertNotIn("[current]", lines)
         self.assertIn("other", lines)
-        self.assertNotIn("other *", lines)
+        self.assertNotIn("* other", lines)
+        active = next(line for line in lines.splitlines() if "vqro" in line)
+        other = next(line for line in lines.splitlines() if "other" in line)
+        self.assertEqual(active.index("vqro"), other.index("other"), "reserved marker cells keep labels stable")
 
     def test_terminal_command_fallback_is_unknown_not_empty(self):
         c = client({})

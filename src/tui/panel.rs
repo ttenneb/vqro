@@ -259,7 +259,12 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
 
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
 /// shown lines.
+fn current_gutter(item: &Value) -> u16 {
+    if item["current_when"]["layout"].is_string() { 2 } else { 0 }
+}
+
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
+    let width = width.saturating_sub(current_gutter(&r.item));
     let painted;
     let r = if crate::ui_model::spinner::requested(&r.item) {
         painted = Flat { item: crate::ui_model::spinner::labels(&r.item, 0).into_owned(), ..r.clone() };
@@ -367,8 +372,6 @@ pub fn height(v: &Value, st: &State, width: u16, icons: &Icons) -> u16 {
 }
 
 fn text_style(item: &Value, pal: &Palette) -> Style {
-    // `current` is the window model's annotation, not another published badge or palette role.
-    if item["current"] == true { return pal.style(Some("accent")).add_modifier(Modifier::BOLD); }
     match item["style"].as_str() {
         None if item["disabled"] == true => pal.style(Some("dim")),
         s => pal.style(s),
@@ -1270,6 +1273,25 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
+    let gutter = current_gutter(&r.item).min(row.width);
+    let content = Rect::new(row.x + gutter, row.y, row.width - gutter, row.height);
+    draw_row_content(buf, content, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    if gutter > 0 && row.height > 0 {
+        if selected { buf.set_style(Rect::new(row.x, row.y, gutter, row.height), pal.selected()); }
+        if skip == 0 {
+            let x = row.x + ((r.depth * 2).min(row.width.saturating_sub(gutter) as usize) as u16);
+            let style = if selected { pal.selected() } else { Style::new() }.patch(pal.style(Some("accent")));
+            buf.set_string(x, row.y, truncate(if r.item["current"] == true { "* " } else { "  " }, gutter as usize), style);
+        }
+        // The marker is part of the row, not a separate action or an unclickable strip.
+        for (rect, index) in &mut hits.rows {
+            if *index == i && rect.x == content.x { rect.x = row.x; rect.width = rect.width.saturating_add(gutter); }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     hits.row_ids.insert(i,r.id.clone());
     let animated = crate::ui_model::spinner::requested(&r.item);
     let painted;
@@ -1575,6 +1597,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
     use serde_json::json;
 
     fn long_conversation() -> Arc<Value> {
@@ -2410,25 +2433,54 @@ mod tests {
     }
 
     #[test]
-    fn current_rows_are_accent_and_bold_without_a_current_badge() {
-        let mut value = json!({"items":[
-            {"text":"vqro", "style":"bold", "current_when":{"layout":"main"}, "badges":[{"text":"main"}]},
-            {"text":"other", "style":"bold", "current_when":{"layout":"elsewhere"}}
-        ]});
-        crate::ui_model::window::mark_current(&mut value, Some("main"));
-        let value = Arc::new(value);
-        let area = Rect::new(0, 0, 40, 4);
-        let mut buffer = Buffer::empty(area);
-        let palette = Palette::default();
-        render(&mut buffer, area, &value, &mut State::default(), false, &palette, &Icons::new(None, false), None);
-        let line = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert!(!line(0).contains("current"), "no current chip consumes label space");
-        let x = (0..40).find(|x| buffer[(*x, 0)].symbol() == "v").unwrap();
-        assert_eq!(buffer[(x, 0)].fg, palette.accent, "the workspace's bold style must not hide its current colour");
-        assert!(buffer[(x, 0)].modifier.contains(Modifier::BOLD));
-        let x = (0..40).find(|x| buffer[(*x, 1)].symbol() == "o").unwrap();
-        assert_ne!(buffer[(x, 1)].fg, palette.accent, "non-current rows retain their own style");
-        assert!(buffer[(x, 1)].modifier.contains(Modifier::BOLD));
+    fn current_marker_is_accent_not_a_second_selection_and_reserves_cells() {
+        for width in [8, 48] { for style in [None, Some("bold"), Some("error")] { for themed in [false, true] {
+            let mut value = json!({"items":[
+                {"id":"node", "text":"node", "style":style, "current_when":{"layout":"main"}},
+                {"id":"models", "text":"models", "current_when":{"layout":"elsewhere"}},
+                {"id":"node-copy", "text":"node", "style":style, "current_when":{"layout":"main"}}
+            ]});
+            crate::ui_model::window::mark_current(&mut value, Some("main"));
+            let value = Arc::new(value);
+            let area = Rect::new(0, 0, width, 4);
+            let mut palette = Palette::default();
+            if themed { palette.selection = Some(Color::Blue); palette.selection_text = Some(Color::White); }
+            for sel in [0, 1] {
+                let mut buffer = Buffer::empty(area);
+                let mut state = State { sel, ..Default::default() };
+                let hits = render(&mut buffer, area, &value, &mut state, true, &palette, &Icons::new(None, false), None);
+                assert_eq!(buffer[(0, 0)].symbol(), "*");
+                assert_eq!(buffer[(0, 2)].symbol(), "*", "the same current item has the same cue everywhere");
+                assert_eq!(buffer[(0, 0)].fg, palette.accent);
+                assert!(!buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+                assert_eq!(buffer[(0, 1)].symbol(), " ", "non-current reserves the same gutter");
+                assert_eq!(buffer[(3, 0)].symbol(), "n");
+                assert_eq!(buffer[(3, 1)].symbol(), "m");
+                let expected = if sel == 0 && themed { Color::White } else { palette.style(style).fg.unwrap() };
+                assert_eq!(buffer[(3, 0)].fg, expected, "current does not restyle the label");
+                assert_eq!(buffer[(3, 0)].modifier.contains(Modifier::BOLD), style == Some("bold"));
+                assert_eq!(buffer[(3, sel as u16)].modifier.contains(Modifier::REVERSED), !themed);
+                assert!(hits.rows.iter().any(|(r, i)| *i == sel && r.x == 0), "marker gutter is clickable");
+            }
+        } } }
+    }
+
+    #[test]
+    fn current_marker_keeps_wrapped_body_and_label_style_stable_across_layout_changes() {
+        for kind in ["item", "text", "header"] {
+            let source = json!({"items":[{"id":"place", "type":kind, "text":"workspace label", "wrap":true,
+                "style":"bold", "current_when":{"layout":"main"}}]});
+            let area = Rect::new(0, 0, 12, 8);
+            let mut marked = source.clone();
+            crate::ui_model::window::mark_current(&mut marked, Some("main"));
+            let mut active = Buffer::empty(area);
+            let mut other = Buffer::empty(area);
+            let icons = Icons::new(None, false);
+            render(&mut active, area, &Arc::new(marked), &mut State::default(), false, &Palette::default(), &icons, None);
+            render(&mut other, area, &Arc::new(source), &mut State::default(), false, &Palette::default(), &icons, None);
+            assert_eq!(active[(0, 0)].symbol(), "*");
+            for y in 0..area.height { for x in 2..area.width { assert_eq!(active[(x, y)], other[(x, y)]); } }
+        }
     }
 
     #[test]

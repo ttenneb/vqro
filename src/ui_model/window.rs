@@ -106,14 +106,13 @@ pub fn reply_layout(command: &str, reply: &Value) -> Option<String> {
     reply["client"]["layout"].as_str().map(String::from).or_else(|| (command == "vqro.layout.reset").then(|| "main".to_string()))
 }
 
-/// Mark rows that are current in this window: `current_when: {"layout": name}` overrides the row's style with
-/// accent and sets a client-local `current` annotation for bold/text rendering, without adding a badge.
+/// Mark rows current in this window without changing their published label style.
+/// Clients reserve a two-cell gutter for `current_when` and draw an accent `*` for this annotation.
 /// Panel content is shared by every window, so the mark is the window's, not the extension's.
 pub fn mark_current(v: &mut Value, layout: Option<&str>) {
     fn rows(items: Option<&mut Value>, layout: Option<&str>) {
         for row in items.and_then(Value::as_array_mut).into_iter().flatten() {
             if layout.is_some() && row["current_when"]["layout"].as_str() == layout {
-                row["style"] = json!("accent");
                 row["current"] = json!(true);
             }
             rows(row.get_mut("children"), layout);

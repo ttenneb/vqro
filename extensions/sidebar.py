@@ -456,14 +456,17 @@ def visible_worktrees(w, prefs, limited=True):
     """The worktrees this workspace lists (settings: hide detached, only changed, limit) and how many are cut.
     Without `limited` the limit (a display cut) is not applied: search lists every worktree the filters keep."""
     wts = [t for t in w.get("worktrees", [])
-           if not (prefs["hide_detached"] and t.get("branch") == "(detached)")
-           and not (prefs["changed_only"] and not (t.get("dirty") or t.get("ahead")))]
+           if t.get("open") or (not (prefs["hide_detached"] and t.get("branch") == "(detached)")
+           and not (prefs["changed_only"] and not (t.get("dirty") or t.get("ahead"))))]
     limit = prefs["limit"]
     if limited and type(limit) is int and limit > 0 and w["path"] not in expanded_worktrees and len(wts) > limit:
         # Cut to the ones with changes (uncommitted or unpushed) first, the rest in their own order.
-        changed = [t for t in wts if t.get("dirty") or t.get("ahead")]
-        wts = changed + [t for t in wts if not (t.get("dirty") or t.get("ahead"))]
-        return wts[:limit], len(wts) - limit
+        opened = [t for t in wts if t.get("open")]
+        ordinary = [t for t in wts if not t.get("open")]
+        changed = [t for t in ordinary if t.get("dirty") or t.get("ahead")]
+        ordinary = changed + [t for t in ordinary if not (t.get("dirty") or t.get("ahead"))]
+        kept = opened + ordinary[:max(0, limit - len(opened))]
+        return kept, len(wts) - len(kept)
     return wts, 0
 
 
@@ -525,15 +528,19 @@ def build(sh=None, compact=True):
     if data is not None:
         for w, wts, cut in places:
             kids = tab_rows(w.get("layout"), hide_ended) + loose_group(w["path"], loose.get(w["path"], []), compact)
+            own_badges = rollup(kids)  # A workspace is its own layout, never a repository-wide total.
             for t in wts:
                 inner = tab_rows(t.get("layout"), hide_ended) + loose_group(t["path"], loose.get(t["path"], []), compact)
                 kids.append({
-                    "id": f"wt:{t['path']}", "text": os.path.basename(t["path"].rstrip("/" + os.sep)), "expanded": True, "_level": "worktree",
+                    "id": f"wt:{t['path']}", "text": t.get("name") or os.path.basename(t["path"].rstrip("/" + os.sep)), "expanded": True,
+                    "_level": "workspace" if t.get("open") else "worktree",
                     "icon": ICON["worktree"], "icon_style": "changed" if t.get("dirty") else "muted",
-                    "badges": git_badges(t) + rollup(inner), **current_when(t.get("layout")), "children": inner,
+                    "badges": git_badges(t) + rollup(inner) + ([{"text": "open", "style": "dim"}] if t.get("open") else []),
+                    **current_when(t.get("layout")), "children": inner,
                     "command": "workspaces.open", "args": {"path": t["path"]},
                     "menu": [{"label": "Switch to its tabs", "command": "workspaces.open", "args": {"path": t["path"]}},
-                             {"label": "Open shell here", "command": "workspaces.shell", "args": {"path": t["path"]}}],
+                             {"label": "Open shell here", "command": "workspaces.shell", "args": {"path": t["path"]}},
+                             *([{"label": "Remove from workspaces", "command": "workspaces.remove", "args": {"path": t["path"]}}] if t.get("open") else [])],
                 })
             if cut:
                 kids.append(dict(more_worktrees(w["path"], cut), _level="worktree"))
@@ -550,7 +557,7 @@ def build(sh=None, compact=True):
                 "icon": ICON["repo" if w.get("git") else "folder"],
                 "icon_style": "error" if w.get("missing") else ("changed" if w.get("dirty") else "muted"),
                 "style": "error" if w.get("missing") else "bold",
-                "badges": ([{"text": "missing", "style": "error"}] if w.get("missing") else git_badges(w)) + rollup(kids), **current_when(w.get("layout")),
+                "badges": ([{"text": "missing", "style": "error"}] if w.get("missing") else git_badges(w)) + own_badges, **current_when(w.get("layout")),
                 "children": kids, "command": "workspaces.open", "args": {"path": w["path"]}, "menu": menu,
             })
         claimed = {w.get("layout") for w in data} | {t.get("layout") for w in data for t in w.get("worktrees", [])}

@@ -801,8 +801,8 @@ def reply_layout(command, reply):
 
 
 def mark_current(value, layout):
-    """Rows with `current_when: {"layout": name}` override their style with accent and get a client-local
-    `current` annotation, without a badge. Returns a marked copy; panel content is shared by every window."""
+    """Annotate current rows without changing label styles; renderers reserve a two-cell marker gutter.
+    Returns a marked copy; panel content is shared by every window."""
     import copy
     value = copy.deepcopy(value)
 
@@ -812,7 +812,6 @@ def mark_current(value, layout):
                 continue
             when = row.get("current_when")
             if layout is not None and isinstance(when, dict) and when.get("layout") == layout:
-                row["style"] = "accent"
                 row["current"] = True
             if "children" in row:
                 rows(row["children"])

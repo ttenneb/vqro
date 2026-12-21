@@ -851,8 +851,7 @@ export function markCurrent(value: Json, layout: string | null): Json {
     for (const row of Array.isArray(items) ? items : []) {
       if (!isObj(row)) continue;
       if (layout !== null && isObj(row.current_when) && row.current_when.layout === layout) {
-        row.style = "accent";
-        row.current = true; // Client-local rendering annotation, never a shared badge.
+        row.current = true; // Client-local marker; the published label style stays unchanged.
       }
       if ("children" in row) walk(row.children);
     }

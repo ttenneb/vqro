@@ -106,6 +106,43 @@ def folder_title(path):
     return os.path.basename(norm(path).rstrip("/" + os.sep)) or norm(path)
 
 
+def workspace_tree(data):
+    """One presentation row per real checkout, without changing saved membership/removal authority.
+
+    Git's common directory identifies a repository even through linked checkouts or path aliases.
+    Prefer its primary checkout as parent when saved; otherwise use the first real path in sorted order.
+    Both sidebar publication and the switcher use this projection; last_data stays the raw saved list.
+    """
+    groups = {}
+    for item in data:
+        identity = item.get("repo") or ("folder", os.path.realpath(item["path"]))
+        groups.setdefault(identity, []).append(item)
+    result = []
+    for group in groups.values():
+        saved = {}
+        for item in sorted(group, key=lambda w: (os.path.realpath(w["path"]), w["path"])):
+            saved.setdefault(os.path.realpath(item["path"]), item)
+        primary = os.path.realpath(group[0].get("primary") or group[0]["path"])
+        owner = saved.get(primary) or saved[min(saved)]
+        row = copy.deepcopy(owner)
+        owner_path = os.path.realpath(owner["path"])
+        children = {}
+        for item in [owner, *group]:
+            for child in item.get("worktrees", []):
+                path = os.path.realpath(child["path"])
+                if path != owner_path:
+                    children.setdefault(path, copy.deepcopy(child))
+        for path, item in saved.items():
+            if path != owner_path:
+                child = children.setdefault(path, {})
+                child.update({k: copy.deepcopy(v) for k, v in item.items() if k not in ("worktrees", "repo", "primary")})
+                child["open"] = True
+        if owner.get("git"):
+            row["worktrees"] = list(children.values())
+        result.append(row)
+    return result
+
+
 def scan():
     with lock:
         data = []
@@ -119,6 +156,11 @@ def scan():
                 item["git"] = True
                 top = path
                 wts = worktrees(top)
+                common = (git(top, "rev-parse", "--git-common-dir") or "").strip()
+                if common:
+                    item["repo"] = os.path.realpath(os.path.join(top, common))
+                if wts:
+                    item["primary"] = os.path.realpath(wts[0]["path"])
                 main = next((w for w in wts if os.path.realpath(w["path"]) == os.path.realpath(top)), None)
                 item["path"] = top
                 item["branch"] = (main or {}).get("branch")
@@ -129,7 +171,7 @@ def scan():
             item["layout"] = layout_name(item["path"])
             data.append(item)
         last_data[0] = data
-        ext.publish("workspaces", {"data": data, "at": time.time()})
+        ext.publish("workspaces", {"data": workspace_tree(data), "at": time.time()})
 
 
 @ext.on_event
@@ -516,7 +558,7 @@ def main_layout(args):
 def switcher():
     """The `workspaces.switch` popup: main, then every workspace and worktree. Each window marks the one it
     shows itself (`current_when`): this content is shared."""
-    data = last_data[0]
+    data = workspace_tree(last_data[0])
 
     def row(text, command, name, args=None, depth=0):
         out = {"id": f"switch:{name}", "text": ("  " * depth) + text, "command": command, "args": args or {},
@@ -528,7 +570,11 @@ def switcher():
     for w in data:
         items.append(row(w["name"], "workspaces.open", w["layout"], {"path": w["path"]}))
         for t in w.get("worktrees", []):
-            items.append(row(os.path.basename(t["path"].rstrip("/" + os.sep)), "workspaces.open", t["layout"], {"path": t["path"]}, 1))
+            child = row(t.get("name") or os.path.basename(t["path"].rstrip("/" + os.sep)), "workspaces.open", t["layout"], {"path": t["path"]}, 1)
+            if t.get("open"):
+                child["badges"] = [{"text": "open", "style": "dim"}]
+                child["menu"] = [{"label": "Remove from workspaces", "command": "workspaces.remove", "args": {"path": t["path"]}}]
+            items.append(child)
     items.append({"type": "separator"})
     items.append({"text": "Add workspace…", "command": "workspaces.add", "input": "Folder path, or a new folder name"})
     return {"title": "Switch workspace", "items": items}

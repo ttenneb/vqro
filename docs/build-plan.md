@@ -1493,3 +1493,18 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   missing / foreign refusal, bounded pages, full copy and collapse. Genuine capacity loss remains separately tested.
 - Source candidate and targeted qualification only: a fresh adapter-class review, exact-pin quick and integration /
   install are separate decisions. See `research/whole-thinking.md` and the normative `spec/agent-v0.md` projection.
+
+## Sidebar selection, checkout identity and local counts (2026-12-21; relay-113)
+
+- Approved presentation replaces the former current-label accent/bold override: `current_when` reserves a stable
+  two-cell gutter; only its `*` marker is accent. The original label style stays unchanged. Selection remains the
+  independent client-local band. Rust, OpenTUI and plain text share the marker shape (text has no colour).
+- Workspaces project git's mutual checkout graph into one tree by common repository directory and real paths:
+  saved primary checkout as parent, otherwise a deterministic saved checkout. Separately saved child workspaces
+  appear once with their saved name, an `open` badge and remove action; limits/filters cannot erase them. Sidebar
+  and switcher consume the same projection; saved membership, layout identities and removal authority are unchanged.
+- Workspace/worktree badges count only their own layout and local unplaced agents. No repository-wide total is
+  shown. Real private Git producer tests cover siblings, aliases, ordering, reachability, unique switcher IDs and
+  one count per resource within each workspace; client cell tests cover marker styling and independent selection.
+- Initial targeted Python and OpenTUI model/renderer suites pass. Exact-pin quick and private native checks in
+  both clients remain release gates; this entry does not claim installation or live verification.

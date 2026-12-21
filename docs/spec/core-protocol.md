@@ -1982,11 +1982,15 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   context with `label_context` (`layout`, `layout_title`: the shown layout's `doc/layout/<name>.title`, else its
   name), so each window shows its own value; `label` stays the fallback for clients without it.
 - **Per-window marks (`current_when`).** Several windows share one panel's content, so a row can't say which
-  layout is "current" for everyone. A row with `current_when: {"layout": name}` is highlighted in accent and
-  bold in a window that shows layout `name`, overriding the row's own style without adding a "current" badge.
-  The plain text client appends ` *` to its label instead. This is a client-local mark (`current: true` in the
-  client models), not published state. Rows retain their original style elsewhere and in clients
-  without the feature (`current_when` in `requires` if a panel depends on it).
+  layout is "current" for everyone. A row with `current_when: {"layout": name}` reserves a two-cell marker
+  gutter before its content. A window showing layout `name` draws `* ` there, with only the marker in the
+  `accent` role; other windows draw two spaces. The label retains its original style. The gutter stays reserved
+  whether current or not, so changing layouts never shifts the label or its wrapping. The marker remains outside
+  the truncatable label. Selection is independent: only the keyboard/mouse-selected row receives the selection
+  band, and a current row may also be selected. Repeated appearances of the same layout get the same current
+  marker. The plain text client uses the same reserved `* ` marker without colour. This is a client-local mark
+  (`current: true` in the client models), not published state or a badge. Clients without the feature ignore it
+  (`current_when` in `requires` if a panel depends on it).
 
 ### Fallbacks (D29)
 

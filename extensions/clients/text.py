@@ -47,6 +47,11 @@ def text_of(value):
     return value if isinstance(value, str) else ""
 
 
+def current_gutter(item):
+    when = item.get("current_when")
+    return 2 if isinstance(when, dict) and isinstance(when.get("layout"), str) else 0
+
+
 class TextClient:
     def __init__(self, socket_path, out=sys.stdout):
         self.out = out
@@ -472,7 +477,18 @@ class TextClient:
         return " ".join(out).rstrip()
 
     def row_line(self, n, r, open_=False):
+        rendered = self.row_line_content(n, r, open_)
+        if current_gutter(r["item"]):
+            # Plain text has no palette, but uses the same stable two-cell current-marker gutter.
+            at = r["depth"] * 2 + 5
+            marker = "* " if r["item"].get("current") is True else "  "
+            rendered = "\n".join(line[:at] + (marker if i == 0 else "  ") + line[at:]
+                                 for i, line in enumerate(rendered.split("\n")))
+        return rendered
+
+    def row_line_content(self, n, r, open_=False):
         item, pad = r["item"], "  " * r["depth"]
+        gutter = current_gutter(item)
         k0 = model.kind(item)
         if k0 == "message" or (k0 == "text" and model.fold(item) is not None):
             # A message block (framed) or a folding text row: its lines, the first `fold` until `expand <row>`. A card
@@ -480,7 +496,7 @@ class TextClient:
             message = k0 == "message"
             framed = model.message_look(item, FEATURES)[1]
             body = text_of(item.get("body") if message and item.get("body") is not None else item.get("text"))
-            width = WIDTH - 7 - len(pad)
+            width = WIDTH - 7 - len(pad) - gutter
             if item.get("format") == "markdown":
                 shown = ["".join(t for t, _ in line) for line in model.markdown_lines(body, width)]
             else:
@@ -507,13 +523,11 @@ class TextClient:
             return (f"{pad}{n:>3}. [composer] {text_of(item.get('placeholder')) or 'Message'}" + (f"  ({controls})" if controls else "")
                     + "  (do <row> <text> sends; set <row> <arg> <value>)")
         if k == "text" and item.get("format") == "markdown":  # formatted text: the shared layout, as plain lines
-            shown = ["".join(t for t, _ in line) for line in model.markdown_lines(text_of(item.get("text")), WIDTH - 5 - len(pad))]
+            shown = ["".join(t for t, _ in line) for line in model.markdown_lines(text_of(item.get("text")), WIDTH - 5 - len(pad) - gutter)]
             first = f"{pad}{n:>3}. " if model.selectable(item) else f"{pad}     "
             return "\n".join((first if i == 0 else pad + "     ") + l for i, l in enumerate(shown))
         icon = self.icon(item.get("icon"))
         text = (icon + " " if icon else "") + text_of(item.get("text"))
-        if item.get("current") is True:
-            text += " *"  # This client has no colour: keep the per-window mark visible without a badge.
         if k == "header":
             return f"{pad}    ## {text}"
         if k == "chips":

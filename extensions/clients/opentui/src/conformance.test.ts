@@ -1824,24 +1824,35 @@ test("spinner rows and badges retain static text and palette style", async () =>
   expect(writes.join("\n")).toContain("⠋ Working");
 });
 
-test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
+test("current marker alone is accent; ordinary and wrapped labels retain style under independent selection", async () => {
   mockRenderer();
   const { drawRow } = await import("./app");
   const { Palette } = await import("./theme");
-  for (const style of [undefined, "bold"]) for (const wrapped of [true, false]) {
-    for (const selected of [false, true]) for (const themedSelection of [false, true]) {
+  for (const style of [undefined, "bold", "error"]) for (const wrapped of [true, false]) {
+    for (const selected of [false, true]) for (const themedSelection of [false, true]) for (const width of [8, 48]) {
       const pal = new Palette(themedSelection ? { palette: { selection: "blue", selection_text: "white" } } : {}, false);
-      const value = m.markCurrent({ items: [{ type: wrapped ? "text" : "item", text: "workspace label",
-        wrap: wrapped, style, current_when: { layout: "main" } }] }, "main");
-      const row = m.rows(value)[0];
-      const writes: { fg: unknown; attr: number }[] = [];
-      const buf = { drawText: (_s: string, _x: number, _y: number, fg: unknown, _bg: unknown, attr: number) => writes.push({ fg, attr }), fillRect: () => {} };
-      drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 8, h: 4 }, row, selected, 0, () => {});
-      expect(writes.length).toBeGreaterThan(0);
-      for (const write of writes) {
-        expect(write.fg).toBe(pal.color(selected && themedSelection ? "selection_text" : "accent"));
-        expect(write.attr).toBe(attributes.BOLD | (selected && !themedSelection ? attributes.INVERSE : 0));
+      const source = { items: [{ type: wrapped ? "text" : "item", text: "workspace label",
+        wrap: wrapped, style, current_when: { layout: "main" } }] };
+      const value = m.markCurrent(source, "main");
+      expect(value.items[0].style).toBe(style);
+      const paint = (panel: any) => {
+        const writes: { text: string; x: number; y: number; fg: unknown; attr: number }[] = [];
+        const buf = { drawText: (text: string, x: number, y: number, fg: unknown, _bg: unknown, attr: number) => writes.push({ text, x, y, fg, attr }), fillRect: () => {} };
+        drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: width, h: 4 }, m.rows(panel)[0], selected, 0, () => {});
+        return writes;
+      };
+      const writes = paint(value), marker = writes.find(w => w.text === "* ")!;
+      expect(marker.fg).toBe(pal.color("accent"));
+      expect(marker.attr & attributes.BOLD).toBe(0);
+      expect(marker.x).toBe(0);
+      const labels = writes.filter(w => w.text.trim() && w !== marker);
+      expect(labels.length).toBeGreaterThan(0);
+      const expectedFg = selected && themedSelection ? pal.color("selection_text") : pal.style(style ?? (wrapped ? "muted" : null))[0];
+      for (const write of labels) {
+        expect(write.fg).toBe(expectedFg);
+        expect(write.attr).toBe((style === "bold" ? attributes.BOLD : 0) | (selected && !themedSelection ? attributes.INVERSE : 0));
       }
+      expect(paint(m.markCurrent(source, "other")).filter(w => w.text.trim())).toEqual(labels);
     }
   }
 });

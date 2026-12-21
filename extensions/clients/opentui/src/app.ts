@@ -2439,7 +2439,10 @@ const textLayout = (r: m.Row, w: number) => {
   return { indent, marker, width: Math.max(0, w - indent - marker) };
 };
 
+const currentGutter = (item: Json) => typeof item?.current_when?.layout === "string" ? 2 : 0;
+
 const rowHeight = (row: m.Row, w: number, c?: m.Composer) => {
+  w = Math.max(0, w - currentGutter(row.item));
   const r = spinnerRequested(row.item) ? { ...row, item: spinnerLabels(row.item, 0) } : row;
   return m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
@@ -2568,16 +2571,29 @@ function draftFit(s: string, width: number): string {
   return out;
 }
 
-// Current-label styling must precede either label renderer's early return; selection is applied afterwards.
+// Current markers never replace a label's semantic style; selection is applied afterwards.
 function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, number] {
   let [fg, attr] = p.style(item.style ?? fallback);
   if (m.kind(item) === "header") { fg = p.color("heading"); attr = TextAttributes.BOLD; }
-  if (item.current === true) { fg = p.color("accent"); attr |= TextAttributes.BOLD; }
   return [fg, attr];
 }
 
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
 export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean) => void, comp: [m.Composer, boolean] | null = null, skipLines = 0): number {
+  const gutter = Math.min(r.w, currentGutter(row.item)), content = { ...r, x: r.x + gutter, w: r.w - gutter };
+  const height = drawRowContent(a, buf, content, row, selected, chipSel,
+    (x, w, ...rest) => hit(x === content.x ? r.x : x, x === content.x ? w + gutter : w, ...rest), comp, skipLines);
+  if (gutter && r.h > 0) {
+    const p = a.pal, bg = selected ? p.maybe("selection") ?? undefined : undefined;
+    if (selected) buf.fillRect(r.x, r.y, gutter, Math.min(r.h, height), bg ?? p.bg);
+    if (!skipLines) text(buf, r.x + Math.min(row.depth * 2, r.w - gutter), r.y,
+      (row.item.current === true ? "* " : "  ").slice(0, gutter), p.color("accent"), bg,
+      selected && !bg ? TextAttributes.INVERSE : TextAttributes.NONE);
+  }
+  return height;
+}
+
+function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean) => void, comp: [m.Composer, boolean] | null, skipLines: number): number {
   if (spinnerRequested(row.item)) {
     row = { ...row, item: spinnerLabels(row.item, a.spinner?.frame ?? 0) };
     if (a.spinner) buf = a.spinner.buffer(buf, true, r);
