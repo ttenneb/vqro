@@ -38,7 +38,7 @@ pub fn omission_keeps_activity(record:&Value)->bool{
 }
 
 #[path="omission.rs"] mod omission;
-struct PiCodec;
+pub(super) struct PiCodec;
 impl Codec for PiCodec {
     fn name(&self) -> &'static str { "Pi" }
     fn oversized_record(&self, prefix:&[u8], bytes:u64) -> Option<RecordOmission> {

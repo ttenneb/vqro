@@ -30,6 +30,42 @@ fn relay114_known_content_omission_preserves_run_until_real_settlement(){
     assert_eq!(agent.completion.as_ref().unwrap()["reason"],"end_turn");
 }
 #[test]
+fn relay114_five_megabyte_aggregate_recovers_status_with_either_type_key_order(){
+    use vqro::native_process::Codec;
+    let body="x".repeat(5*1024*1024);
+    for type_first in [true,false]{
+        let wire=if type_first{format!(r#"{{"type":"agent_end","id":"end-5mb","messages":[{{"role":"assistant","content":"{body}"}}]}}"#)}
+            else{format!(r#"{{"id":"end-5mb","messages":[{{"role":"assistant","content":"{body}"}}],"type":"agent_end"}}"#)};
+        let omission=native::PiCodec.oversized_record(&wire.as_bytes()[..native::MAX_RECORD],wire.len() as u64).unwrap();
+        assert!(wire.len()>5*1024*1024);
+        assert_eq!(omission.record["bytes"],wire.len() as u64);
+        assert_eq!(omission.record["retained"]["id"],"end-5mb");
+        assert!(omission.record["retained"].get("messages").is_none(),"aggregate body is never materialised");
+        assert!(serde_json::to_vec(&omission.record).unwrap().len()<4096);
+        assert_eq!(omission.record["record_type"].as_str(),type_first.then_some("agent_end"));
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+        let state=json!({"type":"response","command":"get_state","success":true,
+            "data":{"sessionId":"fixture","isStreaming":false,"isCompacting":false}});
+        relay114_observe(&mut agent,state.clone());relay114_observe(&mut agent,json!({"type":"agent_start"}));
+        let run=agent.run.clone().unwrap();
+        relay114_observe(&mut agent,json!({"type":"message_end","message":{"role":"assistant","content":"before","stopReason":"stop"}}));
+        relay114_observe(&mut agent,omission.record);
+        assert_eq!(agent.state(),if type_first{"running"}else{"unknown"});
+        assert!(agent.completion.is_none(),"aggregate type alone never proves settlement");
+        relay114_observe(&mut agent,json!({"type":"agent_settled","aborted":false}));
+        if type_first{
+            assert_eq!(agent.state(),"idle");assert_eq!(agent.completion.as_ref().unwrap()["id"],run);
+            assert_eq!(agent.completion.as_ref().unwrap()["reason"],"end_turn");
+        }else{
+            assert!(agent.run.is_none());assert_eq!(agent.state(),"unknown");
+            assert!(agent.facts("fixture",".")["status"].is_null());
+        }
+        relay114_observe(&mut agent,state);
+        assert_eq!(agent.state(),"idle");assert_eq!(agent.facts("fixture",".")["status"]["state"],"idle");
+        if !type_first{assert!(agent.completion.is_none());assert!(agent.facts("fixture",".")["data"]["agent"]["settled"].is_null(),"fresh state must not invent lost completion");}
+    }
+}
+#[test]
 fn relay114_oversized_tool_keeps_its_row_preview_size_and_unknown_result(){
     let mut agent=Agent::new("fixture".into(),admission::Signals::new());
     relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}}));

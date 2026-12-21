@@ -23,6 +23,13 @@ profile read or native input was used for this observation. It does not establis
 was actually working or its stream had stalled. The original oversized record's type was not retained, so
 an aggregate `agent_end` is a likely mechanism, **not a proved diagnosis of r298's exact record**.
 
+A second authorized read at **16:10 EST, 2026-12-21**, exactly `resource.list {id:"r292"}`, found the same
+mismatch: live/available, native state unknown, coarse Pi working, the same five incomplete tags, tail item
+coverage, unknown queue and no completion/settled evidence. Its reported **1,138,375-byte** record size comes
+from the liaison incident, not from this facts-only read. Raw request/reply/stderr stay private (0700/0600);
+only this sanitized metadata is committed. No command, write, attach, auto-start or profile read was performed.
+As with r298, neither actual native work nor a stalled transport is proved by these facts.
+
 At the base pin `371bbc28`:
 
 - `src/native_process.rs:450-474` drains an oversized JSONL record to LF, retaining a bounded prefix and byte count.
@@ -85,6 +92,14 @@ Fresh review found that the compatibility panel could terminate its tail scan be
 size notice. Direct-source row-budget (200 lines) and byte-budget controls both reproduced the missing status
 item. It is now extracted independently before conversation fitting; count and collapsed dim Details survive
 both saturated tails, with at most one status item and the existing bounded transcript budget unchanged.
+
+A 5 MiB aggregate control feeds **only the bounded prefix** to the real Pi codec, with `messages` both before
+and after the type key. Complete prefix ids survive and no messages array is materialised (omission <4 KiB).
+If type is visible, the run survives until real settlement and retains its observed end-turn reason. If type
+is outside the prefix, conservative clearing remains: no type or completion is guessed. A small real settled
+event plus fresh get_state restores idle/coarse idle; a missing completion remains unknown. Total record size
+does not change this classification: the shared reader drains to LF, counts bytes and passes the same bounded
+prefix, never buffering the whole aggregate (`src/native_process.rs:450-474`).
 
 Targeted qualification (no release gate or installation):
 
