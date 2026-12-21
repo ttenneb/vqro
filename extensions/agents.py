@@ -2757,16 +2757,19 @@ class Agents:
             record = self.retained_delivery(args)
             if not self.send_queue.retryable(record):
                 return self.send_queue.status(record)
+            if args.get('value') is False:
+                return {**self.send_queue.status(record), 'client': {'close': True}}
         self.ext.fresh()
         r, record = self.queued_submission(args)
         with self.lock:
             if not self.send_queue.retryable(record):
                 return self.send_queue.status(record)
-            if record['stage'] == 'unknown' and args.get('confirm') is not True:
-                self.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [
-                    {'type': 'text', 'text': 'The previous send may have arrived. Sending again may run it twice.'},
-                    {'text': 'Send again explicitly', 'command': 'agents.send_retry',
-                     'args': {'resource': r['id'], 'delivery': record['delivery'], 'confirm': True}}]}))
+            if args.get('confirm') is not True and args.get('value') is not True:
+                action = self.send_queue.retry_action(record)
+                self.publish('agents-retry-' + r['id'], selected_panel({'title': action['options_title'], 'items': [
+                    {'type': 'text', 'wrap': True, 'text': action['options_description']},
+                    *[{'text': option['label'], 'command': action['command'],
+                       'args': dict(action['args'], value=option['value'])} for option in action['options']]]}))
                 return {'client': {'popup': {'view': 'agents-retry-' + r['id']}}}
             text, mode = record['text'], record['mode']
             changed = record.get('caps_rev') != caps(r).get('rev')

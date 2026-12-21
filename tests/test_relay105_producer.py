@@ -129,6 +129,29 @@ class ProducerStatusTests(unittest.TestCase):
             self.agents.table_page({'resource': 'r2', 'view': 'queue-alias', 'group': 'send-queue', 'direction': 'latest'})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
+    def test_send_again_is_a_message_named_options_menu_with_do_not_send_default(self):
+        for stage in ('unknown', 'rejected'):
+            with self.subTest(stage=stage):
+                record = self.agents.send_queue.admit(self.resource, 'private exact message ' + stage, 'start')
+                self.agents.send_queue.update(record, stage)
+                row = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))[-1]
+                action = next(action for action in row['actions'] if action['text'] == 'Send again…')
+                self.assertIn(record['text'], action['options_title'])
+                self.assertIn('may already have arrived', action['options_description'])
+                self.assertEqual(action['value'], False)
+                self.assertEqual(action['options'], [
+                    {'label': "Don't send again", 'value': False},
+                    {'label': 'Send again anyway (may duplicate)', 'value': True}])
+                before = len(self.agents.send_queue.records)
+                self.agents.send_retry(dict(action['args'], value=False))
+                self.assertEqual(len(self.agents.send_queue.records), before)
+                self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+                popup = self.agents.send_retry(action['args'])
+                panel = self.core.live[popup['client']['popup']['view']]
+                self.assertIn(record['text'], str(panel))
+                self.assertEqual(len(self.agents.send_queue.records), before)
+                self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):
             record = self.agents.send_queue.admit(self.resource, 'private send fixture', 'start')

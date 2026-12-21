@@ -139,7 +139,10 @@ class SendQueueTests(unittest.TestCase):
         composer = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
         self.assertEqual(edited['client']['composer']['row'], composer['id'])
         self.assertEqual(len([1 for m, _ in self.core.calls if m == 'resource.invoke']), before)
-        second = self.core.handlers['agents.send_retry']({'resource': 'r2', 'delivery': first['delivery']})
+        confirmation = self.core.handlers['agents.send_retry']({'resource': 'r2', 'delivery': first['delivery']})
+        self.assertIn('popup', confirmation['client'])
+        self.assertEqual(len([1 for m, _ in self.core.calls if m == 'resource.invoke']), before)
+        second = self.core.handlers['agents.send_retry']({'resource': 'r2', 'delivery': first['delivery'], 'value': True})
         self.assertNotEqual(first['delivery'], second['delivery'])
 
     def test_edit_cannot_target_a_retired_stream_composer(self):

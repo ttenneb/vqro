@@ -10,7 +10,7 @@ import uuid
 
 from vqro_display import plain
 from vqro_ext import VqroError
-from agent_transcript import TablePager, when
+from agent_transcript import TablePager, clip, when
 
 MAX_ENTRIES = 32
 MAX_BYTES = 256 * 1024
@@ -107,6 +107,16 @@ class SendQueue:
     @staticmethod
     def retryable(record):
         return record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
+
+    @staticmethod
+    def retry_action(record):
+        preview = clip(plain(record['text']).replace('\n', ' '), 120)
+        return {'text': 'Send again…', 'command': 'agents.send_retry',
+                'args': {'resource': record['resource'], 'delivery': record['delivery']}, 'value': False,
+                'options_title': 'Send again “' + preview + '”?',
+                'options_description': 'It may already have arrived. Sending again may run it twice.',
+                'options': [{'label': "Don't send again", 'value': False},
+                            {'label': 'Send again anyway (may duplicate)', 'value': True}]}
 
     @staticmethod
     def note_outcome(record, outcome):
@@ -226,7 +236,7 @@ class SendQueue:
             delivered = stage in ('inserted', 'read', 'completed')
             actions = [] if delivered else [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}]
             if self.retryable(record):
-                actions.append({'text': 'Send again…', 'command': 'agents.send_retry', 'args': args})
+                actions.append(self.retry_action(record))
             choices = []
             if stage == 'choosing':
                 choices = [{'text': name.capitalize(), 'command': 'agents.send_choose',
