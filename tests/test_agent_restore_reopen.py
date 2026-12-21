@@ -333,6 +333,30 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(self.ext.value(self.key)['configuration'], 'Pi')
         self.assertIs(self.ext.value(self.key)['testing_enabled'], True)
 
+    def test_existing_normal_restore_without_reopen_rejects_delayed_cached_binding(self):
+        self.policy.menu(self.view, True)
+        panel = {'kind': 'panel', 'owner': 'agents', 'resource': 'r2',
+                 'agent_binding': True, 'publication_paused': True}
+        self.ext.entries['view/' + self.view] = {'version': 8, 'value': panel}
+        self.policy.restore_view(self.view, self.record, 10025, self.ext.entries['view/' + self.view],
+                                 {'epoch': self.ext.epoch}, set())
+        self.assertEqual(self.attempts.get(self.view)['state'], 'resumed')
+        saved = copy.deepcopy(self.ext.entries[self.key])
+        current = copy.deepcopy(self.ext.entries['view/' + self.view])
+        stale = {'version': 8, 'value': panel}
+        self.ext.entries['view/' + self.view] = stale
+        call = self.ext.call
+        def authoritative(name, payload):
+            if name == 'workspace.get' and payload['key'] == 'view/' + self.view:
+                return copy.deepcopy(current)
+            return call(name, payload)
+        self.ext.call = authoritative
+        self.assertEqual(self.policy.follow_binding(self.view, saved['value'], stale), saved['value'])
+        self.assertEqual(self.ext.entries[self.key], saved)
+        self.assertEqual(self.ext.value(self.key)['configuration'], 'Pi')
+        self.assertIs(self.ext.value(self.key)['testing_enabled'], True)
+        self.assertFalse(any(key.startswith('reopen/') for key in self.attempts.rows))
+
     def test_delayed_old_record_event_cannot_replace_a_newer_core_record(self):
         _, args = self.prepare()
         self.policy.reopen_confirm(args)

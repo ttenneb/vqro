@@ -161,14 +161,14 @@ def pane_close_supported(location):
     return not ('stack_path' in context and len(context.get('path', [])) == len(context['stack_path']) + 1)
 
 
-def put_record(ext, view, record, *, create=False, expected=None):
+def put_record(ext, view, record, *, create=False, expected=None, preconditions=None):
     record = copy.deepcopy(record)
     if len(json.dumps(record).encode()) > MAX_BYTES:
         raise VqroError('Agent restore record exceeds 16 KiB', 'too_large')
     key = PREFIX + view
     if not ext.version(key) and len(agent_restore_views(ext)) >= MAX_RECORDS:
         raise VqroError('Agent restore record limit reached', 'too_large')
-    if not create and expected is None and ext.value(key) == record:
+    if not create and expected is None and preconditions is None and ext.value(key) == record:
         return
     version = 0 if create else ext.version(key) if expected is None else expected
     ops = [{'op': 'set', 'key': key, 'value': record, 'expect': version}]
@@ -176,7 +176,8 @@ def put_record(ext, view, record, *, create=False, expected=None):
     previous = ext.value(key)
     if isinstance(previous, dict):
         ops.extend(observe_membership_ops(ext, view, previous, record))
-    result = ext.apply(ops, 'agent-restore: launch/session changed')
+    fences = {'preconditions': preconditions} if preconditions is not None else {}
+    result = ext.apply(ops, 'agent-restore: launch/session changed', **fences)
     values = {op['key']: op['value'] for op in ops}
     for change in result.get('changes', []):
         if change['key'] in values and ext.version(change['key']) <= change['version']:
@@ -1181,9 +1182,14 @@ class Restore:
         rid = value.get('resource')
         if not rid or rid == record.get('resource') or not value.get('agent_binding'):
             return record
-        latest = mapping(self.ext.value(PREFIX + view))
-        if latest.get('resource') == rid:
-            return latest
+        # A command ACK may advance our cache ahead of delayed entry events.
+        # A cached mismatch is not evidence of a fresh human retarget: never let
+        # it downgrade a just-committed configured/testing restore descriptor.
+        actual_binding = self.ext.vqro.call('workspace.get', {'key': 'view/' + view})
+        saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
+        if (actual_binding != row or not saved or saved.get('value') != record
+                or saved.get('version') != self.ext.version(PREFIX + view)):
+            return record  # later ordered observations can reconcile; no write/authority promotion
         source = next((copy.deepcopy(self.ext.value(PREFIX + other)) for other in agent_restore_views(self.ext)
                        if other != view and mapping(self.ext.value(PREFIX + other)).get('resource') == rid), None)
         if source is None:
@@ -1194,7 +1200,8 @@ class Restore:
                       'account': None, 'account_unknown': True, 'account_observation': account_observation(resource),
                       'title': resource.get('title') or resource.get('name') or 'Agent',
                       'principal': resource.get('principal') or facts(resource).get('principal')}
-        put_record(self.ext, view, source)
+        put_record(self.ext, view, source, expected=saved['version'],
+                   preconditions=[{'key': 'view/' + view, 'expect': row['version']}])
         return source
 
     def rescue_restored(self, record, result, epoch):

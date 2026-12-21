@@ -12,7 +12,10 @@ without weakening version checks. A fresh managed worker receives only acknowled
 owner invocation; native parameter construction is fenced to the confirmed settings version. Unconfirmed
 previews are replaceable/expiring UI state, never expiring native claims. This preserves configuration/account
 observation/testing, gives normal confirmed Unpause, and never replays input. Existing attempts and unknown
-ACKs are not reset by new epochs, changed records or presentation supersession. Matching managed session/file
+ACKs are not reset by new epochs, changed records or presentation supersession. The shared binding follower
+now verifies authoritative record/view pairs and fences the view version when adopting a real retarget;
+delayed old entry events cannot downgrade a just-acknowledged descriptor. This also protects existing normal
+restore flows under that interleaving (`research/relay-112-reopen-follow-binding.md`). Matching managed session/file
 holders refuse; outside copies must be quit, not inferred absent from inventory. RED-first owner/race/unknown
 ACK tests and a private actual-SDK/real-Pi check qualify this separately from ordinary live Restart.
 

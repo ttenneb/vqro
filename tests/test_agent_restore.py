@@ -801,10 +801,10 @@ class Tests(unittest.TestCase):
         controller, core = self.public_binding_harness()
         self.resumed = True
         original = self.ext.apply
-        def apply(ops, note):
+        def apply(ops, note, **kwargs):
             if note == 'agent-restore: commit observed runtime and view binding':
                 self.human_rebind(controller)
-            return original(ops, note)
+            return original(ops, note, **kwargs)
         self.ext.apply = apply
         self.done()
         self.policy.reconcile()
