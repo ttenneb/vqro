@@ -21,20 +21,13 @@ backend, live state or release gate is used by these controls.
 
 The existing gate build step records the canonical absolute checkout and HEAD in a small target-local marker.
 A missing, corrupt or different-checkout marker triggers package-scoped cleaning of all workspace members
-before building. Native gates acquire `<target>/.vqro-check.lock` before starting their job and pass it to a
-collection owner outside that job, which retains exclusion until `systemd-run --wait --collect` returns.
-Caller/gate death still triggers native teardown through owner pidfds, but cannot release the collection
-owner's descriptor while close-fds consumers survive. Unit helpers reuse ownership only after verifying the
-native unit, owner PID birth, lock-file inode and exclusive flock descriptor; an environment flag is not proof.
-Unscoped fallback runs retain ordinary inherited-FD workload locking, without a native-collection promise.
-Standalone preparation takes that same lock and reuses an inherited descriptor without unlocking its parent.
-Legacy outer `<target>.lock` wrappers nest in fixed external-then-internal
+before building. The gate now owns `<target>/.vqro-check.lock` across the whole workload, acquired after
+owned-service bootstrap. Standalone preparation takes that same lock and reuses an inherited descriptor
+without unlocking its parent. Legacy outer `<target>.lock` wrappers nest in fixed external-then-internal
 order; internal holders never request the external lock. Contenders report that they are waiting rather than
 running unprotected. Tests cover concurrent gate-style holders, external nesting, standalone contention and
 inherited-descriptor reentrancy. Native owned-service tests also verify lock ownership while active, external
-wrapping across service bootstrap, and lock release after normal or interrupted teardown. A resistant
-close-fds child and an armed contender reproduce premature entry before the correction; gate- and controller-
-death regressions now keep that contender excluded until population-empty/collection. Disposable Python
+wrapping across service bootstrap, and lock release after normal or interrupted teardown; disposable Python
 aliases are allocated only after lock reexec so their cleanup is not bypassed. Same-checkout builds remain warm even when HEAD
 changes; HEAD is diagnostic, not a cold-build policy. Failed cleaning or marker publication fails the build
 step rather than trusting ambiguous artifacts. RED-first tests use fake Cargo and private targets to exercise

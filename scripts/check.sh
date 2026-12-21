@@ -86,9 +86,8 @@ if [ "$CHECK_SYSTEM" = Linux ] && [ -n "${VQRO_CHECK_SUPERVISED:-}" ]; then
 fi
 TARGET=${CARGO_TARGET_DIR:-$REPO/target}
 case "$TARGET" in /*) ;; *) TARGET="$REPO/$TARGET" ;; esac
-# Native jobs use their outside collection owner's verified lock, which outlives
-# gate/descendant FDs and remains held through systemd collection. Unscoped
-# fallback runs hold an inherited lock here through their ordinary workload.
+# Acquire after owned-service bootstrap so the service keeps the descriptor.
+# Every gate holds the target-local lock through build, tests and artifact use.
 # Legacy <target>.lock wrappers nest safely: external first, internal second;
 # nothing holding the internal lock ever requests the external one.
 if ! "$VQRO_PYTHON" "$REPO/scripts/check_target.py" --lock-held "$TARGET"; then
