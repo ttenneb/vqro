@@ -10,6 +10,7 @@ from unittest.mock import patch
 from test_agent_launch_events import EventCore
 from agent_launch import launch, initialize_request_route
 from agent_launch_wait import Launches
+import agent_launch_timing as timing
 from agent_restore import adopt_live_views, PREFIX
 from vqro_ext import VqroError
 from vqro_logs import _event
@@ -18,6 +19,11 @@ NOTICE = 'Setup cut short (unavailable); some steps may have happened. No setup 
 
 
 class DiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        clock = patch.object(timing, 'time', types.SimpleNamespace(monotonic=lambda:0.01))
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def facade(self, callback):
         self.events = []
         ext = types.SimpleNamespace(epoch='fixture-epoch', info={},
@@ -62,6 +68,14 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_other_error_category_is_bounded_unknown(self):
         self.complete_error('forbidden', 'unknown')
+
+    def test_conflict_with_explicit_uncertain_outcome_does_not_claim_rejection(self):
+        manager,record=self.facade(lambda *_,**__: (_ for _ in ()).throw(
+            VqroError('PRIVATE','conflict',data={'outcome':'indeterminate','sent':True})))
+        with self.assertRaises(VqroError):
+            manager.complete(record,{'id':'agent'},deferred=False)
+        self.assertEqual(manager.completed['host']['answer']['setup_diagnostic']['category'],'unknown')
+        self.assertEqual(self.events[0]['error_kind'],'unknown')
 
     def test_record_unconfirmed_is_not_claimed_as_a_failed_rpc(self):
         manager, record = self.facade(lambda *_, **__: {'setup_confirmed':False})
@@ -110,6 +124,20 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(manager.completed['host']['answer']['setup_diagnostic']['category'],'unknown')
         self.assertEqual(len(self.events),1)
 
+    def test_unrecognized_existing_diagnostic_is_reduced_to_closed_constants(self):
+        manager, record = self.facade(lambda *_, **__: {'setup_confirmed':False})
+        record['progress']['setup_diagnostic']={'step':'PRIVATE/path','category':'secret_ref','payload':'PRIVATE'}
+        answer=manager.complete(record,{'id':'agent'},deferred=False)
+        self.assertEqual(answer['setup_diagnostic'],{'step':'unknown','category':'unknown'})
+        self.assertNotIn('PRIVATE',json.dumps(self.events))
+
+    def test_missing_request_context_is_not_fabricated(self):
+        manager, record = self.facade(lambda *_, **__: (_ for _ in ()).throw(VqroError('private','timeout')))
+        del manager.ext.command_diagnostic
+        manager.complete(record,{'id':'agent'},deferred=False)
+        self.assertEqual(len(self.events),1)
+        self.assertNotIn('parent',self.events[0])
+
     def test_success_is_not_given_a_failure_category_or_failure_event(self):
         manager, record = self.facade(lambda *_, **__: {'ready':True,'setup_confirmed':True})
         answer = manager.complete(record, {'id':'agent'}, deferred=False)
@@ -118,6 +146,48 @@ class DiagnosticTests(unittest.TestCase):
 
 
 class AdopterConflictTests(unittest.TestCase):
+    def core(self):
+        ext=EventCore()
+        ext.before_spawn_reply=ext.register_agent
+        return ext
+
+    def start(self, ext, **kwargs):
+        return launch(ext,{'bridge':True,'argv':['fixture']},brand='Pi',
+                      initialize_route=kwargs.pop('initialize_route',lambda _: {'confirmed':True}),**kwargs)
+
+    def test_actual_route_show_and_notice_boundaries_are_attributed(self):
+        for step in ('route','show','launch_notice_setup'):
+            with self.subTest(step=step):
+                ext=self.core()
+                fail=lambda *_,**__: (_ for _ in ()).throw(VqroError('PRIVATE','unavailable'))
+                args={}
+                if step=='route':args['initialize_route']=fail
+                if step=='show':ext.fail_agents=True;args['show_terminal']=fail
+                with patch('agent_notices_setup.finish_launch',side_effect=fail if step=='launch_notice_setup' else
+                           lambda *_: {'notices':{'state':'not set up'}}):
+                    answer=self.start(ext,**args)
+                self.assertEqual(answer['setup_diagnostic'],{'step':step,'category':'rpc_unavailable'})
+                self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
+
+    def test_adopted_or_written_readback_never_authorizes_retry_of_unknown_ack(self):
+        import agent_restore
+        for kind,category in (('unavailable','rpc_unavailable'),('durability_unconfirmed','unknown')):
+            with self.subTest(kind=kind):
+                ext=self.core()
+                original=agent_restore.record_launch
+                calls=[]
+                def unknown(*args,**kwargs):
+                    calls.append(True)
+                    original(*args,**kwargs)
+                    raise VqroError('PRIVATE lost ACK',kind)
+                with patch.object(agent_restore,'record_launch',side_effect=unknown):
+                    answer=self.start(ext)
+                self.assertEqual(answer['notice'],NOTICE)
+                self.assertEqual(answer['setup_diagnostic'],{'step':'restart_metadata','category':category})
+                self.assertEqual(len(calls),1)
+                self.assertIsNotNone(ext.value(PREFIX+'agents-r2'))
+                self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
+
     def test_adopter_wins_exact_record_cas_without_promotion_or_replay(self):
         ext = EventCore()
         def ready():
