@@ -42,7 +42,9 @@ Neither test opened and clicked this confirmation in a rendering client.
 
 ## Fix
 
-- Declare both close panels on extension activation; keep changing text in live content.
+- Declare both close panels on extension activation; keep changing text in live content. Cancel is the first
+  selectable action, then Keep, then Stop, so a fresh Enter only dismisses the confirmation in both clients.
+  Tab wording uses it/them according to the number of programs the close would stop.
 - A terminal's explicit `bridge:true` marker or association as a known agent's host makes its tab/pane close
   presentation-only. Names, argv, busy state and agent-panel placement are not used to guess bridge identity.
   `stop:true` cannot turn this close into a bridge kill. **Stop agent…** remains the explicit stop surface.

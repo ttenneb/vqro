@@ -65,7 +65,7 @@ class ClosePane(unittest.TestCase):
         self.assertEqual(popup["title"], "Close pane?")
         self.assertEqual(popup["items"][0]["text"], "cargo is still running.")
         choices = {i["text"]: i["args"] for i in popup["items"] if "command" in i}
-        self.assertEqual(list(choices), ["Close and stop it", "Keep it running, close the pane", "Cancel"])
+        self.assertEqual(list(choices), ["Cancel", "Keep it running, close the pane", "Close and stop it"])
         self.assertTrue(all("input" not in i for i in popup["items"]), "mouse-only")
         self.assertEqual(self.close(1, "term-r3", **choices["Cancel"]), {"client": {"close": True}})
         self.assertEqual((kills(self.core), self.views()[1]), ([], "term-r3"))
@@ -104,7 +104,7 @@ class ClosePane(unittest.TestCase):
         self.assertIn("popup", reply["client"])
         popup = self.core.live["panes.close-confirm"]
         self.assertEqual(popup["items"][0]["text"], "Pi r5 is working on a reply. Closing stops it; 2 queued messages will not be sent.")
-        self.assertEqual([i["text"] for i in popup["items"] if "command" in i], ["Stop and close", "Keep running, just close the pane", "Cancel"])
+        self.assertEqual([i["text"] for i in popup["items"] if "command" in i], ["Cancel", "Keep running, just close the pane", "Stop and close"])
         self.close(3, "agents-r5", stop=True)
         self.assertEqual([a for m, a in self.core.calls if m == "agents.stop"], [{"resource": "r5", "confirm": True, "how": "auto"}])
         # The human's choice (a): an idle agent stops and closes without asking.
@@ -127,7 +127,7 @@ class ClosePane(unittest.TestCase):
         self.assertIn("agents-r6", self.views())
         items = self.core.live["panes.close-confirm"]["items"]
         self.assertEqual(items[0]["text"], "Couldn't stop it: no graceful stop")
-        self.assertEqual([i["text"] for i in items if "command" in i], ["Keep running, just close the pane", "Cancel"])
+        self.assertEqual([i["text"] for i in items if "command" in i], ["Cancel", "Keep running, just close the pane"])
 
 
 class CloseTab(unittest.TestCase):
@@ -248,6 +248,17 @@ class CloseTab(unittest.TestCase):
         mark_once(self.core, "tabs: close")
         self.close(stop=True)
         self.assertEqual([t["title"] for t in self.core.value("layout/main")["tabs"]], ["edit"])
+
+    def test_a_single_running_program_uses_singular_actions_and_defaults_to_cancel(self):
+        self.core.resources['r1']['state'] = 'finished'
+        self.close()
+        actions = [row['text'] for row in self.core.live['tabs.close-confirm']['items'] if 'command' in row]
+        self.assertEqual(actions, ['Cancel', 'Keep it running, close the tab', 'Close and stop it'])
+
+    def test_multiple_running_programs_use_plural_actions_and_default_to_cancel(self):
+        self.close()
+        actions = [row['text'] for row in self.core.live['tabs.close-confirm']['items'] if 'command' in row]
+        self.assertEqual(actions, ['Cancel', 'Keep them running, close the tab', 'Close and stop them'])
 
     def test_keep_closes_the_tab_and_leaves_its_programs_running(self):
         self.close(keep=True)

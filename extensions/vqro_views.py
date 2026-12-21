@@ -215,13 +215,15 @@ def guard_close_ops(ops, guards):
 
 
 def confirm_popup(ext, view, title_, reasons, command, args, stop_label, keep_label, problem=None):
-    """Publish the close confirmation: what is running, then mouse-only choices. Each runs `command` again with
-    `stop`, `keep` or `cancel` (and the popup's own context, so it acts on the same pane or tab)."""
+    """Publish the close confirmation with Cancel as its non-destructive keyboard default.
+
+    Each choice runs `command` with the same pane/tab context and stop, keep or cancel.
+    """
     items = [{"type": "text", "text": problem, "style": "error"}] if problem else []
     items += [{"type": "text", "text": reason, "style": "warn"} for reason in reasons]
+    items += [{"text": "Cancel", "style": "dim", "command": command, "args": dict(args, cancel=True)},
+              {"text": keep_label, "command": command, "args": dict(args, keep=True)}]
     if not problem:
         items.append({"text": stop_label, "style": "error", "command": command, "args": dict(args, stop=True)})
-    items += [{"text": keep_label, "command": command, "args": dict(args, keep=True)},
-              {"text": "Cancel", "style": "dim", "command": command, "args": dict(args, cancel=True)}]
     ext.publish(view, {"title": title_, "items": items})
     return {"client": {"popup": {"view": view, "width": 64}}}

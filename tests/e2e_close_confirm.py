@@ -81,10 +81,19 @@ class CloseE2E(StopE2E):
         self.wait(lambda: self.shown('term-' + rid), 'control tab shown')
         self.ui_frame(f'{command}-{keep}-control', 'close-control')
         self.ui_command(command, 'Close a tab' if command == 'tabs.close' else 'Close a pane')
-        stop_label = 'Close and stop them' if command == 'tabs.close' else 'Close and stop it'
-        keep_label = 'Keep them running, close the tab' if command == 'tabs.close' else 'Keep it running, close the pane'
+        stop_label = 'Close and stop it'
+        keep_label = 'Keep it running, close the tab' if command == 'tabs.close' else 'Keep it running, close the pane'
         frame = self.ui_frame(f'{command}-{keep}-confirmation', stop_label, keep_label)
         assert self.resource(rid)['state'] == 'live', 'opening the popup must not stop the program'
+        self.ui('send-keys', '-t', 'ui:0.0', 'Enter')
+        self.wait(lambda: stop_label not in self.ui('capture-pane', '-p', '-t', 'ui:0.0'),
+                  'fresh confirmation Enter dismisses the popup')
+        assert self.shown('term-' + rid), 'fresh confirmation Enter removed the tab/pane'
+        assert self.resource(rid)['state'] == 'live', 'fresh confirmation Enter stopped the program'
+        self.log.append({'fresh_enter': 'PASS', 'client': self.args.client,
+                         'command': command, 'resource': rid, 'effect': 'cancel only'})
+        self.ui_command(command, 'Close a tab' if command == 'tabs.close' else 'Close a pane')
+        frame = self.ui_frame(f'{command}-{keep}-reopened', stop_label, keep_label)
         self.click(frame, keep_label if keep else stop_label)
         self.wait(lambda: not self.shown('term-' + rid), 'clicked confirmation removes view')
         if keep:

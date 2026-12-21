@@ -300,7 +300,8 @@ def close_tab(args):
         if rid not in still and not agent_bridge(ext, rid) and not ended(ext.resources.get(rid))))
     name = tabs["tabs"][i].get("title") or "tab"
     confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={'_close_targets': targets},
-                   stop_label="Close and stop them", keep_label="Keep them running, close the tab")
+                   stop_label="Close and stop it" if len(ending) == 1 else "Close and stop them",
+                   keep_label="Keep it running, close the tab" if len(ending) == 1 else "Keep them running, close the tab")
     if ending and not args.get("stop"):
         reasons = [why for why in (busy(ext, rid) for rid in ending) if why]
         if reasons:
