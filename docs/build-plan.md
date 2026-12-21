@@ -1,5 +1,17 @@
 # Build plan
 
+## Oversized Pi record activity and status item (2026-12-21, candidate)
+
+Unknown native activity no longer becomes coarse working: Pi publishes the existing nullable status, and the
+sidebar uses the same v0 agent activity as its pane. Prefix-only oversized-record projection preserves known
+small fields and bounded message/tool beginnings without reading the suffix or raising transport limits.
+Recognized content retains run/compaction evidence until real native settlement; unknown/response loss stays
+conservative. A bounded coalesced get_state restores activity separately from stats. Size notices are one
+collapsed status item, never essential or a trailing warning; tool rows retain a size badge and repeated native
+tool messages do not duplicate completed calls. Targeted Rust/Python tests and a private real-core fake-Pi
+aggregate/tool-result run cover the repair. The authorized r298 read and all boundaries are documented in
+`research/relay-114-oversized-record-status.md`. No release gate, live restart or installation is part of this task.
+
 ## Restart UI-envelope compatibility (2026-12-21, candidate)
 
 Relay108's real r276 refusal was a UI layout envelope reaching protected exact semantic fields, before native
