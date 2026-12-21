@@ -17,6 +17,7 @@ class FakeCore:
         self.inputs, self.titles = {}, {}
         self.providers = {"other": {"name": "other", "capabilities": {"agent."+op: {} for op in OPS}}}
         self.calls, self.notices, self.transactions = [], [], []
+        self.logs = []  # Extension.log lines (diagnostics only), kept so background workers can log in tests
         self.notice_changed = threading.Condition()
         self.launch_count = 0
         self.vqro = self
@@ -41,6 +42,11 @@ class FakeCore:
 
     def caller(self):
         return self.caller_record
+
+    def log(self, *a):
+        # Same signature as Extension.log; recorded instead of printed so a background worker's
+        # diagnostic never crashes the thread (it did: AttributeError in agents-restarts).
+        self.logs.append(' '.join(str(part) for part in a))
 
     # The real cache readers: they use only value().
     layout_settings = Extension.layout_settings
