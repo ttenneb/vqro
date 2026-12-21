@@ -70,6 +70,62 @@ class AgentsPanelRealContract(unittest.TestCase):
                 sandbox.cleanup()
             self.assertEqual(sandbox.leftovers, [], 'private core must leave no processes behind')
 
+    def test_native_activity_states_pass_real_publication_contract(self):
+        binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug' / 'vqro'
+        if not binary.is_file():
+            self.skipTest('build vqro before checking the real panel publication contract')
+        fixture = source.AgentPane()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.make_v0()
+        resource = fixture.core.resources['r2']
+        with tempfile.TemporaryDirectory(prefix='vpa-') as directory:
+            sandbox = Sandbox(EXT, {'entries': {}}, binary=binary, root=Path(directory) / 's')
+            try:
+                sandbox.prepare().start()
+                for placement in ('ordinary', 'stack'):
+                    for mode in ('summary', 'show'):
+                        node = {'view': 'agents-r2'}
+                        fixture.core.entries['doc/agents/view/r2'] = {'version': 1, 'value': {
+                            'values': {'thinking': mode, 'tools': mode}}}
+                        if placement == 'stack':
+                            fixture.core.entries['doc/profile/activity'] = {'version': 1, 'value': {
+                                'values': {'thinking': mode, 'tools': mode}}}
+                            node = {'presentation': 'stack', 'id': 's', 'title': 'Activity contract',
+                                    'profiles': {'agent-view': 'doc/profile/activity'},
+                                    'tabs': [{'id': 'a', 'title': 'Agent', 'node': node}]}
+                        fixture.core.entries['layout/activity'] = {'version': 1, 'value': node}
+                        for phase in ('idle', 'thinking', 'tools', 'writing', 'waiting', 'finished'):
+                            with self.subTest(placement=placement, mode=mode, phase=phase):
+                                values = {('message', 'u'): {'position': 0, 'role': 'user', 'final': True,
+                                                             'content': source.text('Inspect')}}
+                                if phase != 'idle':
+                                    values['message', 'thought'] = {'position': 1, 'role': 'thought',
+                                        'final': phase != 'thinking', 'content': source.text('Native reasoning')}
+                                if phase in ('tools', 'writing', 'waiting', 'finished'):
+                                    values['tool', 'tool'] = {'position': 2, 'title': 'read',
+                                        'status': 'running' if phase == 'tools' else 'completed'}
+                                if phase in ('writing', 'waiting', 'finished'):
+                                    values['message', 'reply'] = {'position': 3, 'role': 'assistant',
+                                        'final': phase != 'writing', 'content': source.text('Native reply')}
+                                resource['data']['agent'].update(state=('requires_action' if phase == 'waiting'
+                                    else 'idle' if phase in ('idle', 'finished') else 'running'))
+                                fixture.feed(source.snapshot(values))
+                                panel = fixture.agents.panel(resource)
+                                spinning = [row for row in panel['items'] if row.get('spinner')]
+                                expected = {'thinking': 'thinking:thought' if mode == 'summary' else 'th:thought',
+                                            'tools': 'g:tool' if mode == 'summary' else 't:tool', 'writing': 'turn:u'}
+                                self.assertEqual([row['id'] for row in spinning], [expected[phase]] if phase in expected else [])
+                                for row in spinning:
+                                    self.assertEqual(row['style'], 'plain')
+                                    self.assertTrue(row['essential'])
+                                    self.assertNotEqual(row.get('compact'), 'omit')
+                                self.assertNotIn('working:', json.dumps(panel))
+                                sandbox.client.call('view.publish', {'view': 'native-activity', 'content': panel})
+            finally:
+                sandbox.cleanup()
+            self.assertEqual(sandbox.leftovers, [], 'private core must leave no processes behind')
+
     def test_chunked_thought_panel_passes_real_publication_contract(self):
         binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug' / 'vqro'
         if not binary.is_file():

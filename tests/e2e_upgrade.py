@@ -592,7 +592,7 @@ class Upgrade:
                                 self.tmux('send-keys', '-t', 'upgrade', 'm')
                                 def summary_visible():
                                     pane = '\n'.join(line[left:right] for line in self.screen().splitlines())
-                                    return pane if 'Activity' in pane else None
+                                    return pane if 'Tool Use' in pane else None
                                 pane_text = wait(summary_visible, 8)
                                 self.check(name + ' renders collapsed summary, not inline steps',
                                            not re.search(r'Step [0-9]+', pane_text), pane_text)

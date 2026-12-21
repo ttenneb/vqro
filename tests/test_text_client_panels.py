@@ -141,23 +141,23 @@ class TextPanels(unittest.TestCase):
         self.assertIn('Working', lines)
         self.assertNotIn('⠋', lines)
 
-    def test_transcript_working_renders_after_output_and_before_input(self):
+    def test_transcript_activity_uses_existing_heading_before_input(self):
         import agent_transcript as transcript
         names = transcript.Names({'r': {'name': 'Pi', 'data': {'agent': {
             'lifecycle': 'live', 'state': 'running'}}}}, 'r')
         entities = {('message', 'reply'): (1, {'position': 1, 'role': 'assistant',
-                    'content': [{'type': 'text', 'text': 'Newest output'}]})}
+                    'final': False, 'content': [{'type': 'text', 'text': 'Newest output'}]})}
         rows = transcript.rows(entities, names)
         c = client({'follow': True, 'items': [
             {'id': 'compose', 'type': 'composer', 'pin': 'bottom', 'placeholder': 'Message Pi',
              'command': 'agents.send'}, *rows]})
         lines = '\n'.join(c.handle('view p'))
-        self.assertEqual(lines.count('Working'), 1)
-        self.assertLess(lines.index('Newest output'), lines.index('Working'))
-        self.assertLess(lines.index('Working'), lines.index('Message Pi'))
-        self.assertNotIn('Pi · Working', lines)
+        self.assertNotIn('Working', lines)
+        self.assertEqual(lines.count('Writing'), 1)
+        self.assertLess(lines.index('Writing'), lines.index('Newest output'))
+        self.assertLess(lines.index('Newest output'), lines.index('Message Pi'))
         listed = [row for row in c.listed if not row.get('bottom')]
-        self.assertEqual(listed[-1]['id'], 'working:partial')
+        self.assertFalse(any(row.get('id', '').startswith('working:') for row in listed))
 
     def test_current_row_has_a_text_marker_without_a_current_badge(self):
         c = client({"items": [

@@ -191,7 +191,7 @@
               }
             ],
             "text": "Step 2 · ✓ read   file-0\noutput 0",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 0",
             "expanded": false,
             "type": "text",
@@ -244,7 +244,7 @@
               }
             ],
             "text": "Step 3 · ✓ read   file-1\noutput 1",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 1",
             "expanded": false,
             "type": "text",
@@ -627,7 +627,7 @@
               }
             ],
             "text": "Step 2 · ✓ read   file-0\noutput 0",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 0",
             "expanded": false,
             "type": "text",
@@ -680,7 +680,7 @@
               }
             ],
             "text": "Step 3 · ✓ read   file-1\noutput 1",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 1",
             "expanded": false,
             "type": "text",
@@ -921,7 +921,7 @@
               }
             ],
             "text": "Step 2 · ✓ read   file-0\noutput 0",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 0",
             "expanded": false,
             "type": "text",
@@ -974,7 +974,7 @@
               }
             ],
             "text": "Step 3 · ✓ read   file-1\noutput 1",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 1",
             "expanded": false,
             "type": "text",
@@ -1165,7 +1165,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 2 tools",
+            "text": "Tool Use · 2 tools",
             "badges": [
               {
                 "text": "✓ read ×2",
@@ -1830,7 +1830,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 2 tools",
+            "text": "Tool Use · 2 tools",
             "badges": [
               {
                 "text": "✓ read ×2",
@@ -2258,7 +2258,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 2 tools",
+            "text": "Tool Use · 2 tools",
             "badges": [
               {
                 "text": "✓ read ×2",
@@ -3484,7 +3484,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 2 tools",
+            "text": "Tool Use · 2 tools",
             "badges": [
               {
                 "text": "✓ read ×2",
@@ -4149,7 +4149,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 2 tools",
+            "text": "Tool Use · 2 tools",
             "badges": [
               {
                 "text": "✓ read ×2",
@@ -4577,7 +4577,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 2 tools",
+            "text": "Tool Use · 2 tools",
             "badges": [
               {
                 "text": "✓ read ×2",
@@ -5142,7 +5142,7 @@
               }
             ],
             "text": "Step 2 · ✓ read   file-0\noutput 0",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 0",
             "expanded": false,
             "type": "text",
@@ -5195,7 +5195,7 @@
               }
             ],
             "text": "Step 3 · ✓ read   file-1\noutput 1",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 1",
             "expanded": false,
             "type": "text",
@@ -5578,7 +5578,7 @@
               }
             ],
             "text": "Step 2 · ✓ read   file-0\noutput 0",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 0",
             "expanded": false,
             "type": "text",
@@ -5631,7 +5631,7 @@
               }
             ],
             "text": "Step 3 · ✓ read   file-1\noutput 1",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 1",
             "expanded": false,
             "type": "text",
@@ -5872,7 +5872,7 @@
               }
             ],
             "text": "Step 2 · ✓ read   file-0\noutput 0",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 0",
             "expanded": false,
             "type": "text",
@@ -5925,7 +5925,7 @@
               }
             ],
             "text": "Step 3 · ✓ read   file-1\noutput 1",
-            "style": "plain",
+            "style": "dim",
             "copy": "output 1",
             "expanded": false,
             "type": "text",
@@ -7048,7 +7048,7 @@
           },
           {
             "id": "g:0",
-            "text": "Activity · 24 tools",
+            "text": "Tool Use · 24 tools",
             "badges": [
               {
                 "text": "✓ read ×24",

@@ -1051,7 +1051,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
     run = tools[0][0]
     table = inline_table("agents.tools", {"run": run,
                          **({"resource": resource, "selected_resource": resource} if resource else {})})
-    return {"id": group_id, "text": "Activity · " + " · ".join(summary), "badges": badges, **table,
+    return {"id": group_id, "text": "Tool Use · " + " · ".join(summary), "badges": badges, **table,
             "menu": [{"label": "Tools of this turn as a table…", **{k: table["actions"][0][k] for k in ("command", "args")}}],
             "child_table": {"columns": ACTIVITY_COLUMNS, "max_width": 128},
             "children": children, "expanded": False}
@@ -1960,7 +1960,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     waiting = any(kind == "request" and isinstance(value, dict) and value.get("status") == "pending"
                   for (kind, _), (_, value) in entities.items())
     blocks = []
-    working = None
+    active_header = None
 
     def ordinary_message(eid, value):
         if value.get("role") == "user" and value.get("final") is False and names.sender(value)[2] == "user":
@@ -2022,20 +2022,20 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         return row
 
     def turn(items, boundary, latest=False):
-        nonlocal working
+        nonlocal active_header
         # A message's final flag ends that message, not the turn: tools/thinking may follow.
         # Native foreground state is authoritative; only older runtimes without it use status/final.
         resource = names.resources.get(names.agent, {})
         data = resource.get("data") if isinstance(resource.get("data"), dict) else {}
         facts = data.get("agent") if isinstance(data.get("agent"), dict) else {}
         status = resource.get("status") if isinstance(resource.get("status"), dict) else {}
+        incomplete = facts.get("incomplete") if isinstance(facts.get("incomplete"), list) else []
         if turn_active is not None:
             active = turn_active is True
         elif isinstance(facts.get("state"), str):
             active = facts.get("lifecycle") == "live" and facts["state"] == "running"
             availability = facts.get("availability") if isinstance(facts.get("availability"), dict) else {}
             active = active and availability.get("state") != "blocked"
-            incomplete = facts.get("incomplete") if isinstance(facts.get("incomplete"), list) else []
             active = active and not any(field in incomplete for field in ("state", "lifecycle"))
         elif isinstance(status.get("state"), str):
             active = status["state"] in ("working", "running")
@@ -2043,7 +2043,13 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             active = any(kind == "message" and value.get("role") == "assistant" and value.get("final") is False
                          for _, kind, _, value in items)
         active = latest and active and not waiting and resource.get("available") is not False and facts.get("lifecycle", "live") == "live"
-        if not items and not active:
+        # Missing/incomplete state or unavailable transport is not a runtime wait.
+        # Scoped callers never inherit the parent's foreground facts.
+        reported_wait = latest and (waiting or (turn_active is None and (
+            (facts.get("state") == "requires_action" and facts.get("lifecycle") == "live"
+             and not any(field in incomplete for field in ("state", "lifecycle")))
+            or (not facts and status.get("state") in ("blocked", "waiting")))))
+        if not items and not active and not reported_wait:
             return
         result, hidden, retries = [], {}, []
         thoughts = next((thinking[eid] for _, kind, eid, _ in items if kind == "message" and eid in thinking), [])
@@ -2052,6 +2058,29 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
                    and content_rows(value.get("content"))]
         first_reply = replies[0] if replies else {}
+        # Native item state, in native timeline order, identifies the observed phase.
+        # A final message is not still thinking/writing just because its turn runs.
+        phase, current_id = None, None
+        messages = [eid for _, kind, eid, value in items if kind == "message" and value.get("role") in ("assistant", "thought")]
+        latest_message = messages[-1] if messages else None
+        if active:
+            for _, kind, eid, value in items:
+                if kind == "tool" and value.get("status") == "running":
+                    phase, current_id = "tools", eid
+                elif kind == "message" and eid == latest_message and value.get("final") is False:
+                    phase, current_id = None, eid
+                    if value.get("role") == "thought":
+                        phase = "thinking" if eid in thought_by_id else None
+                    else:
+                        for part in reversed(value.get("content") or []):
+                            if not isinstance(part, dict):
+                                continue
+                            if part.get("type") in THOUGHT_BLOCKS and eid in thought_by_id:
+                                phase = "thinking"
+                                break
+                            if part.get("type") == "text" and part.get("text"):
+                                phase = "writing"
+                                break
         started = False
 
         def flush_hidden():
@@ -2077,7 +2106,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             if tools and view["tools"] == "summary":
                 group = group_row(tools, cwd, names.agent, available, pager, "activity:" + boundary)
                 values = [value for _, value in tools]
-                group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
+                group["text"], group["style"] = summary_text("Tool Use", values, view["summary"], len(values)), "dim"
                 failed = sum(value.get("status") == "failed" for value in values)
                 if failed:
                     group["text"] += f" · {failed} failed"
@@ -2170,14 +2199,34 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     if result and result[-1].get("text"):
                         result.append({"type": "text", "text": ""})
                     result.extend(rows_)
-        if active:
-            begin()  # native turn started before its first message/tool arrived
-            # One selectable, unpinned tail row: End/follow sees it; scrolling away hides it.
-            # Turn identity stays fixed as replies/tools grow, without changing header/selection text.
-            working = {"id": "working:" + boundary, "text": "Working", "style": "dim", "spinner": True,
-                       **({"compact": "omit"} if presentation else {})}
+        if active or reported_wait:
+            begin()  # native turn started/waited before its first output arrived
         end_retries()
         flush_hidden()
+        header = next((row for row in result if row.get("id") == "turn:" + boundary), None)
+        if reported_wait and header is not None:
+            header["text"] += " · Waiting"
+        # Finished history is dim independently of spinner support. Mark only the
+        # visible phase row: a folded summary, or the individual step in Show mode.
+        for row in result:
+            if row.get("id", "").startswith(("th:", "t:")):
+                row["style"] = "dim"
+                if "column_styles" in row:
+                    row["column_styles"] = ["dim"] * len(row["column_styles"])
+        if active and header is not None:
+            if phase == "writing":
+                header["text"] += " · Writing"
+            target = header
+            if phase in ("thinking", "tools") and view[phase] != "hide":
+                identity = (("thinking:" + thoughts[0][0] if phase == "thinking" else "g:" + tools[0][0])
+                            if view[phase] == "summary" else ("th:" if phase == "thinking" else "t:") + current_id)
+                target = next((row for row in result if row.get("id") == identity), header)
+            target.update(spinner=True, style="plain", essential=True)
+            target.pop("compact", None)  # adaptive fitting must not discard the active-turn signal
+            if "column_styles" in target:
+                target["column_styles"] = ["plain"] * len(target["column_styles"])
+            active_header = dict(header, spinner=True, style="plain", essential=True)
+            active_header.pop("compact", None)
         if result:
             blocks.append(result)
 
@@ -2233,9 +2282,18 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         shown.insert(0, dict(HISTORY_GAP))
     if pager is not None:
         pager.finish()
-    result = startup + shown + ([working] if working else [])
+    if active_header is not None and not any(row.get("spinner") for row in shown):
+        # Bounded history/paging may omit the native phase row. Keep the existing
+        # turn heading as the activity signal, never synthesize a Working row.
+        header = next((row for row in shown if row.get("id") == active_header["id"]), None)
+        if header is None:
+            shown.insert(0, active_header)  # fits the reserved coverage/header allowance
+        else:
+            header.update(spinner=True, style="plain", essential=True)
+            header.pop("compact", None)
+    result = startup + shown
     if presentation:
-        for row in shown + ([working] if working else []):
+        for row in shown:
             # Authored coverage/budget notices stay outside the fitted tail. Clients
             # never have to infer a disclosure's importance from its words.
             if not row.get("essential") and row.get("group") != COVERAGE_GROUP:

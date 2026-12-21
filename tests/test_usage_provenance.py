@@ -73,13 +73,14 @@ class ActivityUsageTests(unittest.TestCase):
         self.feed(test_agent_pane.snapshot(test_agent_pane.CONVERSATION))
         content = self.agents.panel(self.core.resources['r2'])
         self.assertFalse(any(row.get('id') == 'usage-sample' for row in content['items']))
-        # Runtime state, not token count, drives Working. Native tool entities render independently.
+        # Runtime state, not token count, drives activity on an existing row.
         text = str(content)
-        self.assertIn('Working', text)
+        self.assertTrue(any(row.get('spinner') for row in content['items']))
+        self.assertNotIn('Working', text)
         self.assertIn('↑0 ↓0', text)
         base_text = str(test_agent_pane.base(content['items']))
         self.assertNotIn('last observed', base_text)
-        self.assertIn('Working', base_text)
+        self.assertIn('spinner', base_text)
         self.assertNotIn('may update after the turn', base_text)
         options = self.agents.gear_panel(self.core.resources['r2'])
         self.assertIn('last observed', str(options))

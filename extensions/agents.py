@@ -741,13 +741,6 @@ def broken_panel(r, error):
          + label(f"{type(error).__name__}: {error}", 300) + "). Other agents are unaffected; it redraws on the next update."}]}
 
 
-def working_at_end(items):
-    """Keep the transcript's activity after supplemental notices/work, before the rendered pinned controls."""
-    working = [row for row in items if row.get("id", "").startswith("working:")]
-    if working:
-        items[:] = [row for row in items if not row.get("id", "").startswith("working:")] + working
-
-
 def selected_panel(content):
     """Pin dialog actions to their displayed resource without interpreting view names.
 
@@ -2182,7 +2175,6 @@ class Agents:
             if kind == "request" and isinstance(request, dict) and request.get("child") == child:
                 rows.append({"type": "text", "style": "warn", "text": "Request: " + label(request.get("title") or eid)})
         rows += agent_work.work_rows(entities, r["id"], scope=child)
-        working_at_end(rows)
         return selected_panel({"title": name + " · scoped child", "follow": True, "search": True, "items": rows})
 
     def child_view(self, args):
@@ -3367,7 +3359,6 @@ class Agents:
             # After `essential` is final: never publish an optional variant the core would refuse
             # (it rejects the whole panel, composer included). See agent_transcript.
             agent_transcript.enforce_presentation_contract(content["items"])
-        working_at_end(content["items"])
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
         if size > bound:  # reserve the disclosure before dropping oldest rows; keep input context intact

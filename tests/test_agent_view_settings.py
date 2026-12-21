@@ -81,8 +81,9 @@ class ViewModes(unittest.TestCase):
         self.assertLess(second, texts.index('AFTER'))
         for index, eid in ((first, 'first'), (second, 'second')):
             expected = transcript.tool_row(eid, self.values['tool', eid], '/work')
-            for key in ('id', 'columns', 'children', 'copy', 'style'):
+            for key in ('id', 'columns', 'children', 'copy'):
                 self.assertEqual(rows[index].get(key), expected.get(key))
+            self.assertEqual(rows[index]['style'], 'dim', 'finished inline tools are history')
             self.assertTrue(rows[index]['text'].startswith('Step '))
 
     def test_inline_order_uses_positions_not_dictionary_insertion_order(self):
@@ -110,7 +111,7 @@ class ViewModes(unittest.TestCase):
         old = transcript.group_row(runs['first'], '/work', 'r2', available)
         self.assertEqual({k: v for k, v in group.items() if k not in ('text', 'style')},
                          {k: v for k, v in old.items() if k not in ('text', 'style')})
-        self.assertEqual(group['text'], transcript.summary_text('Activity',
+        self.assertEqual(group['text'], transcript.summary_text('Tool Use',
                          [self.values['tool', 'first'], self.values['tool', 'second']], transcript.DEFAULT_VIEW['summary'], 2) + ' · 1 failed')
         self.assertFalse(group['expanded'])
         self.assertEqual(group['actions'][0]['command'], 'agents.tools')

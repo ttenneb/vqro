@@ -174,7 +174,7 @@ class TranscriptRows(unittest.TestCase):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
         self.assertEqual(headers[0].split(" · ")[0], "Message from unknown sender", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
-        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi"], "thinking has no label of its own")
+        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi · Writing"], "thinking has no label of its own")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
@@ -244,7 +244,8 @@ class TranscriptRows(unittest.TestCase):
         self.assertTrue(any(r.get("id") == "m:u1" for r in self.rows(sent)),
                         "an empty message with a delivery receipt keeps its line, without a redundant suffix")
         self.assertIn("Pi", texts, "an active turn keeps one header, not an empty reply placeholder")
-        self.assertEqual(texts[-1], "Working")
+        self.assertEqual(texts[-1], "Pi")
+        self.assertTrue(next(row for row in self.rows(empty) if row.get('id') == 'turn:partial')['spinner'])
         self.assertFalse(any(r.get('id') == 'm:m1' for r in self.rows(empty)))
 
     def test_historical_extra_has_no_tag_or_different_brightness(self):
@@ -328,9 +329,9 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(linked[0]["style"], "link")
 
     def test_tool_calls_are_one_line_each_under_one_collapsed_activity_line(self):
-        """Redesign (mockup rev 3, reply-13): Activity collapsed, one line per tool, readable arguments, output cut."""
-        group = next(r for r in self.rows() if r.get("text", "").startswith("Activity"))
-        self.assertEqual((group["text"], group["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
+        """Tool Use collapsed, one line per tool, readable arguments, output cut."""
+        group = next(r for r in self.rows() if r.get("text", "").startswith("Tool Use"))
+        self.assertEqual((group["text"], group["expanded"]), ("Tool Use · 4.8s · 2 tools · 1 failed", False))
         self.assertEqual([b["text"] for b in group["badges"]], ["✓ read", "✗ bash"])
         header, read, test = group["children"]
         self.assertEqual(header["columns"], ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output"])
@@ -406,7 +407,7 @@ class TranscriptRows(unittest.TestCase):
         """Mockup Screens A and C: an Activity continues the agent's block, or the reply's label moves above it."""
         texts = [r.get("text") for r in self.rows()]
         i = texts.index("Let me look.\nFirst the CI log.")
-        self.assertLess(texts.index('Activity · 4.8s · 2 tools · 1 failed'), i, 'one summary is at the top')
+        self.assertLess(texts.index('Tool Use · 4.8s · 2 tools · 1 failed'), i, 'one summary is at the top')
         self.assertIn('First the CI log.', json.dumps(self.rows()))
         work_first = {("tool", "t1"): dict(CONVERSATION[("tool", "t1")], position=1),
                       ("message", "a"): {"position": 2, "role": "assistant", "final": True, "content": text("Done.")}}
@@ -419,11 +420,11 @@ class TranscriptRows(unittest.TestCase):
             shown = self.rows(snapshot)
             self.assertTrue(shown[0]["text"].startswith("Pi"))
             self.assertEqual(shown[1]["id"], streaming[1]["id"], "Activity never crosses the label")
-        self.assertEqual([r.get("text") for r in self.rows(work_first)], ["Pi", "Activity · 0.2s · 1 tool", "", "Done."])
+        self.assertEqual([r.get("text") for r in self.rows(work_first)], ["Pi", "Tool Use · 0.2s · 1 tool", "", "Done."])
         again = {**work_first, ("tool", "t2"): dict(CONVERSATION[("tool", "t1")], position=3),
                  ("message", "b"): {"position": 4, "role": "assistant", "final": True, "content": text("Next.")}}
         self.assertEqual([r.get("text") for r in self.rows(again)],
-                         ["Pi", "Activity · 0.2s · 2 tools", "", "Done.", "", "Next."],
+                         ["Pi", "Tool Use · 0.2s · 2 tools", "", "Done.", "", "Next."],
                          "one turn header and summary, distinct first-line reply disclosures")
 
     def test_your_messages_and_other_senders_are_cards_replies_stay_plain(self):
@@ -469,7 +470,7 @@ class TranscriptRows(unittest.TestCase):
                                      view=agent_transcript.view_settings({"tools": "summary"}))
         self.assertLessEqual(len(json.dumps(rows).encode()), agent_transcript.BUDGET)
         self.assertIn("Why is the build red?", [r.get("text") for r in base(rows)], "the older conversation survives")
-        group = next(r for r in rows if r.get("text", "").startswith("Activity"))
+        group = next(r for r in rows if r.get("text", "").startswith("Tool Use"))
         rest = group["children"][2]["children"][-1]["children"]
         self.assertEqual(len(rest), agent_transcript.HIDDEN_ROWS + 1)
         self.assertTrue(rest[-1]["text"].endswith("more lines not shown here"))
@@ -483,7 +484,7 @@ class TranscriptRows(unittest.TestCase):
         rows = agent_transcript.rows({k: (1, v) for k, v in reads.items()}, names, "all_retained",
                                      agent_transcript.view_settings({"tools": "summary"}))
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), agent_transcript.BUDGET)
-        group = next(r for r in rows if r.get("text", "").startswith("Activity · 40 tools"))
+        group = next(r for r in rows if r.get("text", "").startswith("Tool Use · 40 tools"))
         self.assertRegex(group["children"][1]["text"], r"^… \d+ earlier steps not shown here \(pane limit\)$")
         self.assertEqual(group["children"][-1]["text"], "✓ read   file-39.txt", "the newest step is kept")
 
@@ -583,8 +584,8 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(agent_transcript.group_row([('t1', timed)])['children'][1]['column_sort'][5], 25)
 
     def test_tool_lines_carry_aligned_cells_and_the_activity_opens_a_turn_table(self):
-        """Cards/table slice (the human's relay-12 answers): tool lines line up; Activity → [Table] of this turn only."""
-        group = next(r for r in self.rows() if r.get("text", "").startswith("Activity"))
+        """Tool lines line up; Tool Use → [Table] of this turn only."""
+        group = next(r for r in self.rows() if r.get("text", "").startswith("Tool Use"))
         header, read, test = group["children"]
         self.assertEqual((read["columns"][1:3], test["columns"][1:3]), (["read", "ci.yml"], ["bash", "npm test"]))
         self.assertEqual([read["columns"][3], read["columns"][5]], ["✓ completed", "200 ms"])
@@ -690,8 +691,8 @@ class ViewSettings(unittest.TestCase):
         self.assertEqual(thinking["text"], "Thinking · " + agent_transcript.when(1_763_600_060_000) + " · 1.2k tokens")
         self.assertFalse(thinking["expanded"])
         self.assertIn("┊ Config change, not code.", [c.get("text") for c in thinking["children"]], "one expand away")
-        tools = self.find(rows, "Activity ·")
-        self.assertEqual((tools["text"], tools["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
+        tools = self.find(rows, "Tool Use ·")
+        self.assertEqual((tools["text"], tools["expanded"]), ("Tool Use · 4.8s · 2 tools · 1 failed", False))
         lines = self.rows(thinking="summary", summary=["lines", "words"])
         self.assertEqual(self.find(lines, "Thinking ·")["text"], "Thinking · 1 lines · Config change, not code.…")
 
@@ -700,7 +701,7 @@ class ViewSettings(unittest.TestCase):
         texts = [r.get("text") for r in rows]
         self.assertIn("· hidden: 2 tools", texts)
         self.assertIn("· hidden: 1 thinking", texts)
-        self.assertFalse(any(t and t.startswith("Activity") for t in texts))
+        self.assertFalse(any(t and t.startswith("Tool Use") for t in texts))
         folded = self.find(self.rows(hidden_senders=["principal:p:lead"]), "Message from vqro-lead")
         self.assertFalse(folded["expanded"])
 
@@ -812,7 +813,7 @@ class AgentPane(unittest.TestCase):
         self.assertTrue(any(action['command'] == 'agents.refresh_history' for action in recovery['actions']))
         self.assertIn('Why is the build red?', shown)
 
-    def test_published_working_is_last_conversation_row_before_pinned_controls(self):
+    def test_published_activity_is_on_existing_turn_before_pinned_controls(self):
         r = self.core.resources['r2']
         r['data']['agent'] = {'v': 0, 'lifecycle': 'live', 'state': 'running', 'epoch': 'e1'}
         values = dict(CONVERSATION)
@@ -821,12 +822,8 @@ class AgentPane(unittest.TestCase):
         panel = self.agents.panel(r)
         self.assertTrue(panel['follow'])
         conversation = [row for row in panel['items'] if row.get('pin') != 'bottom']
-        self.assertEqual(conversation[-1]['text'], 'Working')
-        self.assertTrue(conversation[-1]['spinner'])
-        self.assertTrue(conversation[-1]['id'].startswith('working:'))
-        self.assertEqual(sum(bool(row.get('spinner')) for row in all_rows(panel['items'])), 1)
-        self.assertFalse(any('Working' in row['text'] or row.get('spinner') for row in conversation
-                             if row.get('id', '').startswith('turn:')))
+        self.assertFalse(any(row.get('id', '').startswith('working:') for row in conversation))
+        self.assertEqual([row['id'] for row in all_rows(panel['items']) if row.get('spinner')], ['turn:m3'])
         for state, request in [('idle', False), ('running', True)]:
             r['data']['agent']['state'] = state
             if request:
@@ -863,8 +860,9 @@ class AgentPane(unittest.TestCase):
                 active = [row for row in all_rows(panel['items']) if row.get('spinner')]
                 self.assertEqual(bool(active), expected)
                 if expected:
-                    self.assertEqual(panel['items'][-1], active[0])
-                    self.assertEqual(active[0]['text'], 'Working')
+                    self.assertEqual(active[0]['id'], 'turn:partial')
+                    self.assertIn('Writing', active[0]['text'])
+                    self.assertEqual(active[0]['style'], 'plain')
                 if empty:
                     self.assertFalse(any(row.get('id', '').startswith('turn:') for row in panel['items']))
 

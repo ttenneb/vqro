@@ -87,7 +87,22 @@ RED-first extension tests cover create/launch forwarding, shifted paths, whole g
 moves and shared-picker/stale/unknown outcomes; the private workspace E2E checks actual Undo/attribution.
 Usage and checked examples: `docs/recipes/easy-tab-groups.md`. Not installed by this change.
 
-## Working at the conversation end (2026-12-18, candidate)
+## Native phase labels (2026-12-21, relay-96 producer candidate)
+
+The tool summary now says **Tool Use**, retaining existing view settings, row ids and commands. Native running
+state plus the latest nonfinal thinking/reply or running tool marks the corresponding visible row with
+`spinner: true`: the collapsed summary in Summary, the step in Show, or the reply/turn heading while Writing.
+Unknown/hidden phases retain activity on the existing turn heading without naming a guessed phase. Active rows
+explicitly use `plain`; finished thinking/tool rows use `dim`, independently of client spinner rendering.
+The separate Working row and its reordering helper are removed. Positive runtime/request waits say Waiting
+without motion; unavailable/incomplete state alone never earns that label. The active row is essential to local
+adaptive fitting, with an existing-heading fallback when byte bounds omit the phase row.
+RED-first native-state tests cover idle, thinking, tools, writing, waiting, completion, scope, hidden phases and
+byte bounds. Producer tests, relay-107 view-mode preservation, omit regressions and private real-core publication
+of all six states in ordinary/stack Show/Summary pass. Shared producer fixtures and upgrade E2E label checks are
+updated; no client implementation is changed. Native visual approval and release gates remain with the owners.
+
+## Working at the conversation end (2026-12-18, superseded by relay-96)
 
 The transcript publishes one semantic-style `Working` spinner row after the newest output and supplemental
 work/notices, above the rendered pinned composer. Turn headers no longer carry activity. Its turn-scoped id
