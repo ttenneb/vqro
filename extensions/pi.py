@@ -39,7 +39,7 @@ class Pi:
         from agent_launch_wait import install
         install(ext)
         self.ext = ext
-        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None)(self.guarded(fn))
         def initialize():
@@ -59,6 +59,7 @@ class Pi:
         })
         from pi_restart import PiRestarts
         self.restarts = PiRestarts(self)
+        self.resume_claims = {}
 
     def guarded(self, fn):
         def command(args):
@@ -128,7 +129,7 @@ class Pi:
     def restore(self, args):
         return restore_pi(self, command_payload(args))
 
-    def _resume_parameters(self,args,*,require_exit,recovery=False,restore_metadata=None):
+    def _resume_parameters(self,args,*,require_exit,recovery=False,restore_metadata=None,physical_metadata=None):
         """Shared read-only admission for pre-stop preparation and real resume."""
         args=command_payload(args)
         if not isinstance(args,dict) or set(args)!={'_claim'}:
@@ -183,6 +184,9 @@ class Pi:
         admission=self.ext.invoke('accounts.claim.resume.validate',{'claim':args['_claim'],**({'recovery':True} if recovery else {})})
         if not isinstance(admission,dict) or admission.get('validated') is not True:
             raise VqroError('protected Pi resume admission is unconfirmed','unavailable')
+        if physical_metadata is not None:
+            from agent_restart_watch import identity
+            physical_metadata.update(source=identity(source), claim=claim)
         if restore_metadata is not None:
             # Carry the already-validated selection across one-shot consumption.
             # Never reread a potentially changed registry to label the new process.
@@ -196,6 +200,34 @@ class Pi:
         self._resume_parameters(args,require_exit=False)
         return {'prepared':True}
 
+    def claim_resume(self,args):
+        context = {}
+        self._resume_parameters(args, require_exit=False, physical_metadata=context)
+        token = args['_claim']
+        with self.restarts.lock:
+            if token in self.resume_claims:
+                raise VqroError('Physical account claim already running or unconfirmed; never repeat it.', 'conflict')
+            self.resume_claims[token] = None
+        claim = context['claim']
+        acknowledged = self.restarts.physical.claim({'source':context['source'], 'purpose':'error_account',
+            'ticket':'account:'+token, 'account_claim':token, 'target_account':claim['account'],
+            'account_revision':claim['_account_revision']})
+        with self.restarts.lock:
+            self.resume_claims[token] = acknowledged
+        return {'claimed':True}
+
+    def dispatch_resume(self,args):
+        context = {}
+        self._resume_parameters(args, require_exit=False, physical_metadata=context)
+        token = args['_claim']
+        with self.restarts.lock:
+            acknowledged = self.resume_claims.get(token)
+            if not acknowledged or acknowledged['value']['source'] != context['source']:
+                raise VqroError('Acknowledged exact physical account claim is required.', 'conflict')
+            self.resume_claims[token] = None  # lost consumption ACK never permits retry
+        self.restarts.physical.dispatch(acknowledged)
+        return {'dispatched':True}
+
     def resume(self,args):
         """Finish one admitted restart only after confirmed graceful old exit."""
         return self._launch_resume(args,recovery=False)
@@ -205,7 +237,10 @@ class Pi:
 
     def _launch_resume(self,args,*,recovery):
         restore_metadata={}
-        params=self._resume_parameters(args,require_exit=True,recovery=recovery,restore_metadata=restore_metadata)
+        physical_metadata={}
+        params=self._resume_parameters(args,require_exit=True,recovery=recovery,restore_metadata=restore_metadata,
+                                       physical_metadata=physical_metadata)
+        self.restarts.physical.consume_account_launch(physical_metadata['source'], args['_claim'])
         consumed=self.ext.invoke('accounts.claim.resume.consume',{'claim':args['_claim'],**({'recovery':True} if recovery else {})})
         if not isinstance(consumed,dict) or consumed.get('consumed') is not True:
             raise VqroError('Pi resume launch consumption unconfirmed; do not launch','indeterminate')

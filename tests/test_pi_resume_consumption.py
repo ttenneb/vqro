@@ -30,6 +30,8 @@ class ResumeConsumption(unittest.TestCase):
         original=core.invoke
         def invoke(name,args=None):
             if name=='pi.resume.prepare':return frontend.prepare_resume(args)
+            if name=='pi.resume.claim':return frontend.claim_resume(args)
+            if name=='pi.resume.dispatch':return frontend.dispatch_resume(args)
             if name=='accounts.claim.read':return journal.lookup(args['claim'])
             if name=='accounts.claim.resume.validate':return journal.validate_resume(args['claim'],recovery=args.get('recovery') is True)
             if name=='accounts.claim.resume.consume':return journal.consume_resume(args['claim'],recovery=args.get('recovery') is True)
@@ -243,17 +245,13 @@ class ResumeConsumption(unittest.TestCase):
     def test_concurrent_resume_calls_race_on_the_owner_cas_not_native_launch(self):
         core,journal,frontend,token=self.fixture()
         barrier=threading.Barrier(2);local=threading.local();errors=[]
-        read=journal.read;consume=journal.consume_resume
-        def raced_read():
-            result=read()
-            if getattr(local,'consuming',False) and not getattr(local,'waited',False):
+        read=frontend.restarts.physical.read
+        def raced_read(source):
+            result=read(source)
+            if not getattr(local,'waited',False):
                 local.waited=True;barrier.wait(timeout=5)
             return result
-        def consuming(value,**kwargs):
-            local.consuming=True
-            try:return consume(value,**kwargs)
-            finally:local.consuming=False
-        journal.read=raced_read;journal.consume_resume=consuming
+        frontend.restarts.physical.read=raced_read
         def run():
             try:frontend.resume({'_claim':token})
             except VqroError as error:errors.append(error.kind)

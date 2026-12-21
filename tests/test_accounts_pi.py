@@ -107,8 +107,19 @@ class PiPrepare(unittest.TestCase):
                           {'mode':'offer','principal':'owner','owner_revision':1}}
         if plan.get('displayed_error') is not None:claim['displayed_error']=plan['displayed_error']
         self.resumes=[];self.stops=[];self.stop_unknown=False
+        self.core.epoch='fixture-core';self.physical={}
         original_call=self.core.call;original_invoke=self.core.invoke
         def call(method,params=None):
+            if (params or {}).get('domain')=='pi-restart':
+                if method=='operational.get':return {'epoch':self.core.epoch,'entry':copy.deepcopy(self.physical.get(params['key']))}
+                if method=='operational.apply':
+                    changes=[]
+                    for op in params['ops']:
+                        if op['expect']!=self.physical.get(op['key'],{}).get('version',0):raise VqroError('conflict','conflict')
+                        self.physical[op['key']]={'version':op['expect']+1,'value':copy.deepcopy(op['value'])}
+                        changes.append({'key':op['key'],'version':op['expect']+1})
+                    return {'changes':changes}
+            if method=='operational.register':return {}
             if method=='resource.invoke':
                 # Match main.rs::command's CLOSED public shape and
                 # commands.rs::Registry.prepare string bound before native write.
@@ -141,6 +152,8 @@ class PiPrepare(unittest.TestCase):
             if name=='accounts.claim.resume.result':
                 claim['resume_launch']['state']='observed' if args['observed'] else 'unknown';return {'recorded':True}
             if name=='pi.resume.prepare':return {'prepared':True}
+            if name=='pi.resume.claim':return physical_frontend.claim_resume(args)
+            if name=='pi.resume.dispatch':return physical_frontend.dispatch_resume(args)
             if name=='pi.resume':
                 self.resumes.append(copy.deepcopy(args))
                 new=copy.deepcopy(self.row);new.update(id='r2',host='terminal-2',provider='pi-new',available=True)
@@ -151,6 +164,8 @@ class PiPrepare(unittest.TestCase):
                 return {'outcome':'observed','agent':'r2','host':'terminal-2'}
             return original_invoke(name,args)
         self.core.call=call;self.core.invoke=invoke
+        from pi import Pi
+        physical_frontend=Pi(self.core)
         return claim
 
     def test_final_callback_projection_refuses_notify_or_missing_mode_in_auto_and_offer(self):

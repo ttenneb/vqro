@@ -418,9 +418,10 @@ class Restart(unittest.TestCase):
         self.assertFalse(result['stopped'])
         self.flow = PiRestarts(self.pi)
         retry = self.prepare()
-        result = self.execute(retry['ticket'])
-        self.assertEqual(result['state'], 'failed')
-        self.assertIn('already attempted', result['reason'])
+        # The shared source claim now refuses BEFORE notice authorization.
+        with self.assertRaises(VqroError) as caught:
+            self.execute(retry['ticket'])
+        self.assertEqual(caught.exception.kind, 'conflict')
         self.assertEqual(sum(method == 'resource.invoke' for method, _ in self.ext.calls), 1)
 
     def test_readback_mismatch_never_claims_restart(self):

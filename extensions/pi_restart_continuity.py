@@ -52,6 +52,15 @@ class PiRestartContinuity:
             # an uncertain reply: retrying could create an untracked intent.
             # No callback/owner proof is retained, and no RPC holds this lock.
             saved['continuity_authorization'] = {'state': 'preparing'}
+        physical = self.flow.claim(plan)
+        with self.flow.lock:
+            saved = self.flow.tickets.get(ticket)
+            retained = saved is not None and saved['state'] == 'prepared'
+            if retained:
+                saved['physical_claim'] = copy.deepcopy(physical)
+        if not retained:
+            self.flow.physical.cancel(physical)
+            raise VqroError('Restart cancelled before authorization; nothing dispatched.', 'conflict')
         guard = self.guard(plan)
         answer = self.operation('prepare', {'source': plan['source']['id'], 'attempt': ticket,
                                           'launcher': 'pi', 'guard': guard})
@@ -70,6 +79,7 @@ class PiRestartContinuity:
             # it as the verified launcher (no owner grant needed), outside the
             # ticket lock. Never reserve, stop or reconstruct a lost ticket.
             self.operation('cancel', {'intent': answer['intent']})
+            self.flow.physical.cancel(physical)
             raise VqroError('Restart cancelled while authorization was recorded; nothing stopped.', 'conflict')
         return {'state': 'authorized', 'ticket': ticket}
 

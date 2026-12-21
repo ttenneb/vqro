@@ -220,6 +220,12 @@ class PiCutover:
                  'guard':{'session':native['session']['id']},'name':COMMAND,
                  'args':json.dumps({'session':native['session']['id'],'provider':model['native']['provider'],
                                     'model':model['id'],'error_timestamp':record['timestamp'],'file':history_file(native)},separators=(',',':'))}
+        physical=self.ext.invoke('pi.resume.claim',{'_claim':args['_claim']})
+        if not isinstance(physical,dict) or physical.get('claimed') is not True:
+            raise VqroError('Physical Pi source claim unconfirmed; nothing stopped','indeterminate')
+        dispatched=self.ext.invoke('pi.resume.dispatch',{'_claim':args['_claim']})
+        if not isinstance(dispatched,dict) or dispatched.get('dispatched') is not True:
+            raise VqroError('Physical Pi dispatch acknowledgement unconfirmed; nothing stopped','indeterminate')
         progress.update(stop_requested=True,session=native['session']['id'])
         stopped=self.ext.vqro.call('resource.invoke',{'resource':source['id'],'op':'agent.command','args':request})
         if not isinstance(stopped,dict) or stopped.get('outcome') not in ('accepted','observed','dispatched'):

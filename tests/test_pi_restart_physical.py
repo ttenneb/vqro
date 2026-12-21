@@ -49,6 +49,57 @@ class PhysicalFence(unittest.TestCase):
         with self.assertRaises(VqroError):
             case.flow.continuity.authorize({'ticket': ticket})
 
+    def test_acknowledged_cancel_releases_only_the_undispatched_claim(self):
+        case = self.ordinary()
+        ticket = case.prepare()['ticket']
+        case.flow.continuity.authorize({'ticket': ticket})
+        self.assertEqual(case.flow.cancel({'ticket': ticket})['state'], 'cancelled')
+        another = case.prepare()['ticket']
+        case.flow.continuity.authorize({'ticket': another})
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in case.ext.calls))
+
+    def test_error_claim_blocks_ordinary_notice_authorization(self):
+        case = self.ordinary()
+        case.flow.physical.claim({'source':identity(case.source), 'ticket':'account:protected',
+                                  'purpose':'error_account', 'account_claim':'protected'})
+        ticket = case.prepare()['ticket']
+        with self.assertRaises(VqroError):case.flow.continuity.authorize({'ticket': ticket})
+        self.assertEqual(case.continuity_records, {})
+
+    def test_lost_dispatch_cas_ack_sends_nothing_and_fences_a_fresh_launcher(self):
+        case = self.ordinary()
+        ticket = case.prepare()['ticket']
+        case.flow.continuity.authorize({'ticket': ticket})
+        call = case.ext.call
+        def lost(method, args):
+            answer = call(method, args)
+            if method == 'operational.apply' and args['ops'][0]['value'].get('state') == 'attempted':
+                raise VqroError('dispatch receipt lost', 'indeterminate')
+            return answer
+        case.ext.call = lost
+        result = case.execute(ticket)
+        self.assertFalse(result.get('stop_requested'))
+        self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in case.ext.calls))
+        case.ext.call = call
+        case.flow = PiRestarts(case.pi)
+        with self.assertRaises(VqroError):case.flow.continuity.authorize({'ticket':case.prepare()['ticket']})
+
+    def test_legacy_error_recovery_lost_physical_claim_ack_never_launches(self):
+        core, journal, frontend, token = error_resume.ResumeConsumption().fixture(automatic=False)
+        call = core.call
+        def lost(method, args=None):
+            answer = call(method, args)
+            if method == 'operational.apply' and args.get('domain') == 'pi-restart':
+                raise VqroError('physical claim receipt lost', 'indeterminate')
+            return answer
+        core.call = lost
+        with patch('pi.launch') as launch, self.assertRaises(VqroError):frontend.resume({'_claim':token})
+        launch.assert_not_called()
+        self.assertIsNone(journal.lookup(token)['resume_launch'])
+        core.call = call
+        with patch('pi.launch') as launch, self.assertRaises(VqroError):frontend.resume({'_claim':token})
+        launch.assert_not_called()
+
     def error_case(self):
         core, journal, frontend, token = error_resume.ResumeConsumption().fixture(automatic=False)
         core.epoch = 'physical-core'

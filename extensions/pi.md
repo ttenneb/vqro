@@ -49,9 +49,12 @@ The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation
 `pi.restart.prepare {resource,view,allow_older?,allow_legacy?}` validates exact native/restore/configuration/account evidence and
 returns a process-local ticket with an exclusive source reservation. The current `allow_older` / `older_confirmed`
 field spellings select the explicitly risk-confirmed **missing-native-guard** fallback; they never infer runtime age.
-`pi.restart.authorize {ticket}` records protected owner intent only in the live owner callback, before dispatching
-any waiting worker; direct owner `pi.restart` also authorizes there. No owner proof is saved. Verified Pi later
-reserves that source's exact current incoming/outgoing protected notice set immediately before stop.
+`pi.restart.authorize {ticket}` first CAS-claims Pi's protected physical-source journal, then records notice intent
+in the live owner callback, before dispatching any waiting worker; direct owner `pi.restart` authorizes there too.
+The journal stores scoped expectations, not a reusable caller callback. Dispatch separately consumes the acknowledged
+claim once; a lost claim/consumption reply sends nothing and never licenses a retry after launcher loss. Existing
+Pi error-account cutover/resume shares this source key. Verified Pi later reserves that source's exact current
+incoming/outgoing protected notice set immediately before stop.
 `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
 `pi.restart.cancel {ticket}` cancels an unstarted ticket/intent. `pi.restart {ticket,older_confirmed?}` consumes one
 attempt, observes old native exit, invokes the shared launch path once, checks the new session/account/model/

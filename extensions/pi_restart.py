@@ -5,7 +5,6 @@ only the managed agents extension can consume them later for a waiting bulk job.
 The operational fence survives launcher loss, unlike callback/initiator authority.
 """
 import copy
-import hashlib
 import json
 import threading
 import time
@@ -30,6 +29,8 @@ from agent_restart_watch import facts, idle, identity
 class PiRestarts:
     def __init__(self, pi):
         self.pi, self.ext = pi, pi.ext
+        from pi_restart_physical import PhysicalRestarts
+        self.physical = PhysicalRestarts(self.ext)
         self.lock = threading.RLock()
         self.tickets, self.pending, self.ended, self.sources = {}, {}, {}, {}
         from pi_restart_continuity import PiRestartContinuity
@@ -44,7 +45,6 @@ class PiRestarts:
                                 ('finish', self.finish, 'Finish a delayed observed restart; never spawn or send input'),
                                 ('', self.restart, 'Consume a confirmed exact-session restart ticket')]:
             self.ext.command('pi.restart' + ('.' + name if name else ''), title)(lambda args, fn=fn: fn(command_payload(args)))
-        self.registered = False
 
     def owner(self, *, waiting=False):
         entry = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
@@ -303,7 +303,9 @@ class PiRestarts:
         # No policy lock spans an RPC; an event reader may need that same lock.
         # The single-flight receipt can still own an acknowledged intent when
         # only its local execution alias was lost. Unknown replies do no RPC.
-        self.continuity.cancel(plan)
+        cancelled = self.continuity.cancel(plan)
+        if cancelled.get('state') == 'cancelled' and plan.get('physical_claim'):
+            self.physical.cancel(plan['physical_claim'])
         with self.lock:
             self.tickets.pop(ticket, None)
             if self.sources.get(plan['source']['id']) == ticket:
@@ -312,8 +314,8 @@ class PiRestarts:
 
     @staticmethod
     def attempt_key(source):
-        return 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
-            [source[key] for key in ('id', 'provider', 'instance', 'incarnation')], sort_keys=True).encode()).hexdigest()
+        from pi_restart_physical import PhysicalRestarts
+        return PhysicalRestarts.key(source)
 
     def binding_fence(self, plan, result, agent, host):
         """Claim one presentation dispatch in the same protected native attempt."""
@@ -343,27 +345,17 @@ class PiRestarts:
         if not any(row.get('key') == key and type(row.get('version')) is int for row in receipt.get('changes', [])):
             raise VqroError('Presentation dispatch claim is unconfirmed; no binding dispatched.', 'indeterminate')
 
-    def fence(self, plan):
-        # One protected domain owned by Pi. Persist BEFORE any native stop; a lost
-        # reply cannot authorize another attempt, including after launcher restart.
-        if not self.registered:
-            self.ext.vqro.call('operational.register', {'name': 'pi-restart'})
-            self.registered = True
+    def claim(self, plan):
+        # The live owner claims BEFORE cross-extension notice authorization.
+        # Unknown replies remain occupied, even if the launcher disappears.
         source = plan['source']
-        key = self.attempt_key(source)
-        existing = self.ext.vqro.call('operational.get', {'domain': 'pi-restart', 'key': key})
-        if not isinstance(existing, dict) or existing.get('epoch') != self.ext.epoch or 'entry' not in existing:
-            raise VqroError('Restart attempt fence is unavailable in this core epoch; nothing stopped.', 'unavailable')
-        entry = existing['entry']
-        if entry is not None and (entry.get('value') or {}).get('state') != 'rejected':
-            raise VqroError('This physical Pi restart was already attempted; inspect the outcome, never replay.', 'conflict')
-        expected = entry['version'] if entry is not None else 0
         binding = plan['record'].get('account')
         effective_account = None if binding is None else {
             'account': binding['account'], 'revision': binding['revision'],
             'ref': {name: copy.deepcopy(binding['ref'][name])
                     for name in ('native_provider', 'login_ref', 'secret_ref', 'host') if name in binding['ref']}}
-        value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
+        value = {'state': 'claimed', 'purpose': 'manual_account' if plan.get('manual_account') else 'ordinary',
+                 'owner': copy.deepcopy(plan['owner']), 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
                  **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH else {}),
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
@@ -373,13 +365,14 @@ class PiRestarts:
                  'effective_account_observation': account_observation({'data': {'agent': {'account': source.get('account')}}}),
                  'binding_version': plan['entries']['view/' + plan['view']]['version'],
                  'restore_version': plan['entries'][PREFIX + plan['view']]['version']}
-        receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
-            {'op': 'set', 'key': key, 'expect': expected, 'value': value}],
-            'note': 'pi: exact-session restart attempt; no automatic replay'})
-        version = next((row.get('version') for row in receipt.get('changes', []) if row.get('key') == key), None)
-        if type(version) is not int:
-            raise VqroError('Restart attempt fence receipt is unconfirmed; nothing stopped.', 'indeterminate')
-        return {'key': key, 'version': version, 'value': value}
+        return self.physical.claim(value)
+
+    def fence(self, plan):
+        acknowledged = plan.get('physical_claim')
+        if not acknowledged:
+            raise VqroError('Physical source claim was not acknowledged; nothing dispatched.', 'indeterminate')
+        return self.physical.dispatch(acknowledged, continuity_intent=plan.get('continuity_intent'),
+                                      **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}))
 
     def reserve_continuity(self, plan, fence):
         answer = self.continuity.reserve(plan)
