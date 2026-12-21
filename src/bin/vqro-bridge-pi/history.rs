@@ -1,6 +1,7 @@
 //! Read-only, byte-bounded Pi session v3 tail. No unbounded native RPC or full-file loader.
 use std::{collections::{HashMap,HashSet,VecDeque},fs::File,io::{Read,Seek,SeekFrom}};
 use serde_json::{json,Value};
+#[path="custom_status.rs"] mod custom_status;
 
 pub const TAIL_BYTES:u64=512*1024;
 const HEADER_BYTES:u64=4096;
@@ -66,7 +67,9 @@ pub fn load(metadata:&Value)->Option<Tail> {
             && !before_compaction && messages.len()<MAX_MESSAGES {
             // Pi's context shape, but only displayable entries. Do not retain arbitrary
             // details/metadata or count omitted custom records as earlier messages.
-            messages.push(json!({"role":"custom","display":true,"customType":row["customType"],"content":row["content"]}));
+            let mut message=json!({"role":"custom","display":true,"customType":row["customType"],"content":row["content"]});
+            if let Some(status)=custom_status::project(&row["details"]){message["details"]=json!({"vqro_status":status});}
+            messages.push(message);
         }
         cursor=row["parentId"].as_str().map(str::to_owned);
     }

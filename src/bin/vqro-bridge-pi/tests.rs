@@ -187,6 +187,61 @@ fn live_custom_display_true_keeps_existing_visible_message_projection(){
     assert_eq!(value["role"],"custom");assert_eq!(value["content"][0]["text"],"visible custom text");assert_eq!(value["final"],true);
     assert!(agent.transcript().to_string().contains("visible custom text"));assert!(agent.journal.entity("message","m2").is_none());
 }
+#[test]
+fn custom_status_projects_only_allowlisted_fields_live_and_restored(){
+    for state in ["out_of_date","unavailable","failed","ok"]{
+        let status=json!({"id":"testing","state":state});
+        let mut extra=status.clone();extra["private"]=json!("status-secret");
+        let details=json!({"vqro_status":extra,"private":"details-secret"});
+        let mut row=saved_custom("status",Value::Null,json!(true),json!("visible status"));row["details"]=details.clone();
+        let (_root,tail)=saved_custom_history(vec![row]);
+        assert_eq!(tail.messages["messages"][0]["details"],json!({"vqro_status":status}));
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
+        let notice=agent.journal.entity("notice","history1").unwrap().1;
+        assert_eq!(notice["vqro_status"],status);assert!(notice.get("details").is_none());
+        let message=json!({"role":"custom","display":true,"customType":"fixture","content":"visible status","timestamp":101,"details":details});
+        for kind in ["message_start","message_end"]{agent.observe(&native::Event::Record(json!({"type":kind,"message":message})));}
+        let live=agent.journal.entity("message","m2").unwrap().1;
+        assert_eq!(live["vqro_status"],status);assert_eq!(live["content"][0]["text"],"visible status");
+        assert!(live["native"].get("details").is_none());
+        let snapshot=String::from_utf8(agent.journal.snapshot()).unwrap();assert!(!snapshot.contains("status-secret"));assert!(!snapshot.contains("details-secret"));
+    }
+}
+#[test]
+fn custom_status_boundary_and_display_intent_are_preserved(){
+    let status=json!({"id":format!("Az09_.-{}","x".repeat(57)),"state":"out_of_date"});
+    let mut details=json!({"vqro_status":status});details["vqro_status"]["ignored"]=json!("x".repeat(4096));
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    agent.historical_messages(&json!({"messages":[{"role":"custom","display":true,"content":"text","details":details}]}));
+    assert_eq!(agent.journal.entity("notice","history1").unwrap().1["vqro_status"],status);
+    for display in [Value::Null,json!(false),json!("true"),json!(1)]{
+        let mut row=saved_custom("hidden",Value::Null,display.clone(),json!("hidden"));row["details"]=details.clone();
+        let (_root,tail)=saved_custom_history(vec![row]);assert!(tail.messages["messages"].as_array().unwrap().is_empty());
+        let message=json!({"role":"custom","display":display,"content":"hidden","details":details});
+        agent.historical_messages(&json!({"messages":[message]}));
+        for kind in ["message_start","message_update","message_end"]{agent.observe(&native::Event::Record(json!({"type":kind,"message":message})));}
+    }
+    assert_eq!(agent.journal.len(),2); // startup plus the one displayed historical notice
+    // Only custom roles may report this presentation data.
+    agent.observe(&native::Event::Record(json!({"type":"message_end","message":{"role":"user","content":"ordinary","details":details}})));
+    assert!(agent.journal.entity("message","m2").unwrap().1.get("vqro_status").is_none());
+}
+#[test]
+fn custom_status_invalid_or_oversized_is_absent_live_and_restored(){
+    for status in [Value::Null,json!([]),json!({}),json!({"id":"testing"}),json!({"id":"","state":"ok"}),
+        json!({"id":"x".repeat(65),"state":"ok"}),json!({"id":"unsafe id","state":"ok"}),json!({"id":"界","state":"ok"}),
+        json!({"id":1,"state":"ok"}),json!({"id":"testing","state":"future"}),json!({"id":"testing","state":false})]{
+        let details=json!({"vqro_status":status,"private":"details-secret"});
+        let mut row=saved_custom("status",Value::Null,json!(true),json!("text"));row["details"]=details.clone();
+        let (_root,tail)=saved_custom_history(vec![row]);
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
+        assert!(agent.journal.entity("notice","history1").unwrap().1.get("vqro_status").is_none());
+        agent.observe(&native::Event::Record(json!({"type":"message_end","message":{"role":"custom","display":true,"content":"text","details":details}})));
+        let live=agent.journal.entity("message","m2").unwrap().1;
+        assert!(live.get("vqro_status").is_none());assert!(live["native"].get("details").is_none());
+        assert!(!String::from_utf8(agent.journal.snapshot()).unwrap().contains("details-secret"));
+    }
+}
 fn saved_custom_history(rows:Vec<Value>)->(tempfile::TempDir,history::Tail){
     let root=tempfile::tempdir().unwrap();let file=root.path().join("fixture.jsonl");
     let header=json!({"type":"session","version":3,"id":"custom-fixture"});

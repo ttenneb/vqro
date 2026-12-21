@@ -150,7 +150,17 @@ independently resumable vqro endpoints.
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
 account and last session. Later history projection changes WHAT it shows, not its structure.
 Pi may read its own published session file in a bounded read-only tail (approved exception);
-it never fetches unbounded `get_messages`. Codex resume excludes turns; after session/idle
+it never fetches unbounded `get_messages`.
+Pi custom messages with strictly boolean `display:true` retain their existing presentation: live `message`
+entities (`role:"custom"`) and restored text-only `notice` entities. Either may carry optional `vqro_status`,
+projected only from the extension's `details.vqro_status`: `{id, state}`. `id` is 1–64 ASCII characters from
+`A-Z a-z 0-9 _ . -`; `state` is `out_of_date | unavailable | failed | ok`. The reconstructed object is at most
+128 JSON-encoded bytes. Unknown keys are dropped; invalid/missing required fields silently omit the entire
+status. All other custom `details` are discarded, including from live `native` metadata. Hidden/nonboolean-display
+messages remain omitted. This is advisory extension-reported presentation data, not runtime state, delivery
+acceptance, authorization or restart/settlement evidence. Consumers may use the newest retained `position` for
+an `id` (`ok` clears an earlier condition); the bridge neither aggregates status nor infers missing history.
+Codex resume excludes turns; after session/idle
 publication an optional native descending item page projects at most 128 historical items / 512 KiB.
 Its native-only, single-flight transport discards over-cap replies without decoding them; unavailable,
 oversized or omitted history gets one short `notice` with `display_hint: "conversation_gap"`, with its diagnostic

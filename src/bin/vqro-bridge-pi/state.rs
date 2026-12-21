@@ -8,6 +8,7 @@ use super::admission::Signals;
 use super::native::{Event,Exit};
 #[path="content.rs"] mod content;
 #[path="draft.rs"] mod draft;
+#[path="custom_status.rs"] mod custom_status;
 
 pub const ENTITY_BYTES:usize=60*1024; // Room for the whole snapshot/put envelope within64KiB.
 pub const ENTITY_COUNT:usize=512;
@@ -400,7 +401,10 @@ impl Agent {
         let content=project_content(&message["content"]);
         let thinking=message["role"]=="thought" || content.as_array().is_some_and(|parts|parts.iter().any(|p|matches!(p["type"].as_str(),Some("thought"|"thinking"))));
         let mut native=message.as_object().cloned().unwrap_or_default();native.remove("role");native.remove("content");native.remove("_stream_refused");
+        // Custom details are extension-owned private data, not native metadata to mirror.
+        if message["role"]=="custom"{native.remove("details");}
         let mut value=json!({"position":position,"role":message["role"],"content":content,"final":final_value,"native":native});
+        if message["role"]=="custom"{if let Some(status)=custom_status::project(&message["details"]){value["vqro_status"]=status;}}
         if message["_stream_refused"]==true{value["incomplete"]=json!(["content"]);self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
         let at_ms=count(&message["timestamp"]);
         if let Some(at_ms)=at_ms{value["at_ms"]=json!(at_ms);}
@@ -420,7 +424,7 @@ impl Agent {
     }
 
     /// Pi's default custom-message renderer: [customType] plus text blocks only.
-    /// Native extension renderers cannot be reconstructed here; details and media stay out.
+    /// Native extension renderers cannot be reconstructed here; media and all details except validated status stay out.
     fn historical_custom(&mut self,message:&Value) {
         if message["display"].as_bool()!=Some(true){return;}
         let label:String=message["customType"].as_str().unwrap_or("custom").chars().filter(|c|!c.is_control()).take(64).collect();
@@ -430,6 +434,7 @@ impl Agent {
         };
         self.position+=1;let id=self.next("history");
         let mut value=json!({"position":self.position,"text":format!("[{label}] {content}"),"historical":true});
+        if let Some(status)=custom_status::project(&message["details"]){value["vqro_status"]=status;}
         if content::fit_text(&mut value,"Custom message",ENTITY_BYTES) {
             self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
         }
