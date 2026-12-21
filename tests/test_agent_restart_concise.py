@@ -63,4 +63,28 @@ class ConciseRestart(unittest.TestCase):
         self.assertNotIn('failed',items[0]['text'].lower())
         self.assertEqual(reply['client']['popup']['view'],'agents-restart-report')
 
+    def test_bulk_missing_guard_risk_is_visible_before_accepting_it(self):
+        from agent_restart_text import compact_panel, EXTERNAL_PATH, LEGACY_PATH, EXTERNAL_RISK
+        for weak in (EXTERNAL_PATH, LEGACY_PATH):
+            with self.subTest(path=weak):
+                job={'job':'bulk','agents':[{'resource':'r1','state':'waiting','path':weak},
+                                           {'resource':'r2','state':'waiting','path':'native guarded'}]}
+                panel=compact_panel(job,[{'type':'text','style':'warn','text':EXTERNAL_RISK},
+                    {'text':'Confirm restart','command':'agents.restart.confirm',
+                     'args':{'job':'bulk','older_confirmed':weak==EXTERNAL_PATH}}],confirmation=True)
+                items=self.compact(panel)
+                self.assertIn('Concurrent input',items[0]['text'])
+                self.assertEqual(items[0]['style'],'warn')
+                self.assertEqual(sum(bool(row.get('command')) for row in items),1)
+
+    def test_recovery_card_tolerates_missing_presentation_state_without_inventing_success(self):
+        from agent_restart_text import compact_panel
+        panel=compact_panel({'job':'partial','agents':[{'resource':'r1','finish_host':'host'}]},
+            [{'type':'text','text':'Observed startup is pending.'},
+             {'text':'Finish restart','command':'agents.restart.finish','args':{'job':'partial','resource':'r1'}}])
+        items=self.compact(panel)
+        self.assertIn('not finished',items[0]['text'])
+        self.assertNotIn('restarted.',items[0]['text'])
+        self.assertEqual(next(row for row in items if row.get('command'))['command'],'agents.restart.finish')
+
 if __name__=='__main__':unittest.main()
