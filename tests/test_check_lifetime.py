@@ -23,6 +23,8 @@ from unittest.mock import Mock, patch
 if sys.platform == "win32":
     raise unittest.SkipTest("Linux check.sh lifetime controls require cgroups, /proc, pidfds and Unix signals")
 
+import fcntl
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('check_lifetime', ROOT/'scripts/check_lifetime.py')
 lifetime = importlib.util.module_from_spec(spec)
@@ -176,6 +178,8 @@ class TeardownBudgetTests(unittest.TestCase):
     def fixture(self, directory):
         case = LifetimeServiceTests('test_normal_exit_tears_down_detached_children')
         case.state = Path(directory)
+        case.repo = case.state
+        (case.repo/'target').mkdir()
         (case.state/'cgroup').write_text('/fixture.service')
         case.fds = [101, 102, 103]
         case.sentinel = Mock(poll=Mock(return_value=None))
@@ -220,6 +224,7 @@ class LifetimeUnitTests(unittest.TestCase):
             source = (ROOT/'scripts/check.sh').read_text()
             prefix = source[:source.index('BEFORE=$(snapshot')]
             script = root/'scripts/check.sh'
+            shutil.copy2(ROOT/'scripts/check_target.py', root/'scripts/check_target.py')
             shutil.copy2(ROOT/'scripts/test-python.sh', root/'scripts/test-python.sh')
             shutil.copy2(ROOT/'scripts/test_python.py', root/'scripts/test_python.py')
             script.write_text(prefix + '\ntest -z "$CGROUP" || exit 9\nrmdir "$RUN"\necho fixture-unscoped\n')
@@ -319,6 +324,7 @@ exit "$code"
 '''
         script = self.repo/'scripts/check.sh'
         script.write_text(prefix + body); script.chmod(0o755)
+        shutil.copy2(ROOT/'scripts/check_target.py', self.repo/'scripts/check_target.py')
         shutil.copy2(ROOT/'scripts/check_lifetime.py', self.repo/'scripts/check_lifetime.py')
         shutil.copy2(ROOT/'scripts/test-python.sh', self.repo/'scripts/test-python.sh')
         shutil.copy2(ROOT/'scripts/test_python.py', self.repo/'scripts/test_python.py')
@@ -344,11 +350,17 @@ exit "$code"
         leaf = int((self.state/'leaf-pid').read_text())
         found = [int(line.split()[0]) for line in (self.state/'leftovers').read_text().splitlines()]
         self.assertEqual(found, [leaf])
+        with (self.repo/'target/.vqro-check.lock').open('a+b') as contender:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for name in ('gate-pid', 'supervisor-pid', 'forest-pid', 'leaf-pid'):
             self.fds.append(os.pidfd_open(int((self.state/name).read_text())))
 
-    def launch(self, resistant=True):
-        self.process = subprocess.Popen([str(self.stage(resistant)), 'quick'], cwd=self.repo, env=self.env,
+    def launch(self, resistant=True, wrapped=False):
+        command = [str(self.stage(resistant)), 'quick']
+        if wrapped:
+            command = ['flock', str(self.repo/'target')+'.lock', *command]
+        self.process = subprocess.Popen(command, cwd=self.repo, env=self.env,
                                         stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, start_new_session=True)
         self.groups.append(self.process.pid)
         self.ready()
@@ -360,6 +372,8 @@ exit "$code"
         events = Path('/sys/fs/cgroup'+(self.state/'cgroup').read_text().strip())/'cgroup.events'
         self.assertTrue(collected_or_empty_cgroup(events, deadline), 'owned cgroup is still populated')
         self.assertIsNone(self.sentinel.poll(), 'unrelated owned sentinel must not be touched')
+        with (self.repo/'target/.vqro-check.lock').open('a+b') as contender:
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def tearDown(self):
         # Also reap launch shims/controllers if an assertion failed before a unit was created.
@@ -384,6 +398,13 @@ exit "$code"
 
     def test_normal_exit_tears_down_detached_children(self):
         self.launch(resistant=False)
+        (self.state/'finish-fifo').write_text('0\n')
+        self.assertEqual(self.process.wait(timeout=10), 0, (self.root/'controller.log').read_text())
+        self.assert_stopped()
+
+    @unittest.skipUnless(shutil.which('flock'), 'external flock unavailable')
+    def test_external_target_lock_survives_service_bootstrap_without_inner_deadlock(self):
+        self.launch(resistant=False, wrapped=True)
         (self.state/'finish-fifo').write_text('0\n')
         self.assertEqual(self.process.wait(timeout=10), 0, (self.root/'controller.log').read_text())
         self.assert_stopped()

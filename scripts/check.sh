@@ -79,11 +79,6 @@ if [ "$CHECK_SYSTEM" = Linux ] && [ -z "${VQRO_CHECK_SUPERVISED:-}" ]; then
   fi
   echo "check: no systemd user manager (set XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS); the leftover check is UNSCOPED: report only, no kill, no failure" >&2
 fi
-# A private alias also covers overrides whose basename is not python3.
-PYTHON_BIN=$(mktemp -d /tmp/vqro-python-XXXXXX) || exit 2
-trap 'rm -rf "$PYTHON_BIN"' EXIT
-ln -s "$VQRO_PYTHON" "$PYTHON_BIN/python3" || exit 2
-export PATH="$PYTHON_BIN:$PATH"
 CGROUP=
 if [ "$CHECK_SYSTEM" = Linux ] && [ -n "${VQRO_CHECK_SUPERVISED:-}" ]; then
   CGROUP=$(sed -n 's/^0:://p' /proc/self/cgroup)
@@ -98,6 +93,12 @@ case "$TARGET" in /*) ;; *) TARGET="$REPO/$TARGET" ;; esac
 if ! "$VQRO_PYTHON" "$REPO/scripts/check_target.py" --lock-held "$TARGET"; then
   exec "$VQRO_PYTHON" "$REPO/scripts/check_target.py" --lock-run "$TARGET" "$BASH" "$REPO/scripts/check.sh" "$@"
 fi
+# A private alias also covers overrides whose basename is not python3.
+# Create it after the lock reexec so an exec cannot bypass its EXIT cleanup.
+PYTHON_BIN=$(mktemp -d /tmp/vqro-python-XXXXXX) || exit 2
+trap 'rm -rf "$PYTHON_BIN"' EXIT
+ln -s "$VQRO_PYTHON" "$PYTHON_BIN/python3" || exit 2
+export PATH="$PYTHON_BIN:$PATH"
 STAMP=$(date +%Y%m%d-%H%M%S)-$$
 LOGS=$TARGET/check-logs/$STAMP
 RECEIPT=${CHECK_RECEIPT:-$TARGET/check-receipt.json}

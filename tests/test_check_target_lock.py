@@ -13,7 +13,7 @@ import test_check_target as source
 
 ROOT = source.ROOT
 TEXT = (ROOT/'scripts/check.sh').read_text()
-ENTRY = TEXT[TEXT.index('TARGET=${CARGO_TARGET_DIR:'):TEXT.index('STAMP=$(date')]
+ENTRY = TEXT[TEXT.index('TARGET=${CARGO_TARGET_DIR:'):TEXT.index('# A private alias')]
 
 
 class TargetLock(unittest.TestCase):
