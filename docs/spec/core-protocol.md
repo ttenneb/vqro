@@ -2089,6 +2089,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   child title row, without moving its caret or status dot. The same whole-condition fit rule applies to both
   placements; a condition that cannot fit remains inline rather than disappearing. Its glyph resolves through the active icon set
   (`blocked` / `error`, fallback `⚠` / `✗`) and semantic palette; no producer colour or glyph is required.
+  For Stack input qualification, a lifted optional condition is represented by the painted title control,
+  not a missing body row. Inline warning/error context, explicit `essential:true` requirements and the
+  complete composer surface remain protected; lifting alone must not pause typing.
   Errors precede warnings; within a severity the last declared item is newest. Producers order items accordingly.
   The headline (or valid `short`, at most 16 Unicode code points, in narrow panes) may be followed by `+N` for
   additional conditions. Let B be the title's available label budget in display cells, **excluding the brackets**

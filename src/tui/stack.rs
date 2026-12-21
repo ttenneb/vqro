@@ -1794,6 +1794,15 @@ impl App {
                 // Ordinary panes still validate the exact submitted composer,
                 // not unrelated history metadata or another hidden input.
                 needed.retain(|id| composer == Some(id.as_str()));
+            } else {
+                // The display keeps status hints only when its title control was
+                // painted. Those optional conditions are represented there, not by
+                // body surfaces. Inline fallbacks and explicit essential rows still
+                // require their complete body context.
+                let lifted: HashSet<_> = panel::status_items(display, st).into_iter()
+                    .filter(|item| item["essential"] != true)
+                    .filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
+                needed.retain(|id| !lifted.contains(id));
             }
             // A pane's own history scroll is not ancestor clipping. Old non-pinned
             // rows above its first rendered body row are not context at this input.

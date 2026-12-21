@@ -30,6 +30,46 @@ fn line(buf: &Buffer, y: u16) -> String {
 }
 
 #[tokio::test]
+async fn stack_status_composer_typing_keeps_optional_pinned_siblings() {
+    for width in [80, 40, 24] { for with_status in [false, true] { for with_pinned in [false, true] {
+        let mut app = setup();
+        app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":28},"node":{"view":"p"}}]}));
+        let mut items = vec![json!({"id":"reply","text":"An ordinary short reply"})];
+        if with_status { items.push(json!({"id":"condition","text":"Tests unavailable","style":"warn","display_hint":"status"})); }
+        if with_pinned { items.push(json!({"id":"pending","text":"Pending work · 3","pin":"bottom","children":[{"text":"Waiting A"},{"text":"Waiting B"},{"text":"Waiting C"}]})); }
+        items.push(json!({"id":"draft","type":"composer","essential":true,"pin":"bottom","autofocus":true,"rows":8,"text":"Message","command":"fixture.send","send_button":false,
+            "controls":[{"type":"select","arg":"mode","text":"Send option","value":"auto","options":[{"label":"Auto","value":"auto"}]}]}));
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","follow":true,"adaptive":{"below_cols":72,"below_rows":18},"items":items}));
+        let screen = paint(&mut app, width, 52);
+        let key = app.leaves[0].clone();
+        let visible = app.panel_context_visible(&key);
+        eprintln!("stack status typing width={width} status={with_status} pinned={with_pinned} context_visible={visible}");
+        assert!(visible, "width={width} status={with_status} pinned={with_pinned}: {}", screen.content.iter().map(|c|c.symbol()).collect::<String>());
+        app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "x");
+        assert!(app.command_submissions.is_empty(), "typing never sends");
+    } } }
+}
+
+#[tokio::test]
+async fn stack_status_context_never_bypasses_required_surfaces() {
+    for width in [80, 40] { for (status, essential, height) in [(false, false, 28), (true, true, 28), (true, false, 4)] {
+        let mut app = setup();
+        app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":height},"node":{"view":"p"}}]}));
+        let mut warning = json!({"id":"warning","text":if status {"Condition".into()} else {"Required warning\n".repeat(100)},"style":"warn","pin":"bottom","wrap":true,"essential":essential});
+        if status { warning["display_hint"] = json!("status"); }
+        else { warning["type"] = json!("message"); warning["body"] = json!("Required warning\n".repeat(100)); }
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[warning,{"id":"draft","type":"composer","essential":true,"pin":"bottom","autofocus":true,"prefill":"keep","command":"fixture.send"}]}));
+        paint(&mut app, width, 52);
+        let key = app.leaves[0].clone();
+        assert!(!app.panel_context_visible(&key), "width={width} status={status} essential={essential} height={height}");
+        app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "keep");
+        assert!(app.command_submissions.is_empty());
+    } }
+}
+
+#[tokio::test]
 async fn stack_status_chip_preserves_title_controls_and_falls_back_when_narrow() {
     for width in [12,40,80] {for count in [1,2] {
         let mut app=setup();
