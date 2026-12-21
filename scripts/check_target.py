@@ -1,13 +1,8 @@
 """Protect a shared Cargo target from artifacts built by another checkout.
 
-check.sh holds the target-local lock for the whole workload, after service
-bootstrap; standalone preparation takes the same lock. Inherited descriptors
-are reused without unlocking the caller's open-file description. Legacy outer
-<target>.lock wrappers may nest: external first, internal second; internal
-holders never acquire the external lock. The marker is not itself a lock.
+Called inside check.sh's existing build step, under the caller's target flock.
+The marker is diagnostic provenance, not a replacement for that flock.
 """
-from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -17,65 +12,7 @@ import sys
 import tempfile
 
 
-def inherited_lock(target):
-    """Find an inherited descriptor for our lock, without trusting an env flag."""
-    path = Path(target).resolve() / '.vqro-check.lock'
-    try:
-        expected = path.stat()
-    except FileNotFoundError:
-        return None
-    for directory in ('/dev/fd', '/proc/self/fd'):
-        try:
-            descriptors = os.listdir(directory)
-            break
-        except OSError:
-            continue
-    else:
-        raise RuntimeError('cannot inspect inherited target lock descriptors')
-    for name in descriptors:
-        if not name.isdigit():
-            continue
-        fd = int(name)
-        try:
-            actual = os.fstat(fd)
-            if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
-                continue
-            # Shared open-file descriptions reenter successfully. A separate
-            # descriptor blocked by another holder is not proof of ownership.
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
-        except OSError:
-            continue
-    return None
-
-
-@contextmanager
-def target_lock(target):
-    target = Path(target).resolve()
-    target.mkdir(parents=True, exist_ok=True)
-    borrowed = inherited_lock(target)
-    if borrowed is not None:
-        yield borrowed
-        return  # Never unlock the parent's shared open-file description.
-    path = target / '.vqro-check.lock'
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f'check: waiting for target lock {path}', flush=True)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield fd
-    finally:
-        os.close(fd)
-
-
 def prepare(checkout, target):
-    with target_lock(target):
-        prepare_locked(checkout, target)
-
-
-def prepare_locked(checkout, target):
     checkout, target = Path(checkout).resolve(strict=True), Path(target).resolve()
     target.mkdir(parents=True, exist_ok=True)
     marker = target / '.vqro-check-source.json'
@@ -124,12 +61,4 @@ def prepare_locked(checkout, target):
 
 
 if __name__ == '__main__':
-    args = sys.argv[1:]
-    if args[0] == '--lock-held':
-        raise SystemExit(0 if inherited_lock(args[1]) is not None else 1)
-    if args[0] == '--lock-run':
-        with target_lock(args[1]) as fd:
-            os.set_inheritable(fd, True)
-            os.execv(args[2], args[2:])
-    else:
-        prepare(*args)
+    prepare(*sys.argv[1:])

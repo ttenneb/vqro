@@ -90,14 +90,6 @@ if [ "$CHECK_SYSTEM" = Linux ] && [ -n "${VQRO_CHECK_SUPERVISED:-}" ]; then
   case "$CGROUP" in */vqro-check-*.service) [ "${CGROUP##*/}" = "${VQRO_CHECK_UNIT:-}" ] || CGROUP= ;; *) CGROUP= ;; esac
 fi
 TARGET=${CARGO_TARGET_DIR:-$REPO/target}
-case "$TARGET" in /*) ;; *) TARGET="$REPO/$TARGET" ;; esac
-# Acquire after owned-service bootstrap so the service keeps the descriptor.
-# Every gate holds the target-local lock through build, tests and artifact use.
-# Legacy <target>.lock wrappers nest safely: external first, internal second;
-# nothing holding the internal lock ever requests the external one.
-if ! "$VQRO_PYTHON" "$REPO/scripts/check_target.py" --lock-held "$TARGET"; then
-  exec "$VQRO_PYTHON" "$REPO/scripts/check_target.py" --lock-run "$TARGET" "$BASH" "$REPO/scripts/check.sh" "$@"
-fi
 STAMP=$(date +%Y%m%d-%H%M%S)-$$
 LOGS=$TARGET/check-logs/$STAMP
 RECEIPT=${CHECK_RECEIPT:-$TARGET/check-receipt.json}
@@ -354,7 +346,7 @@ run_steps() {
 }
 
 no_warnings() {  # build everything; any compiler warning fails (cargo replays cached ones)
-  # The gate's target-local lock covers provenance, cleaning and both builds.
+  # The caller's existing target flock covers provenance, cleaning and both builds.
   "${CARGO[@]}" "$VQRO_PYTHON" "$REPO/scripts/check_target.py" "$REPO" "$TARGET" || return 1
   "${CARGO[@]}" cargo build --all-targets 2>&1 | tee /dev/stderr | grep -q '^warning' && return 1
   "${CARGO[@]}" cargo build --all-targets >/dev/null 2>&1
