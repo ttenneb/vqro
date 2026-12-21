@@ -48,6 +48,10 @@ reports its turn finished with nothing queued in one live consecutive-sequence p
 per-agent human idle confirmation. The bridge publication is coalesced, not native-event-bound queue evidence.
 Snapshots and quiet timers never authorize a stop; bulk never supplies human confirmation. Raw recovery sends
 made directly through `resource.invoke` are not held.
+**Reopen saved Pi session…** is the owner-only command for a closed Pi pane whose saved restore record
+remains. Confirm with Cancel initially selected, quit all other Pis using its file first, and check the new
+paused tab before normal Unpause. It keeps saved configuration/testing and never replays input; managed
+inventory is not a global file lock ([reopen guide](docs/recipes/reopen-saved-pi.md)).
 Protected launch-notice links follow an attested same-session successor without rewriting original receipts.
 Both legacy routes use the same protected boundaries without upgrading their weaker idle evidence; a disarmed or
 aborted restart carries nothing. Off and pause still win; later ordinary inbox moves need an explicit owner action.

@@ -19,6 +19,7 @@ class ReopenTests(unittest.TestCase):
                            account=None, account_unknown=False, testing_enabled=True,
                            account_observation={'account': {}, 'credential': {}, 'login_ref': None})
         self.ext.entries[self.key] = {'version': 10025, 'value': copy.deepcopy(self.record)}
+        self.ext.entries['doc/principals/owner'] = {'version': 3, 'value': 'p:owner'}
         self.ext.entries.pop('view/' + self.view)
         self.ext.entries['doc/settings/pi'] = {'version': 6824, 'value': {'runtimes': [
             {'name': 'Pi', 'argv': ['pi', '--mode', 'rpc']},
@@ -89,6 +90,27 @@ class ReopenTests(unittest.TestCase):
                 method(payload)
         self.assertFalse(self.base.launches)
         self.assertFalse(self.attempts.rows)
+
+    def test_fresh_owner_revocation_wins_even_if_extension_owner_cache_is_stale(self):
+        _, args = self.prepare()
+        self.ext.entries['doc/principals/owner'] = {'version': 4, 'value': 'p:other'}
+        self.assertEqual(self.ext.owner(), 'p:owner')  # deliberately stale fixture cache
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
+        self.assertFalse(self.attempts.rows)
+
+    def test_owner_revision_change_during_claim_ack_blocks_the_workspace_transaction(self):
+        _, args = self.prepare()
+        put = self.attempts.put
+        def revoke(key, value):
+            put(key, value)
+            self.ext.entries['doc/principals/owner'] = {'version': 4, 'value': 'p:other'}
+        self.attempts.put = revoke
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
+        self.assertNotIn('view/' + self.view, self.ext.entries)
 
     def test_picker_lists_missing_saved_pi_without_native_effect(self):
         reply = self.policy.reopen({})

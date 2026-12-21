@@ -1,5 +1,17 @@
 # Build plan
 
+## Owner reopens a closed saved Pi pane (2026-12-21, candidate)
+
+The stopped r276 retained its restore record but had no resource, host, pane or layout placement. Direct
+pi.restore plus a new pane recovered history but produced an adopted record without a future configuration
+or confirmed Unpause attempt. The owner-only Reopen command instead confirms with Cancel selected, fences
+the original record version in the protected restore domain, creates a paused view through guarded workspace
+transactions, and reuses the existing native restore/binding driver. It preserves configuration/account
+observation/testing, gives normal confirmed Unpause, and never replays input. Existing attempts and unknown
+ACKs are not reset by new epochs, changed records or presentation supersession. Matching managed session/file
+holders refuse; outside copies must be quit, not inferred absent from inventory. RED-first owner/race/unknown
+ACK tests and a private actual-SDK/real-Pi check qualify this separately from ordinary live Restart.
+
 ## Oversized Pi record activity and status item (2026-12-21, candidate)
 
 Unknown native activity no longer becomes coarse working: Pi publishes the existing nullable status, and the
