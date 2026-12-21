@@ -249,12 +249,26 @@ class ReopenTests(unittest.TestCase):
         self.assertTrue(self.base.resumes)
         self.assertFalse(any(name == 'agent.send' for name, _ in self.base.invokes))
 
+    def test_no_managed_pause_grant_retains_confirmed_default_denied_normal_unpause(self):
+        self.base.pause_granted = False
+        _, args = self.prepare()
+        self.policy.reopen_confirm(args)
+        marker = self.attempts.get(self.view)
+        self.assertIs(marker['confirmed_restore'], True)
+        self.assertEqual(marker['resource'], 'r3')
+        self.assertNotIn('r3', self.base.scope_gates)  # no fabricated pause receipt/grant
+        self.assertFalse(self.base.resumes)
+        self.policy.unpause({'view': self.view})
+        self.assertTrue(self.base.resumes)
+        self.assertIs(self.ext.value(self.key)['testing_enabled'], True)
+        self.assertEqual(self.ext.value(self.key)['configuration'], 'Pi')
+
     def test_second_preview_cannot_replay_same_record_version(self):
         _, first = self.prepare()
         _, second = self.prepare()
-        self.policy.reopen_confirm(first)
+        self.policy.reopen_confirm(second)
         with self.assertRaises(VqroError):
-            self.policy.reopen_confirm(second)
+            self.policy.reopen_confirm(first)
         self.assertEqual(len(self.base.launches), 1)
 
     def test_unknown_protected_claim_ack_halts_before_native_and_survives_policy_restart(self):

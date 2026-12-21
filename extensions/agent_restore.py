@@ -5,6 +5,7 @@ import json
 import hashlib
 from pathlib import Path
 import threading
+import time
 import sys
 import uuid
 
@@ -533,6 +534,7 @@ class Restore:
         self.elsewhere_seen = {}  # pending monotonic custody survives an uncertain journal acknowledgement
         self.adoption_failures = set()
         self.reopen_previews = {}  # unconfirmed UI only; never recovers a native effect
+        self.reopen_clock = time.monotonic
 
     def reopen_owner(self):
         owner = self.ext.owner()
@@ -571,14 +573,7 @@ class Restore:
             raise VqroError('The recorded Pi configuration is unavailable.', 'unavailable')
         from account_credentials import require_fresh
         require_fresh('pi', matches[0].get('argv'))
-        for row in cut['resources']:
-            observed = writer_session(row, cut['entries'])
-            # Even unavailable/ended published holders are conservative refusals.
-            # This inventory is NOT an exclusive-open lease for outside processes.
-            if (observed.get('id') == native['id']
-                    or mapping(observed.get('native')).get('file') == native['native']['file']
-                    or row.get('id') in (rec['resource'], rec.get('host'))):
-                raise VqroError('A managed resource still holds this saved session; nothing reopened.', 'conflict')
+        self.reopen_holders(rec, cut)
         key = reopen_key(view, saved['version'])
         once, previous = self.attempts.refresh(key), self.attempts.refresh(view)
         if claimed is None:
@@ -587,6 +582,16 @@ class Restore:
         elif once != claimed or previous != claimed:
             raise VqroError('Protected reopen claim changed; nothing dispatched.', 'stale')
         return cut, saved, settings, key
+
+    def reopen_holders(self, rec, cut):
+        native = rec['session']
+        for row in cut['resources']:
+            observed = writer_session(row, cut['entries'])
+            # Unavailable/retained holders also refuse; this is not a global file lease.
+            if (observed.get('id') == native['id']
+                    or mapping(observed.get('native')).get('file') == native['native']['file']
+                    or row.get('id') in (rec['resource'], rec.get('host'))):
+                raise VqroError('A managed resource still holds this saved session; nothing reopened.', 'conflict')
 
     def reopen_popup(self, name, items):
         self.ext.contribute({'view/' + name: {'kind': 'panel', 'title': 'Reopen saved Pi session', 'items': []}}, exclusive=False)
@@ -600,6 +605,11 @@ class Restore:
         with self.lock:
             if self.running:
                 raise VqroError('A restore pass is running; nothing reopened.', 'unavailable')
+            # Esc/q is client-local. A new selection supersedes every older UI
+            # confirmation; no discarded token or protected native attempt is revived.
+            previous, self.reopen_previews = self.reopen_previews, {}
+            for old in previous.values():
+                self.reopen_close_preview(old)
             if not args.get('view'):
                 cut = self.elsewhere_snapshot()
                 items = [{'type': 'text', 'text': 'Choose a saved Pi session whose pane was closed.'}]
@@ -614,8 +624,6 @@ class Restore:
                     items.append({'type': 'text', 'text': 'No closed saved Pi panes are available.'})
                 return self.reopen_popup('agent-restore.reopen.picker', items)
             cut, saved, settings, _ = self.reopen_cut(args['view'])
-            if len(self.reopen_previews) >= 8:
-                raise VqroError('Cancel an earlier reopen confirmation first.', 'overloaded')
             from vqro_placement import prepare
             placement = prepare(self.ext, {'context': copy.deepcopy(mapping(args.get('context'))),
                                            'placement': {'where': 'tab'}})
@@ -625,6 +633,7 @@ class Restore:
             self.reopen_previews[token] = {'owner': owner, 'epoch': cut['epoch'], 'view': args['view'],
                 'saved': copy.deepcopy(saved), 'settings': copy.deepcopy(settings), 'popup': popup,
                 'owner_entry': copy.deepcopy(cut['entries']['doc/principals/owner']),
+                'expires_at': self.reopen_clock() + 300,
                 'placement': placement}
             # Unique popup identity and first selectable Cancel also work on clients
             # without reveal; selection from an earlier confirmation cannot carry over.
@@ -672,6 +681,8 @@ class Restore:
             self.reopen_previews.pop(args['token'])  # never retain a usable confirmation after dispatch begins
             view = preview['view']
             try:
+                if self.reopen_clock() >= preview['expires_at']:
+                    raise VqroError('Unconfirmed reopen preview expired; select it again.', 'stale')
                 if self.running or preview['epoch'] != self.ext.epoch or not self.coordination_ready():
                     raise VqroError('Restore epoch or coordination readiness changed.', 'stale')
                 cut, saved, settings, key = self.reopen_cut(view)
@@ -683,7 +694,9 @@ class Restore:
                 rec = saved['value']
                 claim = {'state': 'reopen_prepared', 'epoch': cut['epoch'], 'view': view, 'source': rec['resource'],
                          'session': rec['session']['id'], 'record_version': saved['version'],
-                         'record_fingerprint': record_fingerprint(rec), 'reopen_token': args['token']}
+                         'record_fingerprint': record_fingerprint(rec), 'reopen_token': args['token'],
+                         'owner': owner, 'owner_revision': preview['owner_entry']['version'],
+                         'settings_version': settings['version']}
                 # Acknowledgements, not later matching readback, admit the next step.
                 # Both survive restart; neither an unknown ACK nor a new epoch releases them.
                 self.attempts.put(key, claim)
@@ -693,6 +706,7 @@ class Restore:
                         or fresh['entries']['doc/principals/owner'] != preview['owner_entry']):
                     raise VqroError('Reopen proof cut changed; nothing dispatched.', 'stale')
                 self.running = True
+                handed = False
                 try:
                     self.menu(view, True)
                     # Match Agents' persisted paused fallback from the outset. Its
@@ -713,19 +727,69 @@ class Restore:
                     version = next(row['version'] for row in placed['changes'] if row['key'] == 'view/' + view)
                     self.ext.entries['view/' + view] = {'value': panel, 'version': version}
                     self.ext.entries[PREFIX + view] = copy.deepcopy(saved)
-                    self.restore_view(view, rec, saved['version'], {'value': panel, 'version': version},
-                                      {'epoch': cut['epoch']}, set(), selected=True, reopen_token=args['token'])
-                    result = mapping(self.attempts.refresh(view))
-                    return {'state': result.get('state', 'unconfirmed'), 'view': view, 'resource': result.get('resource'),
-                            'client': dict(placed.get('client') or {}, close=True)}
-                except ViewSuperseded:
-                    self.superseded(view, rec, cut['epoch'], self.pending_results.get(view))
-                    return {'state': 'superseded', 'view': view, 'reason': SUPERSEDED}
+                    binding = {'value': panel, 'version': version}
+                    if self.asynchronous:
+                        # Thread-local SDK invocation/owner context is NOT copied.
+                        # Only acknowledged protected intent data crosses this boundary.
+                        worker = threading.Thread(target=self.reopen_worker, args=(preview, claim, binding),
+                                                  daemon=True, name='reopen-saved-pi')
+                        worker.start()
+                        handed = True
+                        answer = {'state': 'starting', 'view': view}
+                    else:  # deterministic offline policy tests, not a public execution mode
+                        answer = self.reopen_worker(preview, claim, binding)
+                    return dict(answer, client=dict(placed.get('client') or {}, close=True))
                 finally:
-                    self.running = False
-                    self.pending_results.pop(view, None)
+                    if not handed:
+                        self.running = False
+                        self.pending_results.pop(view, None)
             finally:
                 self.reopen_close_preview(preview)
+
+    def reopen_worker(self, preview, claim, binding):
+        """Managed restore authority; no caller invocation or owner callback is borrowed."""
+        view, rec = preview['view'], preview['saved']['value']
+        with self.lock:
+            try:
+                if self.asynchronous and self.ext.caller() is not None:
+                    raise VqroError('Managed reopen unexpectedly retained a caller context.', 'not_authorized')
+                cut = self.elsewhere_snapshot()
+                if (cut['epoch'] != claim['epoch']
+                        or cut['entries'].get('doc/principals/owner') != preview['owner_entry']
+                        or cut['entries'].get(PREFIX + view) != preview['saved']
+                        or cut['entries'].get(SETTINGS['pi']) != preview['settings']
+                        or self.attempts.refresh(reopen_key(view, claim['record_version'])) != claim
+                        or self.attempts.refresh(view) != claim):
+                    raise VqroError('Acknowledged reopen intent changed before dispatch.', 'stale')
+                backend = mapping(mapping(cut.get('providers')).get(rec['provider']))
+                if backend.get('connected') is not True or backend.get('synced') is not True:
+                    raise VqroError('Recorded backend inventory is not current.', 'unavailable')
+                self.reopen_holders(rec, cut)
+                self.binding_snapshot(view, rec, binding['version'])
+                self.restore_view(view, rec, claim['record_version'], binding,
+                                  {'epoch': claim['epoch']}, set(), selected=True, reopen_token=claim['reopen_token'])
+                result = mapping(self.attempts.refresh(view))
+                if result.get('state') == 'resumed':
+                    self.rekey_memberships()
+                elif result.get('confirmed_restore') is True:
+                    # Existing default-denied fallback: a missing revocable pause
+                    # grant is not a failed native resume and never lends owner authority.
+                    current = mapping((self.ext.vqro.call('workspace.get', {'key': PREFIX + view}) or {}).get('value'))
+                    self.binding_snapshot(view, current, result.get('binding_version'))
+                    if current.get('resource') != result.get('resource'):
+                        raise ViewSuperseded()
+                    self.ext.publish(view, self.card(view, current,
+                        'Saved session resumed; input is default-denied until Unpause (managed pause grant unavailable).'))
+                return {'state': result.get('state', 'unconfirmed'), 'view': view, 'resource': result.get('resource')}
+            except ViewSuperseded:
+                self.superseded(view, rec, claim['epoch'], self.pending_results.get(view))
+                return {'state': 'superseded', 'view': view, 'reason': SUPERSEDED}
+            except VqroError as error:
+                self.ext.notify('Reopen unconfirmed (' + error.kind + '); inspect the paused pane, never replay.', 'warn')
+                return {'state': 'unconfirmed', 'view': view}
+            finally:
+                self.running = False
+                self.pending_results.pop(view, None)
 
     def elsewhere_snapshot(self):
         cut = self.ext.vqro.call('workspace.snapshot', {})
@@ -2271,7 +2335,10 @@ class Restore:
                 self.binding_snapshot(view, rec, claim['version'])
                 if not command:
                     raise VqroError(reason, 'unsupported')
-                result = self.ext.invoke(command, {'view': view, 'record': rec})
+                payload = {'view': view, 'record': rec}
+                if reopening:
+                    payload['settings_version'] = prior['settings_version']
+                result = self.ext.invoke(command, payload)
                 if result.get('outcome') == 'resumed' and result.get('resource'):
                     self.pending_results[view] = copy.deepcopy(result)
                 self.binding_snapshot(view, rec, claim['version'])

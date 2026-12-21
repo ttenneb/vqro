@@ -8,7 +8,9 @@ or confirmed Unpause attempt. The owner-only Reopen command instead confirms wit
 the original record version in the protected restore domain, atomically creates a paused view and new tab
 through the existing placement helper with workspace preconditions, then reuses the native restore/binding
 driver. Canonical paused declarations and pre-dispatch placement avoid Agents' declaration/pruning races
-without weakening version checks. It preserves configuration/account
+without weakening version checks. A fresh managed worker receives only acknowledged intent data, not the
+owner invocation; native parameter construction is fenced to the confirmed settings version. Unconfirmed
+previews are replaceable/expiring UI state, never expiring native claims. This preserves configuration/account
 observation/testing, gives normal confirmed Unpause, and never replays input. Existing attempts and unknown
 ACKs are not reset by new epochs, changed records or presentation supersession. Matching managed session/file
 holders refuse; outside copies must be quit, not inferred absent from inventory. RED-first owner/race/unknown

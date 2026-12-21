@@ -25,11 +25,14 @@ def resume_account(ext, record):
     return account
 
 
-def resume_parameters(ext, record, *, observed_model=None):
+def resume_parameters(ext, record, *, observed_model=None, settings_version=None):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
     from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
     from pi_testing import rpc_testing_launch
     entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
+    if settings_version is not None and (type(settings_version) is not int or settings_version <= 0
+            or not entry or entry.get('version') != settings_version):
+        raise VqroError('confirmed Pi settings changed; nothing launched', 'stale')
     options = runtimes(entry['value'] if entry else DEFAULTS)
     runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
     if runtime is None:
@@ -85,8 +88,10 @@ def resume_parameters(ext, record, *, observed_model=None):
 def restore(pi, args):
     ext = pi.ext
     try:
-        if not isinstance(args, dict) or set(args) != {'view', 'record'}:
-            raise VqroError('restore requires view and durable record', 'invalid')
+        if not isinstance(args, dict) or set(args) not in ({'view', 'record'}, {'view', 'record', 'settings_version'}):
+            raise VqroError('restore requires view, durable record and optional settings version', 'invalid')
+        if 'settings_version' in args and (type(args['settings_version']) is not int or args['settings_version'] <= 0):
+            raise VqroError('confirmed Pi settings version must be a positive integer', 'invalid')
         view, record = args['view'], args['record']
         if not isinstance(view, str) or not view or '/' in view:
             raise VqroError('invalid restore view', 'invalid')
@@ -118,7 +123,14 @@ def restore(pi, args):
             same_session = (facts.get('session') or {}).get('id') == session['id']
             if may_be_live and (same_session or row.get('id') in original_ids):
                 raise VqroError('native session may still be running elsewhere; restore refused', 'conflict')
-        params = resume_parameters(ext, record)
+        params = resume_parameters(ext, record, **({'settings_version': args['settings_version']}
+                                                  if 'settings_version' in args else {}))
+        if 'settings_version' in args:
+            current = ext.vqro.call('workspace.get', {'key': 'doc/settings/pi'})
+            if not current or current.get('version') != args['settings_version']:
+                raise VqroError('confirmed Pi settings changed before launch; nothing launched', 'stale')
+        # Parameters are already frozen from the confirmed version; no later
+        # runtime-name lookup can replace its argv/bridge/profile/environment.
         # Fence concurrent commands and uncertain spawn replies for this extension life.
         # The generic pass also keeps the durable runtime:session reservation.
         with _launch_lock:

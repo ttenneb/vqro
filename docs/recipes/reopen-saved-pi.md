@@ -10,7 +10,9 @@ agent, arbitrary-file import, account-cutover recovery, or a promise to recover 
 2. Open **Reopen saved Pi session…** from commands, then choose the saved Pi pane.
 3. Check the confirmation (configuration, session ID and file are in **Details**). **Cancel** is selected
    initially. Only when ready, choose **Reopen in vqro**.
-4. A **new tab**, still paused, shows the recovered session. Check its saved history, then choose **Unpause**.
+4. A **new tab** opens while the managed restore finishes. Wait for the resumed/paused confirmation and
+   choose **Unpause**. Verify the latest saved history before entering new work. Input stays paused until
+   Unpause accepts; a default-denied card can hide history until then.
 
 The saved configuration, account observation and original per-agent testing selection are retained, rather
 than guessed from today's defaults. Saved model/thinking are restored; settings selected in an outside Pi
@@ -26,10 +28,19 @@ history. The file's current branch/recent bounded history is loaded; divergent c
   session ID/file or original endpoint/host refuses, including unavailable or retained ended holders.
   Undeclared/pending bridges, path aliases and unmanaged normal Pis may not be visible. **This is not an
   atomic all-process file lock**; quitting outside copies and avoiding concurrent launches is essential.
+- Unconfirmed previews expire after five minutes. Opening another replaces the previous preview, so
+  ordinary Esc/q dismissal cannot exhaust slots. Replaced, expired, cancelled or used tokens never become
+  reusable. This UI cleanup never expires or releases a protected native attempt.
+- The confirmed settings version reaches the real Pi parameter builder and is checked again before launch;
+  a later same-name runtime/bridge/profile definition cannot silently replace the confirmed parameters.
 - Reopen is admitted at most once per original restore-record version. Protected claim ACK, view CAS and
   normal restore admission precede native effects. View and tab are placed atomically before dispatch so
   the normal stale-panel pruner cannot remove a transient unplaced pane. Existing attempts are never reset, including old-epoch
   or unknown ones. An uncertain reply, changed version or restarted extension does not authorize replay.
+  Only acknowledged intent data crosses to a fresh managed worker; no owner invocation context is copied.
+  The normal restore actor records the pause where granted. Without that revocable grant, a positively
+  confirmed native restore remains default-denied and the existing owner Unpause path is still required.
+  No grant is fabricated; unchanged principal/receipt/default-denied checks protect Unpause.
 - If a pane opens with an unconfirmed restore notice, or placement acknowledgement is unknown, inspect the
   existing resource/view and claim. Placement uncertainty stops before this handler dispatches native resume. Do not keep pressing Reopen, edit restore claims, or restart the core to retry it. A confirmed
   native resume stays default-denied until the ordinary protected **Unpause** accepts.
