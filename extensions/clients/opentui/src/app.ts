@@ -252,12 +252,19 @@ export class App {
 
   // ---- protocol ---------------------------------------------------------------------------------------------------
 
+  /** Bound only by hello; workspace cache refreshes never assign a new owner. */
+  ownerUnset = false;
+
   async start() {
     this.peer = await Peer.connect(this.socketPath, (method, params) => this.onNotify(method, params));
     this.peer.onClose = () => { this.disconnected(); this.terminals.reset(); this.redraw(); void this.reconnect(); };
-    const hello = await this.peer.call("hello", { client: "opentui", version: "0.1.0", profiles: PROFILES, features: FEATURES });
+    const principal = process.env.VQRO_PRINCIPAL;
+    const identity = principal !== undefined && principal !== "undeclared" ? {kind:"principal",principal} : {kind:"owner"};
+    const hello = await this.peer.call("hello", { client: "opentui", version: "0.1.0", profiles: PROFILES, features: FEATURES, identity });
     this.actualAuthor = typeof hello.actual_author === "string" ? hello.actual_author : "";
+    this.ownerUnset = hello.owner_unset === true;
     await this.resync();
+    if (this.ownerUnset) this.message = hello.owner_notice || "Workspace owner is unset. Run vqro call workspace.owner.bootstrap with an explicit principal, then reconnect.";
   }
 
   /** Reconnect after the core restarts: a fresh snapshot, never replayed input (terminals reattach). */
@@ -1847,6 +1854,7 @@ export class Screen extends Renderable {
     const failed = [...a.ws.extensions.values()].filter((s) => s?.status === "failed").length;
     const notes: [string, string, () => void][] = [];
     if (a.ws.safeMode) notes.push(["safe mode", "warn", () => a.clientCommand("client.safe_mode", {}, {})]);
+    if (a.ownerUnset) notes.push(["OWNER UNSET: bootstrap + reconnect", "warn", () => { a.overlay = { kind: "prefix", sel: 0 }; }]);
     if (!tooSmall&&failed) notes.push([`${failed} failed · recover`, "error", () => { a.overlay = { kind: "prefix", sel: 0 }; }]);
     if (!tooSmall&&a.ws.backendNotice) notes.push([a.ws.backendNotice, "warn", () => a.clientCommand("client.safe_mode", {}, {})]);
     for (const [label, style, act] of notes) {

@@ -301,6 +301,45 @@ function mockRenderer() {
   }));
 }
 
+test("OpenTUI hello binds owner or configured principal before sends", async () => {
+  mockRenderer();
+  const {App,Screen,PROFILES,FEATURES} = await import("./app"), {Peer} = await import("./rpc");
+  const connect = Peer.connect, original = process.env.VQRO_PRINCIPAL;
+  try {
+    for (const principal of [undefined, "undeclared", "p:operator", ""]) {
+      if (principal === undefined) delete process.env.VQRO_PRINCIPAL;
+      else process.env.VQRO_PRINCIPAL = principal;
+      const calls:any[]=[];
+      Peer.connect = async () => ({call: async (method:string, params:any) => {
+        calls.push({method,params});
+        return method === "hello" ? {actual_author:"client:fixture",owner_unset:true,owner_notice:"Bootstrap owner, then reconnect."} : {};
+      }}) as any;
+      const screen=new Screen({} as any,{}), a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+      a.resync=async()=>{};
+      await a.start();
+      await a.peer.call("command.invoke",{command:"agents.send",args:{text:"owner input"}});
+      expect(calls[0]).toEqual({method:"hello",params:{client:"opentui",version:"0.1.0",profiles:PROFILES,features:FEATURES,identity:principal !== undefined && principal !== "undeclared" ? {kind:"principal",principal} : {kind:"owner"}}});
+      expect(calls[1].method).toBe("command.invoke");
+      expect(a.actualAuthor).toBe("client:fixture");
+      expect(a.message).toBe("Bootstrap owner, then reconnect.");
+      // Snapshot refreshes and safe mode cannot retag the hello or hide owner recovery.
+      a.ws.load({epoch:"boot",seq:1,entries:{}});a.ws.safeMode=true;a.message="another message";
+      const drawn:string[]=[];
+      (screen as any).status({fillRect(){},drawText:(s:string)=>drawn.push(s)} as any,{x:0,y:0,w:160,h:1});
+      expect(drawn.join(" ")).toContain("OWNER UNSET: bootstrap + reconnect");
+      expect(calls.filter(c=>c.method==="hello")).toHaveLength(1);
+      // Only a fresh hello can clear the unresolved-owner warning.
+      Peer.connect=async()=>({call:async()=>({actual_author:"client:reconnected",owner_unset:false})}) as any;
+      await a.start();
+      expect(a.ownerUnset).toBe(false);
+      expect(a.actualAuthor).toBe("client:reconnected");
+    }
+  } finally {
+    Peer.connect=connect;
+    if(original===undefined)delete process.env.VQRO_PRINCIPAL;else process.env.VQRO_PRINCIPAL=original;
+  }
+});
+
 // Ledger/identity unit cases do not run a renderer loop. Give each deliberate submission a real, fully
 // painted large viewport; do not mock the guard. O1 and the native harness test unsafe/clipped frames directly.
 function paintComposerViewport(a:any,Screen:any,key="p") {

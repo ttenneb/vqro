@@ -93,13 +93,13 @@ are not stripped or normalized. Invalid legacy owner names remain unresolved and
 The core declares this seam as `ability/vqro.principals@1` in hello `provides` and manifest dependency facts: every
 `command.invoke` callback carries the core-resolved `principal` (or `undeclared`), `actor`, `initiator` and `caller`.
 
-A launcher configures identity once in `hello.identity`: `{kind:"principal", principal:"…"}`; the TUI uses
+A launcher configures identity once in `hello.identity`: `{kind:"principal", principal:"…"}`; the TUI and OpenTUI use
 `{kind:"owner"}` to resolve `doc/principals/owner` (fresh stores receive audited startup initialization to `"owner"`).
 If no valid owner remains, this hello binds the core-only `owner-unset` recovery marker, with no effective known
 principal/coordination grants; hello supplies `owner_unset:true` and a visible `owner_notice`. Raw/recovery remains
-usable. TUI/text UI display bootstrap/reconnect guidance, including safe mode; cache refresh never retags a connection. Rust/Python SDKs send configured
+usable. TUI/OpenTUI/text UI display bootstrap/reconnect guidance, including safe mode; cache refresh never retags a connection. Rust/Python SDKs send configured
 `VQRO_PRINCIPAL` in that typed hello field, never as a per-call assertion. Ordinary CLI/provider clients without
-it are `undeclared`; the TUI explicitly defaults to owner unless its launcher configures another principal.
+it are `undeclared`; the TUI and OpenTUI explicitly default to owner unless their launcher configures another principal.
 Generic Rust/Python SDK connections never attach inherited supervision credentials implicitly (including tool/git-hook
 children). A managed helper deliberately opts in using public `client::supervision_hello(hello)` / Python
 `supervision_hello(hello)`, which copies a configured extension name/token pair only when neither field is explicit;
