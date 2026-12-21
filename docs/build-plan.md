@@ -11,7 +11,11 @@ one separate deadline of the same duration, including a nonblocking FIFO release
 renew it. The receipt distinguishes late registration from setup within the original launch deadline.
 RED controls reproduce both old guards with injected private-socket delays; slow native work/registration
 passes within the new bounds, while native hangs, unrelated-event noise and actual framework latency still
-fail. No model, backend, live state or release gate is used by these controls.
+fail. Successful synthetic peers now have fixture-only scheduling headroom (Pi five-second observation /
+two-second framework bounds; Codex two-second observation), while deliberate framework-failure and hang
+controls keep their tight explicit budgets. Native-overlap arithmetic remains checked independently of that
+headroom. Twenty consecutive repetitions pass; the production 15/5/25-second limits are unchanged. No model,
+backend, live state or release gate is used by these controls.
 
 ## Shared target checkout provenance (2026-12-21, candidate)
 

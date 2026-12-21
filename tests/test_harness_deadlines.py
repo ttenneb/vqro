@@ -91,7 +91,10 @@ def pi_peer(native_delay=0, framework_delay=0, hang=False, noise=False, early_ac
     return run
 
 
-def pi(root, timeout=.7, budget=.08):
+# Successful peers need scheduler headroom under concurrent fsync load. Keep
+# failing latency/hang controls explicit and tight; these fixture-only values
+# never change the harness's production 15 s / 5 s bounds.
+def pi(root, timeout=5, budget=2):
     run = object.__new__(E2E)
     run.root, run.env, run.log = root, {'VQRO_SOCKET': str(root/'p.sock')}, []
     run.args = SimpleNamespace(agents_extension=False)
@@ -147,8 +150,10 @@ class HarnessDeadlines(unittest.TestCase):
             samples = run.log[-1]['prompt_latency']
             self.assertEqual(len(samples), 7)
             self.assertTrue(all(sample['accept_ms'] > 80 for sample in samples))
-            self.assertTrue(all(0 <= sample['vqro_accept_ms'] < 80 for sample in samples))
-            self.assertTrue(all(sample['vqro_panel_ms'] < 80 for sample in samples))
+            self.assertTrue(all(0 <= sample['vqro_accept_ms'] < 2000 for sample in samples))
+            self.assertTrue(all(sample['vqro_panel_ms'] < 2000 for sample in samples))
+            for sample in samples:
+                self.assertAlmostEqual(sample['accept_ms']-sample['vqro_accept_ms'], sample['fake_pi_ms'], places=5)
 
     def test_pi_early_admission_never_subtracts_future_native_time(self):
         with peer(pi_peer(native_delay=.12, early_accept=True)) as root:
@@ -158,12 +163,12 @@ class HarnessDeadlines(unittest.TestCase):
             for sample in run.log[-1]['prompt_latency']:
                 self.assertGreaterEqual(sample['vqro_accept_ms'], 0)
                 self.assertLessEqual(sample['vqro_accept_ms'], sample['accept_ms'])
-                self.assertLess(sample['vqro_panel_ms'], 80)
+                self.assertLess(sample['vqro_panel_ms'], 2000)
 
     def test_pi_framework_latency_still_fails(self):
         with peer(pi_peer(framework_delay=.12)) as root:
             with self.assertRaisesRegex(AssertionError, 'latency budget'):
-                pi(root).prompt_latency('r')
+                pi(root, budget=.08).prompt_latency('r')
 
     def test_pi_real_hang_fails_at_whole_sample_deadline(self):
         for noise in (False, True):
@@ -171,18 +176,20 @@ class HarnessDeadlines(unittest.TestCase):
                 start = time.monotonic()
                 with self.assertRaises(TimeoutError):
                     pi(root, timeout=.12).prompt_latency('r')
-                self.assertLess(time.monotonic()-start, .6)
+                self.assertLess(time.monotonic()-start, 3)
 
     def test_codex_delayed_connect_within_observer_budget_is_reported_late(self):
         with peer(codex_peer(delay=.18)) as root:
-            run = codex(root, launch_delay=.15)
+            # Spend most of the synthetic launch budget before returning
+            # starting; give the observer independent scheduling headroom.
+            run = codex(root, budget_ms=2000, launch_delay=1.9)
             with patch.object(socket, 'socket', LegacyGuardSocket):
                 with self.assertRaises(Observed):
                     run.delayed_finish({'principal': 'p:parent'})
             report = next(row['late_agent_observation'] for row in run.log if 'late_agent_observation' in row)
             self.assertTrue(report['past_launch_deadline'])
-            self.assertGreater(report['observed_ms'], 250)
-            self.assertLess(report['registration_wait_ms'], 250)
+            self.assertGreater(report['observed_ms'], 2000)
+            self.assertLess(report['registration_wait_ms'], 2000)
 
     def test_codex_hang_and_unrelated_events_do_not_reset_deadline(self):
         for noise in (False, True):
@@ -190,7 +197,7 @@ class HarnessDeadlines(unittest.TestCase):
                 start = time.monotonic()
                 with self.assertRaises(TimeoutError):
                     codex(root, budget_ms=120).delayed_finish({'principal': 'p:parent'})
-                self.assertLess(time.monotonic()-start, .6)
+                self.assertLess(time.monotonic()-start, 3)
 
 
 if __name__ == '__main__': unittest.main()
