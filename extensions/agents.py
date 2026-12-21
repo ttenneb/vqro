@@ -1103,7 +1103,8 @@ class Agents:
         if not candidates:
             return
         try:
-            history = self.ext.vqro.call('workspace.history', {'limit': 100}).get('txns', [])
+            # The core retains at most 500 transactions / 8 MiB, with no TTL.
+            history = self.ext.vqro.call('workspace.history', {'limit': 500}).get('txns', [])
         except VqroError:
             return  # retained history is optional evidence, never permission to guess
         store = self.profile_store()

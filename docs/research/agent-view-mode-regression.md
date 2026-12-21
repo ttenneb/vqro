@@ -44,8 +44,9 @@ payloads. That protocol/core/client feature is **not included** in this regressi
 New adoption accepts all ordinary modes, so unadopted legacy Summary/Hide is preserved.
 Existing shadow-shaped records are repaired only with positive retained transaction evidence:
 
-1. The current version chains back to an authenticated `ext:agents` transaction named
-   `agents: adopt standalone presentation profile values`.
+1. The current version chains back to a transaction whose core-derived `actor` and `principal`
+   are both `extension:agents`, named `agents: adopt standalone presentation profile values`.
+   The transport `author` is opaque (`client:…` on native connections), never identity proof.
 2. That transaction's `before` has no generic `values`; all preserved fields match its result.
 3. The legacy Thinking Summary was filtered to generic Hide, or legacy Tools Hide to generic
    Summary. These are the two values excluded by the old Stack-only profile. A pane with no
@@ -56,7 +57,12 @@ Existing shadow-shaped records are repaired only with positive retained transact
 4. The only permissible intervening writes are exact, authenticated, non-revert History-label
    cleanup transactions whose before/result differ solely by those retired labels.
 
-Any other write, missing/evicted history, wrong author/version or ambiguous evidence leaves the
+The repair reads all retained history (at most 500 transactions / 8 MiB, count/byte eviction,
+no time TTL; `src/store.rs`). A real supervised-extension/core restart regression checks the
+public wire shape and inherited repair (`tests/test_agents_panel_real_contract.py`). Gate C
+receipts reference raw public history artifacts with attribution and before/after versions.
+
+Any other write, missing/evicted history, wrong attribution/version or ambiguous evidence leaves the
 currently visible choice unchanged. Details reports the count, and restored menus permit an
 explicit re-selection. There is no shape-only precedence change that could undo a later choice.
 A protected per-document offer precedes each normal undoable CAS transaction. Undo, uncertain

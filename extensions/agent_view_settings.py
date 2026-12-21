@@ -102,7 +102,12 @@ def proven_shadow(key, entry, history, defaults_entry=None):
         change = next((item for item in txn.get('changes', []) if item.get('key') == key), None)
         if change is None:
             continue
-        if change.get('after_version') != version or txn.get('author') != 'ext:agents' or txn.get('reverts') is not None:
+        # `author` is an opaque connection label, not extension provenance.
+        # These reserved identities are core-derived, never caller-assertable.
+        if (change.get('after_version') != version
+                or txn.get('actor') != 'extension:agents'
+                or txn.get('principal') != 'extension:agents'
+                or txn.get('reverts') is not None):
             return {}
         before = change.get('before')
         if not isinstance(before, dict) or not isinstance(before.get('value'), dict):

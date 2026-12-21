@@ -142,6 +142,7 @@ class Upgrade:
         self.args, self.root, self.evidence, self.tools = args, root, evidence, tools
         self.env = clean_environment(root, args.target, tools)
         self.rows, self.checkouts, self.children, self.installs = [], [], [], []
+        self.history_evidence = []
         self.started = time.monotonic()
         self.deadline = self.started + 1800  # whole fixture, never an unbounded readiness loop
         self.trace, self.step = Trace(), {'case': 'startup', 'loop_index': None}
@@ -159,7 +160,8 @@ class Upgrade:
     def receipt(self):
         result = {'base': self.args.base, 'candidate': self.args.candidate or 'working-checkout',
                   'harness_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                  'installs': self.installs, 'checks': self.rows, 'seconds': round(time.monotonic() - self.started, 3)}
+                  'installs': self.installs, 'checks': self.rows, 'history_evidence': self.history_evidence,
+                  'seconds': round(time.monotonic() - self.started, 3)}
         self.args.receipt.write_text(json.dumps(result, indent=2) + '\n')
 
     def call(self, method, params=None, *, deadline=None):
@@ -370,7 +372,7 @@ class Upgrade:
         self.layouts = {spec['name']: workspace_layout(spec, self.agents, self.terminals) for spec in FIXTURE['layouts']}
         self.settings = {'view': {'tools': 'summary', 'thinking': 'summary'}}
         # Both preference eras and an ambiguous adoption-shaped conflict. The
-        # last is intentionally not forged into ext:agents transaction proof.
+        # last is intentionally not forged into core-derived extension adoption proof.
         self.pane_settings = {
             self.agents[0]: {'tools': 'summary', 'thinking': 'summary'},
             self.agents[1]: {'values': {'tools': 'summary', 'thinking': 'summary'}},
@@ -417,7 +419,19 @@ class Upgrade:
         self.check('base: old paused panel and restore menu are persisted',
                    self.snapshot()['entries']['view/agents-upgrade-paused']['value']['publication_paused'])
 
+    def capture_public_history(self, phase):
+        # Preserve actual native attribution and before/after versions, not the
+        # redacted transaction summary in the general cleanup trace.
+        history = self.call('workspace.history', {'limit': 500})
+        path = self.evidence / (phase + '-public-history.json')
+        path.write_text(json.dumps(history, indent=2) + '\n')
+        self.history_evidence.append({'phase': phase, 'path': str(path),
+                                      'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                                      'transactions': len(history.get('txns', []))})
+        self.receipt()
+
     def defaults(self, candidate):
+        self.capture_public_history('installed')
         snap = self.snapshot()['entries']
         expected = json.loads((candidate / 'extensions/defaults.json').read_text())
         observed = snap['doc/vqro/defaults']['value']
@@ -452,6 +466,7 @@ class Upgrade:
 
     def view_modes(self, phase):
         """Assert actual producer rows, not only persistence of preference documents."""
+        self.capture_public_history(phase.replace(' ', '-'))
         def ready():
             live = self.snapshot().get('live', {})
             return all('UPGRADE FINAL REPLY' in json.dumps(live.get('agents-' + rid, {})) for rid in self.agents)

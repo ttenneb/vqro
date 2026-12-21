@@ -14,6 +14,9 @@ import agents
 from agent_fixture import FakeCore
 import test_agent_pane as source
 
+# Native supervised-extension wire shape: transport author is not provenance.
+NATIVE_ADOPTION = {'author': 'client:fixture:2', 'actor': 'extension:agents', 'principal': 'extension:agents'}
+
 
 class UpgradedOrdinaryPane(unittest.TestCase):
     def start(self, adopted=False, many_tools=False, proof=True):
@@ -26,7 +29,7 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         key = agents.VIEW_PANE + 'r2'
         core.entries[key] = {'version': 7, 'value': copy.deepcopy(saved)}
         if adopted and proof:
-            core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+            core.history = [{'id': 4, **NATIVE_ADOPTION, 'note': 'agents: adopt standalone presentation profile values',
                              'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6,
                                           'value': {k: v for k, v in saved.items() if k != 'values'}}}]}]
         core.entries['layout/upgrade-main'] = {'version': 4, 'value': {
@@ -179,6 +182,36 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         self.assertEqual(app.view_of('r2')['thinking'], 'summary')
         self.assertEqual(panel['view_modes']['values']['thinking'], 'summary')
 
+    def test_native_attribution_not_transport_author_proves_adoption(self):
+        from agent_view_settings import proven_shadow
+        key = agents.VIEW_DEFAULTS
+        entry = {'version': 38, 'value': {'view': {'thinking': 'summary', 'tools': 'summary'},
+                                         'values': {'thinking': 'hide', 'tools': 'summary'}}}
+        txn = {'id': 6, 'at_ms': 1797843439270, **NATIVE_ADOPTION,
+               'note': 'agents: adopt standalone presentation profile values',
+               'changes': [{'key': key, 'after_version': 38, 'before': {'version': 37,
+                            'value': {'view': {'thinking': 'summary', 'tools': 'summary'}}}}]}
+        self.assertEqual(proven_shadow(key, entry, [txn]), {'thinking': 'summary'})
+        for actor, principal in ((None, None), ('owner', 'owner'),
+                                 ('extension:agents', 'owner'), ('owner', 'extension:agents')):
+            with self.subTest(actor=actor, principal=principal):
+                unproven = dict(txn, actor=actor, principal=principal, author='ext:agents')
+                self.assertEqual(proven_shadow(key, entry, [unproven]), {},
+                                 'even a matching author cannot replace both core-derived identities')
+
+    def test_repair_reads_adoption_beyond_latest_100_retained_transactions(self):
+        core = FakeCore()
+        key = agents.VIEW_DEFAULTS
+        core.entries[key] = {'version': 7, 'value': {'view': {'thinking': 'summary'},
+                                                   'values': {'thinking': 'hide', 'tools': 'summary'}}}
+        adoption = {'id': 4, **NATIVE_ADOPTION, 'note': 'agents: adopt standalone presentation profile values',
+                    'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6,
+                                 'value': {'view': {'thinking': 'summary'}}}}]}
+        core.history = [{'id': index, 'changes': []} for index in range(502, 4, -1)] + [adoption]
+        agents.Agents(core)
+        self.assertEqual(core.value(key)['values']['thinking'], 'summary')
+        self.assertIn(('workspace.history', {'limit': 500}), core.calls)
+
     def test_proven_inherited_summary_is_restored_in_the_pane_not_only_globally(self):
         core = FakeCore()
         global_key, pane_key = agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'
@@ -186,7 +219,7 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         values = {'thinking': 'hide', 'tools': 'summary'}
         for key, legacy in before.items():
             core.entries[key] = {'version': 7, 'value': {**legacy, 'values': dict(values)}}
-        core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+        core.history = [{'id': 4, **NATIVE_ADOPTION, 'note': 'agents: adopt standalone presentation profile values',
                          'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': legacy}}
                                      for key, legacy in before.items()]}]
         app = agents.Agents(core)
@@ -200,7 +233,7 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         before = {global_key: {'view': {'thinking': 'show', 'tools': 'hide'}}, pane_key: {'thinking': 'show'}}
         for key, legacy in before.items():
             core.entries[key] = {'version': 7, 'value': {**legacy, 'values': {'thinking': 'show', 'tools': 'summary'}}}
-        core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+        core.history = [{'id': 4, **NATIVE_ADOPTION, 'note': 'agents: adopt standalone presentation profile values',
                          'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': legacy}}
                                      for key, legacy in before.items()]}]
         app = agents.Agents(core)
@@ -217,7 +250,7 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         before = {global_key: {'view': {'thinking': 'summary', 'tools': 'summary'}}, pane_key: {'tools': 'summary'}}
         for key, legacy in before.items():
             core.entries[key] = {'version': 7, 'value': {**legacy, 'values': {'thinking': 'hide', 'tools': 'summary'}}}
-        core.history = [{'id': 4, 'author': 'ext:agents', 'note': 'agents: adopt standalone presentation profile values',
+        core.history = [{'id': 4, **NATIVE_ADOPTION, 'note': 'agents: adopt standalone presentation profile values',
                          'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': legacy}}
                                      for key, legacy in before.items()]}]
         original = core.apply

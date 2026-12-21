@@ -128,6 +128,7 @@ class UpgradeTests(unittest.TestCase):
                     path.chmod(0o500)
                 test = upgrade.Upgrade.__new__(upgrade.Upgrade)
                 test.root, test.rows, test.installs, test.started = root, [], [], 0
+                test.history_evidence = []
                 test.args = SimpleNamespace(base='base', candidate='candidate', receipt=root / 'receipt.json')
                 test.env, test.tools, test.checkouts = {'HC_SOCKET': str(root / 'h')}, {'hc': 'fake-hc'}, checkouts
                 child = Mock(pid=987654321)

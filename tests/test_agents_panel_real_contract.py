@@ -19,6 +19,41 @@ from test_thinking_chunks import entities
 
 @unittest.skipIf(sys.platform == 'win32', 'the existing private Integration sandbox is Unix-only')
 class AgentsPanelRealContract(unittest.TestCase):
+    def test_native_adoption_attribution_survives_restart_and_repairs_inheritance(self):
+        binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug' / 'vqro'
+        if not binary.is_file():
+            self.skipTest('build vqro before checking native adoption history')
+        with tempfile.TemporaryDirectory(prefix='vph-') as directory:
+            sandbox = Sandbox(EXT, {'entries': {}}, binary=binary, root=Path(directory) / 's')
+            try:
+                sandbox.prepare().start()
+                sandbox.client.apply([{'op': 'set', 'key': 'extension/agents', 'value': {
+                    'argv': [sys.executable, str(ROOT / 'tests/fixtures/profile_adoption_probe.py'),
+                             str(sandbox.ext), str(sandbox.root / 'phase')], 'enabled': True}}])
+
+                def observe():
+                    return sandbox.client.call('workspace.snapshot').get('live', {}).get(
+                        'profile-proof', {}).get('probe', {})
+
+                seeded = sandbox.client.wait(observe, lambda value: value.get('phase') == 'seed', 30)
+                adoption = seeded['adoption']
+                self.assertTrue(adoption['author'].startswith('client:'), adoption)
+                self.assertEqual(adoption['actor'], 'extension:agents')
+                self.assertEqual(adoption['principal'], 'extension:agents')
+                self.assertEqual(seeded['global']['values']['thinking'], 'hide')
+                self.assertEqual(len(adoption['changes']), 2)
+                self.assertTrue(all(change['before']['version'] < change['after_version']
+                                    for change in adoption['changes']))
+                sandbox.stop()
+                sandbox.start(seed=False)
+                repaired = sandbox.client.wait(observe, lambda value: value.get('phase') == 'repair', 30)
+                self.assertEqual(repaired['adoption'], adoption, 'public history survives the real core restart')
+                self.assertEqual(repaired['global']['values']['thinking'], 'summary')
+                self.assertEqual(repaired['pane']['values']['thinking'], 'summary')
+            finally:
+                sandbox.cleanup()
+            self.assertEqual(sandbox.leftovers, [], 'private core must leave no processes behind')
+
     def test_chunked_thought_panel_passes_real_publication_contract(self):
         binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug' / 'vqro'
         if not binary.is_file():
