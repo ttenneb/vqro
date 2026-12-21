@@ -53,6 +53,13 @@ pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
     entities.sort_by_key(|(_,value)|value["position"].as_u64().unwrap_or(0));
     let (mut rows,mut remaining,mut clipped)=(Vec::new(),BYTES,false);
     let mut status_items=Vec::new();
+    // Status is bounded independently: conversation fitting may stop before positionless notices.
+    if let Some((_,value))=entities.iter().rev().find(|(kind,value)|*kind=="notice" && value["display_hint"]=="status"){
+        let count=value["native"]["count"].as_u64().unwrap_or(1);let noun=if count==1{"item"}else{"items"};
+        status_items.push(json!({"id":"pi:bridge:oversized-record","text":format!("{count} {noun} too large · Details"),
+            "short":"⚠ Large item","style":"warn","display_hint":"status","expanded":false,
+            "children":[{"type":"text","style":"dim","text":format!("Native record: {} bytes; limit {} bytes. Only a bounded prefix is shown. No input was replayed.",value["native"]["bytes"],value["native"]["limit"])}]}));
+    }
     'entities:for (kind,value) in entities.into_iter().rev(){
         match kind{
             "message"=>{
@@ -66,14 +73,7 @@ pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
             }
             "tool"=>{let line=format!("{}: {}",value["title"].as_str().unwrap_or("tool"),value["status"].as_str().unwrap_or("unknown"));if !push(&mut rows,&mut remaining,&mut clipped,"tool> ",&line,Some("dim")){break;}},
             "notice"=>{
-                if value["display_hint"]=="status"{
-                    if !status_items.is_empty(){continue;} // one latest size incident, bounded independently of history
-                    let count=value["native"]["count"].as_u64().unwrap_or(1);let noun=if count==1{"item"}else{"items"};
-                    status_items.push(json!({"id":"pi:bridge:oversized-record","text":format!("{count} {noun} too large · Details"),
-                        "short":"⚠ Large item","style":"warn","display_hint":"status","expanded":false,
-                        "children":[{"type":"text","style":"dim","text":format!("Native record: {} bytes; limit {} bytes. Only a bounded prefix is shown. No input was replayed.",value["native"]["bytes"],value["native"]["limit"])}]}));
-                    continue;
-                }
+                if value["display_hint"]=="status"{continue;}
                 let style=match value["severity"].as_str(){Some("warn")=>"warn",Some("error")=>"error",_=>"dim"};
                 if let Some(text)=value["text"].as_str(){for line in text.lines().rev(){if !push(&mut rows,&mut remaining,&mut clipped,"system> ",line,Some(style)){break 'entities;}}}
             },

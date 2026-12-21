@@ -81,6 +81,11 @@ missing status item, tool-size badge and the final Agent-panel warn-to-essential
 control additionally reproduced a duplicate tool row (`completed` plus `unknown`) when an oversized tool message
 repeated an already completed call; the corrected path retains one row and the fuller original output.
 
+Fresh review found that the compatibility panel could terminate its tail scan before reaching the positionless
+size notice. Direct-source row-budget (200 lines) and byte-budget controls both reproduced the missing status
+item. It is now extracted independently before conversation fitting; count and collapsed dim Details survive
+both saturated tails, with at most one status item and the existing bounded transcript budget unchanged.
+
 Targeted qualification (no release gate or installation):
 
 - Rust bridge unit tests plus Pi admission, native transport, state, content-parts and compatibility-panel suites.
