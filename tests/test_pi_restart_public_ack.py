@@ -35,6 +35,12 @@ class PublicDispatchACK(unittest.TestCase):
         with self.assertRaises(VqroError):frontend.reject_resume({'_claim':token})
         self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'attempted')
 
+    def test_foreign_caller_cannot_burn_an_acknowledged_dispatch_claim(self):
+        core,journal,frontend,token=self.fixture();frontend.claim_resume({'_claim':token})
+        core.caller_record={'actor':'owner','principal':'owner','initiator':'owner'}
+        with self.assertRaises(VqroError):frontend.dispatch_resume({'_claim':token})
+        self.assertEqual(next(iter(core.physical_entries.values()))['value']['state'],'claimed')
+
     def test_dispatch_preparation_is_fenced_before_any_blocking_validation(self):
         core,journal,frontend,token=self.fixture();frontend.claim_resume({'_claim':token})
         validate=frontend._resume_parameters
