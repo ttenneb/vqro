@@ -10,6 +10,21 @@ from agent_launch import launch
 from vqro_ext import VqroError
 
 
+def resume_account(ext, record):
+    """Validate public binding references only; no credential read or launch setup."""
+    binding = record.get('account')
+    if binding is None:
+        return None
+    accounts, revision = snapshot(ext)
+    account = next((r for r in accounts if r['id'] == binding.get('account')), None)
+    if revision != binding.get('revision') or account is None or account['runtime'] != 'pi' or selection_problem(account):
+        raise VqroError('recorded account binding unavailable or changed', 'stale')
+    ref = {k: account[k] for k in ('native_provider', 'login_ref', 'secret_ref', 'host') if k in account}
+    if ref != binding.get('ref'):
+        raise VqroError('recorded credential reference changed', 'stale')
+    return account
+
+
 def resume_parameters(ext, record, *, observed_model=None):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
     from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
@@ -20,22 +35,17 @@ def resume_parameters(ext, record, *, observed_model=None):
     if runtime is None:
         raise VqroError('recorded Pi configuration unavailable', 'unavailable')
     require_fresh('pi', runtime['argv'])
-    account = None
-    binding = record.get('account')
-    if binding is not None:
-        accounts, revision = snapshot(ext)
-        account = next((r for r in accounts if r['id'] == binding.get('account')), None)
-        if revision != binding.get('revision') or account is None or account['runtime'] != 'pi' or selection_problem(account):
-            raise VqroError('recorded account binding unavailable or changed', 'stale')
-        ref = {k: account[k] for k in ('native_provider', 'login_ref', 'secret_ref', 'host') if k in account}
-        if ref != binding.get('ref'):
-            raise VqroError('recorded credential reference changed', 'stale')
+    account = resume_account(ext, record)
     with ext.cache_lock:
         backend = dict(ext.providers.get(record['provider']) or {})
     spawn = (backend.get('capabilities') or {}).get('terminal.spawn')
     if backend.get('connected') is not True or not isinstance(spawn, dict) or spawn.get('env') is False:
         raise VqroError('recorded backend cannot spawn required bridge environment', 'unavailable')
     session = record['session']
+    if observed_model is None and record.get('resume_current_model') is True:
+        # Interpretation of already-saved native parameters, NOT authority:
+        # current account/catalog/reference checks above remain mandatory.
+        observed_model = record.get('model') or session.get('model')
     native_argv = runtime['argv']
     if observed_model is not None:
         # Confirmed restart supplies current native facts, not launch-time flags.

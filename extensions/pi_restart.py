@@ -13,7 +13,7 @@ import uuid
 
 from agent_launch import launch
 from agent_restore import account_observation, binding_conflicts, switched_binding
-from pi_restore import resume_parameters
+from pi_restore import resume_parameters, resume_account
 from vqro_ext import VqroError, command_payload, views_in
 
 PREFIX = 'doc/agent-restore/views/'
@@ -352,12 +352,19 @@ class PiRestarts:
         if entry is not None and (entry.get('value') or {}).get('state') != 'rejected':
             raise VqroError('This physical Pi restart was already attempted; inspect the outcome, never replay.', 'conflict')
         expected = entry['version'] if entry is not None else 0
+        binding = plan['record'].get('account')
+        effective_account = None if binding is None else {
+            'account': binding['account'], 'revision': binding['revision'],
+            'ref': {name: copy.deepcopy(binding['ref'][name])
+                    for name in ('native_provider', 'login_ref', 'secret_ref', 'host') if name in binding['ref']}}
         value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
                  **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH else {}),
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
                  'open_pane': plan.get('open_pane', False),
                  'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
+                 'effective_account': effective_account,
+                 'effective_account_observation': account_observation({'data': {'agent': {'account': source.get('account')}}}),
                  'binding_version': plan['entries']['view/' + plan['view']]['version'],
                  'restore_version': plan['entries'][PREFIX + plan['view']]['version']}
         receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
@@ -453,6 +460,9 @@ class PiRestarts:
                       model={'id': actual_model['id'], 'provider': (actual_model.get('native') or {}).get('provider'),
                              'thinking': actual_model['effort']},
                       account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
+        # Finish has the same current catalog/reference check as ordinary stop,
+        # without replaying launch/testing setup or granting another spawn.
+        resume_account(self.ext, plan['record'])
         if partial_setup:
             result.update(setup_confirmed=False, setup_notice=answer.get('notice'))
         result.setdefault('notice', NOTICE)
@@ -470,7 +480,7 @@ class PiRestarts:
         saved = plan['entries'][PREFIX + view]
         binding = plan['entries']['view/' + view]
         record = dict(plan['record'], resource=resumed['id'], host=answer['host'], session=actual_session,
-                      model=actual_model, notice_parent=None)
+                      model=actual_model, notice_parent=None, resume_current_model=True)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
         if result.get('binding_attempted') and not result.get('bound'):

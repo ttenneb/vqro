@@ -21,7 +21,11 @@ Restart freezes the **current observed** values at confirmation, not the launch-
 exact history file, cwd, tool principal and original pane remain pinned. Configured launch flags cannot override
 that current selection. A current named account is accepted only through the existing positive native account
 reference and current catalog/credential checks; an unverified account change asks for an owner choice instead
-of guessing credentials. The launch record is not rewritten merely by preparing a restart.
+of guessing credentials. The launch record is not rewritten merely by preparing a restart. The protected
+attempt journal retains the verified effective account's public binding references (never credentials), so
+launcher-loss Finish cannot revert to the old launch account. Finish revalidates that binding against the current
+catalog without replaying launch setup. Successful readback saves a native-parameter interpretation hint for
+future restore; it changes argv selection only, never skips account revision/reference or session checks.
 
 An idle status with an unknown queue is not proof of an empty queue. If the bridge declares native `get_state`,
 inspection makes one bounded read per ticket and waits for the runtime to positively publish the current empty

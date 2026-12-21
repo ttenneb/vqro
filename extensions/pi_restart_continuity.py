@@ -167,6 +167,16 @@ class PiRestartContinuity:
                 'record':copy.deepcopy((restored or {}).get('value') or {}),
                 'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},
                            prefix+view:{'version':journal['restore_version'],'value':copy.deepcopy((restored or {}).get('value') or {})}}}
+        # The journal is protected Pi attempt data, not a caller label or mutable
+        # launch record. Carry only its verified public binding references.
+        from agent_restore import account_observation, binding_conflicts
+        if 'effective_account' in journal:
+            plan['record'].update(account=copy.deepcopy(journal['effective_account']), account_unknown=False,
+                                  account_observation=copy.deepcopy(journal.get('effective_account_observation')),
+                                  session=copy.deepcopy(expected['session']),
+                                  model=copy.deepcopy(expected['session']['model']))
+        elif binding_conflicts(plan['record'].get('account'), account_observation(source)):
+            raise VqroError('Verified current account binding is absent from this older attempt; inspect the running agent.', 'indeterminate')
         already_bound = ((binding or {}).get('value',{}).get('resource') == live[0]['id']
                          and (restored or {}).get('value',{}).get('resource') == live[0]['id'])
         result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],
