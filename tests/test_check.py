@@ -208,18 +208,23 @@ class CheckTests(unittest.TestCase):
                 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
                                          env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 try:
-                    body = 'set -eu\nLOGS=$1; LEFT=$2; CGROUP=private-fixture\n' + block + '\necho kill-branch-completed\n'
+                    body = ('set -eu\nLOGS=$1; LEFT=$2; CGROUP=private-fixture\n' + block
+                            + '\necho kill-branch-completed\nprintf "%s\\nlog:%s\\n" "$LEFT_DETAIL" "$LEFT_LOG"\n')
                     result = subprocess.run([BASH, '-c', body, 'collector-fault', str(self.root), str(child.pid)],
                                             capture_output=True, text=True, env=env, timeout=8)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('kill-branch-completed', result.stdout)
                     self.assertEqual(child.wait(timeout=3), -9, 'existing scoped kill must actually run')
-                    if mode == 'log-failure':
-                        self.assertIn('leftover evidence incomplete', result.stderr)
-                    else:
+                    if mode == 'failure':
                         evidence = json.loads(log.read_text())
                         self.assertFalse(evidence['complete'])
-                        self.assertEqual(evidence['error'], 'elapsed_time_cap' if mode == 'timeout' else 'collector_failure')
+                        self.assertEqual(evidence['error'], 'collector_failure')
+                    else:
+                        # The parent cannot safely reopen a blocked/unwritable
+                        # path. Its existing summary reports status after kill.
+                        self.assertIn('evidence incomplete', result.stdout)
+                        self.assertIn('log:-', result.stdout)
+                        self.assertIn('elapsed_time_cap' if mode == 'timeout' else 'collector_failure', result.stdout)
                 finally:
                     if child.poll() is None:
                         child.kill()

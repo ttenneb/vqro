@@ -545,10 +545,23 @@ if [ "$CHECK_SYSTEM" != Linux ]; then
   LEFT_RESULT=SKIP LEFT_DETAIL=' /proc leftover scan requires Linux'
 elif [ -n "$LEFT" ]; then
   LEFT_LOG="$LOGS/leftovers.log"
-  # Diagnostics cannot indefinitely delay cleanup: cooperative 1 s collection,
-  # 2 s external watchdog plus 1 s forced-stop grace. Errors stay in the log;
-  # neither a collector exit nor a failed diagnostic write skips the kill branch.
-  if timeout --kill-after=1s 2s python3 - $LEFT > "$LEFT_LOG" <<'PY'
+  # All diagnostic-path opens/writes, including fallback, belong to this worker.
+  # The parent only remembers status until AFTER the existing scoped kill. Even
+  # a FIFO log cannot delay that kill beyond the 2 s watchdog + 1 s forced grace.
+  LEFT_CAPTURE_RC=0
+  if { timeout --kill-after=1s 2s bash -c '
+    log=$1; shift
+    trap "wait || :; exit 124" TERM
+    if python3 - "$@" > "$log"; then
+      exit 0
+    else
+      rc=$?
+      if printf "{\"kind\":\"collector\",\"complete\":false,\"error\":\"collector_failure\",\"exit_code\":%s,\"watchdog_seconds\":2}\\n" "$rc" > "$log"; then
+        exit 0
+      fi
+      exit 76  # Even fallback could not be recorded; parent reports after kill.
+    fi
+  ' leftover-capture "$LEFT_LOG" $LEFT <<'PY'
 import ctypes, json, os, sys, time
 from pathlib import Path
 ARGV_BYTES, CWD_BYTES, OUTPUT_BYTES, FOOTER_BYTES = 65536, 1024, 256 * 1024, 1024
@@ -646,25 +659,29 @@ for index, value in enumerate(pids):
         summary('elapsed_time_cap', len(pids) - index - 1)
         break
 PY
+  } 2>/dev/null  # Suppress shell signal diagnostics, not via the diagnostic path.
   then
     :
   else
-    LEFT_CAPTURE_RC=$?
-    LEFT_CAPTURE_ERROR=collector_failure
-    if [ "$LEFT_CAPTURE_RC" -eq 124 ]; then LEFT_CAPTURE_ERROR=elapsed_time_cap; fi
-    if [ "$LEFT_CAPTURE_RC" -eq 137 ]; then LEFT_CAPTURE_ERROR=elapsed_time_cap_or_signal; fi
-    # Discard a possibly partial JSON row; preserve an explicit bounded failure.
-    printf '{"kind":"collector","complete":false,"error":"%s","exit_code":%s,"watchdog_seconds":2}\n' \
-      "$LEFT_CAPTURE_ERROR" "$LEFT_CAPTURE_RC" > "$LEFT_LOG" || \
-      { printf 'leftover evidence incomplete: %s (exit %s)\n' "$LEFT_CAPTURE_ERROR" "$LEFT_CAPTURE_RC" >&2 || :; }
+    LEFT_CAPTURE_RC=$?  # Memory only: no parent log open/write before cleanup.
   fi
   if [ -n "$CGROUP" ]; then
-    LEFT_RESULT=FAIL LEFT_DETAIL=" pids $LEFT (see $LEFT_LOG)"
-    # Failure evidence is recorded before emergency cleanup of our own scoped processes.
+    LEFT_RESULT=FAIL LEFT_DETAIL=" pids $LEFT"
     kill -9 $LEFT 2>/dev/null
   else
     # Unscoped: these may belong to other agents' concurrent runs. Report, never kill, never fail.
-    LEFT_RESULT=UNSCOPED LEFT_DETAIL=" possible leftovers $LEFT (may be other runs; see $LEFT_LOG)"
+    LEFT_RESULT=UNSCOPED LEFT_DETAIL=" possible leftovers $LEFT (may be other runs)"
+  fi
+  if [ "$LEFT_CAPTURE_RC" -eq 0 ]; then
+    LEFT_DETAIL+=" (see $LEFT_LOG)"
+  else
+    LEFT_CAPTURE_ERROR=collector_failure
+    if [ "$LEFT_CAPTURE_RC" -eq 124 ]; then LEFT_CAPTURE_ERROR=elapsed_time_cap; fi
+    if [ "$LEFT_CAPTURE_RC" -eq 137 ]; then LEFT_CAPTURE_ERROR=elapsed_time_cap_or_signal; fi
+    # The path may still be blocked or contain partial JSON: do not reopen or
+    # advertise it. The existing final step summary records this AFTER the kill.
+    LEFT_LOG=-
+    LEFT_DETAIL+="; evidence incomplete: $LEFT_CAPTURE_ERROR (exit $LEFT_CAPTURE_RC)"
   fi
 elif [ -z "$CGROUP" ]; then
   LEFT_RESULT=UNSCOPED LEFT_DETAIL=' none matched'
