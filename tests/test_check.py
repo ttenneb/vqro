@@ -187,6 +187,84 @@ class CheckTests(unittest.TestCase):
         self.assertIn('argv', row['errors'])
         self.assertIn('cwd', row['errors'])
 
+    @unittest.skipUnless(sys.platform == 'linux', 'bounded /proc collection requires Linux')
+    def test_collector_failure_and_timeout_still_kill_the_selected_private_child(self):
+        start = SOURCE.index('  LEFT_LOG="$LOGS/leftovers.log"')
+        end = SOURCE.index('\nelif [ -z "$CGROUP" ]', start)
+        block = SOURCE[start:end]  # Includes the real scoped kill branch, no census/gate.
+        tools = self.root / 'collector-tools'
+        tools.mkdir()
+        for mode in ('failure', 'timeout', 'log-failure'):
+            with self.subTest(mode=mode):
+                fake = tools / 'python3'
+                fake.write_text('#!' + sys.executable + '\n' + (
+                    'raise SystemExit(23)\n' if mode == 'failure' else 'import time; time.sleep(3)\n'))
+                fake.chmod(0o700)
+                env = dict(self.env, PATH=str(tools) + ':' + self.env['PATH'])
+                log = self.root / 'leftovers.log'
+                if mode == 'log-failure':
+                    log.unlink(missing_ok=True)
+                    log.mkdir()  # Deterministic EISDIR, including when the test runs as root.
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                         env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    body = 'set -eu\nLOGS=$1; LEFT=$2; CGROUP=private-fixture\n' + block + '\necho kill-branch-completed\n'
+                    result = subprocess.run([BASH, '-c', body, 'collector-fault', str(self.root), str(child.pid)],
+                                            capture_output=True, text=True, env=env, timeout=8)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('kill-branch-completed', result.stdout)
+                    self.assertEqual(child.wait(timeout=3), -9, 'existing scoped kill must actually run')
+                    if mode == 'log-failure':
+                        self.assertIn('leftover evidence incomplete', result.stderr)
+                    else:
+                        evidence = json.loads(log.read_text())
+                        self.assertFalse(evidence['complete'])
+                        self.assertEqual(evidence['error'], 'elapsed_time_cap' if mode == 'timeout' else 'collector_failure')
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=3)
+                    if log.is_dir():
+                        log.rmdir()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'bounded /proc collection requires Linux')
+    def test_large_argv_is_explicitly_truncated_and_total_output_is_capped(self):
+        command = [sys.executable, '-c', 'import time; print("ready", flush=True); time.sleep(30)', 'x' * 70000]
+        child = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+            self.assertEqual(child.stdout.readline(), 'ready\n')
+            rows = self.leftover_evidence(*([child.pid] * 8))
+            first = rows[0]
+            self.assertFalse(first['complete'])
+            self.assertEqual(first['truncated']['argv'], 'truncated at 65536 bytes')
+            self.assertEqual(rows[-1]['error'], 'total_output_cap')
+            self.assertFalse(rows[-1]['complete'])
+            self.assertLessEqual((self.root / 'leftovers.log').stat().st_size, 256 * 1024)
+        finally:
+            child.terminate()
+            child.wait(timeout=3)
+            child.stdout.close()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'bounded readlink control requires Linux')
+    def test_long_cwd_is_explicitly_truncated_at_the_read_cap(self):
+        program = ('import os,time\nfor i in range(8):\n'
+                   ' name="x"*200; os.mkdir(name); os.chdir(name)\n'
+                   'print("ready",flush=True); time.sleep(30)\n')
+        child = subprocess.Popen([sys.executable, '-c', program], cwd=self.root, env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+            self.assertEqual(child.stdout.readline(), 'ready\n')
+            row = self.leftover_evidence(child.pid)[0]
+            self.assertFalse(row['complete'])
+            self.assertEqual(row['truncated']['cwd'], 'truncated at 1024 bytes')
+            self.assertLessEqual(len(os.fsencode(row['cwd'])), 1024)
+        finally:
+            child.terminate()
+            child.wait(timeout=3)
+            child.stdout.close()
+
     def test_suspend_no_gap_preserves_pass_and_original_status(self):
         result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe true', mode='quick', clocks={})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

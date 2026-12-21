@@ -545,34 +545,81 @@ if [ "$CHECK_SYSTEM" != Linux ]; then
   LEFT_RESULT=SKIP LEFT_DETAIL=' /proc leftover scan requires Linux'
 elif [ -n "$LEFT" ]; then
   LEFT_LOG="$LOGS/leftovers.log"
-  # Preserve attribution evidence before emergency cleanup. No argv truncation
-  # or environment dump; a process exiting during capture remains an explicit row.
-  python3 - $LEFT > "$LEFT_LOG" <<'PY'
-import json, os, sys, time
+  # Diagnostics cannot indefinitely delay cleanup: cooperative 1 s collection,
+  # 2 s external watchdog plus 1 s forced-stop grace. Errors stay in the log;
+  # neither a collector exit nor a failed diagnostic write skips the kill branch.
+  if timeout --kill-after=1s 2s python3 - $LEFT > "$LEFT_LOG" <<'PY'
+import ctypes, json, os, sys, time
 from pathlib import Path
+ARGV_BYTES, CWD_BYTES, OUTPUT_BYTES, FOOTER_BYTES = 65536, 1024, 256 * 1024, 1024
+SECONDS = 1.0
+deadline, written = time.monotonic() + SECONDS, 0
+
+def check_time():
+    if time.monotonic() >= deadline:
+        raise TimeoutError('elapsed_time_cap')
+
+def encode(row):
+    return (json.dumps(row, sort_keys=True) + '\n').encode('ascii')
+
+def summary(error, omitted):
+    row = {'kind': 'collector', 'complete': False, 'error': error, 'omitted_pids': omitted,
+           'limit_bytes': OUTPUT_BYTES, 'limit_seconds': SECONDS}
+    payload = encode(row)
+    assert len(payload) <= FOOTER_BYTES
+    sys.stdout.buffer.write(payload)
+
+def emit(row):
+    global written
+    payload = encode(row)
+    if written + len(payload) > OUTPUT_BYTES - FOOTER_BYTES:
+        return False
+    sys.stdout.buffer.write(payload)
+    written += len(payload)
+    return True
+
+# readlink(2) takes an explicit buffer size; os.readlink grows its buffer, so it
+# cannot enforce this per-read cap. One extra byte detects truncation honestly.
+readlink = ctypes.CDLL(None, use_errno=True).readlink
+readlink.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t]
+readlink.restype = ctypes.c_ssize_t
 clock_error = None
 try:
-    boot = next(int(line.split()[1]) for line in Path('/proc/stat').read_text().splitlines() if line.startswith('btime '))
+    with Path('/proc/stat').open('rb', buffering=0) as stream:
+        lines = stream.read(65536).decode('ascii').splitlines()
+    boot = next(int(line.split()[1]) for line in lines if line.startswith('btime '))
     hz = os.sysconf('SC_CLK_TCK')
 except (OSError, ValueError, StopIteration) as error:
     boot = hz = None
     clock_error = repr(error)
-for value in sys.argv[1:]:
+pids = sys.argv[1:]
+for index, value in enumerate(pids):
+    if time.monotonic() >= deadline:
+        summary('elapsed_time_cap', len(pids) - index)
+        break
     pid = int(value)
     root = Path('/proc') / str(pid)
     errors = {'clock': clock_error} if clock_error else {}
-    row = {'pid': pid, 'observed_unix_ms': time.time_ns() // 1_000_000, 'ppid': None, 'state': None,
-           'start_ticks': None, 'started_unix_ms': None, 'cwd': None, 'argv': None, 'errors': errors}
+    row = {'kind': 'process', 'pid': pid, 'observed_unix_ms': time.time_ns() // 1_000_000,
+           'ppid': None, 'state': None, 'start_ticks': None, 'started_unix_ms': None,
+           'cwd': None, 'argv': None, 'errors': errors, 'truncated': {}}
     try:
+        check_time()
         # proc_pid_stat(5): fields 3, 4 and 22 after the final comm parenthesis.
-        stat = (root / 'stat').read_bytes().rsplit(b')', 1)[1].split()
+        with (root / 'stat').open('rb', buffering=0) as stream:
+            stat = stream.read(4096).rsplit(b')', 1)[1].split()
         row.update(state=stat[0].decode('ascii'), ppid=int(stat[1]), start_ticks=int(stat[19]))
         if boot is not None and hz:
             row['started_unix_ms'] = int((boot + row['start_ticks'] / hz) * 1000)
     except (OSError, ValueError, IndexError) as error:
         errors['stat'] = repr(error)
     try:
-        raw = (root / 'cmdline').read_bytes()
+        check_time()
+        with (root / 'cmdline').open('rb', buffering=0) as stream:
+            raw = stream.read(ARGV_BYTES + 1)
+        if len(raw) > ARGV_BYTES:
+            raw = raw[:ARGV_BYTES]
+            row['truncated']['argv'] = f'truncated at {ARGV_BYTES} bytes'
         parts = raw.split(b'\0') if raw else []
         if parts and not parts[-1]:
             parts.pop()  # Preserve an intentional empty final argument.
@@ -580,11 +627,37 @@ for value in sys.argv[1:]:
     except OSError as error:
         errors['argv'] = repr(error)
     try:
-        row['cwd'] = os.readlink(root / 'cwd')
+        check_time()
+        buffer = ctypes.create_string_buffer(CWD_BYTES + 1)
+        size = readlink(os.fsencode(root / 'cwd'), buffer, len(buffer))
+        if size < 0:
+            number = ctypes.get_errno()
+            raise OSError(number, os.strerror(number))
+        if size > CWD_BYTES:
+            row['truncated']['cwd'] = f'truncated at {CWD_BYTES} bytes'
+        row['cwd'] = os.fsdecode(buffer.raw[:min(size, CWD_BYTES)])
     except OSError as error:
         errors['cwd'] = repr(error)
-    print(json.dumps(row, sort_keys=True))
+    row['complete'] = not errors and not row['truncated']
+    if not emit(row):
+        summary('total_output_cap', len(pids) - index)
+        break
+    if time.monotonic() >= deadline:
+        summary('elapsed_time_cap', len(pids) - index - 1)
+        break
 PY
+  then
+    :
+  else
+    LEFT_CAPTURE_RC=$?
+    LEFT_CAPTURE_ERROR=collector_failure
+    if [ "$LEFT_CAPTURE_RC" -eq 124 ]; then LEFT_CAPTURE_ERROR=elapsed_time_cap; fi
+    if [ "$LEFT_CAPTURE_RC" -eq 137 ]; then LEFT_CAPTURE_ERROR=elapsed_time_cap_or_signal; fi
+    # Discard a possibly partial JSON row; preserve an explicit bounded failure.
+    printf '{"kind":"collector","complete":false,"error":"%s","exit_code":%s,"watchdog_seconds":2}\n' \
+      "$LEFT_CAPTURE_ERROR" "$LEFT_CAPTURE_RC" > "$LEFT_LOG" || \
+      { printf 'leftover evidence incomplete: %s (exit %s)\n' "$LEFT_CAPTURE_ERROR" "$LEFT_CAPTURE_RC" >&2 || :; }
+  fi
   if [ -n "$CGROUP" ]; then
     LEFT_RESULT=FAIL LEFT_DETAIL=" pids $LEFT (see $LEFT_LOG)"
     # Failure evidence is recorded before emergency cleanup of our own scoped processes.
