@@ -1352,6 +1352,7 @@ class AgentPane(unittest.TestCase):
                 yield item
                 yield from walk(item.get("children", []) if isinstance(item, dict) else [])
         incomplete = [row for row in walk(rows) if "Incomplete start-up" in str(row.get("text", ""))]
+        self.assertTrue(incomplete, "the incomplete-details disclosure must stay")
         self.assertTrue(all(row.get("style") not in ("warn", "error") and not row.get("essential") for row in incomplete))
 
     def test_197_start_up_block_alone_needs_no_empty_notice(self):

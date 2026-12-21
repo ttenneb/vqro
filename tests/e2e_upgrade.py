@@ -286,18 +286,21 @@ class Upgrade:
     def startup_blocks(self, phase):
         # relay-109: every agent pane shows its start-up block (identity line) after the upgrade,
         # including adaptive/Stack panes; hidden start-up rows were a released regression.
+        # Scope: the published panel of every upgraded agent. Rendering in both clients and a
+        # fresh post-upgrade launch are covered by ui-owner's native startup check, not here.
+        agents = list(getattr(self, 'agents', []))
         def missing():
             live = self.snapshot().get('live', {})
-            return [rid for rid in getattr(self, 'agents', []) if not any(
-                    str(row.get('id', '')).startswith('startup:') and 'adaptive_panel@1' not in (row.get('requires_absent') or [])
+            return [rid for rid in agents if not any(
+                    row.get('id') == 'startup:identity' and 'adaptive_panel@1' not in (row.get('requires_absent') or [])
                     for row in live.get('agents-' + rid, {}).get('items', []))]
         try:
             wait(lambda: not missing(), 15)
         except AssertionError:
             pass
         absent = missing()
-        return self.check(phase + ': every agent pane shows its start-up block', not absent,
-                          json.dumps({'startup_block_missing': absent}))
+        return self.check(phase + ': every agent pane shows its start-up block', bool(agents) and not absent,
+                          json.dumps({'agents': len(agents), 'startup_block_missing': absent}))
 
     def health(self, phase):
         observed = {}

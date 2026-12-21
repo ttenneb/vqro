@@ -88,6 +88,24 @@ class UpgradeTests(unittest.TestCase):
             fake.live = {'agents-r1': {'items': [{'type': 'composer'}]}}
             self.assertTrue(upgrade.Upgrade.health(fake, 'test'))
 
+    def test_startup_blocks_requires_agents_and_the_identity_row(self):
+        class Fake:
+            agents, live = [], {}
+            def snapshot(self):
+                return {'live': self.live}
+            def check(self, name, condition, detail):
+                return condition
+        fake = Fake()
+        with patch.object(upgrade, 'wait', side_effect=lambda predicate, _: predicate() or (_ for _ in ()).throw(AssertionError())):
+            self.assertFalse(upgrade.Upgrade.startup_blocks(fake, 'test'), 'no agents is not a pass')
+            fake.agents = ['r1']
+            fake.live = {'agents-r1': {'items': [{'id': 'startup:skills'}]}}
+            self.assertFalse(upgrade.Upgrade.startup_blocks(fake, 'test'), 'a category row without identity')
+            fake.live = {'agents-r1': {'items': [{'id': 'startup:identity', 'requires_absent': ['adaptive_panel@1']}]}}
+            self.assertFalse(upgrade.Upgrade.startup_blocks(fake, 'test'), 'hidden from adaptive clients')
+            fake.live = {'agents-r1': {'items': [{'id': 'startup:identity'}]}}
+            self.assertTrue(upgrade.Upgrade.startup_blocks(fake, 'test'))
+
     def test_thought_and_tool_events_are_injected_only_after_successful_candidate_install(self):
         source = (upgrade.REPO / 'tests/e2e_upgrade.py').read_text()
         self.assertIn("if healthy and rc == 0:", source)
