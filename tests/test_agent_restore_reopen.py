@@ -2,6 +2,8 @@
 import copy
 import unittest
 import threading
+from types import SimpleNamespace
+from unittest import mock
 
 import test_agent_restore as fixture
 from agent_restore import PREFIX, Restore
@@ -79,6 +81,59 @@ class ReopenTests(unittest.TestCase):
         first, _ = self.prepare()
         second, _ = self.prepare()
         self.assertNotEqual(first['client']['popup']['view'], second['client']['popup']['view'])
+
+    def test_abandoned_previews_cannot_exhaust_capacity_or_leave_old_tokens_usable(self):
+        old = []
+        for _ in range(16):
+            _, args = self.prepare()  # Esc/q is client-local: no Cancel RPC follows.
+            old.append(args)
+        for args in old[:-1]:
+            with self.assertRaises(VqroError):
+                self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
+        self.assertFalse(self.attempts.rows)
+        self.assertLessEqual(len(self.policy.reopen_previews), 1)
+
+    def test_expired_unconfirmed_preview_cannot_start_or_release_a_protected_attempt(self):
+        now = [10.0]
+        self.policy.reopen_clock = lambda: now[0]
+        _, args = self.prepare()
+        now[0] += 601
+        with self.assertRaises(VqroError):
+            self.policy.reopen_confirm(args)
+        self.assertFalse(self.base.launches)
+        self.assertFalse(self.attempts.rows)
+        self.prepare()  # expiry does not strand a slot
+
+    def test_confirmed_settings_version_reaches_real_pi_parameter_builder(self):
+        import pi_restore
+        _, args = self.prepare()
+        invoke = self.ext.invoke
+        launches = []
+        def launched(ext, params, **kwargs):
+            launches.append(copy.deepcopy(params))
+            native = copy.deepcopy(self.base.agent)
+            native.update(id='r3', available=True)
+            native['data']['agent']['state'] = 'idle'
+            self.ext.resources['r3'] = native
+            return {'host': 'r4', 'agent': 'r3'}
+        def edited(name, payload):
+            if name == 'pi.restore':
+                entry = self.ext.entries['doc/settings/pi']
+                entry['version'] += 1  # after guarded placement, immediately before the real builder
+                entry['value']['runtimes'][0]['argv'][0] = 'pi2'
+                return pi_restore.restore(SimpleNamespace(ext=self.ext), payload)
+            return invoke(name, payload)
+        self.ext.invoke = edited
+        with mock.patch('pi_restore.launch', side_effect=launched), mock.patch(
+                'pi_testing.rpc_testing_launch', side_effect=lambda ext, extensions, launcher, default, env: ([], env)), mock.patch(
+                'pi_restore.resume_parameters', wraps=pi_restore.resume_parameters) as builder:
+            result = self.policy.reopen_confirm(args)
+        builder.assert_called_once()
+        self.assertEqual(builder.call_args.kwargs.get('settings_version'), 6824)
+        self.assertEqual(launches, [], 'a later same-name runtime definition must never launch')
+        self.assertNotEqual(result['state'], 'resumed')
+        self.assertTrue(self.attempts.get(self.view)['reopen_token'])
 
     def test_cancel_does_not_claim_or_spawn_and_cancelled_token_cannot_confirm(self):
         _, args = self.prepare()
@@ -327,6 +382,8 @@ class ReopenTests(unittest.TestCase):
 
     def test_owner_revocation_after_handoff_prevents_managed_native_dispatch(self):
         self.policy.asynchronous = True
+        main_thread = threading.get_ident()
+        self.ext.caller = lambda: {'principal': 'p:owner'} if threading.get_ident() == main_thread else None
         ready, proceed, finished = threading.Event(), threading.Event(), threading.Event()
         worker = self.policy.reopen_worker
         def wrapped(*args):
