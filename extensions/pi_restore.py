@@ -10,7 +10,7 @@ from agent_launch import launch
 from vqro_ext import VqroError
 
 
-def resume_parameters(ext, record):
+def resume_parameters(ext, record, *, observed_model=None):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
     from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
     from pi_testing import rpc_testing_launch
@@ -36,7 +36,17 @@ def resume_parameters(ext, record):
     if backend.get('connected') is not True or not isinstance(spawn, dict) or spawn.get('env') is False:
         raise VqroError('recorded backend cannot spawn required bridge environment', 'unavailable')
     session = record['session']
-    argv = [*provider_argv(runtime['argv'], account), '--session', session['native']['file']]
+    native_argv = runtime['argv']
+    if observed_model is not None:
+        # Confirmed restart supplies current native facts, not launch-time flags.
+        # Validate the SAME selected account/reference above before replacing a
+        # stale configured provider; reboot restore keeps its existing contract.
+        from agent_launch import pi_launch_argv
+        current_provider = account.get('provider') if account else (observed_model.get('native') or {}).get('provider')
+        explicit_provider = any(arg == '--provider' or arg.startswith('--provider=') for arg in native_argv)
+        native_argv = pi_launch_argv(native_argv, {'model': observed_model['id'], 'thinking': observed_model['effort']},
+                                   provider_override=current_provider if explicit_provider else None)
+    argv = [*provider_argv(native_argv, account), '--session', session['native']['file']]
     model = record.get('model') or session.get('model') or {}
     if isinstance(model.get('id'), str):
         selector = model['id']

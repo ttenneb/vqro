@@ -10,6 +10,18 @@ wait until fresh idle evidence is available; cancel waiting work in the report. 
 already-dispatched native stop or spawn. Codex/Claude, missing restore metadata and unsupported execution routes
 say why they are skipped. No previous input is resent.
 
+A model, provider or thinking-level change within the same conversation does not make it a different session.
+Restart freezes the **current observed** values at confirmation, not the launch-time model. The native UUID,
+exact history file, cwd, tool principal and original pane remain pinned. Configured launch flags cannot override
+that current selection. A current named account is accepted only through the existing positive native account
+reference and current catalog/credential checks; an unverified account change asks for an owner choice instead
+of guessing credentials. The launch record is not rewritten merely by preparing a restart.
+
+An idle status with an unknown queue is not proof of an empty queue. If the bridge declares native `get_state`,
+inspection makes one bounded read per ticket and waits for the runtime to positively publish the current empty
+queue. Busy, missing, stale or unconfirmed readback never earns idle authority, and vqro never writes `queue:[]`
+itself. The native shutdown guard and positive-exit/no-replay fences still apply.
+
 ## If restart is not finished
 
 The original pane keeps **Finish restart** and **Details** instead of telling you to close it. Finish uses only the

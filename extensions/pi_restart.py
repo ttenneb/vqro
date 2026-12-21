@@ -12,7 +12,7 @@ import time
 import uuid
 
 from agent_launch import launch
-from agent_restore import account_observation, binding_conflicts
+from agent_restore import account_observation, binding_conflicts, switched_binding
 from pi_restore import resume_parameters
 from vqro_ext import VqroError, command_payload, views_in
 
@@ -95,6 +95,19 @@ class PiRestarts:
         provider = self.ext.providers.get(source.get('provider')) or {}
         session = native.get('session') or {}
         model = session.get('model') or {}
+        recorded_session = record.get('session') or {}
+        same_session = (recorded_session.get('id') == session.get('id')
+                        and (recorded_session.get('native') or {}).get('file') == (session.get('native') or {}).get('file')
+                        and recorded_session.get('cwd') == session.get('cwd'))
+        observed_account = account_observation(source)
+        effective = copy.deepcopy(record)
+        if (record.get('account_unknown') or binding_conflicts(record.get('account'), observed_account)
+                or record.get('account_observation', observed_account) != observed_account):
+            effective.update(switched_binding(self.ext, record, observed_account))
+        if effective.get('account_unknown') or binding_conflicts(effective.get('account'), observed_account):
+            raise VqroError('Current account could not be verified; choose an account before restarting.', 'conflict',
+                            data={'restart_reason': 'account_changed'})
+        effective.update(session=copy.deepcopy(session), model=copy.deepcopy(model))
         from pi import default_bridge
         settings = (entries['doc/settings/pi'] or {}).get('value')
         programs = settings.get('runtimes', []) if isinstance(settings, dict) else []
@@ -116,26 +129,25 @@ class PiRestarts:
                  and binding.get('owner') == 'agents' and binding.get('kind') == 'panel'
                  and binding.get('resource') == source['id'] and binding.get('publication_paused') is not True
                  and record.get('runtime') == 'pi' and record.get('resource') == source['id']
-                 and record.get('host') == source.get('host') and not record.get('account_unknown')
-                 and record.get('session') == session and record.get('model') == model
+                 and record.get('host') == source.get('host') and same_session
                  and record.get('principal') == native.get('tool_principal')
                  and ((native.get('caps') or {}).get('agent') or {}).get('tool_principal') == 'env'
                  and isinstance(native.get('epoch'), str) and bool(native['epoch'])
                  and all(isinstance(value, str) and value and '\0' not in value for value in
                          (record.get('principal'), session.get('id'), (session.get('native') or {}).get('file'),
                           record.get('cwd'), model.get('id'), model.get('effort'), (model.get('native') or {}).get('provider')))
-                 and not binding_conflicts(record.get('account'), account_observation(source)))
+                 and not binding_conflicts(effective.get('account'), observed_account))
         if not valid:
             raise VqroError('Exact Pi runtime/account/model/session/pane restart evidence is unavailable; not supported yet.', 'unsupported')
         host = self.resource(source['host'])
         if host.get('provider') != record.get('provider'):
             raise VqroError('Recorded execution backend changed; nothing stopped.', 'conflict')
         # Reject a bad configuration BEFORE stop. Reuse reboot restore's native argv and account checks.
-        params = resume_parameters(self.ext, record)
+        params = resume_parameters(self.ext, effective, observed_model=model)
         separator = len(params['argv']) - 1 - params['argv'][::-1].index('--')
         launcher = params['argv'][:separator]
         from agent_launch import pi_launch_argv
-        selector = model['id'] if record.get('account') else model['native']['provider'] + '/' + model['id']
+        selector = model['id'] if effective.get('account') else model['native']['provider'] + '/' + model['id']
         native_argv = pi_launch_argv(params['argv'][separator + 1:], {'model': selector, 'thinking': model['effort']})
         params['argv'] = [*launcher, '--', *native_argv]
         open_pane = view not in {item for key,row in self.ext.entries.items() if key.startswith('layout/')
@@ -148,11 +160,13 @@ class PiRestarts:
             ticket = uuid.uuid4().hex
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
-                                    'view': view, 'open_pane':open_pane, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
+                                    'view': view, 'open_pane':open_pane, 'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
         return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) and not legacy else 'waiting',
                 'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
+                'current_model': copy.deepcopy(model), 'current_account': (effective.get('account') or {}).get('account'),
+                'values_changed': [key for key in ('model', 'account') if record.get(key) != effective.get(key)],
                 **({'legacy_notice':LEGACY_NOTICE,'human_available':idle(source)} if legacy else {}),
                 **({'risk': EXTERNAL_RISK} if external else {}),
                 **({'launcher_notice': CUSTOM_GUARD_NOTE} if external and custom else {})}
@@ -229,8 +243,41 @@ class PiRestarts:
         return {'kind':'bridge_publication','settlement':watch['settlement'],'resource':plan['source']['id'],
                 'core_epoch':self.ext.epoch,'identity':plan['source']}
 
+    def refresh_unknown_queue(self, ticket, plan, source):
+        native = facts(source)
+        if (idle(source) or native.get('state') != 'idle' or native.get('queue') is not None
+                or native.get('requests') != [] or source.get('available') is not True
+                or source.get('state') != 'live' or native.get('lifecycle') != 'live'
+                or not any(isinstance(row, dict) and row.get('name') == 'get_state' for row in native.get('commands') or [])):
+            return source
+        with self.lock:
+            live = self.tickets.get(ticket)
+            if live is None or live.get('queue_read_attempted'):
+                return source
+            live['queue_read_attempted'] = True  # one read per ticket, never a retry hot loop
+        model = native['session']['model']
+        try:
+            answer = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': 'agent.command',
+                'args': {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'],
+                         'guard': {'session': native['session']['id']}, 'name': 'get_state'}})
+            data = answer.get('data') or {}
+            proven = (answer.get('outcome') == 'observed' and data.get('source') == 'native.get_state'
+                      and data.get('epoch') == native['epoch'] and data.get('session') == native['session']['id']
+                      and data.get('idle') is True and data.get('queue_empty') is True
+                      and data.get('model') == {'id': model['id'], 'provider': model['native']['provider'],
+                                               'api': model['native'].get('api'), 'thinking': model['effort']})
+        except Exception:
+            proven = False
+        # Never write queue:[] ourselves. The runtime must positively publish it;
+        # delayed publication is handled by the existing observation/event path.
+        if proven:
+            _, source = self.current(ticket)
+        return source
+
     def inspect(self, args):
-        plan, source = self.current(args.get('ticket'))
+        ticket = args.get('ticket')
+        plan, source = self.current(ticket)
+        source = self.refresh_unknown_queue(ticket, plan, source)
         if plan['path']==LEGACY_PATH:
             authority=self.legacy_authorization(plan)
             return {'resource':source['id'],'state':'ready' if authority and idle(source) else 'waiting',
@@ -524,6 +571,7 @@ class PiRestarts:
     def restart(self, args):
         ticket = args.get('ticket')
         plan, source = self.current(ticket)
+        source = self.refresh_unknown_queue(ticket, plan, source)
         if plan['path'] == EXTERNAL_PATH and args.get('older_confirmed') is not True:
             raise VqroError('The missing-safe-restart-check risk requires a separate explicit confirmation for this run.', 'forbidden')
         if plan['path']==LEGACY_PATH:
@@ -534,7 +582,7 @@ class PiRestarts:
         if not idle(source):
             raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
         # Revalidate account/runtime/backend before the irreversible one-shot fence.
-        resume_parameters(self.ext, plan['record'])
+        resume_parameters(self.ext, plan['record'], observed_model=plan['record']['model'])
         if not plan.get('continuity_intent'):
             self.continuity.authorize({'ticket': ticket})  # direct live owner only
             authorization = copy.deepcopy(plan.get('authorization'))

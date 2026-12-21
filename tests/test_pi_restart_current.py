@@ -2,12 +2,12 @@
 import copy
 import json
 import unittest
-from test_pi_restart import Restart
+import test_pi_restart as base
 from vqro_ext import VqroError
 
 class CurrentRestart(unittest.TestCase):
     def setUp(self):
-        self.f = Restart()
+        self.f = base.Restart()
         self.f.setUp()
         self.addCleanup(self.f.doCleanups)
 
@@ -89,6 +89,7 @@ class CurrentRestart(unittest.TestCase):
                 if mode=='busy':reply['data']['idle']=False
                 if mode=='queued':reply['data']['queue_empty']=False
                 if mode=='stale':reply['data']['epoch']='stale'
+                if mode=='wrong-session':reply['data']['session']='different-session'
                 if mode=='changed':f.native['session']['model']['effort']='low'
                 if mode=='empty':f.native['queue']=[]
                 return reply
@@ -107,7 +108,7 @@ class CurrentRestart(unittest.TestCase):
         self.assertEqual(sum(name=='fake.launch' for name,_ in f.ext.calls),1)
 
     def test_busy_unknown_or_changed_native_read_never_earns_empty_queue(self):
-        for mode in ('missing','busy','queued','stale','changed'):
+        for mode in ('missing','busy','queued','stale','wrong-session','changed','unpublished'):
             with self.subTest(mode=mode):
                 self.setUp();self.unknown_queue(mode);f=self.f;plan=f.prepare()
                 try:

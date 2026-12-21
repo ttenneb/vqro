@@ -57,13 +57,18 @@ def unsupported_launch_settings(args, brand):
         raise VqroError(brand + ' model/thinking launch overrides are not supported yet; nothing launched', 'unsupported')
 
 
-def pi_launch_argv(argv, requested):
+def pi_launch_argv(argv, requested, *, provider_override=None):
     """Replace only explicitly overridden flags in fixed approved argv, never a shell command."""
     if not valid_argv(argv):
         raise VqroError('Pi runtime argv must be bounded literal argument strings', 'invalid')
-    if not requested:
+    if not requested and provider_override is None:
         return list(argv)
     requested = pi_launch_settings(requested)
+    if provider_override is not None:
+        if not isinstance(provider_override, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._\-]{0,255}', provider_override):
+            raise VqroError('observed Pi provider is not a valid native selector', 'invalid')
+        # Internal observed-value override, not another public launch setting.
+        requested = {'provider': provider_override, **requested}
     if '--' in argv:
         raise VqroError('configured Pi argv ends option parsing; cannot apply launch overrides safely', 'invalid')
     result = [argv[0]]
