@@ -4,6 +4,7 @@ Real Agents startup/adoption and published panel, in-memory backend only. Unlike
 legacy transcript tests these assertions inspect panel(), the actual UI source.
 """
 import copy
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -16,6 +17,49 @@ import test_agent_pane as source
 
 # Native supervised-extension wire shape: transport author is not provenance.
 NATIVE_ADOPTION = {'author': 'client:fixture:2', 'actor': 'extension:agents', 'principal': 'extension:agents'}
+
+
+class LiveAdoptionChain(unittest.TestCase):
+    def start(self, proof=True):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/agent_view_live_chain.json').read_text())
+        core = FakeCore()
+        core.entries.update(copy.deepcopy(fixture['current']['entries']))
+        core.history = list(reversed(fixture['history']['txns'])) if proof else []
+        return core, agents.Agents(core), fixture['current']['entries']
+
+    def test_live_chain_restores_own_choices_and_current_inheritance_not_old_defaults(self):
+        core, app, original = self.start()
+        direct = {'r134', 'r165', 'r172', 'r249', 'r252', 'r260'}
+        inherited = {'r160', 'r169', 'r205', 'r210', 'r212', 'r267'}
+        for rid in direct | inherited:
+            with self.subTest(rid=rid):
+                key = agents.VIEW_PANE + rid
+                self.assertEqual(app.view_of(rid)['thinking'], 'summary')
+                self.assertEqual(app.view_of(rid)['tools'], 'summary')
+                if rid in direct:
+                    self.assertEqual(core.value(key)['values']['thinking'], 'summary')
+                else:
+                    self.assertNotIn('thinking', core.value(key)['values'])
+                self.assertEqual({k: v for k, v in core.value(key).items() if k != 'values'},
+                                 {k: v for k, v in original[key]['value'].items() if k != 'values'})
+        for key in (agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r276', agents.VIEW_PANE + 'r80'):
+            self.assertEqual(core.entries[key], original[key], 'later human choices and unshadowed panes stay exact')
+        self.assertEqual(app.view_of('r276')['thinking'], 'show')
+        self.assertEqual(app.view_of('r80')['thinking'], 'show')
+        self.assertEqual(app.unrepaired_view_modes, 0)
+        # Inheritance remains live after another legitimate global change.
+        core.entries[agents.VIEW_DEFAULTS]['value']['view']['thinking'] = 'hide'
+        for rid in inherited:
+            self.assertEqual(app.view_of(rid)['thinking'], 'hide')
+        for rid in direct:
+            self.assertEqual(app.view_of(rid)['thinking'], 'summary')
+
+    def test_evicted_live_chain_preserves_hide_and_counts_only_unproven_shadows(self):
+        core, app, original = self.start(proof=False)
+        for key, entry in original.items():
+            self.assertEqual(core.entries[key], entry)
+        self.assertEqual(app.unrepaired_view_modes, 12)
+        self.assertEqual(app.view_of('r276')['thinking'], 'show')
 
 
 class UpgradedOrdinaryPane(unittest.TestCase):
@@ -227,6 +271,29 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         self.assertEqual(app.view_of('r2')['thinking'], 'summary')
         self.assertEqual(app.unrepaired_view_modes, 0)
 
+    def test_inherited_removal_uses_later_global_choice_not_adoption_era_default(self):
+        core = FakeCore()
+        global_key, pane_key = agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'
+        before = {global_key: {'view': {'thinking': 'summary', 'tools': 'summary'}}, pane_key: {'tools': 'summary'}}
+        current_global = {'view': {'thinking': 'show', 'tools': 'summary'},
+                          'values': {'thinking': 'show', 'tools': 'summary'}}
+        core.entries[global_key] = {'version': 50, 'value': copy.deepcopy(current_global)}
+        core.entries[pane_key] = {'version': 7, 'value': {'tools': 'summary',
+                                                       'values': {'thinking': 'hide', 'tools': 'summary'}}}
+        core.history = [{'actor': 'extension:agents', 'principal': 'owner',
+                         'note': 'agents: default view for agent panes', 'changes': [
+                             {'key': global_key, 'after_version': 50, 'before': {'version': 7, 'value': {
+                                 **before[global_key], 'values': {'thinking': 'hide', 'tools': 'summary'}}}}]},
+                        {'id': 4, **NATIVE_ADOPTION, 'note': 'agents: adopt standalone presentation profile values',
+                         'changes': [{'key': key, 'after_version': 7, 'before': {'version': 6, 'value': value}}
+                                     for key, value in before.items()]}]
+        app = agents.Agents(core)
+        self.assertEqual(core.value(global_key), current_global, 'later human choice is untouched')
+        self.assertEqual(core.version(global_key), 50)
+        self.assertNotIn('thinking', core.value(pane_key)['values'])
+        self.assertEqual(app.view_of('r2')['thinking'], 'show')
+        self.assertEqual(app.unrepaired_view_modes, 0)
+
     def test_proven_inherited_tools_hide_is_restored_not_frozen_as_summary(self):
         core = FakeCore()
         global_key, pane_key = agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'
@@ -242,7 +309,7 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         self.assertEqual(app.view_of('r2')['thinking'], 'show')
         self.assertEqual(app.unrepaired_view_modes, 0)
 
-    def test_inherited_repair_fences_a_concurrent_global_choice(self):
+    def test_inherited_axis_removal_follows_a_concurrent_global_choice(self):
         import contextlib
         import io
         core = FakeCore()
@@ -266,13 +333,14 @@ class UpgradedOrdinaryPane(unittest.TestCase):
         core.apply = concurrent
         with contextlib.redirect_stderr(io.StringIO()):
             app = agents.Agents(core)
-        self.assertEqual(fences, [{'key': global_key, 'expect': 7}])
+        self.assertEqual(fences, [], 'removing an inherited axis must not fence a legitimate global edit')
         self.assertEqual(app.view_of('r2')['thinking'], 'hide')
-        self.assertEqual(core.version(pane_key), 7, 'conflicting global choice prevents the pane write')
+        self.assertNotIn('thinking', core.value(pane_key)['values'])
+        self.assertGreater(core.version(pane_key), 7)
         core.apply = original
         with contextlib.redirect_stderr(io.StringIO()):
             agents.Agents(core)
-        self.assertEqual(core.value(pane_key)['values']['thinking'], 'hide', 'offered repair never replays')
+        self.assertNotIn('thinking', core.value(pane_key)['values'], 'removed inherited axis is not reinserted')
 
     def test_unproven_inherited_summary_shadow_is_counted_without_overriding_hide(self):
         core = FakeCore()

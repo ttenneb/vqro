@@ -1096,10 +1096,16 @@ class Agents:
         with self.ext.cache_lock:
             defaults_entry = self.ext.entries.get(VIEW_DEFAULTS)
             defaults = defaults_entry.get('value') if defaults_entry else None
+            conflicts = {key for key, entry in self.ext.entries.items()
+                         if (key == VIEW_DEFAULTS or key.startswith(VIEW_PANE)) and
+                         shadow_axes(key, entry.get('value'), defaults)}
             candidates = {key: entry for key, entry in self.ext.entries.items()
-                          if (key == VIEW_DEFAULTS or key.startswith(VIEW_PANE)) and
-                          shadow_axes(key, entry.get('value'), defaults)}
-        self.unrepaired_view_modes = len(candidates)
+                          if key in conflicts or (key.startswith(VIEW_PANE)
+                              and isinstance(entry.get('value'), dict)
+                              and isinstance(entry['value'].get('values'), dict)
+                              and any(axis not in entry['value'] and entry['value']['values'].get(axis) == filtered
+                                      for axis, filtered in (('thinking', 'hide'), ('tools', 'summary'))))}
+        self.unrepaired_view_modes = len(conflicts)
         if not candidates:
             return
         try:
@@ -1109,21 +1115,27 @@ class Agents:
             return  # retained history is optional evidence, never permission to guess
         store = self.profile_store()
         for key, entry in sorted(candidates.items()):
-            restored = proven_shadow(key, entry, history, defaults_entry)
+            restored = proven_shadow(key, entry, history)
             if not restored:
                 continue
+            if key not in conflicts:
+                self.unrepaired_view_modes += 1
             claim = 'view-mode-shadow/v1/' + hashlib.sha256(key.encode()).hexdigest()
             if store.get(claim) is not None:
                 continue  # Undo and uncertain outcomes never replay a repair
-            value = {**entry['value'], 'values': {**entry['value']['values'], **restored}}
+            values = dict(entry['value']['values'])
+            for axis, mode in restored.items():
+                if mode is None:
+                    values.pop(axis, None)  # restore inheritance of the current global
+                else:
+                    values[axis] = mode
+            value = {**entry['value'], 'values': values}
             op = {'op': 'set', 'key': key, 'value': value, 'expect': entry['version']}
             if encoded_size(op) > PROFILE_ADOPTION_BYTES:
                 continue
             store.apply([{'op': 'set', 'key': claim, 'value': {'key': key, 'version': entry['version']}, 'expect': 0}],
                         note='agents: offer proven view-mode shadow repair')
-            inherited = key != VIEW_DEFAULTS and any(axis not in entry['value'] for axis in restored)
-            fences = [{'key': VIEW_DEFAULTS, 'expect': defaults_entry['version']}] if inherited else None
-            self.ext.apply([op], 'agents: restore transaction-proven legacy view modes', preconditions=fences)
+            self.ext.apply([op], 'agents: restore transaction-proven legacy view modes')
             self.unrepaired_view_modes -= 1
 
     def _drop_history_preferences(self):

@@ -50,10 +50,12 @@ Existing shadow-shaped records are repaired only with positive retained transact
 2. That transaction's `before` has no generic `values`; all preserved fields match its result.
 3. The legacy Thinking Summary was filtered to generic Hide, or legacy Tools Hide to generic
    Summary. These are the two values excluded by the old Stack-only profile. A pane with no
-   own field may also have inherited that value: recover it only when the same retained
-   adoption transaction proves the global before-value and the global's current version still
-   traces to that adoption. Fence that global version in the pane repair transaction. If this
-   inherited cut cannot be proved, count the conflict in Details without overriding it.
+   own field may also have inherited that value: the same retained adoption transaction must
+   prove the global before-value. Remove that adoption-inserted pane axis rather than freezing
+   its old value, so it inherits the current global (including later human choices). Fence the
+   pane's own version, not the global's adoption-era version. Direct own legacy choices restore
+   their fixed legacy value. A later user write to a document is never repaired. If the
+   inherited cut cannot be proved, keep the visible choice and disclose the conflict in Details.
 4. The only permissible intervening writes are exact, authenticated, non-revert History-label
    cleanup transactions whose before/result differ solely by those retired labels.
 
@@ -70,6 +72,12 @@ outcomes and restarts never replay an offered repair. Neither repair nor display
 
 ## Evidence
 
+- `tests/fixtures/agent_view_live_chain.json`: sanitized live transaction chain and current
+  preferences. The regression restores six explicit Summary choices, removes six inherited
+  overrides, preserves global/r276 user choices and r80, and reports zero unresolved shadows;
+  missing history preserves all twelve Hides and reports twelve. The native core restart case
+  replays representative inherited/direct preferences, authenticated automatic cleanup, and
+  the actual final global/r276 values through a real owner connection.
 - `tests/test_relay107_view_modes.py`: real startup/adoption + panel publication, ordinary/Stack
   axis matrices, System independence, conflicting occurrences, moves/profile invalidation,
   alias cursor isolation, both saved eras, ambiguous preferences, Undo/no replay, nested pager.

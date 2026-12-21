@@ -1,0 +1,968 @@
+{
+  "history": {
+    "source": "live workspace.history (500 retained txns), read-only export",
+    "exported_at": "2026-12-21T04:00:36",
+    "txns": [
+      {
+        "at": "2026-12-20T08:19:13",
+        "at_ms": 1797772753972,
+        "note": "agents: adopt standalone presentation profile values",
+        "actor": "extension:agents",
+        "principal": "extension:agents",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r134",
+            "after_version": 9771,
+            "before": {
+              "value": {
+                "density": "detailed",
+                "thinking": "summary",
+                "tools": "summary"
+              },
+              "version": 5933
+            }
+          },
+          {
+            "key": "doc/agents/view/r160",
+            "after_version": 9772,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 6272
+            }
+          },
+          {
+            "key": "doc/agents/view/r165",
+            "after_version": 9773,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary"
+              },
+              "version": 6541
+            }
+          },
+          {
+            "key": "doc/agents/view/r169",
+            "after_version": 9774,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 6723
+            }
+          },
+          {
+            "key": "doc/agents/view/r172",
+            "after_version": 9775,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary"
+              },
+              "version": 6771
+            }
+          },
+          {
+            "key": "doc/agents/view/r205",
+            "after_version": 9776,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 7994
+            }
+          },
+          {
+            "key": "doc/agents/view/r210",
+            "after_version": 9777,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 8122
+            }
+          },
+          {
+            "key": "doc/agents/view/r212",
+            "after_version": 9778,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 8120
+            }
+          },
+          {
+            "key": "doc/agents/view/r249",
+            "after_version": 9779,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary"
+              },
+              "version": 9058
+            }
+          },
+          {
+            "key": "doc/agents/view/r252",
+            "after_version": 9780,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary"
+              },
+              "version": 9169
+            }
+          },
+          {
+            "key": "doc/agents/view/r260",
+            "after_version": 9781,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary"
+              },
+              "version": 9565
+            }
+          },
+          {
+            "key": "doc/agents/view/r267",
+            "after_version": 9782,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 9661
+            }
+          },
+          {
+            "key": "doc/agents/view/r80",
+            "after_version": 9783,
+            "before": {
+              "value": {
+                "summary": [
+                  "time",
+                  "tokens",
+                  "tools",
+                  "files"
+                ],
+                "thinking": "show"
+              },
+              "version": 3570
+            }
+          },
+          {
+            "key": "doc/settings/agents",
+            "after_version": 9770,
+            "before": {
+              "value": {
+                "view": {
+                  "density": "detailed",
+                  "summary": [
+                    "time",
+                    "tokens",
+                    "tools"
+                  ],
+                  "system": "show",
+                  "thinking": "summary",
+                  "tools": "show"
+                }
+              },
+              "version": 5922
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-20T14:27:27",
+        "at_ms": 1797794847855,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10026,
+            "before": null
+          }
+        ]
+      },
+      {
+        "at": "2026-12-20T17:15:54",
+        "at_ms": 1797804954485,
+        "note": "agents: default view for agent panes",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/settings/agents",
+            "after_version": 10037,
+            "before": {
+              "value": {
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "show"
+                },
+                "view": {
+                  "density": "detailed",
+                  "summary": [
+                    "time",
+                    "tokens",
+                    "tools"
+                  ],
+                  "system": "show",
+                  "thinking": "summary",
+                  "tools": "show"
+                }
+              },
+              "version": 9770
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-20T18:48:12",
+        "at_ms": 1797810492110,
+        "note": "agents: remove retired History label preferences",
+        "actor": "extension:agents",
+        "principal": "extension:agents",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r134",
+            "after_version": 10114,
+            "before": {
+              "value": {
+                "density": "detailed",
+                "thinking": "summary",
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9771
+            }
+          },
+          {
+            "key": "doc/agents/view/r160",
+            "after_version": 10115,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9772
+            }
+          },
+          {
+            "key": "doc/agents/view/r165",
+            "after_version": 10116,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9773
+            }
+          },
+          {
+            "key": "doc/agents/view/r169",
+            "after_version": 10117,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9774
+            }
+          },
+          {
+            "key": "doc/agents/view/r172",
+            "after_version": 10118,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9775
+            }
+          },
+          {
+            "key": "doc/agents/view/r205",
+            "after_version": 10119,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9776
+            }
+          },
+          {
+            "key": "doc/agents/view/r210",
+            "after_version": 10120,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9777
+            }
+          },
+          {
+            "key": "doc/agents/view/r212",
+            "after_version": 10121,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9778
+            }
+          },
+          {
+            "key": "doc/agents/view/r249",
+            "after_version": 10122,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9779
+            }
+          },
+          {
+            "key": "doc/agents/view/r252",
+            "after_version": 10123,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9780
+            }
+          },
+          {
+            "key": "doc/agents/view/r260",
+            "after_version": 10124,
+            "before": {
+              "value": {
+                "thinking": "summary",
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9781
+            }
+          },
+          {
+            "key": "doc/agents/view/r267",
+            "after_version": 10125,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "history": "show",
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 9782
+            }
+          },
+          {
+            "key": "doc/agents/view/r80",
+            "after_version": 10126,
+            "before": {
+              "value": {
+                "summary": [
+                  "time",
+                  "tokens",
+                  "tools",
+                  "files"
+                ],
+                "thinking": "show",
+                "values": {
+                  "history": "show",
+                  "thinking": "show",
+                  "tools": "show"
+                }
+              },
+              "version": 9783
+            }
+          },
+          {
+            "key": "doc/settings/agents",
+            "after_version": 10127,
+            "before": {
+              "value": {
+                "view": {
+                  "history_label": "shown",
+                  "summary": [
+                    "time",
+                    "tokens",
+                    "tools"
+                  ],
+                  "system": "show",
+                  "thinking": "summary",
+                  "tools": "summary"
+                }
+              },
+              "version": 10037
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:11",
+        "at_ms": 1797829511082,
+        "note": "agents: default view for agent panes",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/settings/agents",
+            "after_version": 10266,
+            "before": {
+              "value": {
+                "view": {
+                  "summary": [
+                    "time",
+                    "tokens",
+                    "tools"
+                  ],
+                  "system": "show",
+                  "thinking": "summary",
+                  "tools": "summary"
+                }
+              },
+              "version": 10127
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:13",
+        "at_ms": 1797829513413,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10267,
+            "before": {
+              "value": {
+                "tools": "summary"
+              },
+              "version": 10026
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:16",
+        "at_ms": 1797829516788,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10268,
+            "before": {
+              "value": {
+                "tools": "show",
+                "values": {
+                  "tools": "show"
+                }
+              },
+              "version": 10267
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:18",
+        "at_ms": 1797829518052,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10269,
+            "before": {
+              "value": {
+                "tools": "summary",
+                "values": {
+                  "tools": "summary"
+                }
+              },
+              "version": 10268
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:20",
+        "at_ms": 1797829520022,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10270,
+            "before": {
+              "value": {
+                "thinking": "hide",
+                "tools": "summary",
+                "values": {
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 10269
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:22",
+        "at_ms": 1797829522623,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10271,
+            "before": {
+              "value": {
+                "thinking": "hide",
+                "tools": "summary",
+                "values": {
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 10270
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:50",
+        "at_ms": 1797829550671,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10272,
+            "before": {
+              "value": {
+                "thinking": "show",
+                "tools": "summary",
+                "values": {
+                  "thinking": "show",
+                  "tools": "summary"
+                }
+              },
+              "version": 10271
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:52",
+        "at_ms": 1797829552574,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10273,
+            "before": {
+              "value": {
+                "thinking": "hide",
+                "tools": "summary",
+                "values": {
+                  "thinking": "hide",
+                  "tools": "summary"
+                }
+              },
+              "version": 10272
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:55",
+        "at_ms": 1797829555607,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10274,
+            "before": {
+              "value": {
+                "thinking": "show",
+                "tools": "summary",
+                "values": {
+                  "thinking": "show",
+                  "tools": "summary"
+                }
+              },
+              "version": 10273
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:57",
+        "at_ms": 1797829557082,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10275,
+            "before": {
+              "value": {
+                "thinking": "show",
+                "tools": "show",
+                "values": {
+                  "thinking": "show",
+                  "tools": "show"
+                }
+              },
+              "version": 10274
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:05:59",
+        "at_ms": 1797829559021,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10276,
+            "before": {
+              "value": {
+                "thinking": "show",
+                "tools": "summary",
+                "values": {
+                  "thinking": "show",
+                  "tools": "summary"
+                }
+              },
+              "version": 10275
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:06:00",
+        "at_ms": 1797829560718,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10277,
+            "before": {
+              "value": {
+                "thinking": "show",
+                "tools": "show",
+                "values": {
+                  "thinking": "show",
+                  "tools": "show"
+                }
+              },
+              "version": 10276
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T00:06:05",
+        "at_ms": 1797829565911,
+        "note": "agents: agent pane view",
+        "actor": "extension:agents",
+        "principal": "owner",
+        "author_kind": "client",
+        "changes": [
+          {
+            "key": "doc/agents/view/r276",
+            "after_version": 10278,
+            "before": {
+              "value": {
+                "thinking": "show",
+                "tools": "summary",
+                "values": {
+                  "thinking": "show",
+                  "tools": "summary"
+                }
+              },
+              "version": 10277
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "current": {
+    "source": "live workspace.snapshot entries, read-only export",
+    "exported_at": "2026-12-21T04:07:23",
+    "entries": {
+      "doc/agents/view/r134": {
+        "version": 10114,
+        "value": {
+          "density": "detailed",
+          "thinking": "summary",
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r160": {
+        "version": 10115,
+        "value": {
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r165": {
+        "version": 10116,
+        "value": {
+          "thinking": "summary",
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r169": {
+        "version": 10117,
+        "value": {
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r172": {
+        "version": 10118,
+        "value": {
+          "thinking": "summary",
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r205": {
+        "version": 10119,
+        "value": {
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r210": {
+        "version": 10120,
+        "value": {
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r212": {
+        "version": 10121,
+        "value": {
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r249": {
+        "version": 10122,
+        "value": {
+          "thinking": "summary",
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r252": {
+        "version": 10123,
+        "value": {
+          "thinking": "summary",
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r260": {
+        "version": 10124,
+        "value": {
+          "thinking": "summary",
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r267": {
+        "version": 10125,
+        "value": {
+          "tools": "summary",
+          "values": {
+            "thinking": "hide",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r276": {
+        "version": 10278,
+        "value": {
+          "system": "show",
+          "thinking": "show",
+          "tools": "summary",
+          "values": {
+            "thinking": "show",
+            "tools": "summary"
+          }
+        }
+      },
+      "doc/agents/view/r80": {
+        "version": 10126,
+        "value": {
+          "summary": [
+            "time",
+            "tokens",
+            "tools",
+            "files"
+          ],
+          "thinking": "show",
+          "values": {
+            "thinking": "show",
+            "tools": "show"
+          }
+        }
+      },
+      "doc/settings/agents": {
+        "version": 10266,
+        "value": {
+          "values": {
+            "tools": "summary"
+          },
+          "view": {
+            "summary": [
+              "time",
+              "tokens",
+              "tools"
+            ],
+            "system": "show",
+            "thinking": "summary",
+            "tools": "summary"
+          }
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,7 @@
 The fake item-stream fixture supplies producer input only; admission is checked
 by vqro serve --fake in Sandbox, not by a Python mirror of panel_contract.rs.
 """
+import json
 import os
 from pathlib import Path
 import sys
@@ -29,7 +30,8 @@ class AgentsPanelRealContract(unittest.TestCase):
                 sandbox.prepare().start()
                 sandbox.client.apply([{'op': 'set', 'key': 'extension/agents', 'value': {
                     'argv': [sys.executable, str(ROOT / 'tests/fixtures/profile_adoption_probe.py'),
-                             str(sandbox.ext), str(sandbox.root / 'phase')], 'enabled': True}}])
+                             str(sandbox.ext), str(sandbox.root / 'phase'),
+                             str(ROOT / 'tests/fixtures/agent_view_live_chain.json')], 'enabled': True}}])
 
                 def observe():
                     return sandbox.client.call('workspace.snapshot').get('live', {}).get(
@@ -41,15 +43,29 @@ class AgentsPanelRealContract(unittest.TestCase):
                 self.assertEqual(adoption['actor'], 'extension:agents')
                 self.assertEqual(adoption['principal'], 'extension:agents')
                 self.assertEqual(seeded['global']['values']['thinking'], 'hide')
-                self.assertEqual(len(adoption['changes']), 2)
+                self.assertEqual(len(adoption['changes']), 3)
                 self.assertTrue(all(change['before']['version'] < change['after_version']
                                     for change in adoption['changes']))
+                # Replay the actual final human preferences, not the adoption-era
+                # global default. Owner writes must survive the automatic repair.
+                fixture = json.loads((ROOT / 'tests/fixtures/agent_view_live_chain.json').read_text())
+                keys = ('doc/settings/agents', 'doc/agents/view/r276')
+                sandbox.client.apply([{'op': 'set', 'key': key,
+                                       'value': fixture['current']['entries'][key]['value']} for key in keys],
+                                     'fixture: later human view choices')
+                chosen = {key: sandbox.client.call('workspace.snapshot')['entries'][key] for key in keys}
                 sandbox.stop()
                 sandbox.start(seed=False)
                 repaired = sandbox.client.wait(observe, lambda value: value.get('phase') == 'repair', 30)
                 self.assertEqual(repaired['adoption'], adoption, 'public history survives the real core restart')
-                self.assertEqual(repaired['global']['values']['thinking'], 'summary')
-                self.assertEqual(repaired['pane']['values']['thinking'], 'summary')
+                self.assertEqual(repaired['global'], chosen[keys[0]]['value'])
+                self.assertEqual(repaired['user'], chosen[keys[1]]['value'])
+                self.assertEqual(repaired['direct']['values']['thinking'], 'summary')
+                self.assertNotIn('thinking', repaired['pane']['values'])
+                self.assertEqual(repaired['effective']['thinking'], 'summary')
+                snapshot = sandbox.client.call('workspace.snapshot')
+                for key in keys:
+                    self.assertEqual(snapshot['entries'][key], chosen[key], 'no human preference rewrite')
             finally:
                 sandbox.cleanup()
             self.assertEqual(sandbox.leftovers, [], 'private core must leave no processes behind')

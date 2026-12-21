@@ -91,7 +91,7 @@ def shadow_axes(key, value, defaults=None):
             if legacy.get(axis, inherited.get(axis)) == old and value['values'].get(axis) == filtered}
 
 
-def proven_shadow(key, entry, history, defaults_entry=None):
+def proven_shadow(key, entry, history):
     """Only the exact adoption write (plus known axis-preserving cleanup) is proof.
 
     Shape alone is not provenance. Missing/evicted history or any other later
@@ -116,18 +116,17 @@ def proven_shadow(key, entry, history, defaults_entry=None):
         if txn.get('note') == 'agents: adopt standalone presentation profile values':
             if 'values' not in previous and {k: v for k, v in value.items() if k != 'values'} == previous:
                 inherited = {}
-                if key != 'doc/settings/agents' and defaults_entry is not None:
-                    # The SAME adoption cut must prove the inherited legacy
-                    # value, and the global's current version must still trace
-                    # to that adoption (not a later user choice).
+                if key != 'doc/settings/agents':
+                    # The same authenticated adoption cut proves the old inherited
+                    # default. Later global choices are legitimate: remove the
+                    # inserted pane axis (None), never freeze the old default.
                     global_change = next((item for item in txn.get('changes', [])
                                           if item.get('key') == 'doc/settings/agents'), {})
                     global_before = (global_change.get('before') or {}).get('value', {})
-                    global_view = global_before.get('view', {}) if isinstance(global_before, dict) else {}
-                    global_proof = proven_shadow('doc/settings/agents', defaults_entry, history)
-                    inherited = {'view': {axis: old for axis, old in global_proof.items()
-                                          if global_view.get(axis) == old}}
-                return shadow_axes(key, value, inherited)
+                    if isinstance(global_before, dict) and 'values' not in global_before:
+                        inherited = global_before
+                return {axis: old if axis in previous or key == 'doc/settings/agents' else None
+                        for axis, old in shadow_axes(key, value, inherited).items()}
             return {}
         if txn.get('note') != 'agents: remove retired History label preferences':
             return {}
