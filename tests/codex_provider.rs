@@ -28,6 +28,8 @@ struct Core {
     events: Arc<Mutex<Vec<Value>>>,
     auto_credit: Arc<Mutex<BTreeSet<u64>>>,
     reject_syncs: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(target_os = "linux")]
+    next_sync_ack: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
     owner: Arc<Mutex<Value>>,
     sender_resources: Arc<Mutex<Value>>,
     changed: watch::Receiver<u64>,
@@ -50,6 +52,8 @@ impl Core {
         let credited = auto_credit.clone();
         let reject_syncs = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reject = reject_syncs.clone();
+        let next_sync_ack = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Receiver<()>>));
+        let sync_ack = next_sync_ack.clone();
         let owner = Arc::new(Mutex::new(Value::Null));
         let owner_read = owner.clone();
         let sender_resources = Arc::new(Mutex::new(json!({"resources":[]})));
@@ -118,6 +122,14 @@ impl Core {
                                         .insert(fact["ref"].as_str().unwrap().into(), fact.clone());
                                 }
                                 changed.send_modify(|n| *n += 1);
+                                // Keep the core stub responsive while one publication ACK is held.
+                                if let Some(release) = sync_ack.lock().unwrap().take() {
+                                    let responder = server.clone();
+                                    tokio::spawn(async move {
+                                        if release.await.is_ok() { responder.respond(id, Ok(json!({}))); }
+                                    });
+                                    continue;
+                                }
                                 json!({})
                             }
                             other => panic!("unexpected provider request {other}"),
@@ -163,6 +175,8 @@ impl Core {
             events,
             auto_credit,
             reject_syncs,
+            #[cfg(target_os = "linux")]
+            next_sync_ack,
             owner,
             sender_resources,
             changed: changed_rx,
@@ -216,13 +230,67 @@ impl Core {
         }).await.unwrap()
     }
 
+    #[cfg(target_os = "linux")]
+    fn hold_next_sync_ack(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (release, gate) = tokio::sync::oneshot::channel();
+        assert!(self.next_sync_ack.lock().unwrap().replace(gate).is_none());
+        release
+    }
+
     async fn close(self) {
         self.peer.close();
         self.reader.await.unwrap();
     }
 }
 
-fn bridge(root: &tempfile::TempDir, slots: usize, delay_ms: usize, extra: &[&str]) -> Child {
+// A Tokio Child's kill_on_drop kills only the bridge, preventing its native-child
+// monitor from reaping a hung app-server. On assertion failure keep the owner alive:
+// close shutdown-only stdin and wait for its real exit before dropping the handle.
+struct Bridge(Child);
+
+impl std::ops::Deref for Bridge {
+    type Target = Child;
+    fn deref(&self) -> &Child { &self.0 }
+}
+impl std::ops::DerefMut for Bridge {
+    fn deref_mut(&mut self) -> &mut Child { &mut self.0 }
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            match self.0.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    // Cleanup polls owned exit state, not a sleep ordering the test.
+                    // It must also work during unwind on a single-thread runtime.
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => {
+                    eprintln!("bridge cleanup could not observe its owned child: {error}");
+                    return;
+                }
+                Ok(None) => {
+                    eprintln!("bridge cleanup did not finish gracefully; killing its private process group");
+                    if let Some(pid) = self.0.id() {
+                        // SAFETY: the child owns this private process group. Its retained
+                        // unreaped handle prevents PID reuse, including after parent panic.
+                        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL); }
+                    }
+                    if self.0.start_kill().is_ok() {
+                        while matches!(self.0.try_wait(), Ok(None)) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn bridge(root: &tempfile::TempDir, slots: usize, delay_ms: usize, extra: &[&str]) -> Bridge {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vqro-bridge-codex"));
     command
         .env_clear()
@@ -254,11 +322,12 @@ fn bridge(root: &tempfile::TempDir, slots: usize, delay_ms: usize, extra: &[&str
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .kill_on_drop(true);
-    command.spawn().unwrap()
+    Bridge(command.spawn().unwrap())
 }
 
-async fn finish(mut child: Child) {
+async fn finish(mut child: Bridge) {
     drop(child.stdin.take());
     let status = tokio::time::timeout(Duration::from_secs(6), child.wait())
         .await

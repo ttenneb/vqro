@@ -108,12 +108,45 @@ async fn eof_before_hello_is_a_plain_error_without_a_deadline_or_retry() {
     }
 }
 
+// Background shell launches preserve SIG_IGN across exec. Exercise that environment
+// explicitly: CPU load was incidental to the original gate rerun's lost SIGINT.
+#[test]
+fn ctrl_c_fixture_is_independent_of_the_launchers_signal_disposition() {
+    use std::os::unix::process::CommandExt;
+    let root = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "ctrl_c_interrupts_a_live_hello_wait", "--nocapture"])
+        .env_clear().env("HOME", root.path());
+    // SAFETY: only this child's pre-exec signal disposition is changed.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    assert!(command.status().unwrap().success());
+}
+
 #[tokio::test]
 async fn ctrl_c_interrupts_a_live_hello_wait() {
     let root = tempfile::Builder::new().prefix("vh").tempdir_in("/tmp").unwrap();
     let socket = root.path().join("s");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let mut child = command(root.path(), &socket, &["call", "workspace.snapshot"]).spawn().unwrap();
+    let mut launch = command(root.path(), &socket, &["call", "workspace.snapshot"]);
+    // Model a foreground terminal command, not a shell-backgrounded gate inheriting
+    // SIG_IGN. Exec preserves ignored signals; the progress event cannot fix that.
+    // SAFETY: this runs only in our own pre-exec child and uses a signal-safe call.
+    unsafe {
+        launch.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = launch.spawn().unwrap();
     let (_stream, _) = listener.accept().await.unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
     assert_eq!(stderr.next_line().await.unwrap().as_deref(), Some(WAITING));

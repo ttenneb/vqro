@@ -216,14 +216,84 @@ async fn late_oversized_history_after_timeout_does_not_disconnect_the_next_contr
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn process_stop_bypasses_a_hung_history_read_and_reaps_owned_native_child() {
+    hung_history_stop(false, false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn process_stop_does_not_depend_on_a_session_publication_ack() {
+    hung_history_stop(true, false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn process_fixture_is_reaped_when_the_test_unwinds_during_hung_history() {
+    hung_history_stop(false, true).await;
+}
+
+// Stop does not require a confirmed session-effect audit. It requires the actual
+// session cutover and a native history request. A publication timeout is a truthful
+// indeterminate result after native success, not evidence that the session failed.
+#[cfg(target_os = "linux")]
+async fn observe_stop_session(
+    core: &mut Core,
+    effect: &str,
+    args: Value,
+) -> (Value, tokio::task::JoinHandle<Result<Value, vqro::rpc::RpcError>>) {
+    let agent = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"].clone();
+    let previous_epoch = agent["epoch"].clone();
+    let incarnation = core.facts.lock().unwrap()["endpoint-1"]["incarnation"].clone();
+    let peer = core.peer.clone();
+    let params = json!({"generation":core.generation,"effect":effect,
+        "author":"client:wire:99","actor":"actor:test","principal":"p:test","initiator":"caller:original",
+        "ref":"endpoint-1","incarnation":incarnation,"op":"agent.session","args":args,"deadline_ms":1000});
+    let reply = tokio::spawn(async move {
+        peer.call_with_timeout("effect.invoke", params, Duration::from_secs(5)).await
+    });
+    core.wait(|facts| {
+        let agent = &facts["endpoint-1"]["data"]["agent"];
+        agent["epoch"] != previous_epoch && agent["session"]["id"].is_string()
+            && (args["action"] == "new" || agent["session"]["id"] == args["session"])
+    }).await;
+    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
+    (session, reply)
+}
+
+#[cfg(target_os = "linux")]
+fn check_stop_session_reply(reply: Result<Value, vqro::rpc::RpcError>, session: &Value) {
+    match reply {
+        Ok(value) => {
+            assert_eq!(value["outcome"], "observed");
+            assert_eq!(value["data"]["session"]["id"], *session);
+        }
+        Err(error) => {
+            let data = error.data.expect("native observation retained on publication timeout");
+            assert_eq!(data["outcome"], "indeterminate");
+            assert_eq!(data["native_outcome"], "observed");
+            assert_eq!(data["native_data"]["session"]["id"], *session);
+            assert_eq!(data["publication_kind"], "timeout");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn hung_history_stop(hold_publication: bool, unwind: bool) {
     let root = tempfile::tempdir().unwrap();
     let gate = root.path().join("never-release-history");
     let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
     let child = bridge(&root, 1, 0, &["--small-history", "--history-gate", gate.to_str().unwrap()]);
     let mut core = Core::accept(&listener, 1, "bootstrap").await;
-    core.wait(|facts| facts.len() == 1).await; core.new_session("stop-new").await;
-    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
-    assert_eq!(core.effect("stop-resume", "endpoint-1", "agent.session", json!({"v":0,"action":"resume","session":session}), 1000).await["outcome"], "observed");
+    core.wait(|facts| facts.len() == 1).await;
+    let held_ack = hold_publication.then(|| core.hold_next_sync_ack());
+    let (session, new_reply) = observe_stop_session(&mut core, "stop-new", json!({"v":0,"action":"new"})).await;
+    // Do not queue a second session mutation behind the first publication: its
+    // deadline starts at provider admission, not when that publisher becomes free.
+    let new_result = new_reply.await.unwrap();
+    if hold_publication { assert!(new_result.is_err(), "the held ACK must exercise indeterminate publication"); }
+    check_stop_session_reply(new_result, &session);
+    let (resumed, resume_reply) = observe_stop_session(&mut core, "stop-resume",
+        json!({"v":0,"action":"resume","session":session})).await;
+    assert_eq!(resumed, session);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if std::fs::read_to_string(root.path().join("native.jsonl")).unwrap_or_default().contains("thread/items/list") { break; }
@@ -233,9 +303,25 @@ async fn process_stop_bypasses_a_hung_history_read_and_reaps_owned_native_child(
     let pid = child.id().unwrap();
     let native = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
     let native_pid = native.split_whitespace().next().expect("owned native child").to_owned();
-    // The bridge's shutdown-only stdin is a process-level stop, not native RPC.
-    tokio::time::timeout(Duration::from_secs(5), finish(child)).await.expect("Stop cannot wait behind optional history");
-    assert!(!std::path::Path::new(&format!("/proc/{native_pid}")).exists(), "native child reaped on Stop");
+    if unwind {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _owned = child;
+            panic!("deliberate test assertion after native history started");
+        }));
+        assert!(panic.is_err());
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "bridge reaped during unwind");
+    } else {
+        // The bridge's shutdown-only stdin is a process-level stop, not native RPC.
+        tokio::time::timeout(Duration::from_secs(5), finish(child)).await.expect("Stop cannot wait behind optional history");
+    }
+    assert!(!std::path::Path::new(&format!("/proc/{native_pid}")).exists(), "native child reaped on Stop or unwind");
+    check_stop_session_reply(resume_reply.await.unwrap(), &session);
+    // No operation is replayed to obtain a nicer receipt.
+    let ledger = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
+    for method in ["thread/start", "thread/resume", "thread/items/list"] {
+        assert_eq!(ledger.lines().filter(|line| serde_json::from_str::<Value>(line).unwrap()["method"] == method).count(), 1);
+    }
+    drop(held_ack);
     core.close().await;
 }
 
