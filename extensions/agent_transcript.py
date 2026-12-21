@@ -333,6 +333,29 @@ def thought_text(value):
     return text
 
 
+# Keys that make a panel row interactive for the core's optional-presentation contract
+# (src/panel_contract.rs `interactive`). A row with an "omit" variant must carry none of them.
+INTERACTIVE_KEYS = ("command", "input", "options", "pick", "actions", "menu", "column_actions",
+                    "on_toggle", "title_actions", "detail_panel", "fallback", "has_children")
+NESTED_ROW_KEYS = ("children", "chips", "items", "toolbar", "pages")
+
+
+def read_only_row(row):
+    """A display-only copy of a row: no commands, lazy toggles or menus, at any depth."""
+    if not isinstance(row, dict):
+        return row
+    out = {key: value for key, value in row.items() if key not in INTERACTIVE_KEYS}
+    for key in NESTED_ROW_KEYS:
+        if isinstance(out.get(key), list):
+            kept = [read_only_row(child) for child in out[key]
+                    if not (isinstance(child, dict) and child.get("type") in ("toggle", "select"))]
+            if kept:
+                out[key] = kept
+            else:
+                out.pop(key)
+    return out
+
+
 def hidden_rows(texts, style, line_bytes=LINE_BYTES):
     """The rows one expand away (the rest of a tool's output or of a thought), bounded so that one huge output can't
     crowd the conversation out of the panel's budget: HIDDEN_ROWS rows or HIDDEN_BYTES, then a count of the rest."""
@@ -2072,10 +2095,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                         row = thinking_step(eid, thought_by_id[eid], names.agent, available)
                         row["text"] = f"Step {thought_by_id[eid]['__step__']} · " + row["text"]
                         if presentation:
-                            # Hiding presentation must not remove declared actions. The
-                            # thought is read-only here; its ordinary table owns links.
-                            row.pop("actions", None)
-                            row.pop("menu", None)
+                            # Hiding presentation must not remove declared actions, and the core
+                            # refuses an "omit" variant on any interactive row (panel_contract.rs).
+                            # The thought is read-only here; its ordinary table owns links, and a
+                            # whole (chunked) thought's lazy detail stays reachable from that table.
+                            row = read_only_row(row)
                             row["presentation"] = {"when": {"thinking": ["show"]}, "otherwise": "omit"}
                         result.append(row)
                 if value.get("role") == "thought" or is_step(kind, value):
