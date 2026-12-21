@@ -21,7 +21,11 @@ backend, live state or release gate is used by these controls.
 
 The existing gate build step records the canonical absolute checkout and HEAD in a small target-local marker.
 A missing, corrupt or different-checkout marker triggers package-scoped cleaning of all workspace members
-before building, under the caller's existing target lock. Same-checkout builds remain warm even when HEAD
+before building. A short internal mutex serializes only the guard's marker read, package cleans and write.
+Whole-gate exclusion deliberately relies on callers' external gate-slot + `flock <target>.lock` wrapper:
+a direct unwrapped `check.sh` run is only prepare-safe, not artifact-use-safe. There is no internal whole-gate
+lock, detached collection owner or added recovery supervisor. The existing no-leftover step still reports
+survivors and kills only scoped ones. Same-checkout builds remain warm even when HEAD
 changes; HEAD is diagnostic, not a cold-build policy. Failed cleaning or marker publication fails the build
 step rather than trusting ambiguous artifacts. RED-first tests use fake Cargo and private targets to exercise
 the actual build function, workspace-member selection, warm builds and safe defaults. A real Cargo regression

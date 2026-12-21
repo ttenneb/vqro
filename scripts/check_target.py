@@ -1,8 +1,11 @@
 """Protect a shared Cargo target from artifacts built by another checkout.
 
-Called inside check.sh's existing build step, under the caller's target flock.
-The marker is diagnostic provenance, not a replacement for that flock.
+Only prepare's read/clean/write is serialized here. Whole-gate exclusion
+requires the external gate-slot + flock <target>.lock wrapper used by gate
+callers. A direct unwrapped check.sh is prepare-safe, not artifact-use-safe.
+The short internal prepare lock never requests the external lock.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,6 +16,20 @@ import tempfile
 
 
 def prepare(checkout, target):
+    target = Path(target).resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    # Different from the external whole-gate <target>.lock: fixed external ->
+    # prepare order, with no reverse acquisition and no supervisor/recovery role.
+    with (target/'.vqro-check-prepare.lock').open('a+b') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f'check: waiting for preparation lock {target}', flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        prepare_locked(checkout, target)
+
+
+def prepare_locked(checkout, target):
     checkout, target = Path(checkout).resolve(strict=True), Path(target).resolve()
     target.mkdir(parents=True, exist_ok=True)
     marker = target / '.vqro-check-source.json'

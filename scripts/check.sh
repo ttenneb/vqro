@@ -13,6 +13,10 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
   exit 2
 fi
 # Release gate. Run `scripts/check.sh full` before installing.
+# Whole-gate target exclusion is the caller's external contract: gate-slot then
+# flock <target>.lock around this script. The marker guard locks only its own
+# read/clean/write; a direct unwrapped run is prepare-safe, not artifact-use-safe.
+# The existing no-leftover step still reports survivors and kills only scoped ones.
 #
 #   scripts/check.sh quick   licence policy/notices + cargo build (zero warnings) + cargo test + Python unittests
 #   scripts/check.sh full    quick + every opt-in private suite (tmux, providers, herdr-core), the e2e
@@ -346,7 +350,8 @@ run_steps() {
 }
 
 no_warnings() {  # build everything; any compiler warning fails (cargo replays cached ones)
-  # The caller's existing target flock covers provenance, cleaning and both builds.
+  # External gate-slot + flock <target>.lock covers the whole workload. The
+  # guard's separate short lock protects only its own read/clean/write.
   "${CARGO[@]}" "$VQRO_PYTHON" "$REPO/scripts/check_target.py" "$REPO" "$TARGET" || return 1
   "${CARGO[@]}" cargo build --all-targets 2>&1 | tee /dev/stderr | grep -q '^warning' && return 1
   "${CARGO[@]}" cargo build --all-targets >/dev/null 2>&1
