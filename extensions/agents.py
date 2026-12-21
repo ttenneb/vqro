@@ -1719,14 +1719,21 @@ class Agents:
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
         target = target or view(rid)
         pager = self.queue_pages.setdefault((rid, target), agent_transcript.TablePager(rid, target))
-        rows = self.send_queue.status_rows(rid) + self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager)
+        groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager)
+        rows = self.send_queue.status_rows(rid) + groups
         queue = agent_facts(r).get('queue')
         if isinstance(queue, list) and queue:
+            # An independent native observation, never added to or deduplicated against the owned ledger.
             count = len(queue)
-            rows.append({'id': 'queue', 'pin': 'bottom', 'style': 'dim',
-                         'text': f"{count} message{'s' if count != 1 else ''} waiting in {name}'s queue",
-                         'menu': [{'label': 'Clear queue', 'command': 'agents.clear_queue', 'args': {'resource': rid}}]
-                                 if self.supported(r, 'clear_queue') else []})
+            observation = {'id': 'send-native-queue', 'type': 'text', 'style': 'dim',
+                           'text': f'{name} reports {count} queued',
+                           'menu': [{'label': 'Clear queue', 'command': 'agents.clear_queue', 'args': {'resource': rid}}]
+                                   if self.supported(r, 'clear_queue') else []}
+            if groups:
+                groups[0]['children'].append(observation)
+            else:
+                rows.append({'id': 'send-queue', 'pin': 'bottom', 'text': f'Queue · {name} reports {count}',
+                             'expanded': False, 'children': [observation]})
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
         # Exactly one waiting row; non-transcript panels also select it by id.
@@ -3399,7 +3406,7 @@ class Agents:
         size = len(json.dumps(content, ensure_ascii=False).encode())
         if size > bound:  # reserve the disclosure before dropping oldest rows; keep input context intact
             disclosure = dict(agent_transcript.HISTORY_GAP)
-            protected = {id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('essential')
+            protected = {id(row) for row in content['items'] if row.get('type') == 'composer' or row.get('id') == 'send-queue' or row.get('essential')
                          or row.get('style') in ('warn', 'error') or row.get('group') == agent_transcript.COVERAGE_GROUP}
             size += len(json.dumps(disclosure, ensure_ascii=False).encode()) + 2
             kept = [disclosure]

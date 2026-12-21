@@ -1654,11 +1654,11 @@ class AgentPane(unittest.TestCase):
         self.assertIn("Run git push?", waiting["text"])
         self.assertEqual([a["text"] for a in waiting["actions"]], ["Answer…"], "a visible [Answer…] (mockup Screen D)")
         self.assertEqual(self.core.live["agents-r2"]["title_right_style"], "warn", "waiting for you: the frame's state warns")
-        summary = next(r for r in items if r.get('id') == 'queue')
-        self.assertEqual(summary['text'], "1 message waiting in Pi's queue")
+        summary = next(r for r in items if r.get('id') == 'send-queue')
+        self.assertEqual(summary['text'], 'Queue · Pi reports 1')
         self.assertEqual(summary['pin'], 'bottom')
-        self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
-        self.assertNotIn('children', summary)
+        self.assertEqual(summary['children'][0]['menu'][0]['command'], 'agents.clear_queue')
+        self.assertFalse(summary['expanded'])
         self.assertNotIn('settle', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertNotIn('bump the lockfile', str(summary))
@@ -1674,11 +1674,11 @@ class AgentPane(unittest.TestCase):
         for queue in (None, [], [{'mode': 'settle'}, {'mode': 'boundary'}]):
             with self.subTest(queue=queue):
                 items = self.make_v0(queue=queue)
-                summaries = [row for row in items if row.get('id') == 'queue']
+                summaries = [row for row in items if row.get('id') == 'send-queue']
                 if queue:
                     self.assertEqual(len(summaries), 1)
-                    self.assertEqual(summaries[0]['text'], "2 messages waiting in Pi's queue")
-                    self.assertNotIn('children', summaries[0])
+                    self.assertEqual(summaries[0]['text'], 'Queue · Pi reports 2')
+                    self.assertEqual(summaries[0]['children'][0]['text'], 'Pi reports 2 queued')
                 else:
                     self.assertEqual(summaries, [])
 

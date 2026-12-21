@@ -165,6 +165,26 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertEqual([option['value'] for option in summary['options']],
                          ['time', 'tokens', 'tools', 'lines', 'words', 'files'])
 
+    def test_native_queue_count_stays_inside_the_one_group_without_merging_ledger(self):
+        self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
+        self.agents.send_queue.admit(self.resource, 'private local composer', 'start')
+        items = self.agents.bottom_rows(self.resource)
+        group = next(row for row in items if row.get('id') == 'send-queue')
+        self.assertEqual(group['text'], 'Queue · 1', 'native and owned counts must not be added or deduplicated')
+        self.assertTrue(any(row.get('text') == 'Pi reports 2 queued' for row in group['children']))
+        self.assertFalse(any(row.get('id') == 'queue' for row in items))
+
+    def test_native_only_queue_remains_visible_and_unknown_is_never_zero(self):
+        self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
+        group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
+        self.assertEqual(group['text'], 'Queue · Pi reports 2')
+        self.assertFalse(group['expanded'])
+        self.assertEqual(group['children'][0]['text'], 'Pi reports 2 queued')
+        self.resource['data']['agent']['queue'] = None
+        self.assertFalse(any(row.get('id') == 'send-queue' for row in self.agents.bottom_rows(self.resource)))
+        self.resource['data']['agent']['queue'] = []
+        self.assertFalse(any(row.get('id') == 'send-queue' for row in self.agents.bottom_rows(self.resource)))
+
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):
             record = self.agents.send_queue.admit(self.resource, 'private send fixture', 'start')

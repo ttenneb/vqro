@@ -271,6 +271,9 @@ class SendQueue:
                          'menu': [{'label': action['text'], **action} for action in actions + choices],
                          'expanded': False, 'children': detail})
         if section != 'pinned' or not rows:
+            if section == 'pinned' and pager is not None:
+                pager.begin()
+                pager.finish()
             return rows
         pager = pager or TablePager(rid)
         pager.begin()

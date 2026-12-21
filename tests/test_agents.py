@@ -26,9 +26,9 @@ class AgentsTests(unittest.TestCase):
         self.agents.restarts.jobs['job'] = {'agents': [{'resource': 'gone', 'finish_host': 'observed-host'}]}
         self.agents.publish_gone('gone')
         panel = str(self.core.live['agents-gone'])
-        self.assertIn('Restart not finished', panel)
+        self.assertIn('Restart not confirmed', panel)
         self.assertIn('Finish restart', panel)
-        self.assertIn('Details', panel)
+        self.assertIn('Full diagnostics', panel)
         self.assertNotIn('close this tab', panel.lower())
 
     def test_missing_agent_target_differs_from_a_stale_target(self):
@@ -936,8 +936,8 @@ class AgentV0Tests(unittest.TestCase):
         self.core.handlers[action['command']](dict(action['args'], context=context))
         self.assertEqual(action['args']['selected_resource'], 'r8')
         self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r8'])
-        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'queue')
-        inline = summary['menu'][0]
+        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'send-queue')
+        inline = summary['children'][0]['menu'][0]
         self.assertNotIn('selected_resource', inline['args'])
         self.core.calls.clear()
         self.core.handlers[inline['command']](dict(inline['args'], context=context))
