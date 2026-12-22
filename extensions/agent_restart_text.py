@@ -41,6 +41,8 @@ def refusal_text(reason):
         (('missing-safe-restart-check risk',), 'the missing safety check needs your confirmation.'),
         (('recorded account binding', 'recorded credential reference'), "its account can't be confirmed."),
         (('recorded pi configuration unavailable',), 'its saved launch setup is missing.'),
+        (('fresh work refuses resume, prompt-bearing or unrecognized native argv',),
+         'its launcher has a fixed session or unsupported startup arguments.'),
         (('recorded backend cannot spawn',), "its terminal backend can't restart this agent."),
         (('missing a native restart guard', 'missing the safe restart check'), 'its bridge has no safe restart check.'),
         (('cannot prove it is idle', 'busy, queued or native idle is unknown'), "it hasn't confirmed an empty queue."),
