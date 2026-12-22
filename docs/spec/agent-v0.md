@@ -366,7 +366,11 @@ Adapters publish only what the runtime reports, including estimates labelled as 
   was retained without truncation. Absence means unknown. These are **not** quota classification or current blocked
   availability. Pi-only account policy may apply its explicitly human-approved, versioned exact-message inference
   table, labelled as inference in the pane; common policy must not classify error text. These experimental native
-  metadata fields do not authorize effects or promise native restart/resume.
+  metadata fields do not authorize effects or promise native restart/resume. For an otherwise eligible idle Pi
+  error with unknown queue membership, Accounts may make one bounded read-only native `get_state` observation per
+  source/error episode (shared with guarded Restart's observation primitive). Only matching positive native
+  idle/empty evidence AND its runtime publication permit further policy evaluation; no consumer writes `queue: []`.
+  Failed, stale or unavailable observations stay inert with a reason in Accounts Details, never a read/replay loop.
 - `usage? {context?: {used?, window, limit?}, tokens?: {input, output, cache_read?, cache_write?},
   cost?: {amount, currency, basis: "reported" | "estimated", plan?}, at_ms?, source?}`. Unavailable sections are omitted;
   consumers preserve the currency and basis and never invent cost from token counts or pricing tables. A runtime

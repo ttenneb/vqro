@@ -532,6 +532,10 @@
       "destination": "pi_restore.py"
     },
     {
+      "source": "extensions/pi_queue_observation.py",
+      "destination": "pi_queue_observation.py"
+    },
+    {
       "source": "extensions/pi_restart.py",
       "destination": "pi_restart.py"
     },

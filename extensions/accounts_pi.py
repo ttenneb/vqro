@@ -56,11 +56,13 @@ def error_record(row):
             'complete':witness.get('error_message_complete') is True}
 
 
-def eligible_error(row):
-    """Pure listener predicate: native error evidence, not quota classification."""
+def eligible_error(row, allow_unknown_queue=False):
+    """Pure predicate; unknown queue may schedule only a read, never a cutover."""
     native=policy.facts(row);session=native.get('session');caps=native.get('caps');commands=native.get('commands')
+    queue_ready = native.get('queue') == [] or (allow_unknown_queue and native.get('queue') is None
+        and native.get('requests') == [] and row.get('state') == 'live')
     return (row.get('kind')=='agent' and row.get('available') is True and native.get('lifecycle')=='live'
-            and native.get('state')=='idle' and native.get('queue')==[] and error_record(row) is not None
+            and native.get('state')=='idle' and queue_ready and error_record(row) is not None
             and isinstance(session,dict) and isinstance(session.get('id'),str) and UUID.fullmatch(session['id']) is not None
             and isinstance(caps,dict) and isinstance(caps.get('agent.command'),dict)
             and isinstance(commands,list) and any(isinstance(command,dict) and command.get('name')==COMMAND for command in commands))

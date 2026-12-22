@@ -333,30 +333,15 @@ class PiRestarts:
                 'core_epoch':self.ext.epoch,'identity':plan['source']}
 
     def refresh_unknown_queue(self, ticket, plan, source):
-        native = facts(source)
-        if (idle(source) or native.get('state') != 'idle' or native.get('queue') is not None
-                or native.get('requests') != [] or source.get('available') is not True
-                or source.get('state') != 'live' or native.get('lifecycle') != 'live'
-                or not any(isinstance(row, dict) and row.get('name') == 'get_state' for row in native.get('commands') or [])):
+        from pi_queue_observation import needs_read, read_idle_queue
+        if not needs_read(source):
             return source
         with self.lock:
             live = self.tickets.get(ticket)
             if live is None or live.get('queue_read_attempted'):
                 return source
             live['queue_read_attempted'] = True  # one read per ticket, never a retry hot loop
-        model = native['session']['model']
-        try:
-            answer = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': 'agent.command',
-                'args': {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'],
-                         'guard': {'session': native['session']['id']}, 'name': 'get_state'}})
-            data = answer.get('data') or {}
-            proven = (answer.get('outcome') == 'observed' and data.get('source') == 'native.get_state'
-                      and data.get('epoch') == native['epoch'] and data.get('session') == native['session']['id']
-                      and data.get('idle') is True and data.get('queue_empty') is True
-                      and data.get('model') == {'id': model['id'], 'provider': model['native']['provider'],
-                                               'api': model['native'].get('api'), 'thinking': model['effort']})
-        except Exception:
-            proven = False
+        proven = read_idle_queue(self.ext, source)
         # Never write queue:[] ourselves. The runtime must positively publish it;
         # delayed publication is handled by the existing observation/event path.
         if proven:

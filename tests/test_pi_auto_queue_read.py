@@ -9,12 +9,12 @@ EXT=Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR',Path(__file__).resolve().pare
 sys.path[:0]=[str(EXT),str(Path(__file__).resolve().parent)]
 from accounts import Accounts
 from accounts_pi import eligible_error,error_inference
-from test_accounts_pi import PiPrepare
+import test_accounts_pi as pi_fixture
 
 
 class QueueObservation(unittest.TestCase):
     def setUp(self):
-        fixture=PiPrepare();fixture.setUp();self.core=fixture.core
+        fixture=pi_fixture.PiPrepare();fixture.setUp();self.core=fixture.core
         self.row=fixture.row;self.row['state']='live';native=self.row['data']['agent']
         native.update(requests=[],queue=None)
         native['commands'].append({'name':'get_state'})
@@ -68,6 +68,36 @@ class QueueObservation(unittest.TestCase):
                 self.setUp();self.publish=False;self.answer_change=change
                 self.app.handle_blocked('r1');self.app.handle_blocked('r1')
                 self.assertEqual(len(self.reads),1);self.app.dispatch.execute.assert_not_called()
+
+    def test_failed_reply_with_later_publication_stays_inert_for_same_error(self):
+        self.answer_change={'epoch':'foreign'};self.app.handle_blocked('r1')
+        self.assertEqual(self.row['data']['agent']['queue'],[])
+        self.app.changed('resource',{'id':'r1'});self.app.handle_blocked('r1')
+        self.assertEqual(len(self.reads),1);self.app.dispatch.execute.assert_not_called()
+
+    def test_timeout_does_not_retry_after_snapshot_or_settings_event(self):
+        def fail():raise TimeoutError('synthetic read timeout')
+        self.callback=fail;self.app.handle_blocked('r1')
+        self.app.changed('missed',{});self.app.handle_blocked('r1')
+        self.assertEqual(len(self.reads),1);self.app.dispatch.execute.assert_not_called()
+        self.assertIsNone(self.row['data']['agent']['queue'])
+
+    def test_new_error_record_gets_its_own_single_read(self):
+        self.publish=False;self.app.handle_blocked('r1')
+        self.row['data']['agent']['completion']['native']['timestamp']+=1
+        self.publish=True;self.app.handle_blocked('r1')
+        self.assertEqual(len(self.reads),2);self.app.dispatch.execute.assert_called_once()
+
+    def test_native_rpc_holds_neither_cache_nor_pending_lock(self):
+        import threading
+        def check():
+            acquired=[]
+            def reader():
+                with self.core.cache_lock,self.app.pending_lock:acquired.append(True)
+            thread=threading.Thread(target=reader);thread.start();thread.join(timeout=1)
+            self.assertEqual(acquired,[True],'native RPC blocked the event reader')
+        self.callback=check;self.app.handle_blocked('r1')
+        self.app.dispatch.execute.assert_called_once()
 
     def test_binding_change_during_read_never_switches(self):
         self.callback=lambda:self.row.update(incarnation='new-incarnation')

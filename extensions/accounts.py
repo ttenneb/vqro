@@ -19,6 +19,9 @@ from vqro_display import label
 from account_credentials import SETTINGS, SELECTORS, MAX_ACCOUNTS, snapshot, validate, native_registration, migrate, environment, provider_argv, login_environment, native_login_argv, require_fresh, selection_problem, credential_identity, distinct_accounts, eligible_alternatives
 from agent_launch import runtimes, valid_argv
 
+from agent_restart_watch import identity as agent_identity
+from pi_queue_observation import read_idle_queue
+
 COMMANDS = {'pi':'pi.new', 'codex':'codex.new', 'claude':'tier1.claude'}
 
 
@@ -35,6 +38,7 @@ class Accounts:
         self.seen = {}
         self.pending = set()
         self.observations = {}
+        self.pi_queue_reads = {}  # bounded, once per physical source/error; no retry on snapshots
         self.overloaded = False
         self.warned_overflow = False
         self.pending_lock = threading.Lock()
@@ -140,6 +144,13 @@ class Accounts:
                      if pi_error(row) or policy.blocked(row,limit_only=True)][:64]
         items.extend({'text':('Choose account for '+label(rid)+' (human-judged)' if is_pi else 'Fresh-work options for '+label(rid)),
                       'command':'accounts.offer','args':{'resource':rid}} for rid,is_pi in stopped)
+        with self.ext.cache_lock:
+            unknown = [rid for rid,row in self.ext.resources.items()
+                       if self.queue_read_candidate(row) or self.queue_read_blocked(row)][:64]
+        if unknown:
+            items.append({'id':'accounts-queue-details','text':'Details','expanded':False,'children':[
+                {'type':'text','style':'dim','text':"vqro could not confirm "+label(rid)+"'s queue is empty; no automatic switch."}
+                for rid in unknown]})
         try:recovery,_=self.cutovers.read()
         except Exception as error:
             recovery={'claims':{}}
@@ -295,6 +306,59 @@ class Accounts:
     def actionable(row):
         return policy.blocked(row,limit_only=True) or claude_episode(row,automatic=False) is not None or bool(pi_error(row))
 
+    def queue_read_candidate(self, row):
+        # Only the policy worker may do a read; listeners remain pure schedulers.
+        configured = self.ext.value(policy.POLICY, {})
+        return (isinstance(configured, dict) and configured.get('blocked') in ('offer_restart', 'auto_restart')
+                and policy.facts(row).get('queue') is None and pi_error(row, allow_unknown_queue=True))
+
+    @staticmethod
+    def queue_read_key(row):
+        return (row.get('id'), row.get('incarnation'), native_error_episode(row))
+
+    def queue_read_blocked(self, row):
+        with self.pending_lock:
+            read = self.pi_queue_reads.get(self.queue_read_key(row))
+            return bool(read and (read['state'] != 'proven' or read['identity'] != agent_identity(row)
+                                  or read['core_epoch'] != getattr(self.ext, 'epoch', None)))
+
+    def refresh_pi_queue(self, rid):
+        with self.ext.cache_lock:
+            cached = self.ext.resources.get(rid, {})
+            if self.queue_read_blocked(cached):
+                return False
+            candidate = self.queue_read_candidate(cached)
+        if not candidate:
+            return True
+        rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+        if len(rows) != 1:
+            return False
+        source = rows[0]
+        if not self.queue_read_candidate(source):
+            return True
+        episode = native_error_episode(source)
+        key = self.queue_read_key(source)
+        before = agent_identity(source)
+        core_epoch = getattr(self.ext, 'epoch', None)
+        with self.pending_lock:
+            if key in self.pi_queue_reads or len(self.pi_queue_reads) >= 256:
+                return False  # full means inert, never evict and replay an old read
+            read = {'state':'reading','identity':before,'core_epoch':core_epoch}
+            self.pi_queue_reads[key] = read
+        # No cache/admission/policy lock spans this bounded read-only RPC.
+        proven = read_idle_queue(self.ext, source)
+        with self.pending_lock:
+            read['state'] = 'proven' if proven else 'failed'
+        if not proven:
+            return False
+        rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+        same = (len(rows) == 1 and getattr(self.ext, 'epoch', None) == core_epoch
+                and agent_identity(rows[0]) == before and native_error_episode(rows[0]) == episode)
+        if not same:
+            with self.pending_lock:
+                read['state'] = 'failed'
+        return same and pi_error(rows[0])  # positive published facts, never queue=[] assigned here
+
     def source(self,rid):
         rows=self.ext.vqro.call('resource.list',{'id':rid}).get('resources',[])
         if len(rows)!=1 or not self.actionable(rows[0]):
@@ -424,6 +488,8 @@ class Accounts:
     def handle_blocked(self,rid):
         source=None
         try:
+            if not self.refresh_pi_queue(rid):
+                return
             source=self.source(rid);configured=policy.settings(self.ext);mode=configured['blocked']
             message='Agent '+label(rid)+' reported a native limit/error episode. Earlier input is never replayed.'
             if mode=='notify': return self.notify_once(source,mode,message)
@@ -469,9 +535,9 @@ class Accounts:
                 self.observations[rid]=signature
                 cached=self.ext.value(policy.POLICY,{})
                 if not (isinstance(cached,dict) and cached.get('blocked')=='auto_restart' and limits):
-                    ids=[rid] if self.actionable(row) else []
-                else: ids=[key for key,value in self.ext.resources.items() if self.actionable(value)]
-            else: ids=[key for key,value in self.ext.resources.items() if self.actionable(value)]
+                    ids=[rid] if self.actionable(row) or self.queue_read_candidate(row) else []
+                else: ids=[key for key,value in self.ext.resources.items() if self.actionable(value) or self.queue_read_candidate(value)]
+            else: ids=[key for key,value in self.ext.resources.items() if self.actionable(value) or self.queue_read_candidate(value)]
         with self.pending_lock:
             fresh=[rid for rid in ids if rid not in self.pending]
             room=64-len(self.pending)
