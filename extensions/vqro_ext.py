@@ -384,6 +384,17 @@ class Vqro:
         if proof is not None and method in ("workspace.apply", "workspace.revert", "operational.register", "operational.apply", "command.invoke", "resource.spawn", "resource.kill", "resource.invoke", "resource.forget", "resource.forget_cached", "resource.attach") and (params is None or isinstance(params, dict)):
             params = dict(params or {})
             params.setdefault("invocation", proof)
+        if method == 'command.invoke' and isinstance(params, dict):
+            inherited = getattr(getattr(self, '_command_context', None), 'interaction', None)
+            if inherited == 'script':
+                if params.get('interaction', 'script') != 'script':
+                    raise VqroError('nested command cannot downgrade script interaction; command not invoked', 'invalid',
+                                    data={'outcome': 'rejected'})
+                params = dict(params, interaction='script')
+            if params.get('interaction') == 'script' and 'ability/vqro.command-interaction@1' not in (getattr(self, '_core_abilities', ()) or ()):
+                raise VqroError('core does not support strict script interaction; command not invoked', 'unsupported',
+                                data={'outcome': 'rejected', 'next': {'text': 'inspect command help; --legacy-interaction allows choosers without script safety guarantees',
+                                      'argv': ['vqro', 'help', params.get('name', '')]}})
         # A nested command acts on the same window's layout as the command that runs it.
         layout = getattr(getattr(self, "_command_context", None), "layout", None)
         if layout and method == "command.invoke" and isinstance(params, dict) and isinstance(params.get("args", {}), dict) \
@@ -423,6 +434,9 @@ class Vqro:
                 kind = data.get("kind") if isinstance(data, dict) else None
                 raise VqroError(error.get("message"), kind, data=data, wire_error=error)
             result = msg.get("result")
+            if method == 'hello':
+                abilities = result.get('provides') if isinstance(result, dict) else None
+                self._core_abilities = abilities if isinstance(abilities, list) else []
             if method == "hello" and getattr(self, "_observation_only", False):
                 if not observation_verified(result):
                     raise VqroError("core did not verify pane observation binding; no fallback authentication", "unsupported")
@@ -610,6 +624,7 @@ class Vqro:
             context = self._command_context = threading.local()
         previous = getattr(context, "invocation", None)
         previous_layout = getattr(context, "layout", None)
+        previous_interaction = getattr(context, 'interaction', None)
         previous_caller = getattr(context, "caller", None)
         previous_deadline = getattr(context, "deadline", None)
         previous_received_at = getattr(context, "received_at", None)
@@ -619,6 +634,7 @@ class Vqro:
         params = msg.get("params") or {}
         command = msg.get("method") == "command.invoke" and isinstance(params, dict)
         context.invocation = params.get("invocation") if command else None
+        context.interaction = params.get('interaction') if command else None
         context.diagnostic = params.get('diagnostic') if command else None
         # The core's record of who invoked this command (D24 envelope): never read from args.
         context.caller = {k: params.get(k) for k in ("author", "actor", "principal", "initiator")} if command else None
@@ -632,6 +648,9 @@ class Vqro:
         try:
             try:
                 result = self.handler(msg["method"], msg.get("params") or {})
+                if context.interaction == 'script' and isinstance(result, dict) and isinstance(result.get('client'), dict) and result['client'].get('popup'):
+                    raise VqroError('handler returned a popup in script interaction; effects unknown', 'unsupported',
+                                    data={'outcome': 'indeterminate', 'result': result, 'next': {'text': 'inspect the original delivery; do not resend.'}})
                 if "id" in msg:
                     reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
                     # Preserve result serialization/size fallback, before I/O.
@@ -670,6 +689,7 @@ class Vqro:
         finally:
             context.invocation = previous
             context.layout = previous_layout
+            context.interaction = previous_interaction
             context.caller = previous_caller
             context.deadline = previous_deadline
             context.received_at = previous_received_at
@@ -751,12 +771,13 @@ class Extension:
 
     # -- setup --------------------------------------------------------------------------------
 
-    def command(self, name, title, input=None, *, description=None, args_schema=None, examples=None):
+    def command(self, name, title, input=None, *, description=None, args_schema=None, examples=None, execution=None):
         """Register a command; input hints palettes, optional metadata describes discovery.
 
         args_schema is a descriptive JSON Schema object, not a core argument validator.
         examples is a list of {args: object, description?: string}, never shell fragments.
-        Heavy metadata is served only by detailed paged discovery, not snapshots/events.
+        execution={'script': True} qualifies a handler that never opens script choosers.
+        That qualification is lean discovery data; descriptive metadata is detailed-only.
         The core bounds each field and the registering extension's total metadata.
         """
         def deco(fn):
@@ -767,7 +788,7 @@ class Extension:
             if not hasattr(self, "command_metadata"):
                 self.command_metadata = {}
             self.command_metadata[name] = {key: value for key, value in (
-                ("description", description), ("args_schema", args_schema), ("examples", examples))
+                ("description", description), ("args_schema", args_schema), ("examples", examples), ("execution", execution))
                 if value is not None}
             return fn
         return deco
@@ -920,13 +941,31 @@ class Extension:
         """A short message every client shows briefly (style: ok, warn, error)."""
         return self.vqro.call("ui.notify", {"text": text, "style": style})
 
-    def invoke(self, name, args=None, *, owner=None):
+    def invoke(self, name, args=None, *, owner=None, interaction=None):
         params = {"name": name, "args": args or {}}
+        if interaction is not None:
+            if interaction not in ('script', 'interactive'):
+                raise VqroError('interaction must be script or interactive', 'invalid', data={'outcome': 'rejected'})
+            abilities = getattr(self, 'info', {}).get('provides')
+            if not isinstance(abilities, list) or 'ability/vqro.command-interaction@1' not in abilities:
+                raise VqroError('core does not support strict command interaction; command not invoked', 'unsupported', data={'outcome': 'rejected'})
+            params['interaction'] = interaction
         if owner is not None:
             if 'ability/vqro.command-owner@1' not in getattr(self, 'info', {}).get('provides', []):
                 raise VqroError('core does not support atomic command-owner preconditions; nothing invoked', 'unsupported')
             params['owner'] = owner
         return self.vqro.call("command.invoke", params)
+
+    def script_mode(self):
+        """Core callback interaction control; never inferred from args, layout or a TTY."""
+        return getattr(getattr(self.vqro, '_command_context', None), 'interaction', None) == 'script'
+
+    def refuse(self, message, next_text, *, argv=None, kind='invalid', **details):
+        """Raise only BEFORE effects; next is display-only and never executed by the CLI."""
+        next_step = {'text': next_text}
+        if argv is not None:
+            next_step['argv'] = argv
+        raise VqroError(message, kind, data=dict(details, kind=kind, outcome='rejected', next=next_step))
 
     def caller(self):
         """The core's record of the command being handled, `{author, actor, principal, initiator}` (D24), or None

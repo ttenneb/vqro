@@ -16,6 +16,7 @@ pub(crate) struct Context {
     pub principal: Option<Arc<str>>,
     pub initiator: Option<Arc<str>>,
     pub attribution: crate::principal::Attribution,
+    pub interaction: crate::commands::Interaction,
 }
 struct Entry {
     connection: u64,
@@ -23,6 +24,7 @@ struct Entry {
     initiator: Option<Arc<str>>,
     parent: Option<String>,
     expires: Instant,
+    interaction: crate::commands::Interaction,
     bytes: usize,
 }
 #[derive(Default)]
@@ -76,7 +78,8 @@ pub(crate) fn authorize(shared: &Shared, connection: u64, proof: Option<String>)
     state.chain(&proof)?;
     let principal=state.entries.get(&proof).and_then(|entry|entry.principal.clone());
     let initiator=state.entries.get(&proof).and_then(|entry|entry.initiator.clone());
-    Ok(Context { proof:Some(proof), principal, initiator, attribution:crate::principal::Attribution::default() })
+    let interaction = state.entries[&proof].interaction;
+    Ok(Context { proof:Some(proof), principal, initiator, interaction, attribution:crate::principal::Attribution::default() })
 }
 
 #[cfg(test)]
@@ -106,7 +109,7 @@ pub(crate) fn enter_attributed(shared:&Shared, connection:u64, principal:Option<
         let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         if !state.entries.contains_key(&token) { break token; }
     };
-    state.entries.insert(token.clone(), Entry { connection, principal, initiator, parent:parent.proof.clone(), expires, bytes });
+    state.entries.insert(token.clone(), Entry { connection, principal, initiator, parent:parent.proof.clone(), expires, interaction:parent.interaction, bytes });
     state.bytes += bytes;
     Ok(Scope { shared:shared.clone(), token })
 }

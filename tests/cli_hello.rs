@@ -23,7 +23,7 @@ async fn every_cli_entry_waits_for_hello_until_progress_releases_the_peer() {
     let mut releases = Vec::new();
     for (args, method, result) in [
         (vec!["call", "workspace.snapshot"], "workspace.snapshot", json!({"private":true})),
-        (vec!["run", "fixture"], "command.invoke", json!({"private":true})),
+        (vec!["run", "--legacy-interaction", "fixture"], "command.invoke", json!({"private":true})),
         (vec!["status"], "client.list", json!({"clients":[]})),
         (vec!["commands"], "command.list", json!({"commands":[],"total":0,"next_after":null})),
         (vec!["help", "fixture"], "command.list", json!({"commands":[{"name":"fixture"}],"total":1,"next_after":null})),
@@ -104,6 +104,7 @@ async fn eof_before_hello_is_a_plain_error_without_a_deadline_or_retry() {
         assert!(notices <= 1, "at most one progress line, even before an immediate close");
         assert!(error.contains("disconnected") && error.contains("connection closed"), "{error}");
         assert!(!error.contains("timeout") && !error.contains("deadline"));
+        assert!(stderr.next_line().await.unwrap().unwrap().starts_with("next: "));
         assert!(stderr.next_line().await.unwrap().is_none());
     }
 }

@@ -51,9 +51,22 @@ enum Cmd {
     /// Show whether the core is running.
     Status,
     /// Call a core method: `vqro call workspace.snapshot` or `vqro call command.invoke '{"name":"tabs.open"}'`.
-    Call { method: String, params: Option<String> },
-    /// Run a command by name, with optional JSON args.
-    Run { name: String, args: Option<String> },
+    Call {
+        method: String, params: Option<String>,
+        /// Invoke commands with legacy interaction (may return choosers; no script safety claims).
+        #[arg(long)]
+        legacy_interaction: bool,
+    },
+    /// Run a command with strict script interaction, independent of TTY.
+    Run {
+        name: String, args: Option<String>,
+        /// Emit a structured JSON error to stderr; successful output is unchanged.
+        #[arg(long)]
+        json: bool,
+        /// Explicit compatibility path: may return choosers; no script safety claims.
+        #[arg(long)]
+        legacy_interaction: bool,
+    },
     /// Show one bounded page of registered commands (JSON; no commands are invoked).
     Commands {
         /// Match the registering extension (public name, backing name or alias).
@@ -80,18 +93,31 @@ enum Cmd {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     let _ = client::executable_path(); // Remember the invoked install path before cwd/PATH can change.
-    match run().await {
-        Err(error) if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => Ok(()),
-        // Error messages can include command names or extension-authored RPC diagnostics too.
-        Err(error) => Err(anyhow::anyhow!(escape_terminal_controls(&format!("{error:#}")))),
-        Ok(()) => Ok(()),
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if !error.use_stderr() => { let _ = error.print(); return std::process::ExitCode::SUCCESS; }
+        Err(error) => {
+            let json = std::env::args().skip(1).next().as_deref() == Some("run") && std::env::args().any(|arg|arg=="--json");
+            let message = error.to_string().lines().next().unwrap_or("invalid CLI arguments").to_owned();
+            let _ = render_error(&anyhow::anyhow!(message), json, &mut std::io::stderr());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let json = matches!(&cli.cmd, Cmd::Run {json:true,..});
+    match run(cli.cmd).await {
+        Err(error) if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = render_error(&error, json, &mut std::io::stderr());
+            std::process::ExitCode::FAILURE
+        }
+        Ok(()) => std::process::ExitCode::SUCCESS,
     }
 }
 
-async fn run() -> Result<()> {
-    match Cli::parse().cmd {
+async fn run(cmd: Cmd) -> Result<()> {
+    match cmd {
         #[cfg(unix)]
         Cmd::Detach { argv } => Ok(client::run_detached(argv)?),
         Cmd::Serve { safe, fake } => serve(safe, fake).await,
@@ -127,13 +153,13 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Call { method, params } => {
+        Cmd::Call { method, params, legacy_interaction } => {
             let params: Value = match params { Some(p) => serde_json::from_str(&p)?, None => Value::Null };
-            call(&method, params).await
+            call(&method, params, !legacy_interaction).await
         }
-        Cmd::Run { name, args } => {
+        Cmd::Run { name, args, legacy_interaction, .. } => {
             let args: Value = match args { Some(a) => serde_json::from_str(&a)?, None => Value::Null };
-            call("command.invoke", serde_json::json!({"name": name, "args": args})).await
+            call("command.invoke", serde_json::json!({"name": name, "args": args}), !legacy_interaction).await
         }
         Cmd::Commands { extension, prefix, text, after, limit, details } => {
             let mut query = serde_json::json!({"paged":true,"limit":limit,"summary":!details});
@@ -188,17 +214,36 @@ async fn await_cli_hello<T>(connection: impl std::future::Future<Output = Result
     }
 }
 
-async fn call(method: &str, params: Value) -> Result<()> {
-    let (peer, _incoming, _) = connect_cli().await?;
+async fn call(method: &str, mut params: Value, strict: bool) -> Result<()> {
+    let script = method == "command.invoke" && (strict || params["interaction"] == "script");
+    // Strict script errors are exactly two stderr lines (or one JSON object), including slow hello.
+    // The connection still waits for liveness, without a new timeout or a progress side channel.
+    let (peer, _incoming, hello) = if script { client::connect_tool(&paths::socket_path()?, "cli").await? } else { connect_cli().await? };
+    if script {
+        let Some(object) = params.as_object_mut() else { bail!(vqro::provider::rejected("invalid", "command.invoke needs an object; command not invoked")); };
+        if object.get("interaction").is_some_and(|value|value!="script") {
+            bail!(vqro::provider::rejected("invalid", "CLI commands use script interaction; use --legacy-interaction explicitly for compatibility"));
+        }
+        if !hello["provides"].as_array().is_some_and(|abilities|abilities.iter().any(|value|value==vqro::commands::INTERACTION_ABILITY)) {
+            bail!(vqro::commands::script_unsupported(params["name"].as_str().unwrap_or("command")));
+        }
+        params["interaction"] = serde_json::json!("script");
+    }
     // Snapshot recovery is read-only and should report promptly. Keep the existing
     // deadline for arbitrary commands/effects; never replay an uncertain request.
     let deadline = if method == "workspace.snapshot" { std::time::Duration::from_secs(5) } else { vqro::rpc::DEFAULT_CALL_TIMEOUT };
     match peer.call_with_timeout(method, params, deadline).await {
         Ok(v) => {
+            if script && v["client"].get("popup").is_some_and(|value|!value.is_null()) {
+                let mut error = vqro::provider::indeterminate("handler returned a popup in script interaction; effects unknown");
+                error.data.as_mut().unwrap()["kind"] = serde_json::json!("unsupported");
+                error.data.as_mut().unwrap()["result"] = v;
+                bail!(error);
+            }
             writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&v)?)?;
             Ok(())
         }
-        Err(e) => bail!("{e}"),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -231,6 +276,50 @@ fn escape_terminal_controls(text: &str) -> String {
     output
 }
 
+/// Error text is one bounded escaped line, followed by one display-only next action.
+fn render_error(error: &anyhow::Error, json_output: bool, out: &mut impl Write) -> Result<()> {
+    const LIMIT: usize = 32 * 1024;
+    fn bounded(text: &str) -> String {
+        let mut end = text.len().min(1024);
+        while !text.is_char_boundary(end) { end -= 1; }
+        let mut escaped = escape_terminal_controls(&text[..end]);
+        if end < text.len() { escaped.push_str("… [truncated]"); }
+        escaped
+    }
+    let rpc = error.downcast_ref::<vqro::rpc::RpcError>();
+    let mut wire = rpc.cloned().unwrap_or_else(||vqro::rpc::RpcError::new("invalid",format!("{error:#}")));
+    let kind = wire.kind().to_owned();
+    let data = wire.data.get_or_insert_with(||serde_json::json!({}));
+    if !data.is_object() { *data = serde_json::json!({"kind":kind,"incomplete":true}); }
+    data.as_object_mut().unwrap().entry("kind").or_insert(serde_json::json!(kind));
+    let uncertain = data["outcome"].as_str().is_some_and(|outcome|outcome!="rejected")
+        || (data["outcome"]!="rejected" && matches!(data["kind"].as_str(),Some("timeout"|"disconnected"|"io"|"backend"|"unavailable"|"indeterminate")));
+    if uncertain {
+        data["next"] = serde_json::json!({"text":"inspect the original delivery; do not resend."});
+    } else if data["next"]["text"].as_str().is_none_or(|text|text.trim().is_empty()) {
+        data["next"] = serde_json::json!({"text":"inspect usage with vqro --help"});
+    }
+    let mut next = bounded(data["next"]["text"].as_str().unwrap_or("inspect usage with vqro --help"));
+    if let Some(argv) = data["next"]["argv"].as_array().filter(|args|args.len()<=32 && args.iter().all(Value::is_string)) {
+        next.push_str(" (argv: "); next.push_str(&bounded(&serde_json::to_string(argv)?)); next.push(')');
+    }
+    if json_output {
+        let mut output = escape_terminal_controls(&serde_json::to_string(&serde_json::json!({"error":wire}))?);
+        if output.len().saturating_add(1)>LIMIT {
+            // Preserve the result classification; never turn omitted evidence into a clean rejection.
+            let fallback = serde_json::json!({"error":{"code":wire.code,"message":bounded(&wire.message),
+                "data":{"kind":wire.kind(),"outcome":wire.data.as_ref().and_then(|data|data.get("outcome")),
+                    "incomplete":true,"next":{"text":if uncertain {"inspect the original delivery; do not resend."} else {"inspect usage with vqro --help"}}}}});
+            output = escape_terminal_controls(&serde_json::to_string(&fallback)?);
+        }
+        writeln!(out,"{output}")?;
+    } else {
+        writeln!(out,"{} ({})",bounded(&wire.message),bounded(wire.kind()))?;
+        writeln!(out,"next: {next}")?;
+    }
+    Ok(())
+}
+
 fn print_discovery(value: &Value) -> Result<()> {
     // serde_json already escapes C0; the pinned Cc/Cf profile and separators also need
     // explicit escaping. Compact JSON has no whitespace outside strings to transform.
@@ -251,7 +340,7 @@ async fn command_help(name: &str) -> Result<()> {
     }
     let output = serde_json::json!({
         "name":name,"summary":row["title"],"owner":row["owner"],"available":row["available"],
-        "description":row["description"],"args_schema":row["args_schema"],
+        "description":row["description"],"args_schema":row["args_schema"],"execution":row["execution"],
         "examples":row.get("examples").cloned().unwrap_or_else(||serde_json::json!([])),
         "metadata_notice":"Optional metadata not declared is null/empty, not evidence that a command needs no arguments. Extensions own argument validation.",
         "usage":["vqro","run",name,"<JSON args>"],

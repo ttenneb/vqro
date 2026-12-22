@@ -1516,9 +1516,9 @@ load/pruning/forget/no-reconnect regression is `tests/e2e_herdr_drift.py`. No po
 
 | Method | Params | Result |
 |---|---|---|
-| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`); `vqro.*` is reserved for the core |
+| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?` and execution qualification `execution?:{script?:bool}` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`, `execution`); `vqro.*` is reserved for the core |
 | `command.list` | omitted/null/empty for legacy inventory; opt-in `{paged:true, name?, extension?, prefix?, text?, after?, limit?, summary?}` (below) | legacy `commands` (lean rows); paged `commands`, `total`, `next_after` |
-| `command.invoke` | `name`, `args?`, `deadline_ms?`, `owner?` (expected registry owner), `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
+| `command.invoke` | `name`, `args?`, `deadline_ms?`, `owner?` (expected registry owner), `interaction?:"script"|"interactive"`, `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
 
 Built-in, non-replaceable commands (recovery surface, D15): `vqro.layout.reset`, `vqro.revert`
 (default: latest transaction for the presser's effective connection-known principal), `vqro.safe_mode`, `vqro.extension.disable|enable|restart`, and
@@ -1617,9 +1617,55 @@ Omitting it preserves ordinary invocation. Python `Extension.invoke(name, args, 
 first and refuses `unsupported` on an older core, rather than trusting a core that would ignore the new field.
 The owner precondition is not principal delegation, does not grant authority and does not resend a rejected call.
 
+### Explicit command interaction (provisional)
+
+`hello.provides` and D29 dependency facts positively advertise `ability/vqro.command-interaction@1`.
+`command.register.execution:{script:true}` qualifies that handler for script invocation: it will refuse
+before effects rather than open a required chooser/confirmation. It does **not** promise no effects, dry run,
+authorization, argument validity or native success. Absence, `{}` or `script:false` is not qualification.
+Unknown execution fields are ignored; a new required control needs its own advertised ability. This bounded
+boolean declaration uses the existing registry/metadata budgets and is included in lean discovery, snapshots
+and events; descriptive schema/example metadata remains detailed-only. Immutable core recovery commands are
+script-qualified. Re-registration replaces the qualification, just like other declaration fields.
+
+`command.invoke.interaction` is an explicit control, independent of TTY, principal and `args.context.layout`.
+Omitted/`interactive` preserves ordinary UI behavior; `script` requires the selected handler's qualification.
+The core checks **the registration it actually selects, under the same selection lock as `owner`**, not a
+prior discovery result. Missing qualification returns `unsupported`, `outcome:"rejected"`, without dispatch.
+A live nested invocation proof inherits script interaction even when the nested request omits it; explicit
+script-to-interactive downgrade is `invalid`/`rejected`. This is a cooperative execution contract, not a
+sandbox: detached work does not inherit callback controls or authority.
+
+The Python SDK forwards the core callback control through nested `command.invoke` calls, exposes
+`Extension.script_mode()` (never inferred from args), and permits an explicit
+`Extension.invoke(name,args,interaction="script")` after checking the ability. Its lower-level RPC path
+also refuses script requests to an old core before writing the invocation. Never infer support from a
+successful old-core registration: older cores may ignore unknown fields. `Extension.refuse(message,
+next_text,argv=...,kind=...,**details)` is for **proven pre-effect refusals only** and returns ordinary
+`VqroError.data` with `kind`, `outcome:"rejected"`, and `next:{text,argv?}`; `argv` is a literal string array,
+not shell source. Effects already dispatched retain their original classification/receipts. An unexpected
+popup result after script dispatch is `unsupported`/`indeterminate`, with the original result retained;
+core, SDK and CLI never reinterpret that as a clean rejection or retry it.
+
+`vqro run` and `vqro call command.invoke` explicitly select script interaction, regardless of redirected
+stdin/stdout. They check the core ability **before invoking** and never silently fall back. The explicitly
+named `--legacy-interaction` compatibility path invokes the old behavior without script safety claims;
+it may return a chooser. An explicitly supplied `interaction:"script"` still requires positive support,
+even with that flag. Other raw `call` methods remain ordinary recovery/diagnostic primitives, not guarded
+workflows. Strict script hello waits for connection liveness without a deadline or progress stderr line.
+Legacy/raw discovery paths retain their one best-effort progress notice while waiting.
+
+Successful command JSON is unchanged. A failing CLI invocation prints one bounded, control-escaped message
+line and exactly one `next: …` line; next is **display-only, never executed**. A literal argv, when supplied,
+is shown as a JSON array for use with an argument-vector API, not as guessed shell quoting. `run --json`
+prints one `{error:{code,message,data}}` object to stderr, nonzero exit and empty stdout. Original structured
+data is retained within the 32 KiB output bound; oversized errors explicitly mark `incomplete` without
+inventing a clean rejection. Parser/legacy errors supply a safe help action. An indeterminate or partial
+effect's next action is `inspect the original delivery; do not resend.`; no automatic resend is added.
+
 ### Command attribution and undo (D24)
 
-A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation,deadline_ms?}`.
+A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation,interaction,deadline_ms?}`.
 Hello may include diagnostic-only `{diagnostic:{connection:<u64>}}`. Forwarded callbacks may include
 `diagnostic:{connection:<u64>,request:<bounded label>,ts_unix_ms:<u64>}` for the invoking core request;
 `request` is numeric text or a bounded hash for a string wire id, never its raw contents. Python
@@ -1895,6 +1941,12 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
 (`{profile, profiles: [{label, value}]}`) for the settings page.
 
 ## Live view content and popups
+
+Script-qualified commands must check the explicit callback interaction **before** publishing a chooser,
+creating a confirmation job/reservation, or starting effects that depend on that choice. They refuse with
+structured `kind`, `outcome:"rejected"`, `next:{text,argv?}` instead. Do not publish a chooser and return
+an error afterwards. Returning a popup despite script interaction reports unsupported/effects unknown;
+it cannot prove that nothing happened (see Commands). Ordinary interactive popup behavior is unchanged.
 
 - Optional client feature **`terminal_notice`** renders a terminal view's `notice: {text, style?}` as one
   read-only line above its stream, without writing terminal output/input. Any extension can provide it through

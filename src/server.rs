@@ -617,6 +617,7 @@ struct Invoke {
     args: Value,
     deadline_ms: Option<u64>,
     owner: Option<String>,
+    interaction: Option<crate::commands::Interaction>,
 }
 
 fn attribution(core:&Shared,conn:&Conn,params:&mut Value)->Result<crate::invocation::Context,RpcError> {
@@ -738,7 +739,7 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
             c.clients.insert(conn.id, me);
             let mut reply=json!({
                 "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(), "diagnostic":{"connection":conn.id},
-                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1","ability/vqro.command-owner@1",crate::extension_names::ABILITY,crate::event_log::ABILITY],
+                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1","ability/vqro.command-owner@1",crate::commands::INTERACTION_ABILITY,crate::extension_names::ABILITY,crate::event_log::ABILITY],
                 "extension_names":if projection==2{"canonical"}else{"legacy"},
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
             });
@@ -874,6 +875,11 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
         },
         "command.invoke" => {
             let i: Invoke = params(p)?;
+            let mut context = context;
+            if context.interaction == crate::commands::Interaction::Script && i.interaction == Some(crate::commands::Interaction::Interactive) {
+                return Err(provider::rejected("invalid", "nested command cannot downgrade script interaction; command not invoked"));
+            }
+            if let Some(interaction) = i.interaction { context.interaction = interaction; }
             // Built-in replies project at their action/observation cut. Never reinterpret
             // copied evidence through an index that may have changed after that action.
             invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms, i.owner.as_deref()).await
@@ -1657,6 +1663,9 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
                 if expected_owner.is_some_and(|owner|owner!=cmd.owner) {
                     return Err(provider::rejected("conflict","command owner changed; nothing forwarded"));
                 }
+                if context.interaction == crate::commands::Interaction::Script && !cmd.metadata.execution.as_ref().is_some_and(|execution|execution.script) {
+                    return Err(crate::commands::script_unsupported(name));
+                }
                 author.check(&c)?;
                 ext::check_owner(&c,cmd.lifetime.as_ref())?;
                 if !cmd.available {
@@ -1673,8 +1682,20 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             let result = peer.call_with_timeout("command.invoke", json!({"name": name, "args": args, "caller": author,
                 "principal":context.attribution.effective().unwrap_or(principal::UNDECLARED),"actor":context.attribution.actor,"initiator":context.attribution.initiator.as_deref().or(context.attribution.effective()),"author":author,"label":context.attribution.label, "invocation":scope.token(),
                 "deadline_ms":remaining.as_millis() as u64,
+                "interaction":context.interaction,
                 "diagnostic":crate::commit_timing::Context::submit(author.diagnostic).diagnostic()}), deadline).await;
             drop(scope);
+            if context.interaction == crate::commands::Interaction::Script {
+                if let Ok(value) = &result {
+                    if value["client"].get("popup").is_some_and(|popup|!popup.is_null()) {
+                        let mut error = provider::indeterminate("handler returned a popup in script interaction; effects unknown");
+                        error.data.as_mut().unwrap()["kind"] = json!("unsupported");
+                        error.data.as_mut().unwrap()["result"] = value.clone();
+                        error.data.as_mut().unwrap()["next"] = json!({"text":"inspect the original delivery; do not resend."});
+                        return Err(error);
+                    }
+                }
+            }
             result
         }
     }

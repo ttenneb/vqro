@@ -117,6 +117,7 @@ impl CommandDefinition {
     pub(crate) fn to_json(&self, available: bool) -> Value {
         let mut row = json!({"name": self.name, "title": self.title, "owner": self.owner, "available": available});
         if let Some(input) = &self.input { row["input"] = json!(input); }
+        if let Some(execution) = &self.metadata.execution { row["execution"] = json!(execution); }
         row
     }
 }
@@ -252,7 +253,8 @@ impl Core {
         let (events, _) = broadcast::channel(4096);
         let mut commands = BTreeMap::new();
         for (name, title) in BUILTINS {
-            let definition = Arc::new(CommandDefinition::new(name.to_string(),title.to_string(),None,"core".into(),Default::default()));
+            let metadata = crate::commands::Metadata { execution:Some(crate::commands::Execution {script:true}), ..Default::default() };
+            let definition = Arc::new(CommandDefinition::new(name.to_string(),title.to_string(),None,"core".into(),metadata));
             commands.insert(name.to_string(), CommandInfo { definition, connection: None, available: true, peer: None, lifetime:None });
         }
         let operational=crate::operational::Registry::open(state_dir.as_deref(),&store);

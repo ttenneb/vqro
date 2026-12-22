@@ -1,4 +1,4 @@
-//! Optional command documentation and opt-in discovery; never invocation validation or policy.
+//! Command declarations, execution qualifications and opt-in discovery; no argument semantics or policy.
 use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -9,10 +9,34 @@ pub const EXAMPLES_BYTES: usize = 8 * 1024;
 pub const OWNER_METADATA_BYTES: usize = 64 * 1024;
 pub const PAGE_BYTES: usize = 32 * 1024;
 const METADATA_DEPTH: usize = 16;
+pub const INTERACTION_ABILITY: &str = "ability/vqro.command-interaction@1";
+
+/// An explicit qualification by the handler, not an inference from documentation or TTYs.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Execution {
+    #[serde(default)]
+    pub script: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interaction {
+    #[default]
+    Interactive,
+    Script,
+}
+
+pub fn script_unsupported(name: &str) -> RpcError {
+    let mut error = crate::provider::rejected("unsupported", format!("{name}: script interaction not supported; command not invoked"));
+    error.data.as_mut().unwrap()["next"] = json!({"text":"inspect command help; --legacy-interaction allows choosers without script safety guarantees", "argv":["vqro","help",name]});
+    error
+}
 
 /// Opaque documentation. Core bounds representation, but interprets no schema keywords.
 #[derive(Default, Deserialize, Serialize)]
 pub struct Metadata {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub execution: Option<Execution>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if="Option::is_none")]
@@ -48,7 +72,7 @@ impl Metadata {
     }
     /// Separate retained charge; absent metadata keeps legacy budget arithmetic identical.
     pub fn bytes(&self) -> usize {
-        if self.description.is_none() && self.args_schema.is_none() && self.examples.is_none() { 0 }
+        if self.description.is_none() && self.args_schema.is_none() && self.examples.is_none() && self.execution.is_none() { 0 }
         else { limits::encoded_bytes(self) }
     }
     pub fn add_to(&self, row: &mut Value) {
