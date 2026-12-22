@@ -19,8 +19,9 @@ VQRO, PHERDR = (os.path.join(TARGET, "debug", b) for b in ("vqro", "vqro-herdr")
 HC = os.path.expanduser("~/.local/bin/herdr-core")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLIENT = os.path.join(REPO, "extensions", "clients", "opentui")
-BUN = shutil.which("bun") or os.path.expanduser("~/.local/bin/bun")
-if not os.path.isfile(BUN) or not os.path.isdir(os.path.join(CLIENT, "node_modules", "@opentui")):
+from opentui_runtime import find_bun
+BUN = find_bun()
+if not BUN or not os.path.isdir(os.path.join(CLIENT, "node_modules", "@opentui")):
     print("SKIP OpenTUI trial client: Bun or extensions/clients/opentui/node_modules missing (bun install)")
     sys.exit(77)
 from python_interpreter import python

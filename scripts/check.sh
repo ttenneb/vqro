@@ -514,7 +514,7 @@ if [ "$MODE" = full ]; then
   step e2e-text-client "${CLEAN[@]}" python3 tests/e2e_text_client.py "$TARGET"
   step e2e-opentui "${CLEAN[@]}" python3 tests/e2e_opentui.py "$TARGET"
   step e2e-close-confirm-tui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client tui
-  step e2e-close-confirm-opentui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client opentui \
+  step e2e-close-confirm-opentui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client opentui --require-opentui \
     --modules "${VQRO_UPGRADE_OPENTUI_MODULES:-extensions/clients/opentui/node_modules}"
   step e2e-tui-smoke "${CLEAN[@]}" bash tests/e2e_tui_smoke.sh "$TARGET/debug/vqro"
   step e2e-pi-provider "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --large-workspace --probe-terminal-invoke --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"

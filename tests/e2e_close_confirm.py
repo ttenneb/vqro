@@ -4,6 +4,7 @@
 Uses the existing private Pi E2E environment and private herdr-core/tmux, never live
 sessions. OpenTUI optionally borrows a lockfile-matched dependency tree read-only.
 Usage: e2e_close_confirm.py TARGET --client tui|opentui [--modules NODE_MODULES]
+The full gate passes --require-opentui: missing Bun/dependencies then FAIL rather than SKIP.
 """
 import argparse
 import json
@@ -16,6 +17,7 @@ import tempfile
 import time
 
 from e2e_agent_stop import StopE2E, base, install_extensions, python
+from opentui_runtime import find_bun
 
 
 class CloseE2E(StopE2E):
@@ -27,9 +29,11 @@ class CloseE2E(StopE2E):
             # Bun may survive PTY HUP after its vqro launcher exits.
             def ours(pid):
                 try:
+                    bun = getattr(self.args, 'bun', None)
+                    if not bun or Path(f'/proc/{pid}/exe').resolve() != Path(bun).resolve():
+                        return False
                     env = dict(item.split(b'=', 1) for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in item)
-                    return (Path(f'/proc/{pid}/exe').resolve() == Path(shutil.which('bun') or '/nonexistent').resolve()
-                            and env.get(b'HOME') == self.env['HOME'].encode()
+                    return (env.get(b'HOME') == self.env['HOME'].encode()
                             and env.get(b'VQRO_SOCKET') == self.env['VQRO_SOCKET'].encode())
                 except OSError:
                     return False
@@ -54,7 +58,7 @@ class CloseE2E(StopE2E):
             shutil.copytree(source, target, ignore=shutil.ignore_patterns('node_modules'))
             shutil.copyfile(source.parent / 'opentui.json', target.parent / 'opentui.json')
             (target / 'node_modules').symlink_to(self.args.modules)
-            (self.root / 'empty/bun').symlink_to(shutil.which('bun'))
+            (self.root / 'empty/bun').symlink_to(self.args.bun)
             argv = [str(self.args.vqro), 'ui', 'opentui']
         self.ui('new-session', '-d', '-s', 'ui', '-x', '150', '-y', '36',
                 '/usr/bin/env', '-i', *[k + '=' + v for k, v in self.env.items()], *argv)
@@ -151,6 +155,8 @@ def main():
     parser.add_argument('target', type=Path)
     parser.add_argument('--client', choices=('tui', 'opentui'), default='tui')
     parser.add_argument('--modules', type=Path)
+    parser.add_argument('--require-opentui', action='store_true',
+                        help='fail rather than skip when required OpenTUI runtime/dependencies are absent (full gate)')
     args = parser.parse_args()
     if sys.platform != 'linux' or not Path('/usr/bin/tmux').exists():
         print('SKIP close-confirm: Linux and tmux required')
@@ -158,9 +164,11 @@ def main():
     if args.client == 'opentui':
         source = base.REPO / 'extensions/clients/opentui'
         args.modules = (args.modules or source / 'node_modules').resolve()
-        if not shutil.which('bun') or not (args.modules / '@opentui').is_dir():
-            print('SKIP close-confirm OpenTUI: existing Bun/dependencies required; nothing installed')
-            return 77
+        args.bun = find_bun()
+        if not args.bun or not (args.modules / '@opentui').is_dir():
+            required = args.require_opentui
+            print(('FAIL' if required else 'SKIP') + ' close-confirm OpenTUI: existing Bun/dependencies required; nothing installed')
+            return 1 if required else 77
         for name in ('package.json', 'bun.lock'):
             if (source / name).read_bytes() != (args.modules.parent / name).read_bytes():
                 raise RuntimeError('OpenTUI dependency tree does not match ' + name)
