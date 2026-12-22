@@ -62,13 +62,24 @@ class AccountAuto(E2E):
         return [json.loads(line) for line in (self.root/'native-trace.jsonl').read_text().splitlines()]
 
     def claimed_continuation(self, resource):
+        observed = time.monotonic()
         path = self.root/'vqro/operational/accounts.json'
-        if not path.exists():return None
-        journal = json.loads(path.read_text())
-        for entry in journal['entries'].values():
-            for claim in entry['value'].get('claims',{}).values():
-                for row in claim.get('continuations',{}).values():
-                    if row.get('resource')==resource and row.get('state')=='claimed':return row
+        journal = json.loads(path.read_text()) if path.exists() else {'entries':{}}
+        pending = [row for entry in journal['entries'].values()
+            for claim in entry['value'].get('claims',{}).values()
+            for row in claim.get('continuations',{}).values() if row.get('state')=='claimed']
+        if not pending:
+            self.last_no_continuation = observed
+            return None
+        if not hasattr(self,'claim_observations'):self.claim_observations = {}
+        for row in pending:
+            # A no-claim read BEFORE publication brackets the earliest possible
+            # native preparation. accounts_dispatch commits the claim BEFORE
+            # invoking agent.send; Guard.prepare's one-second bound starts later.
+            assert hasattr(self,'last_no_continuation'),'missing pre-claim observation'
+            self.claim_observations.setdefault(row['resource'],
+                {'first_seen':observed,'earliest_prepare':self.last_no_continuation})
+            if resource is None or row.get('resource')==resource:return row
         return None
 
     def native_fixture(self, session):
@@ -158,6 +169,7 @@ class AccountAuto(E2E):
             readiness_gate=self.root/'saved-ready-alias-a')
         self.wait(lambda:self.resource(old)['data']['agent']['state']=='idle','startup-check preflight released')
         assert [row['message'] for row in self.native_trace() if row.get('type')=='prompt']==['/fixture-startup-check'], 'expired input replayed'
+        self.claimed_continuation(None)  # Explicit no-claim cut before the usage-limit trigger.
         if unknown_queue:
             facts = self.resource(old)['data']['agent']
             sent = self.call('resource.invoke',{'resource':old,'op':'agent.send','args':{
@@ -168,8 +180,10 @@ class AccountAuto(E2E):
         else:
             self.effect('agents.command',{'resource':old,'name':'fixture-error'})
         # No owner accounts.offer/restart call. Only the real Accounts AUTO worker can cut over.
-        self.wait(lambda:self.snapshot()['entries']['view/'+original]['value'].get('resource') != old,
-                  'AUTO account continuation',timeout=45)
+        def presentation_changed():
+            self.claimed_continuation(None)  # Keep the no-claim/publication bracket while waiting.
+            return self.snapshot()['entries']['view/'+original]['value'].get('resource') != old
+        self.wait(presentation_changed,'AUTO account continuation',timeout=45)
         entries = self.snapshot()['entries']; new = entries['view/'+original]['value']['resource']
         target = self.resource(new)
         # Read the REAL committed claim; never manufacture an authority record.
@@ -180,6 +194,14 @@ class AccountAuto(E2E):
             'automatic continuation waits for exact resumed readiness',timeout=5)
         assert not any(row.get('type')=='prompt' and str(row.get('message','')).endswith(continuation)
             for row in self.native_trace()), 'continuation reached native before positive readiness'
+        seen = self.claim_observations[new]; releasing = time.monotonic()
+        upper_ms = 1000*(releasing-seen['earliest_prepare'])
+        seen_ms = 1000*(releasing-seen['first_seen'])
+        self.log.append({'resumed_readiness_hold':{'claim_observed_to_release_ms':seen_ms,
+            'earliest_possible_prepare_to_release_ms':upper_ms,'adapter_bound_ms':1000,
+            'minimum_margin_before_fixture_io_ms':1000-upper_ms,
+            'basis':'last no-claim read precedes committed claim; native Guard.prepare starts AFTER that claim'}})
+        assert 0 <= upper_ms < 500, 'host did not preserve at least500ms readiness margin; not a product refusal'
         (self.root/'saved-ready-alias-b').write_text('ready\n')
         assert not self.call('resource.list',{'id':old})['resources'], 'old endpoint must really retire'
         assert target['incarnation'] and target['incarnation'] != source['incarnation'], (source,target)
