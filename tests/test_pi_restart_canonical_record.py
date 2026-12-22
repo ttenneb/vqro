@@ -149,6 +149,87 @@ class CanonicalRecord(unittest.TestCase):
         self.assertNotIn('doc/agent-restore/views/agents-r2',case.ext.entries)
         self.assertEqual(sum(method=='fake.launch' for method,_ in case.ext.calls),1)
 
+    def delayed(self, *, adopted=False):
+        import test_pi_restart_continuity as protected
+        case=protected.PiContinuityPipelineTests();case.setUp();self.addCleanup(case.doCleanups)
+        case.ext.entries['layout/main']['value']={'tabs':[]}
+        case.record['testing_enabled']=False;case.delayed=True
+        first=case.execute(case.prepare()['ticket'])
+        self.assertEqual(first['state'],'pending',first)
+        if adopted:
+            placeholder=launch_record(case.ext,case.ext.resources['r2'],'Pi')
+            placeholder.update(adopted=True,notice_parent=None)
+            placeholder.pop('notice_parent_error',None)
+            case.ext.entries['doc/agent-restore/views/agents-r2']={'version':7,'value':placeholder}
+        return case,first
+
+    def test_delayed_recovery_refuses_edited_configuration_source_before_any_fill(self):
+        from pi_restart import PiRestarts
+        for adopted in (False,True):
+            with self.subTest(adopted=adopted):
+                case,first=self.delayed(adopted=adopted)
+                source=case.ext.entries['doc/agent-restore/views/pane']
+                source['value'].update(configuration='human-edited-unverified',testing_enabled=True)
+                source['version']+=1
+                key='doc/agent-restore/views/agents-r2';before=copy.deepcopy(case.ext.entries.get(key))
+                case.flow=PiRestarts(case.pi)
+                with patch.object(case.ext,'apply',wraps=case.ext.apply) as writes:
+                    result=case.flow.finish({'reservation':first['notices']['reservation']})
+                self.assertFalse(result['bound'],result)
+                self.assertEqual(writes.call_count,0)
+                self.assertIs(result.get('configuration_carried'),False,result)
+                self.assertTrue(result['reconnection_unconfirmed'],result)
+                self.assertEqual(case.ext.entries.get(key),before)
+                self.assertEqual(sum(method=='fake.launch' for method,_ in case.ext.calls),1)
+
+    def test_delayed_recovery_unchanged_source_uses_verified_configuration(self):
+        from pi_restart import PiRestarts
+        from pi_restart_bindings import digest
+        for adopted in (False,True):
+            with self.subTest(adopted=adopted):
+                case,first=self.delayed(adopted=adopted)
+                journal=next(row['value'] for key,row in case.operational.items() if '/attempts/' in key)
+                self.assertEqual(journal.get('canonical_source',{}).get('digest'),digest(case.record))
+                case.flow=PiRestarts(case.pi)
+                result=case.flow.finish({'reservation':first['notices']['reservation']})
+                self.assertTrue(result['bound'],result);self.assertIs(result.get('configuration_carried'),True)
+                saved=case.ext.value('doc/agent-restore/views/agents-r2')
+                self.assertEqual(saved['configuration'],'pi');self.assertIs(saved['testing_enabled'],False)
+
+    def test_delayed_recovery_missing_original_source_proof_cannot_fill(self):
+        from pi_restart import PiRestarts
+        case,first=self.delayed()
+        for key,row in case.operational.items():
+            if '/attempts/' in key:row['value'].pop('canonical_source',None)
+        case.flow=PiRestarts(case.pi)
+        with patch.object(case.ext,'apply',wraps=case.ext.apply) as writes:
+            result=case.flow.finish({'reservation':first['notices']['reservation']})
+        self.assertFalse(result['bound']);self.assertIs(result.get('configuration_carried'),False)
+        self.assertEqual(writes.call_count,0)
+        self.assertNotIn('doc/agent-restore/views/agents-r2',case.ext.entries)
+        self.assertEqual(sum(method=='fake.launch' for method,_ in case.ext.calls),1)
+
+    def test_source_change_between_guard_and_apply_refuses_whole_batch(self):
+        case,selected=self.case(placed_alias=True)
+        before={key:copy.deepcopy(case.ext.entries[key]) for key in ('view/alias','doc/agent-restore/views/alias')}
+        source_key='doc/agent-restore/views/'+selected
+        source_version=case.ext.entries[source_key]['version']
+        apply=case.ext.apply;guards=[]
+        def racing(ops,note,**kwargs):
+            if note.startswith('pi: exact-session restart'):
+                guards.extend(copy.deepcopy(kwargs.get('preconditions') or []))
+                source=case.ext.entries[source_key]
+                source['value'].update(configuration='human-edited-unverified',testing_enabled=True)
+                source['version']+=1
+            return apply(ops,note,**kwargs)
+        case.ext.apply=racing
+        result=self.execute(case,selected)
+        self.assertFalse(result['bound'],result)
+        self.assertIs(result.get('configuration_carried'),False)
+        self.assertIn({'key':source_key,'expect':source_version},guards)
+        self.assertEqual({key:case.ext.entries[key] for key in before},before)
+        self.assertNotIn('doc/agent-restore/views/agents-new',case.ext.entries)
+
     def test_positive_named_account_and_testing_selection_are_copied(self):
         import test_pi_restart_manual_account as manual
         for adopted in (False,True):

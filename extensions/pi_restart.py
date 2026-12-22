@@ -88,7 +88,7 @@ class PiRestarts:
         view = args.get('view')
         if not isinstance(view, str) or not view or '/' in view:
             raise VqroError('Restart requires the original agent pane.', 'invalid')
-        from pi_restart_bindings import capture
+        from pi_restart_bindings import capture, digest
         bindings = capture(self.ext, identity(source))
         keys = ['view/' + view, PREFIX + view, 'doc/settings/pi', 'doc/settings/accounts']
         entries = {key: self.ext.vqro.call('workspace.get', {'key': key}) for key in keys}
@@ -164,6 +164,9 @@ class PiRestarts:
             self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
                                     'view': view, 'bindings': bindings, 'open_pane':open_pane, 'unplaced_source':open_pane,
                                     'canonical_restore':open_pane,
+                                    'canonical_source':({'key':PREFIX+view,
+                                        'expect':entries[PREFIX+view]['version'],
+                                        'digest':digest(entries[PREFIX+view]['value'])} if open_pane else None),
                                     'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
@@ -374,7 +377,8 @@ class PiRestarts:
                 or journal.get('restore_version') != plan['entries'][PREFIX+plan['view']]['version']
                 or journal.get('bindings') != (guards(plan['bindings']) if 'bindings' in plan else None)
                 or journal.get('unplaced_source', False) != plan.get('unplaced_source', False)
-                or journal.get('canonical_restore', False) != plan.get('canonical_restore', False)):
+                or journal.get('canonical_restore', False) != plan.get('canonical_restore', False)
+                or journal.get('canonical_source') != plan.get('canonical_source')):
             raise VqroError('Protected presentation attempt does not match; no binding dispatched.', 'conflict')
         # Fence before the claim RPC too: a lost receipt never licenses this
         # caller to continue. The protected CAS serializes host/reservation
@@ -408,6 +412,7 @@ class PiRestarts:
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
                  'open_pane': plan.get('open_pane', False), 'unplaced_source':plan.get('unplaced_source', False),
                  'canonical_restore':plan.get('canonical_restore', False),
+                 'canonical_source':copy.deepcopy(plan.get('canonical_source')),
                  'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
                  'effective_account': effective_account,
                  'effective_account_observation': copy.deepcopy(plan.get('expected_account_observation')) if plan.get('manual_account')
@@ -568,6 +573,9 @@ class PiRestarts:
         canonical_record = None
         if plan.get('canonical_restore'):
             from agent_restore import launch_record
+            from pi_restart_bindings import canonical_source_fence
+            result['configuration_carried'] = False
+            canonical_source_fence(self.ext, plan)
             self.ext.fresh()
             canonical_record = launch_record(self.ext, resumed, 'Pi', plan['record'])
             canonical_record.update(provider=record['provider'], notice_parent=None, resume_current_model=True)
@@ -593,6 +601,8 @@ class PiRestarts:
                         raise
                     result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
         result.update(state='restarted', bindings_committed=True, bound=False)
+        if plan.get('canonical_restore'):
+            result['configuration_carried'] = True
         self.binding_status(plan, result)
         result.pop('finish_host', None)
         result.pop('finish_reservation', None)

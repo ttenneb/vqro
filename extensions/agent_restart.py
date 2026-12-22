@@ -894,6 +894,9 @@ class AgentRestarts:
                     items.append({'type': 'text', 'text': label + ': ' + str(row[key])})
             if row.get('setup_notice'):
                 items.append({'type': 'text', 'style': 'warn', 'text': 'Startup setup: ' + row['setup_notice']})
+            if 'configuration_carried' in row:
+                items.append({'type':'text','text':'Verified restart configuration: '
+                              + ('carried.' if row['configuration_carried'] else 'not carried (unconfirmed).')})
             if row.get('pane_placement'):
                 items.append({'type':'text','text':'New pane placement: '+row['pane_placement']})
             if row.get('reconnection_details'):

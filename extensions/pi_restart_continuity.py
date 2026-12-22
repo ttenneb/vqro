@@ -175,6 +175,7 @@ class PiRestartContinuity:
         plan = {'source':expected,'view':view,'owner':owner,'ticket':journal['ticket'],
                 'unplaced_source':journal.get('unplaced_source', False),
                 'canonical_restore':journal.get('canonical_restore', False),
+                'canonical_source':copy.deepcopy(journal.get('canonical_source')),
                 'continuity_intent':record['intent'],'continuity_reservation':reservation,
                 'record':copy.deepcopy((restored or {}).get('value') or {}),
                 'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},
@@ -208,6 +209,8 @@ class PiRestartContinuity:
                   'path':journal.get('path','observed prior restart'),
                   'old_exit_evidence':'protected local spawn witness after the original exit gate',
                   'binding_attempted':journal.get('binding_attempted') is True}
+        if plan.get('canonical_restore'):
+            result['configuration_carried'] = already_bound
         if journal.get('unplaced_source'):
             result.update(unplaced_source=True, running_agent=live[0]['id'], pane_placement='offered')
         elif journal.get('open_pane'):

@@ -83,6 +83,21 @@ def validate(ext, plan):
         raise VqroError('Agent panes or saved bindings changed; no panes reconnected. Reopen restart.', 'stale')
 
 
+def canonical_source_fence(ext, plan):
+    """Verify the pre-stop configuration source; never bless recovery's current values."""
+    proof = plan.get('canonical_source')
+    view = plan.get('view')
+    if (not isinstance(proof,dict) or not isinstance(view,str)
+            or proof.get('key') != PREFIX+view
+            or proof.get('expect') != (plan['entries'].get(PREFIX+view) or {}).get('version')):
+        raise VqroError('Original restart configuration proof is unavailable; configuration was not carried.', 'stale')
+    current = ext.vqro.call('workspace.get', {'key':proof['key']})
+    if (not current or current.get('version') != proof['expect']
+            or digest(current.get('value')) != proof.get('digest')):
+        raise VqroError('Original restart configuration changed; configuration was not carried.', 'stale')
+    return {'key':proof['key'], 'expect':proof['expect']}
+
+
 def canonical_restore_operation(ext, verified):
     """Fill only verified launcher metadata, never a conflicting successor record."""
     from agent_restore import binding_conflicts
@@ -137,6 +152,7 @@ def operations(ext, plan, record, presentation, *, canonical_record=None):
         bindings = {view: {'view': plan['entries']['view/' + view], 'record': plan['entries'][PREFIX + view]}}
     ops, preconditions = [], []
     if plan.get('canonical_restore'):
+        preconditions.append(canonical_source_fence(ext, plan))
         if canonical_record is None:
             raise VqroError('Verified successor restore metadata is unavailable; nothing reconnected.', 'unavailable')
         ops.append(canonical_restore_operation(ext, canonical_record))
@@ -192,6 +208,11 @@ def readback(ext, plan):
     expected = plan.get('binding_proofs')
     if not expected:
         return False
+    if plan.get('canonical_restore'):
+        try:
+            canonical_source_fence(ext, plan)
+        except VqroError:
+            return False
     for proof in expected:
         current = ext.vqro.call('workspace.get', {'key': proof['key']})
         if current is None or digest(current.get('value')) != proof['digest']:
