@@ -37,6 +37,18 @@ class SessionPanel(unittest.TestCase):
         reply = handler({'resource': 'r2', **args})
         return self.core.live[reply['client']['popup']['view']]
 
+    def test_session_popup_is_declared_before_a_click(self):
+        declaration = self.core.value('view/agents-session-r2')
+        self.assertIsNotNone(declaration, 'clients need a known view before a popup reply')
+        self.assertEqual(declaration['kind'], 'panel')
+
+    def test_ended_gear_keeps_session_inspection_reachable(self):
+        self.r.update(state='finished', available=False)
+        self.r['data']['agent']['lifecycle'] = 'ended'
+        rows = [r for r in self.agents.gear_panel(self.r)['items'] if r.get('command') == 'agents.session']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['text'], 'Session: My conversation')
+
     def test_session_only_agent_has_one_settings_row(self):
         self.assertTrue(self.agents.has_settings(self.r))
         rows = [r for r in self.agents.settings_panel(self.r)['items'] if r.get('command') == 'agents.session']
