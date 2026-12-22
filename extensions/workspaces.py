@@ -574,8 +574,9 @@ def remove(args):
             confirm_args = dict(common, confirm=True)
             if not interactive_caller():
                 raise VqroError(message, "conflict", data={"impact": impact, "next": next_, "confirm_args": confirm_args})
+            popup_message = f"Would also remove the tabs of {count} worktrees ({tabs} tabs); programs keep running — next: Remove, or Cancel"
             ext.publish(REMOVE_CONFIRM, {"title": f"Remove {folder_title(path)}?", "items": [
-                {"type": "text", "text": message, "style": "warn"},
+                {"type": "text", "text": popup_message, "style": "warn"},
                 {"text": "Cancel", "command": "workspaces.remove", "args": dict(common, cancel=True)},
                 {"text": "Remove", "style": "error", "command": "workspaces.remove", "args": confirm_args}]})
             return {"client": {"popup": {"view": REMOVE_CONFIRM, "width": 64}}}

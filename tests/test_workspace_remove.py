@@ -51,7 +51,7 @@ class WorkspaceRemove(unittest.TestCase):
         self.assertEqual(result["client"]["popup"]["view"], self.ws["REMOVE_CONFIRM"])
         self.assertEqual(self.core.entries, before)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertIn("would also remove the tabs of 2 worktrees (3 tabs total)", popup["items"][0]["text"])
+        self.assertEqual(popup["items"][0]["text"], "Would also remove the tabs of 2 worktrees (3 tabs); programs keep running — next: Remove, or Cancel")
         self.assertNotIn("layouts", popup["items"][0]["text"])
         self.assertEqual(popup["items"][-1]["text"], "Remove")
         self.assertIn("programs keep running", popup["items"][0]["text"])
@@ -71,7 +71,7 @@ class WorkspaceRemove(unittest.TestCase):
         self.layouts(self.repo, self.node, self.models)
         self.remove(self.node)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertIn("2 worktrees (3 tabs total)", popup["items"][0]["text"])
+        self.assertIn("2 worktrees (3 tabs)", popup["items"][0]["text"])
         for path in (self.repo, self.node, self.models):
             self.assertIsNotNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
         self.core.handlers["workspaces.remove"](popup["items"][-1]["args"])
@@ -91,7 +91,8 @@ class WorkspaceRemove(unittest.TestCase):
         self.assertEqual(str(refusal).count("next:"), 1)
         self.assertNotIn("\n", str(refusal))
         self.assertIn("programs keep running", refusal.data["impact"])
-        self.assertIn("confirm:true", refusal.data["next"])
+        self.assertEqual(refusal.data["next"], "confirm:true to remove them, or cancel")
+        self.assertTrue(str(refusal).endswith("next: confirm:true to remove them, or cancel"))
         self.assertNotIn(self.ws["REMOVE_CONFIRM"], self.core.live)
         self.assertEqual(self.core.entries, before)
         self.core.handlers["workspaces.remove"](refusal.data["confirm_args"])
