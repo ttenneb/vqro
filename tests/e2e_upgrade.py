@@ -179,6 +179,19 @@ def ordinary_agent_context(snapshot, view):
     return found[0]
 
 
+def client_matrix(kind, mode):
+    """Keep legacy ordering; D31 limits only the default OpenTUI branch."""
+    if mode not in ('smoke', 'full'):
+        raise ValueError('OpenTUI matrix must be smoke or full')
+    sizes = ((160, 45), (120, 35))
+    workspaces = [(key, spec, spec['agents']) for key, spec in zip(('e', 's'), FIXTURE['layouts'])]
+    if kind == 'opentui' and mode == 'smoke':
+        sizes = sizes[:1]
+        workspaces = [(key, spec, indices[:1]) for key, spec, indices in workspaces[:1]]
+    return {'sizes': sizes, 'workspaces': workspaces,
+            'check_prefix': f'opentui {mode}' if kind == 'opentui' else kind}
+
+
 class Upgrade:
     def __init__(self, args, root, evidence, tools):
         self.args, self.root, self.evidence, self.tools = args, root, evidence, tools
@@ -201,6 +214,7 @@ class Upgrade:
 
     def receipt(self):
         result = {'base': self.args.base, 'candidate': self.args.candidate or 'working-checkout',
+                  'opentui_matrix': getattr(self.args, 'opentui_matrix', 'smoke'),
                   'harness_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   'installs': self.installs, 'checks': self.rows, 'history_evidence': self.history_evidence,
                   'seconds': round(time.monotonic() - self.started, 3)}
@@ -600,8 +614,11 @@ class Upgrade:
                 f'OpenTUI dependency source differs: {name}; provide matching preinstalled dependencies'
         (client_ext / 'clients/opentui/node_modules').symlink_to(modules, target_is_directory=True)
         (self.bin / 'bun').symlink_to(self.tools['bun'])
+        mode = getattr(self.args, 'opentui_matrix', 'smoke')
         for kind in ('rust', 'opentui'):
-            for width, height in ((160, 45), (120, 35)):
+            selection = client_matrix(kind, mode)
+            smoke = kind == 'opentui' and mode == 'smoke'
+            for width, height in selection['sizes']:
                 self.harness = [self.tools['tmux'], '-S', str(self.root / f't-{kind}-{width}'), '-f', '/dev/null']
                 env = dict(self.env)
                 if kind == 'opentui':
@@ -615,7 +632,7 @@ class Upgrade:
                 self.tmux('resize-window', '-t', 'upgrade', '-x', str(width), '-y', str(height))
                 try:
                     wait(lambda: 'vqro' in self.screen(), 15)
-                    for shortcut, spec in zip(('e', 's'), FIXTURE['layouts']):
+                    for shortcut, spec, indices in selection['workspaces']:
                         self.tmux('send-keys', '-t', 'upgrade', 'C-g')
                         wait(lambda: 'vqro (' in self.screen(), 8)
                         self.tmux('send-keys', '-t', 'upgrade', shortcut)
@@ -623,7 +640,7 @@ class Upgrade:
                             wait(lambda: spec['name'] in self.screen(), 8)
                         finally:
                             (self.evidence / f'{kind}-{width}x{height}-{spec["name"]}-switch.txt').write_text(self.screen())
-                        for index in spec['agents']:
+                        for index in indices:
                             layout = copy.deepcopy(self.layouts[spec['name']])
                             group = layout['children'][1]['tabs'][1]['node']
                             if spec['split']:
@@ -638,7 +655,7 @@ class Upgrade:
                                             'command': 'client.panel', 'args': {'action': 'reveal',
                                                 'panel': 'agents-' + self.agents[index],
                                                 'row': self.tool_groups.get(self.agents[index], 'missing-group')}}}])
-                            name = f'{kind} {width}x{height}: agent {index:02}'
+                            name = f'{selection["check_prefix"]} {width}x{height}: agent {index:02}'
                             marker = f'UP{index:02}{width}{kind[0]}'
                             # Bound the expected pane by the seed's actual ordinary split geometry.
                             start = FIXTURE['sidebar_cells']
@@ -662,6 +679,12 @@ class Upgrade:
                                 x, y, text = wait(composer, 8)
                                 shown = not re.search(r'Too small|Input paused|fallback|not running', text, re.I)
                                 self.check(name + ' input visible without fallback', shown, text)
+                                if smoke:
+                                    self.tmux('send-keys', '-t', 'upgrade', '-l', f'\x1b[<0;{x+1};{y}M\x1b[<0;{x+1};{y}m')
+                                    self.tmux('send-keys', '-t', 'upgrade', '-l', marker)
+                                    wait(lambda: any(marker in line[left:right] for line in self.screen().splitlines()), 3)
+                                    self.check(name + ' typing reaches its composer', True)
+                                    continue
                                 # Summary groups are before the 100-line retained reply,
                                 # not necessarily in the bottom-following viewport. Reveal
                                 # the actual published group via the generic public command.
@@ -916,13 +939,27 @@ def finish(test):
                     test.receipt()
 
 
-def main():
+def opentui_matrix_mode(value):
+    if value not in ('smoke', 'full'):
+        raise argparse.ArgumentTypeError('OpenTUI matrix must be smoke or full')
+    return value
+
+
+def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default=os.environ.get('VQRO_UPGRADE_BASE'))
     parser.add_argument('--candidate', help='historical proof revision; default current checkout including changes')
     parser.add_argument('--target', type=Path, default=Path(os.environ.get('CARGO_TARGET_DIR', REPO / 'target')))
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--opentui-modules', type=Path, default=os.environ.get('VQRO_UPGRADE_OPENTUI_MODULES') or None)
+    parser.add_argument('--opentui-matrix', type=opentui_matrix_mode, choices=('smoke', 'full'),
+                        default=os.environ.get('VQRO_UPGRADE_OPENTUI_MATRIX', 'smoke'),
+                        help='OpenTUI input smoke (default) or full legacy client matrix; Rust is unchanged')
+    return parser
+
+
+def main():
+    parser = argument_parser()
     args = parser.parse_args()
     args.target = args.target.resolve()
     args.receipt = args.receipt.resolve()

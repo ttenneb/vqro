@@ -21,6 +21,8 @@ python3 tests/e2e_upgrade.py --base <base-revision> --candidate <candidate-revis
   --opentui-modules "$OPENTUI_NODE_MODULES"
 ```
 
+OpenTUI defaults to one input/typing smoke case; `--opentui-matrix full` (or `VQRO_UPGRADE_OPENTUI_MATRIX=full`) restores the legacy matrix for nightly runs; Rust coverage is unchanged.
+
 Without `--candidate`, the current checkout (including local changes) is installed. Existing Bun, pinned Zig,
 Cargo, tmux, herdr-core and matching OpenTUI dependencies are prerequisites; nothing is automatically installed.
 The trial client remains outside the bundled install map, so its candidate source runs against the genuinely

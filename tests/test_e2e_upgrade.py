@@ -14,6 +14,52 @@ import e2e_upgrade as upgrade
 
 
 class UpgradeTests(unittest.TestCase):
+    def test_opentui_matrix_default_and_environment(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(upgrade.argument_parser().parse_args(['--receipt', '/private/r']).opentui_matrix, 'smoke')
+        with patch.dict(os.environ, {'VQRO_UPGRADE_OPENTUI_MATRIX': 'full'}):
+            self.assertEqual(upgrade.argument_parser().parse_args(['--receipt', '/private/r']).opentui_matrix, 'full')
+            self.assertEqual(upgrade.argument_parser().parse_args(
+                ['--receipt', '/private/r', '--opentui-matrix', 'smoke']).opentui_matrix, 'smoke')
+
+    def test_opentui_matrix_unknown_values_are_argparse_errors(self):
+        with patch.dict(os.environ, {}, clear=True), patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as refused:
+                upgrade.argument_parser().parse_args(['--receipt', '/private/r', '--opentui-matrix', 'other'])
+            self.assertEqual(refused.exception.code, 2)
+        with patch.dict(os.environ, {'VQRO_UPGRADE_OPENTUI_MATRIX': 'other'}), patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as refused:
+                upgrade.argument_parser().parse_args(['--receipt', '/private/r'])
+            self.assertEqual(refused.exception.code, 2)
+
+    def test_opentui_matrix_smoke_is_one_and_full_preserves_every_legacy_case(self):
+        def cases(selection):
+            return [(width, height, key, spec['name'], index)
+                    for width, height in selection['sizes']
+                    for key, spec, indices in selection['workspaces'] for index in indices]
+        legacy = [(width, height, key, spec['name'], index)
+                  for width, height in ((160, 45), (120, 35))
+                  for key, spec in zip(('e', 's'), upgrade.FIXTURE['layouts']) for index in spec['agents']]
+        self.assertEqual(cases(upgrade.client_matrix('opentui', 'full')), legacy)
+        self.assertEqual(len(legacy), 30)
+        self.assertEqual(cases(upgrade.client_matrix('opentui', 'smoke')), [legacy[0]])
+        for mode in ('smoke', 'full'):
+            self.assertEqual(upgrade.client_matrix('opentui', mode)['check_prefix'], 'opentui ' + mode)
+            self.assertEqual(cases(upgrade.client_matrix('rust', mode)), legacy)
+            self.assertEqual(upgrade.client_matrix('rust', mode)['check_prefix'], 'rust')
+
+    def test_receipt_records_default_smoke_and_explicit_full_matrix(self):
+        with tempfile.TemporaryDirectory(prefix='matrix-receipt-') as directory:
+            path = Path(directory) / 'receipt.json'
+            args = SimpleNamespace(base='base', candidate='candidate', receipt=path)
+            fake = SimpleNamespace(args=args, installs=[], rows=[], history_evidence=[], started=0)
+            with patch.object(upgrade.time, 'monotonic', return_value=1):
+                upgrade.Upgrade.receipt(fake)
+                self.assertEqual(json.loads(path.read_text()).get('opentui_matrix'), 'smoke')
+                args.opentui_matrix = 'full'
+                upgrade.Upgrade.receipt(fake)
+                self.assertEqual(json.loads(path.read_text()).get('opentui_matrix'), 'full')
+
     def test_environment_is_constructed_and_private_not_inherited(self):
         with patch.dict(os.environ, {'HERDR_PANE_ID': 'real-pane', 'HERDR_SOCKET_PATH': '/real/socket',
                                      'AWS_SECRET_ACCESS_KEY': 'never-copy', 'VQRO_SOCKET': '/real/vqro'}):
