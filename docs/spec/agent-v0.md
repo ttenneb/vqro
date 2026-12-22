@@ -276,8 +276,11 @@ hook firing or a run completing. `queued`, `inserted` and `handled` are alternat
 
 ### 2.3 Facts
 
-Pi's optional `data.agent.native.saved_session` v1 reports a bounded native saved-file/cache observation,
-not writer identity, ownership or a lease. `reload_saved_history` in its existing `agent.command` registry
+Pi's optional `data.agent.native.saved_session` v1 reports a bounded saved-file/cache observation,
+with `source: native.input_guard` for the native integration or `adapter.saved_session_guard` for an
+execution-host sampler failure (unconfirmed, not a native cache-miss claim). One blocking sampler
+flight is held until its IO actually finishes, including after caller timeout. Neither source reports
+writer identity, ownership or a lease. `reload_saved_history` in its existing `agent.command` registry
 projects a read-only saved-history snapshot; native context and the process-lifetime input fence stay unchanged.
 Previously native-admitted work is not stopped, cleared or replayed. See the [bounds and lifecycle](../recipes/pi-saved-session-change.md).
 

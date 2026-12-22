@@ -48,7 +48,14 @@ struct Args {
 }
 struct Shared {agent:Mutex<Agent>,fallback:panel::Fallback,connected:std::sync::atomic::AtomicBool,native:OnceLock<Native>,starts:OnceLock<Starts>,changed:Notify,metadata_refresh:Notify,activity_refresh:std::sync::atomic::AtomicBool,activity_refreshing:std::sync::atomic::AtomicBool,cwd:String,provider_name:String,instance:String,ui_slots:Arc<tokio::sync::Semaphore>}
 impl Shared {
-    fn facts(&self,name:&str)->Value {self.agent.lock().unwrap().facts(name,&self.cwd)}
+    fn facts(&self,name:&str)->Value {
+        let mut facts=self.agent.lock().unwrap().facts(name,&self.cwd);
+        if let Some(fact)=self.native.get().and_then(Native::saved_guard_fact){
+            // This adapter IO failure is not fabricated as a native cache observation.
+            facts["data"]["agent"]["native"]["saved_session"]=fact;
+        }
+        facts
+    }
     fn wake(&self) {self.changed.notify_waiters();}
 }
 fn agent_tool_principal(provided:&str,owner:&Value)->bool{

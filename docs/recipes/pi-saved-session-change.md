@@ -17,6 +17,11 @@ bytes with the last positive native validation. A changed/unavailable sample
 rejects the unwritten request; it does not retry it or infer fresh native context.
 The private sample fingerprint is not resource/owner/writer authority or published
 in workspace facts. No native RPC is issued inside the writer's validation cut.
+At most one blocking sampler read may be in flight per managed Pi. Its permit
+belongs to the blocking IO job until it actually finishes, not the caller's deadline.
+An occupied/unavailable reader refuses new requests and retains a dim **unconfirmed**
+fence. An adapter read failure is labelled `adapter.saved_session_guard`, never
+fabricated as a native cache observation. Finishing IO cannot clear that latch.
 Read-only observations and existing explicit interrupt/guarded-Restart controls
 remain available. Other unwritten mutations, including queue clearing, stay fenced;
 the detector never invokes those effects automatically. A managed launch waits
@@ -62,7 +67,9 @@ header mismatch, same-size rewrites and failed checks are not silently repaired.
 No global writer lease, native-context reload or lifetime guarantee is added.
 
 The optional native status is `data.agent.native.saved_session` (version 1),
-reported through Pi's `setStatus` event by the managed `pi_accounts` integration.
+reported with source `native.input_guard` through Pi's `setStatus` event by the
+managed `pi_accounts` integration, or `adapter.saved_session_guard` for its
+execution-host sampler failure (unconfirmed only, no cache-miss claim).
 It is bound to the observed native session id/file before bridge use. Unknown
 fields degrade normally; it is not restore, owner or dispatch authority. Older
 running native integrations must be replaced through the normal guarded Restart

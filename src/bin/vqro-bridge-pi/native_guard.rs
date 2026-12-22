@@ -10,9 +10,9 @@ enum Sample{Missing,Bytes{size:u64,digest:String}}
 #[derive(Clone)]
 struct Report{binding:Binding,state:String,sample:Option<Sample>}
 #[derive(Default)]
-struct State{binding:Option<Binding>,report:Option<Report>,sample:Option<Sample>,seen:bool,latched:bool,revision:u64,tokens:Vec<WriteToken>}
+struct State{binding:Option<Binding>,report:Option<Report>,sample:Option<Sample>,seen:bool,latched:bool,adapter_reason:Option<&'static str>,revision:u64,tokens:Vec<WriteToken>}
 type Sampler=Arc<dyn Fn(&Binding)->Option<Sample>+Send+Sync>;
-pub(super) struct Guard{required:bool,state:Mutex<State>,sampler:Sampler}
+pub(super) struct Guard{required:bool,state:Mutex<State>,sampler:Sampler,flights:Arc<tokio::sync::Semaphore>}
 fn error(kind:&'static str,message:&str)->Error{Error{kind,message:message.into(),may_have_acted:false}}
 fn text(value:&Value,limit:usize)->Option<String>{value.as_str().filter(|s|!s.is_empty() && s.len()<=limit).map(str::to_owned)}
 fn safe(command:&str,args:&Value)->bool{
@@ -28,7 +28,18 @@ fn revoke(state:&mut State){
     state.tokens.retain(WriteToken::pending);
 }
 impl Guard{
-    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default()),sampler:Arc::new(sample_file)})}
+    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default()),sampler:Arc::new(sample_file),flights:Arc::new(tokio::sync::Semaphore::new(1))})}
+    pub fn fact(&self)->Option<Value>{
+        let state=self.state.lock().unwrap();let reason=state.adapter_reason?;let binding=state.binding.as_ref()?;
+        Some(serde_json::json!({"v":1,"source":"adapter.saved_session_guard","session":binding.id,"file":binding.file,
+            "state":"unconfirmed","reason":reason,"queued_before_change":null,"pending_at_observation":null}))
+    }
+    fn unconfirmed(&self,reason:&'static str)->Error{
+        let mut state=self.state.lock().unwrap();revoke(&mut state);
+        if !state.latched{state.adapter_reason=Some(reason);} // Preserve a stronger existing native observation.
+        state.latched=true;state.revision=state.revision.wrapping_add(1);
+        error("unavailable","saved-session check unconfirmed; nothing written, guard remains fenced until guarded Restart")
+    }
     pub fn observe(&self,event:&Event){
         let Event::Record(record)=event else{return;};
         let mut state=self.state.lock().unwrap();
@@ -86,9 +97,13 @@ impl Guard{
             let sample=state.sample.clone().ok_or_else(||error("unavailable","native saved-session validation is not ready; nothing written"))?;
             (binding,sample,state.revision)
         };
+        let permit=self.flights.clone().try_acquire_owned().map_err(|_|self.unconfirmed("saved_read_in_flight"))?;
         let selected=binding.clone();let sampler=self.sampler.clone();
-        let observed=tokio::time::timeout(std::time::Duration::from_millis(750),tokio::task::spawn_blocking(move||sampler(&selected)))
-            .await.ok().and_then(Result::ok).flatten().ok_or_else(||error("unavailable","fresh bounded saved-session check failed; nothing written"))?;
+        let observed=tokio::time::timeout(std::time::Duration::from_millis(750),tokio::task::spawn_blocking(move||{
+            // The IO owns its permit. Dropping/timing out the awaiting request does
+            // NOT release this flight while a filesystem operation is still blocked.
+            let _permit=permit;sampler(&selected)
+        })).await.ok().and_then(Result::ok).flatten().ok_or_else(||self.unconfirmed("saved_read_unavailable"))?;
         let state=self.state.lock().unwrap();
         if state.latched{return Err(error("conflict","Saved session guard latched during validation; nothing written"));}
         if state.revision!=revision || state.binding.as_ref()!=Some(&binding) || observed!=sample{
@@ -169,7 +184,7 @@ fn sample_file(binding:&Binding)->Option<Sample>{
     }
     #[tokio::test]async fn cancelled_short_deadlines_cannot_accumulate_detached_sampler_flights(){
         use std::sync::{Condvar,atomic::{AtomicUsize,Ordering}};
-        let (_root,mut guard,_binding)=fixture();
+        let (_root,mut guard,binding)=fixture();
         let blocked=Arc::new((Mutex::new(false),Condvar::new()));let release=blocked.clone();
         let calls=Arc::new(AtomicUsize::new(0));let started=calls.clone();
         let (entered,mut entries)=tokio::sync::mpsc::unbounded_channel();
@@ -192,10 +207,19 @@ fn sample_file(binding:&Binding)->Option<Sample>{
             }
         }
         let count=calls.load(Ordering::SeqCst);
+        let available=guard.flights.available_permits();let fact=guard.fact();
         // Reap every test worker even on the old unbounded implementation, before RED assertion.
         {let mut value=release.0.lock().unwrap();*value=true;release.1.notify_all();}
         for _ in 0..count{tokio::time::timeout(std::time::Duration::from_secs(2),finishes.recv()).await.unwrap().unwrap();}
         assert_eq!(count,1,"caller timeout must not release the actual blocking-read flight");
+        assert_eq!(available,0,"cancelled caller must not free the blocked worker's permit");
+        let fact=fact.expect("busy read is an adapter observation, not a native cache claim");
+        assert_eq!(fact["source"],"adapter.saved_session_guard");assert_eq!(fact["state"],"unconfirmed");
+        let permit=tokio::time::timeout(std::time::Duration::from_secs(2),guard.flights.clone().acquire_owned()).await.unwrap().unwrap();drop(permit);
+        current(&guard,&binding);
+        assert_eq!(guard.fact(),Some(fact),"finishing IO/native current/reload cannot clear the process-lifetime fence");
+        assert!(guard.prepare("prompt",&json!({"message":"new input"})).is_err());
+        assert!(guard.prepare("get_state",&json!({})).unwrap().is_none());
     }
     #[test]fn read_controls_and_guarded_shutdown_remain_available_while_latched(){
         let (_root,guard,binding)=fixture();status(&guard,&binding,"unconfirmed",Value::Null);

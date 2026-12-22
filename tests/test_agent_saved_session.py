@@ -33,6 +33,20 @@ class SavedSessionPane(unittest.TestCase):
         self.assertIn('agents.reload_saved_history',text)
         self.assertIn('Quit',text)
 
+    def test_adapter_blocked_read_stays_dim_unconfirmed_not_a_native_cache_claim(self):
+        value=resource('unconfirmed')
+        fact=value['data']['agent']['native']['saved_session']
+        fact.update(source='adapter.saved_session_guard', reason='saved_read_in_flight')
+        row=saved.rows(value)[0]
+        self.assertEqual(row['style'],'dim')
+        self.assertIn('unconfirmed',row['text'])
+        self.assertNotIn('changed',row['text'])
+        self.assertNotIn('has not loaded',row['text'])
+        with self.assertRaisesRegex(VqroError,'check unconfirmed'):
+            saved.guard(value,'agent.send')
+        fact['source']='unknown.future.source'
+        self.assertIsNone(saved.fact(value))
+
     def test_current_pending_boolean_is_not_a_historical_count(self):
         text = str(saved.rows(resource(queued=False)))
         self.assertNotIn('0 messages were already queued',text)

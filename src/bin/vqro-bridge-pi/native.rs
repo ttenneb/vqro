@@ -124,6 +124,8 @@ impl Native {
         let observer=Arc::new(move|event|{watched.observe(&event);observe(event);});
         Process::spawn_with_env(argv,cwd,env,Arc::new(PiCodec),observer,native_env).await.map(|process|Self(process,guard))
     }
+    #[cfg_attr(test,allow(dead_code))] // Independent native path fixtures do not publish resource facts.
+    pub fn saved_guard_fact(&self)->Option<Value>{self.1.fact()}
     fn submit_checked(&self,command:&str,args:Value,deadline:tokio::time::Instant,timed:bool)->Result<Ticket,Error>{
         let Some(guard)=self.1.prepare(command,&args)? else{return if timed{self.0.submit_timed(command,args,deadline)}else{self.0.submit(command,args,deadline)};};
         let token=guard.token.clone();

@@ -1,4 +1,4 @@
-"""Presentation of a native saved-session observation, not writer/exclusivity authority."""
+"""Presentation of saved-session observations, not writer/exclusivity authority."""
 from vqro_ext import VqroError
 
 
@@ -8,13 +8,16 @@ def fact(resource):
     native = agent.get('native') if isinstance(agent, dict) else None
     value = native.get('saved_session') if isinstance(native, dict) else None
     return value if (isinstance(value, dict) and value.get('v') == 1
-                     and value.get('source') == 'native.input_guard'
+                     and value.get('source') in ('native.input_guard', 'adapter.saved_session_guard')
                      and value.get('state') in ('stale', 'unconfirmed')) else None
 
 
 def guard(resource, op):
-    if fact(resource) and op in ('agent.send', 'agent.prompt', 'agent.steer', 'agent.follow_up'):
-        raise VqroError('Saved session changed; new input is fenced until guarded Restart. '
+    value = fact(resource)
+    if value and op in ('agent.send', 'agent.prompt', 'agent.steer', 'agent.follow_up'):
+        prefix = ('Saved session check unconfirmed' if value.get('source') == 'adapter.saved_session_guard'
+                  else 'Saved session changed')
+        raise VqroError(prefix + '; new input is fenced until guarded Restart. '
                         'Earlier native work is not stopped, cleared or replayed.', 'conflict')
 
 
@@ -22,7 +25,7 @@ def rows(resource):
     value = fact(resource)
     if not value:
         return []
-    unavailable = value.get('reason') in ('native_identity_unavailable', 'saved_observation_unavailable',
+    unavailable = value.get('source') == 'adapter.saved_session_guard' or value.get('reason') in ('native_identity_unavailable', 'saved_observation_unavailable',
                                         'native_observation_unavailable', 'observation_budget')
     text = ('Native input remains fenced from an earlier saved-session observation' if value.get('reason') == 'prior_binding_fence' else
             'Saved session check unavailable; writer unconfirmed' if unavailable else
