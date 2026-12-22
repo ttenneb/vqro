@@ -1,7 +1,9 @@
 # Discover commands without guessing arguments
 
 Start with the checked [identity/inbox recipe](agent-identity-inbox.md) and
-[assigned-work return-report recipe](assigned-work-report.md). Discovering a command
+[assigned-work return-report recipe](assigned-work-report.md). To wait for an agent
+you launched, end your turn and let its settled notice wake you
+([parent notices](automatic-parent-notices.md#waiting-for-an-agent-you-started-instead-of-polling)); do not poll. Discovering a command
 is read-only; running it can change workspace state or send input. Never execute an
 example unchanged against real sessions.
 

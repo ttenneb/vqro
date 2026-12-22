@@ -27,6 +27,27 @@ or Allow click is created or needed.
   Same-incarnation restart/session/epoch changes still re-arm with a fresh baseline.
   See [qualification and limits](../../extensions/agent-notices.md).
 
+## Waiting for an agent you started (instead of polling)
+
+If you launched a Pi agent through a bundled launcher (for example `pi.new`), you do
+not need commit-message prefixes, marker files or a polling loop to learn that it
+stopped working:
+
+1. Launch it, keep the returned resource id (for example `r2`), and check once that
+   its notice is armed: `vqro run agent-notices.status '{"agent":"r2"}'`.
+2. **End your own turn.** When the child settles, the notice is delivered to you as
+   a new message, which starts your next turn. It is delivered only while **you** are
+   idle: if you are busy at that moment (including a tool call that sleeps or polls),
+   it is skipped, not queued (**notice skipped: parent busy**).
+3. On the notice, read the child's actual result: its explicit report (see the
+   [return-report recipe](assigned-work-report.md)) or its conversation. The notice
+   says only **settled**; it never asserts that the work is complete or correct.
+
+If a notice may have been skipped (you were busy) or was never armed, inspect
+`agent-notices.status` and your inbox (`vqro run coordination.inbox.list
+'{"target":"<your id>"}'`, read-only; see the
+[identity/inbox recipe](agent-identity-inbox.md)) once, rather than polling.
+
 To inspect, substitute the observed source id:
 
 ```sh
