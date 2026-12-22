@@ -1295,6 +1295,17 @@ test("painted tiny compact composers refuse local input with a readable 50-colum
   }
 });
 
+test("ordinary field details use Rust's right anchor before badges",async()=>{
+  mockRenderer();const {App,drawValue}=await import("./app");
+  for(const w of [24,40,80]) {
+    const a=new App({requestRender(){}} as any,{} as any,"unused"),writes:{s:string,x:number,y:number}[]=[];
+    drawValue(a,{drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}} as any,{x:2,y:3,w,h:4},"p",{kind:"panel",list_footer:false,items:[{text:"Expanded tail rows",detail:"10"},{text:"Theme",detail:"plain",badges:[{text:"new"}]}]},false);
+    const field=writes.find(v=>v.s==="10")!,theme=writes.find(v=>v.s==="plain")!;
+    expect(field.x).toBe(2+w-1-2);expect(theme.x).toBe(2+w-1-5);
+    const badge=writes.find(v=>v.s.includes("new"))!;expect(badge.x+Bun.stringWidth(badge.s)).toBeLessThan(theme.x);
+  }
+});
+
 test("Stack status chip keeps caret and dot, with one/two conditions and narrow inline fallback",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");
   for(const w of [12,40,80])for(const count of [1,2]){

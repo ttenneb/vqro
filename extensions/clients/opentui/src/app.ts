@@ -2878,9 +2878,10 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
       hit(right,w,undefined,r.y,undefined,undefined,false,index);right--;
     }
   }
-  const anchoredDetail=childTable||it.suffix_position==="after_text";
   let detailX:number|null=null;
-  if(anchoredDetail&&detail&&right>x+width(detail)+2){right-=width(detail);detailX=right;right--;}
+  // Match Rust: reserve a fitting detail at the right edge before badges,
+  // retaining one trailing cell and the row's content-prefix room.
+  if(detail){right=Math.min(right,end-1);if(right>x+textOffset+width(detail)+2){right-=width(detail);detailX=right;right--;}}
   const placed: { badge: Json; text: string; x: number }[] = [];
   const keep = Math.min(width(label), 12) + 1;
   if(badges.some(b=>b.priority==="status")) {
@@ -2910,8 +2911,7 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     const t = fit(` ${clean(badge.text)} `, available);
     right -= width(t); placed.push({badge,text:t,x:right}); right = Math.max(x,right-1);
   }
-  const detailWidth = !anchoredDetail&&detail && width(detail) + 6 <= right - x ? width(detail) + 2 : 0;
-  const room = Math.max(0, right - x - detailWidth);
+  const room = Math.max(0, right - x);
   text(buf, x, r.y, fit(label, room), fg, bg, attr);
   for(const [off,s,role] of it._cell_styles??[]) {
     const roomLeft=Math.max(0,room-textOffset-off);
@@ -2922,10 +2922,7 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     if (w > 0) hit(x + textOffset + off, w, undefined, r.y, column);
   }
   hit(r.x, r.w);
-  const extent = typeof it._column_extent === "number" ? Math.min(room, textOffset + it._column_extent) : 0;
-  const bx = Math.min(right, x + Math.max(width(fit(label, room)), extent) + 2);
   if(detailX!==null)text(buf,detailX,r.y,detail,p.style(it.detail_style??"dim")[0],bg);
-  if (detailWidth && bx + width(detail) <= right) text(buf, bx, r.y, detail, p.style(it.detail_style ?? "dim")[0], bg);
   for (const {badge:b,text:t,x:at} of placed) {
     text(buf, at, r.y, t, p.color("badge_text"), b.style && b.style !== "dim" ? p.color(b.style) : p.color("badge"));
   }
