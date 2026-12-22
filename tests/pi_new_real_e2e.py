@@ -156,7 +156,9 @@ class Probe(E2E):
             marker = 'CLI123-SCRIPT-SEND-' + rid
             sent = self.command([str(self.args.vqro), 'run', 'agents.send',
                 json.dumps({'resource':rid,'mode':'start','text':marker})])
-            assert sent.get('outcome') in ('accepted','observed'), sent
+            # Pi may honestly return only dispatched/recorded before the native input is observed.
+            # Preserve that receipt; the independent hook marker below proves this test's native handling.
+            assert sent.get('outcome') in ('recorded','dispatched','accepted','observed'), sent
             self.wait(lambda: self.input_log.exists() and any(json.loads(line)['text'] == marker
                 for line in self.input_log.read_text().splitlines()), 'native Pi input-hook handled script send')
             assert sum(json.loads(line)['text'] == marker for line in self.input_log.read_text().splitlines()) == 1
