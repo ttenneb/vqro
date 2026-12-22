@@ -8,6 +8,7 @@ import copy
 from vqro_ext import VqroError, first_tabs, is_stack, layout_occurrences, replace_at
 from vqro_command_args import node_at
 from vqro_views import ended, view_resource, redeclare_view
+from vqro_empty_tabs import clear_empty_placeholder
 
 
 def forwarded(args):
@@ -122,6 +123,7 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None, precondition
     if where == 'stack':
         from collections_state import entry
         group = node_at(root, path)
+        clear_empty_placeholder(ext, group)
         group['tabs'].append({**(tab_metadata or {}), **entry(ext, view, title)})
     elif where == 'tab':
         group = node_at(root, path) if path is not None else first_tabs(root)
@@ -129,6 +131,7 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None, precondition
         if group is None:
             root = {'tabs': [{'title': 'main', 'node': root}, tab], 'active': 1}
         else:
+            clear_empty_placeholder(ext, group)
             group['tabs'].append(tab)
             group['active'] = len(group['tabs']) - 1
     elif where == 'replace':

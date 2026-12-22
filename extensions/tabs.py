@@ -15,6 +15,7 @@ from vqro_display import label
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import agent_bridge, busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource, redeclare_view
 from tab_stacks import convert, migration_picker, moved_focus, stack_entry, stack_target, walk as layout_nodes
+from vqro_empty_tabs import EMPTY_PANEL, EMPTY_VIEW, clear_empty_placeholder, placeholder_tab
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
@@ -420,15 +421,24 @@ def move_tab(args):
 MOVE_WORKSPACE = "tabs.move-workspace"
 # An intentional empty group is distinct from initial Scratch: workspaces must not auto-spawn into it
 # after the move, which would also change the source layout version and prevent one-step Undo.
-EMPTY_PANEL = {"kind": "panel", "title": "No tabs", "items": [
-    {"text": "This tab group is empty after a move."},
-    {"text": "Open a new tab", "command": "tabs.open"}]}
+@ext.command("tabs.placeholder", "Prepare the tabs-owned empty-group placeholder (no shell, focus or selection)")
+def prepare_placeholder(args):
+    def attempt():
+        ext.fresh()
+        value = ext.value("view/" + EMPTY_VIEW)
+        expected = dict(EMPTY_PANEL, owner=ext.name)
+        if value is None:
+            ext.apply([{"op": "set", "key": "view/" + EMPTY_VIEW, "value": expected,
+                        "expect": 0}], "tabs: empty placeholder")
+        elif value != expected:
+            raise VqroError("empty-tabs placeholder was changed; nothing overwritten", "conflict")
+        return {"tab": placeholder_tab()}
+    return ext.retrying(attempt)
 
 
 def append_tab(tabs, tab):
-    """An empty-source recovery tab is not user content; the next new tab replaces it."""
-    tabs["tabs"] = [t for t in tabs["tabs"] if not (
-        t["node"] == {"view": "tabs-empty"} and ext.value("view/tabs-empty") == dict(EMPTY_PANEL, owner=ext.name))]
+    """An intentional empty-group placeholder is not user content; the next tab replaces it."""
+    clear_empty_placeholder(ext, tabs, owner=ext.name)
     tabs["tabs"].append(tab)
     tabs["active"] = len(tabs["tabs"]) - 1
 
@@ -658,7 +668,7 @@ def move_between(args, *, strict=False, stack_source=False):
             stack_entry(moved, destination_tabs["tabs"])
         needs_recovery = moving_group or not source_tabs["tabs"]
         if needs_recovery:
-            replacement = {"tabs": [{"title": "No tabs", "node": {"view": "tabs-empty"}}], "active": 0}
+            replacement = {"tabs": [placeholder_tab()], "active": 0}
             source = replace_at(source, source_path, replacement)
         else:
             active = source_tabs.get("active", 0)
@@ -869,7 +879,7 @@ ext.contribute({
     **{"view/" + base + suffix: {"kind": "panel", "title": "Move tabs", "items": []}
        for base in (MOVE_WORKSPACE, "tabs.move-group", "tabs.move-stack-child") for suffix in ("", "-group")},
     "view/tabs-settings": {"kind": "panel", "title": "Tabs", "items": []},
-    "view/tabs-empty": EMPTY_PANEL,
+    "view/" + EMPTY_VIEW: EMPTY_PANEL,
     "view/tabs.migrate-stack": {"kind": "panel", "title": "Convert one tab group to Stack", "items": []},
     "view/tabs.new-group": {"kind": "panel", "title": "New tab in this group", "items": [
         {"text": "No live launch actions available. Select a tab group and try again.", "style": "dim"}]},

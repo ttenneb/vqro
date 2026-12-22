@@ -726,6 +726,10 @@
       "destination": "vqro_display.py"
     },
     {
+      "source": "extensions/vqro_empty_tabs.py",
+      "destination": "vqro_empty_tabs.py"
+    },
+    {
       "source": "extensions/vqro_ext.py",
       "destination": "vqro_ext.py"
     },
