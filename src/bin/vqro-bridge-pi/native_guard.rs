@@ -11,7 +11,8 @@ enum Sample{Missing,Bytes{size:u64,digest:String}}
 struct Report{binding:Binding,state:String,sample:Option<Sample>}
 #[derive(Default)]
 struct State{binding:Option<Binding>,report:Option<Report>,sample:Option<Sample>,seen:bool,latched:bool,revision:u64,tokens:Vec<WriteToken>}
-pub(super) struct Guard{required:bool,state:Mutex<State>}
+type Sampler=Arc<dyn Fn(&Binding)->Option<Sample>+Send+Sync>;
+pub(super) struct Guard{required:bool,state:Mutex<State>,sampler:Sampler}
 fn error(kind:&'static str,message:&str)->Error{Error{kind,message:message.into(),may_have_acted:false}}
 fn text(value:&Value,limit:usize)->Option<String>{value.as_str().filter(|s|!s.is_empty() && s.len()<=limit).map(str::to_owned)}
 fn safe(command:&str,args:&Value)->bool{
@@ -27,7 +28,7 @@ fn revoke(state:&mut State){
     state.tokens.retain(WriteToken::pending);
 }
 impl Guard{
-    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default())})}
+    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default()),sampler:Arc::new(sample_file)})}
     pub fn observe(&self,event:&Event){
         let Event::Record(record)=event else{return;};
         let mut state=self.state.lock().unwrap();
@@ -85,8 +86,8 @@ impl Guard{
             let sample=state.sample.clone().ok_or_else(||error("unavailable","native saved-session validation is not ready; nothing written"))?;
             (binding,sample,state.revision)
         };
-        let selected=binding.clone();
-        let observed=tokio::time::timeout(std::time::Duration::from_millis(750),tokio::task::spawn_blocking(move||sample_file(&selected)))
+        let selected=binding.clone();let sampler=self.sampler.clone();
+        let observed=tokio::time::timeout(std::time::Duration::from_millis(750),tokio::task::spawn_blocking(move||sampler(&selected)))
             .await.ok().and_then(Result::ok).flatten().ok_or_else(||error("unavailable","fresh bounded saved-session check failed; nothing written"))?;
         let state=self.state.lock().unwrap();
         if state.latched{return Err(error("conflict","Saved session guard latched during validation; nothing written"));}
@@ -165,6 +166,36 @@ fn sample_file(binding:&Binding)->Option<Sample>{
         let binding=Binding{id:"memory-session".into(),file:None};
         status(&guard,&binding,"current",Value::Null);
         assert!((request.check)().await.is_ok(),"positive native no-saved-file observation, not argv inference");
+    }
+    #[tokio::test]async fn cancelled_short_deadlines_cannot_accumulate_detached_sampler_flights(){
+        use std::sync::{Condvar,atomic::{AtomicUsize,Ordering}};
+        let (_root,mut guard,_binding)=fixture();
+        let blocked=Arc::new((Mutex::new(false),Condvar::new()));let release=blocked.clone();
+        let calls=Arc::new(AtomicUsize::new(0));let started=calls.clone();
+        let (entered,mut entries)=tokio::sync::mpsc::unbounded_channel();
+        let (finished,mut finishes)=tokio::sync::mpsc::unbounded_channel();
+        Arc::get_mut(&mut guard).unwrap().sampler=Arc::new(move|binding|{
+            started.fetch_add(1,Ordering::SeqCst);entered.send(()).unwrap();
+            let (lock,ready)=&*blocked;let mut released=lock.lock().unwrap();
+            while !*released{released=ready.wait(released).unwrap();}drop(released);
+            let result=sample_file(binding);finished.send(()).unwrap();result
+        });
+        for _ in 0..3{
+            let request=match guard.prepare("compact",&json!({})){Ok(Some(request))=>request,Err(error)=>{assert!(!error.may_have_acted);continue;},_=>panic!("mutation bypassed guard")};
+            let mut check=(request.check)();
+            tokio::select!{
+                result=&mut check=>assert!(result.is_err(),"blocked or busy validation cannot admit"),
+                value=entries.recv()=>{
+                    assert!(value.is_some());
+                    assert!(tokio::time::timeout(std::time::Duration::ZERO,check).await.is_err(),"outer native request deadline cancels the check, not its IO worker");
+                }
+            }
+        }
+        let count=calls.load(Ordering::SeqCst);
+        // Reap every test worker even on the old unbounded implementation, before RED assertion.
+        {let mut value=release.0.lock().unwrap();*value=true;release.1.notify_all();}
+        for _ in 0..count{tokio::time::timeout(std::time::Duration::from_secs(2),finishes.recv()).await.unwrap().unwrap();}
+        assert_eq!(count,1,"caller timeout must not release the actual blocking-read flight");
     }
     #[test]fn read_controls_and_guarded_shutdown_remain_available_while_latched(){
         let (_root,guard,binding)=fixture();status(&guard,&binding,"unconfirmed",Value::Null);
