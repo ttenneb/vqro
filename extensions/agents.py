@@ -1853,6 +1853,12 @@ class Agents:
                               **refresh})
             session = agent_facts(r).get("session") if isinstance(agent_facts(r).get("session"), dict) else {}
             live = agent_transcript.notice_rows(c.notices, names.agent_name(r["id"]))
+            if presentation:
+                # This typed native-notice stream belongs to conversation history,
+                # unlike the current state/binding notes assembled separately above/below.
+                for row in live:
+                    if not row.get('essential') and row.get('group') != agent_transcript.COVERAGE_GROUP:
+                        row['group'] = 'agent-output'
             alias = target if target and target != view(r['id']) else None
             page_key = (r['id'], alias) if alias else r['id']
             saved = self.table_pages.get(page_key)
@@ -3408,7 +3414,10 @@ class Agents:
                     # Optional border chips remain ordinary collapsed items in older clients.
                     for field in ('essential', 'compact', 'group'):
                         row.pop(field, None)
-                elif row.get("type") == "composer" or row.get("style") in ("warn", "error"):
+                elif row.get("type") == "composer" or (row.get("style") in ("warn", "error")
+                        and row.get("group") != "agent-output"):
+                    # Style keeps history warnings visible; only current/unclassified
+                    # warnings must remain on screen before input. Authored essential stays.
                     row["essential"] = True
                 if row.get("essential"):
                     row.pop("group", None)
