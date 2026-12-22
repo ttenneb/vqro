@@ -4728,7 +4728,18 @@ impl App {
         if !self.ws.safe_mode && self.ws.backend_notice.is_none() && self.ws.backends_connected.is_empty() {
             spans.push(Span::styled(" No backend connected; prefix ! opens recovery choices.",pal.style(Some("warn"))));
         }
-        spans.push(Span::styled(format!(" {}", self.message_label()), pal.style(Some("muted"))));
+        let mut message = format!(" {}", self.message_label());
+        if let Some((before, keys, after)) = &self.key_hint {
+            let used: u16 = spans.iter().map(|s| icons::width(&s.content)).fold(0u16, u16::saturating_add);
+            // Only the structured startup hint may compact; real messages retain their meaning.
+            if before == "click vqro or press " && after == " for the menu"
+                && self.message == format!("{before}{keys}{after}")
+                && icons::width(&message) > area.width.saturating_sub(used) {
+                let gap = if spans.last().is_some_and(|s| s.content.ends_with(' ')) { "" } else { " " };
+                message = format!("{gap}{} menu", self.key_labels(keys));
+            }
+        }
+        spans.push(Span::styled(message, pal.style(Some("muted"))));
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
@@ -8174,6 +8185,33 @@ mod tests {
         let screen:String=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect();
         assert!(!screen.contains("connecting to herdr…"));
         assert!(screen.contains("herdr is not connected"),"{screen}");
+    }
+
+    #[tokio::test]
+    async fn r105_followup_startup_key_hint_compacts_by_fit_not_real_messages() {
+        for setting in ["full","short"] {for width in [40,45,80] {
+            let (mut app,_)=app();app.connected=true;app.owner_unset=false;app.ws.backends_connected.insert("fixture".into());
+            app.ws.entries.insert("doc/settings/tui".into(),json!({"key_labels":setting}));
+            app.set_key_hint("click vqro or press ",&app.prefix()," for the menu");
+            let prefix=app.key_labels(&app.prefix());let full=app.message_label();
+            let compact=9+icons::width(&full)>width;
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(width,1)).unwrap();
+            terminal.draw(|f|app.draw_status(f,Rect::new(0,0,width,1),&Palette::default(),&Icons::default())).unwrap();
+            let text:String=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect();
+            if compact {assert_eq!(text.trim(),format!("vqro ▾ {prefix} menu"));}
+            else {assert!(text.contains(&full),"wide startup hint stays complete: {text}");}
+            if width==80 {
+                app.ws.backends_connected.clear();
+                terminal.draw(|f|app.draw_status(f,Rect::new(0,0,width,1),&Palette::default(),&Icons::default())).unwrap();
+                let text:String=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect();
+                assert!(text.contains(&format!("choices. {prefix} menu")),"backend warning is preserved with a separated compact hint: {text}");
+                app.ws.backends_connected.insert("fixture".into());
+            }
+            app.message="Real status: backend C-g unavailable".into();
+            terminal.draw(|f|app.draw_status(f,Rect::new(0,0,width,1),&Palette::default(),&Icons::default())).unwrap();
+            let text:String=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect();
+            assert!(text.contains("Real status: backend C-g"),"real messages are not replaced: {text}");assert!(!text.contains(&format!("{prefix} menu")));
+        }}
     }
 
     #[tokio::test]
