@@ -84,7 +84,9 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertEqual(group['pin'], 'bottom')
         self.assertIn('child_table', group)
         self.assertLess(items.index(group), next(i for i, row in enumerate(items) if row.get('type') == 'composer'))
-        header, *rows = group['children']
+        header, *children = group['children']
+        rows = [row for row in children if row.get('type') == 'text']
+        self.assertTrue(any(row.get('id') == 'send-queue-clear' for row in children), 'base clients retain Clear failed')
         self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
         self.assertEqual(header['detail'].strip(), 'Action')
         self.assertEqual(len(rows), 5, 'the previous two-row pin cap must not hide messages')

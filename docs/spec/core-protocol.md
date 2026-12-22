@@ -2239,6 +2239,18 @@ New row types, components and view kinds are progressive enhancements: every cli
   a changed/delivered target refuses with a next step and leaves the edited draft in the popup. A resend's earlier
   attempt may still arrive: replacement is not cancellation or evidence of non-delivery. Retired/stale replacement ids
   refuse rather than becoming fresh submissions. Cancel sends nothing and leaves the main draft untouched.
+  **Local queue dismissal:** `agents.queue_dismiss {resource, states?:["failed","not_sent","unconfirmed"],
+  preview?:bool, confirm?:bool, deliveries?:[id], expected_unconfirmed?:[id]}` removes only retained local ledger
+  rows owned by the submitting principal or current owner. `failed` selects rejected rows; `not_sent` selects
+  rejected/cancelled rows; `unconfirmed` selects unknown rows. Waiting, accepted/queued and delivered/echoed rows
+  are not selected. Preview lists `would_remove` plus the selection ids without mutation; removal lists `removed`.
+  Replies include one-line `message` with a next step. Unknown/possibly admitted rows require confirmation
+  (`confirm:true` for scripts); the UI uses one Cancel-default question. Confirmation pins the selected delivery
+  ids and previously disclosed uncertain ids, so later arrivals/delivery or a newly uncertain row cannot be silently
+  cleared by an older question. A new uncertainty refuses with a next step; delivered-meanwhile rows remain.
+  **Clear failed** on the queue header uses this command. It never sends, replays or calls `agent.queue`;
+  `agents.clear_queue` retains its separate native queue-clear meaning. Clearing a row does not cancel its native
+  work or prove non-delivery; a later native user message can still appear.
   Local command/loading refusals happen before ledger admission and show one input-local line, not a queue row
   or failure chip. Explicit core/provider `outcome:"rejected"` is no-effect evidence even without an SDK `sent:false`
   flag; an error kind alone still is not.

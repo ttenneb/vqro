@@ -16,6 +16,11 @@
   make default; the pane keys t/T/s still cycle them), then Agent settings…, Bridge terminal and Stop agent… (also in
   the pane menu). The composer has one **Input** button (the delivery mode: auto, steer, follow-up) and Enter sends.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
+- **Clear failed** on the message-queue header removes failed/not-sent rows locally; if any selected row is unconfirmed,
+  one Cancel-default question warns it may have arrived. Native queues, delivered messages and locally Waiting drafts are
+  unchanged. Scripts use `agents.queue_dismiss {resource, states:["failed","not_sent","unconfirmed"], preview:true}`
+  to list the selection, then repeat without preview (`confirm:true` for unconfirmed rows). Replies list removed rows
+  and a one-line next step. This is separate from `agents.clear_queue`, which clears the runtime's **native** queue.
 - Ended resources and gone agent tabs are visibly marked. **Close ended tabs** removes wholly ended tabs and mixed/live panes stay; a tab group left with no tab gets one new shell tab instead. **Sidebar view → Close/hide ended items** also hides ended sidebar resources. **Show ended items** restores them. These actions never kill programs or erase backend data. Disconnected/stale resources are unavailable, not falsely called gone.
 - A disconnected agent says which case it is: its bridge terminal has finished (it can't come back; the `retention` extension forgets it at once), or its state is **unknown since HH:MM** (when its provider disconnected, from the core provider registry). Unknown agents stay until they reconnect, are stopped, or are explicitly forgotten: **Forget agent** (agent pane menu; sidebar and Agents list rows while unavailable) calls `resource.forget_cached`, which drops only vqro's cached facts and sends nothing to the runtime. A bridge that later reconnects shows up again. Retention never forgets an agent by time (stopgap until bounded tombstones arrive with the agent standard).
 - On that panel, the pane menu (normally prefix `m`) offers native operations declared by that resource's provider: prompt, steer, follow-up, abort, clear queue and answer. Direct commands also reject undeclared operations before sending anything. Other extensions may add their own public-command actions.

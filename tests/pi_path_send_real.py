@@ -74,6 +74,10 @@ def run(args):
         source = (REPO / 'tests/fixtures/pi_real_barrier.ts').read_text()
         source = source.replace('trace("input", { text: event.text });',
                                 'trace("input", { text: event.text }); if(event.text==="QUEUE-EDIT-SEED") return {action:"transform",text:null};')
+        if args.queue_dismiss:
+            # A declared path-shaped native command lets literal agents.send produce a real no-effect refusal.
+            source = source.replace('trace("loaded", { pid: process.pid });',
+                                    'trace("loaded", { pid: process.pid }); pi.registerCommand("srv/x/refused.zip", {handler:async()=>{}});')
         fixture.write_text(source)
         wrapper = root / 'pi152'
         wrapper.write_text('#!' + sys.executable + '\nimport os,sys,subprocess,threading\n'
@@ -251,6 +255,50 @@ def run(args):
         assert saved['stage'] == 'choosing'
         assert len([row for row in lines(root / 'native-input.jsonl') if row.get('type') == 'prompt']) == before
         receipt['local_save'] = dict(saved, path=save_path, native_prompts_unchanged=True)
+        if args.queue_dismiss:
+            refused_path = '/srv/x/refused.zip please check'
+            refused = test.call('command.invoke', {'name': 'agents.send', 'args': {'resource': rid, 'mode': 'start', 'text': refused_path}}, allow_error=True)
+            assert refused.returncode and 'agent.command' in refused.stderr
+            pending = compose('QUEUE-EDIT-SEED')
+            test.wait(lambda: any('Not confirmed' in row['text'] for row in queue(rid)), 'unconfirmed row for local dismissal')
+            preview = effect('agents.queue_dismiss', {'resource': rid, 'preview': True})
+            assert len(preview['would_remove']) == 2 and not preview['removed'] and preview['confirmation_required']
+            effect('agents.command', {'resource': rid, 'name': 'get_state'})  # ordered native empty-count observation
+            facts = test.resource(rid)['data']['agent']
+            queue_args = {'resource': rid, 'op': 'agent.queue', 'args': {'v': 0, 'epoch': facts['epoch'], 'action': 'list'}}
+            native_before = test.call('resource.invoke', queue_args)['data']
+            mutation_types = {'prompt', 'steer', 'follow_up', 'clear_queue', 'abort', 'new_session'}
+            before_mutations = [row for row in lines(root / 'native-input.jsonl') if row.get('type') in mutation_types]
+
+            def clear_click():
+                screen = test.ui('capture-pane', '-p', '-t', 'ui:0.0').splitlines()
+                y, line = next((y, line) for y, line in enumerate(screen) if 'Clear failed' in line)
+                # This header's prefix contains only single-cell borders/ASCII/queue punctuation.
+                x = line.index('Clear failed') + 3
+                test.ui('send-keys', '-t', 'ui:0.0', '-l', f'\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m')
+
+            for width in (80, 40):
+                test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
+                test.ui_frame('queue-dismiss-before-' + str(width), 'Clear failed')
+            clear_click()
+            test.ui_frame('queue-dismiss-confirm-40', '1 may have arrived', 'Cancel', 'Clear local rows')
+            test.ui('send-keys', '-t', 'ui:0.0', 'Enter')  # default Cancel
+            test.wait(lambda: 'may have arrived' not in test.ui('capture-pane', '-p', '-t', 'ui:0.0'), 'Cancel closes only confirmation')
+            assert len(effect('agents.queue_dismiss', {'resource': rid, 'preview': True})['would_remove']) == 2
+            clear_click()
+            test.ui_frame('queue-dismiss-again', '1 may have arrived', 'Cancel', 'Clear local rows')
+            test.ui('send-keys', '-t', 'ui:0.0', 'Down', 'Enter')
+            test.wait(lambda: len(queue(rid)) == 1 and save_path in queue(rid)[0]['text'], 'confirmed dismissal removes failed and unknown only')
+            after = effect('agents.queue_dismiss', {'resource': rid, 'preview': True})
+            assert after['would_remove'] == []
+            native_after = test.call('resource.invoke', queue_args)['data']
+            after_mutations = [row for row in lines(root / 'native-input.jsonl') if row.get('type') in mutation_types]
+            assert native_after == native_before and before_mutations == after_mutations
+            delivered = receipt['submissions'][0]['reply']['delivery']
+            assert effect('agents.delivery_status', {'resource': rid, 'delivery': delivered})['outcome'] == 'observed'
+            receipt['queue_dismiss'] = {'preview': preview, 'after': after, 'native_queue_before': native_before,
+                'native_queue_after': native_after, 'native_mutations_unchanged': True, 'delivered_lookup_preserved': delivered,
+                'cancel_preserves_rows': True, 'refused_path': refused_path}
         receipt['native_input'] = lines(root / 'native-input.jsonl')
         receipt['native_output'] = lines(root / 'native-output.jsonl')
         receipt['native_trace'] = lines(root / 'native.jsonl')
@@ -274,6 +322,7 @@ def main():
     parser.add_argument('--run', action='store_true')
     parser.add_argument('--bin', type=Path, required=True)
     parser.add_argument('--hc', type=Path, required=True)
+    parser.add_argument('--queue-dismiss', action='store_true', help='also verify local dismissal and native queue non-effects')
     parser.add_argument('--inside', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--parent-net', help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -289,6 +338,8 @@ def main():
     (root / 'home').mkdir()
     command = ['/usr/bin/unshare', '-Urnpmf', '--kill-child=KILL', '--mount-proc', sys.executable, str(Path(__file__).resolve()),
                '--inside', str(root), '--parent-net', os.readlink('/proc/self/ns/net'), '--bin', str(args.bin), '--hc', str(args.hc)]
+    if args.queue_dismiss:
+        command.append('--queue-dismiss')
     result = subprocess.run(command, cwd=root, env={'HOME': str(root / 'home'), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8',
                                                  'PI_TEST_PACKAGE': str(PACKAGE)}, timeout=120)
     print(json.dumps({'code': result.returncode, 'root': str(root)}))

@@ -27,7 +27,7 @@ import agent_work
 import agent_context
 import agent_model_settings
 import agent_session
-from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS
+from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, MAX_ENTRIES
 from coordination_store import OperationalStore
 import vqro_send_timing
 
@@ -379,7 +379,7 @@ def view_axes(view):
     return {axis: view[axis] for axis in VIEW_AXES if view.get(axis) in VIEW_AXES[axis]}
 
 
-OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-session-", "view/agents-stop-", "view/agents-send-edit-", "view/agents-send-", "view/agents-pane-",
+OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-session-", "view/agents-stop-", "view/agents-queue-dismiss-", "view/agents-send-edit-", "view/agents-send-", "view/agents-pane-",
                   "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
 
 
@@ -815,6 +815,7 @@ class Agents:
                                 ("delivery_status", self.delivery_status, "Read your own retained delivery status, or any as workspace owner, without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
+                                ("queue_dismiss", self.queue_dismiss, "Clear failed/local unconfirmed rows only; never the native queue"),
                                 ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
                                 ("send_edit", self.send_edit, "Edit a retained queue row without sending"),
                                 ("send_edit_cancel", self.send_edit_cancel, "Cancel editing without sending"),
@@ -2736,9 +2737,11 @@ class Agents:
         self.publish('agents-send-' + r['id'], selected_panel({'title': 'Choose delivery', 'items': items}))
 
     def queue_panel(self, r):
+        clear = self.send_queue.dismiss_action(r['id'])
         return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
-                               'items': [                                         {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
-                                         *self.send_queue.rows(r['id'], self.modes(r))]})
+                               'items': ([{'type': 'chips', 'chips': [clear]}] if clear else []) + [
+                                   {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
+                                   *self.send_queue.rows(r['id'], self.modes(r))]})
 
     def show_send_queue(self, args):
         self.ext.fresh()
@@ -2747,6 +2750,73 @@ class Agents:
             self.open_send_queues.add(r['id'])
             self.publish('agents-send-queue-' + r['id'], self.queue_panel(r))
         return {'client': {'popup': {'view': 'agents-send-queue-' + r['id']}}}
+
+    def queue_dismiss(self, args):
+        """Forget selected live reporting rows, never invoke any native queue operation."""
+        states = args.get('states', list(DISMISS_STATES))
+        if (not isinstance(states, list) or not 1 <= len(states) <= len(DISMISS_STATES)
+                or any(not isinstance(state, str) or state not in DISMISS_STATES for state in states)):
+            raise VqroError('Not cleared: invalid states — next: choose failed, not_sent or unconfirmed.', 'invalid')
+        for key in ('deliveries', 'expected_unconfirmed'):
+            if key in args and (not isinstance(args[key], list) or len(args[key]) > MAX_ENTRIES
+                    or any(not isinstance(value, str) or not 1 <= len(value) <= 128 for value in args[key])):
+                raise VqroError('Not cleared: invalid selection — next: preview the queue again.', 'invalid')
+        if type(args.get('preview', False)) is not bool:
+            raise VqroError('Not cleared: invalid preview — next: use preview:true or preview:false.', 'invalid')
+        principal = self.submitting_principal()
+        if principal is None:
+            raise VqroError('Not cleared: sender identity is unknown — next: use an identified principal.', 'forbidden')
+        # An explicit resource selects its own local rows, not a newly rebound invoking pane.
+        selected = dict(args, selected_resource=args.get('resource')) if args.get('resource') else args
+        try:
+            r = self.agent(selected, inspect=True)
+        except VqroError as error:
+            raise VqroError('Not cleared: agent selection is unavailable — next: select the original queue again.',
+                            error.kind, data={'outcome': 'rejected'}) from error
+        stages = set().union(*(DISMISS_STATES[state] for state in states))
+        ids = set(args['deliveries']) if 'deliveries' in args else None
+        with self.lock:
+            owner = self.ext.owner()
+            records = [record for record in self.send_queue.records.values()
+                       if record['resource'] == r['id'] and self.send_queue.dismissible(record)
+                       and record['stage'] in stages and (ids is None or record['delivery'] in ids)
+                       and (principal == owner or record.get('principal') == principal)]
+            details = [{'delivery': record['delivery'], 'stage': record['stage'],
+                        'text': label(record['text'].replace('\n', ' '), 80)} for record in records]
+            risk = [record['delivery'] for record in records if record['stage'] == 'unknown'
+                    or record.get('native_outcome') in ('accepted', 'observed')]
+            result = {'resource': r['id'], 'removed': [], 'would_remove': details,
+                      'deliveries': [record['delivery'] for record in records],
+                      'expected_unconfirmed': risk, 'confirmation_required': bool(risk), 'outcome': 'observed'}
+            if args.get('preview') is True:
+                return dict(result, message=f'Would clear {len(records)} local rows — next: '
+                            + ('repeat with confirm:true to clear these rows only.' if risk else 'repeat without preview to clear local rows.'))
+            if args.get('value') is False:
+                return dict(result, message='Nothing cleared — next: keep using the queue.', client={'close': True})
+            if risk and args.get('confirm') is not True and args.get('value') is not True:
+                selection = {'resource': r['id'], 'states': states, 'deliveries': result['deliveries'],
+                             'expected_unconfirmed': risk}
+                target = 'agents-queue-dismiss-' + r['id']
+                self.publish(target, selected_panel({'title': f'{len(risk)} may have arrived — clear anyway?', 'items': [
+                    {'text': 'Cancel', 'command': 'agents.queue_dismiss', 'args': dict(selection, value=False)},
+                    {'type': 'text', 'wrap': True, 'text': 'Only local rows are removed. The agent’s native queue and delivered messages are unchanged.'},
+                    {'text': 'Clear local rows', 'command': 'agents.queue_dismiss', 'args': dict(selection, value=True)}]}))
+                return dict(result, outcome='recorded', message=f'Not cleared: {len(risk)} may have arrived — next: confirm clearing local rows.',
+                            client={'popup': {'view': target}})
+            if 'expected_unconfirmed' in args and not set(risk) <= set(args['expected_unconfirmed']):
+                raise VqroError('Not cleared: selected rows changed — next: reopen Clear failed.', 'stale')
+            for record in records:
+                del self.send_queue.records[record['delivery']]
+            result.update(removed=details, would_remove=[], confirmation_required=False,
+                          message=f'Cleared {len(records)} local rows — next: review the remaining queue.')
+            try:
+                self.publish_panel(r)
+            except Exception as error:
+                result['publication'] = {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
+                result['message'] = f'Cleared {len(records)} local rows; display refresh unconfirmed — next: reopen the queue.'
+            if args.get('value') is True:
+                result['client'] = {'close': True}
+            return result
 
     def queued_submission(self, args):
         with self.lock:
@@ -3593,7 +3663,7 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"), ("session", "Session"),
-                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
+                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("queue-dismiss", "Clear local queue rows"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [

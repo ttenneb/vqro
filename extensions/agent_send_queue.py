@@ -25,6 +25,8 @@ RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript
                   f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
                   'Restart clears this live history; unresolved sends are never automatically resent.')
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
+DISMISS_STATES = {'failed': frozenset(('rejected',)), 'not_sent': frozenset(('rejected', 'cancelled')),
+                  'unconfirmed': frozenset(('unknown',))}
 CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending',
             'admitted': 'Accepted', 'accepted': 'Accepted',
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
@@ -128,6 +130,16 @@ class SendQueue:
     @classmethod
     def editable(cls, record):
         return record['stage'] == 'choosing' or cls.retryable(record)
+
+    @staticmethod
+    def dismissible(record):
+        return not record.get('echoed') and record['stage'] in ('rejected', 'cancelled', 'unknown')
+
+    def dismiss_action(self, rid):
+        if any(record['resource'] == rid and self.dismissible(record) for record in self.records.values()):
+            return {'text': 'Clear failed', 'command': 'agents.queue_dismiss',
+                    'args': {'resource': rid, 'selected_resource': rid, 'states': list(DISMISS_STATES)}}
+        return None
 
     @staticmethod
     def retry_action(record):
@@ -305,9 +317,14 @@ class SendQueue:
         children = pager.window('send-queue', rows, QUEUE_TABLE_BYTES, 'messages')
         pager.finish()
         unconfirmed = sum(r['stage'] == 'unknown' for r in records)
-        return [{'id': 'send-queue', 'pin': 'bottom', 'text': f'Queue · {len(records)}' +
+        clear = self.dismiss_action(rid)
+        return [{'id': 'send-queue', 'pin': 'bottom',
+                 **({'actions': [clear], 'menu': [{'label': clear['text'], **clear}]} if clear else {}),
+                 'text': f'Queue · {len(records)}' +
                  (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
                  'child_table': {'columns': queue_columns(children), 'max_width': 128},
                  'children': [{'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time · Action',
                                'columns': ['State', 'Message', 'Time'], 'detail': 'Action',
-                               'style': 'heading', 'focusable': False, 'table_header': True}] + children}]
+                               'style': 'heading', 'focusable': False, 'table_header': True}]
+                             + ([{'id': 'send-queue-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else [])
+                             + children}]
