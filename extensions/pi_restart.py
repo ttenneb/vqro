@@ -88,6 +88,8 @@ class PiRestarts:
         view = args.get('view')
         if not isinstance(view, str) or not view or '/' in view:
             raise VqroError('Restart requires the original agent pane.', 'invalid')
+        from pi_restart_bindings import capture
+        bindings = capture(self.ext, identity(source))
         keys = ['view/' + view, PREFIX + view, 'doc/settings/pi', 'doc/settings/accounts']
         entries = {key: self.ext.vqro.call('workspace.get', {'key': key}) for key in keys}
         binding = (entries['view/' + view] or {}).get('value') or {}
@@ -160,7 +162,7 @@ class PiRestarts:
             ticket = uuid.uuid4().hex
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
-                                    'view': view, 'open_pane':open_pane, 'record': effective, 'params': params, 'state': 'prepared',
+                                    'view': view, 'bindings': bindings, 'open_pane':open_pane, 'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
         from accounts_manual import prepare as account_prepare
@@ -216,6 +218,8 @@ class PiRestarts:
             raise VqroError('Restart belongs to another core epoch; nothing dispatched.', 'conflict')
         if owner != plan['owner']:
             raise VqroError('Workspace owner changed; restart cancelled.', 'conflict')
+        from pi_restart_bindings import validate
+        validate(self.ext, plan)
         for key, expected in plan['entries'].items():
             if self.ext.vqro.call('workspace.get', {'key': key}) != expected:
                 raise VqroError('Restart configuration or pane changed; nothing stopped.', 'conflict')
@@ -351,6 +355,7 @@ class PiRestarts:
 
     def binding_fence(self, plan, result, agent, host):
         """Claim one presentation dispatch in the same protected native attempt."""
+        from pi_restart_bindings import guards
         if result.get('binding_attempted'):
             raise VqroError('Reconnection is unconfirmed. Check the current pane; binding is not repeated.', 'indeterminate')
         key = self.attempt_key(plan['source'])
@@ -362,7 +367,8 @@ class PiRestarts:
                 or journal.get('continuity_intent') != plan['continuity_intent']
                 or journal.get('continuity_reservation') != plan['continuity_reservation']
                 or journal.get('binding_version') != plan['entries']['view/'+plan['view']]['version']
-                or journal.get('restore_version') != plan['entries'][PREFIX+plan['view']]['version']):
+                or journal.get('restore_version') != plan['entries'][PREFIX+plan['view']]['version']
+                or journal.get('bindings') != (guards(plan['bindings']) if 'bindings' in plan else None)):
             raise VqroError('Protected presentation attempt does not match; no binding dispatched.', 'conflict')
         # Fence before the claim RPC too: a lost receipt never licenses this
         # caller to continue. The protected CAS serializes host/reservation
@@ -370,7 +376,9 @@ class PiRestarts:
         result['binding_attempted'] = True
         if journal.get('binding_attempted'):
             raise VqroError('Reconnection is unconfirmed. Check the current pane; binding is not repeated.', 'indeterminate')
-        value = dict(journal, binding_attempted=True, binding_agent=agent, binding_host=host)
+        value = dict(journal, binding_attempted=True, binding_agent=agent, binding_host=host,
+                     binding_proofs=copy.deepcopy(plan['binding_proofs']),
+                     binding_preconditions=copy.deepcopy(plan.get('binding_preconditions', [])))
         receipt = self.ext.vqro.call('operational.apply', {'domain':'pi-restart', 'ops':[
             {'op':'set', 'key':key, 'expect':entry['version'], 'value':value}],
             'note':'pi: claim exact restart presentation dispatch'})
@@ -378,6 +386,7 @@ class PiRestarts:
             raise VqroError('Presentation dispatch claim is unconfirmed; no binding dispatched.', 'indeterminate')
 
     def claim(self, plan):
+        from pi_restart_bindings import guards
         # The live owner claims BEFORE cross-extension notice authorization.
         # Unknown replies remain occupied, even if the launcher disappears.
         source = plan['source']
@@ -398,6 +407,7 @@ class PiRestarts:
                      else account_observation({'data': {'agent': {'account': source.get('account')}}}),
                  **({name: copy.deepcopy(plan[name]) for name in ('manual_account','expected_model','expected_account_observation')}
                     if plan.get('manual_account') else {}),
+                 **({'bindings': guards(plan['bindings'])} if 'bindings' in plan else {}),
                  'binding_version': plan['entries']['view/' + plan['view']]['version'],
                  'restore_version': plan['entries'][PREFIX + plan['view']]['version']}
         return self.physical.claim(value)
@@ -458,6 +468,9 @@ class PiRestarts:
         return result
 
     def binding_readback(self, plan, agent, host, session):
+        if 'bindings' in plan:
+            from pi_restart_bindings import readback
+            return readback(self.ext, plan)
         current = self.ext.vqro.call('workspace.get', {'key':'view/'+plan['view']})
         restored = self.ext.vqro.call('workspace.get', {'key':PREFIX+plan['view']})
         panel = (current or {}).get('value') or {}
@@ -522,7 +535,6 @@ class PiRestarts:
             result['notices'] = {'state': 'unconfirmed', 'reservation': plan.get('continuity_reservation'),
                                  'reason': str(error)}
         view = plan['view']
-        saved = plan['entries'][PREFIX + view]
         binding = plan['entries']['view/' + view]
         record = dict(plan['record'], resource=resumed['id'], host=answer['host'], session=actual_session,
                       model=actual_model, account_observation=observed_account, notice_parent=None, resume_current_model=True)
@@ -533,11 +545,14 @@ class PiRestarts:
             # lost may already have reconnected the exact saved pane.
             result['bound'] = self.binding_readback(plan, resumed['id'], answer['host'], actual_session)
         if not result.get('bound'):
+            from pi_restart_bindings import operations, proofs
+            if not result.get('binding_attempted'):
+                ops, preconditions = operations(self.ext, plan, record, presentation)
+                plan.update(binding_ops=ops, binding_proofs=proofs(ops), binding_preconditions=preconditions)
             self.binding_fence(plan, result, resumed['id'], answer['host'])
             try:
-                self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
-                                {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
-                               'pi: exact-session restart in original pane')
+                self.ext.apply(plan['binding_ops'], 'pi: exact-session restart in all agent panes',
+                               preconditions=plan.get('binding_preconditions', []))
             except Exception as error:
                 if not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
                     raise

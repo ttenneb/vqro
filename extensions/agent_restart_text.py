@@ -78,12 +78,12 @@ def confirmation_details(rows, items, job):
             plain = ('Restart is not supported yet for this type of agent.'
                      if 'Native restart for this runtime' in row.get('reason', '') else refusal_text(row.get('reason', '')))
             result.append({'type':'text','text':rid + ': ' + (plain or 'Restart is unavailable.')})
-        elif any(value in choice for value in ('not placed', 'placed panes', 'saved record')):
+        elif any(value in choice for value in ('not placed', 'placed panes', 'All its panes')):
             result.append({'type':'text','text':choice})  # retain explicit alias/unplaced-pane disclosure
         elif row.get('open_pane'):
             result.append({'type':'text','text':rid + ': reopens its saved pane.'})
         else:
-            result.append({'type':'text','text':rid + ': keeps its current pane.'})
+            result.append({'type':'text','text':rid + ': all its panes follow the restarted agent.'})
         if row.get('launcher_notice'):
             result.append({'type':'text','text':'Custom launchers must include their own restart check.'})
         if row.get('path') in (EXTERNAL_PATH, LEGACY_PATH):

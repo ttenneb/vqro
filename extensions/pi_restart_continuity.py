@@ -177,6 +177,12 @@ class PiRestartContinuity:
                 'record':copy.deepcopy((restored or {}).get('value') or {}),
                 'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},
                            prefix+view:{'version':journal['restore_version'],'value':copy.deepcopy((restored or {}).get('value') or {})}}}
+        from pi_restart_bindings import recover
+        if 'bindings' in journal:
+            plan['bindings'] = recover(self.ext, journal['bindings'])
+        for field in ('binding_proofs', 'binding_preconditions'):
+            if field in journal:
+                plan[field] = copy.deepcopy(journal[field])
         # The journal is protected Pi attempt data, not a caller label or mutable
         # launch record. Carry only its verified public binding references.
         from agent_restore import account_observation, binding_conflicts
@@ -193,8 +199,8 @@ class PiRestartContinuity:
                     raise VqroError('Protected manual account expectations are incomplete; inspect the running agent.', 'indeterminate')
                 plan[name] = copy.deepcopy(journal[name])
             plan['record']['model'] = copy.deepcopy(plan['expected_model'])
-        already_bound = ((binding or {}).get('value',{}).get('resource') == live[0]['id']
-                         and (restored or {}).get('value',{}).get('resource') == live[0]['id'])
+        already_bound = self.flow.binding_readback(plan, live[0]['id'], host,
+                                                  (live[0].get('data') or {}).get('agent', {}).get('session'))
         result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],
                   'stopped':True,'resumed':False,'bound':already_bound,'path':journal.get('path','observed prior restart'),
                   'old_exit_evidence':'protected local spawn witness after the original exit gate',

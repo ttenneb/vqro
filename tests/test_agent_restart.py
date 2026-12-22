@@ -50,7 +50,7 @@ class Bulk(unittest.TestCase):
         self.assertEqual(row['state'], 'waiting')
         self.assertEqual(row['view'], 'pane-r1')
 
-    def test_multiple_placed_panes_choose_and_disclose_one_instead_of_skipping(self):
+    def test_multiple_placed_panes_disclose_all_follow_instead_of_skipping(self):
         self.ext.entries['view/other-r1']={'version':1,'value':{'kind':'panel','owner':'agents','resource':'r1'}}
         self.ext.entries['doc/agent-restore/views/other-r1']={'version':1,'value':{'runtime':'pi','resource':'r1'}}
         self.ext.entries['layout/main']['value']['tabs'].append({'title':'Other','node':{'view':'other-r1'}})
@@ -60,7 +60,8 @@ class Bulk(unittest.TestCase):
         self.assertEqual(row['view'],'pane-r1')
         text=str(self.ext.live['agents-restart-confirm'])
         self.assertIn('2 placed panes',text)
-        self.assertIn('only pane-r1',text)
+        self.assertIn('all 2 placed panes follow',text)
+        self.assertNotIn('only pane-r1',text)
         self.assertIn('other-r1',text)
 
     def test_explicit_visible_pane_wins_over_another_placed_pane(self):
@@ -139,7 +140,8 @@ class Bulk(unittest.TestCase):
         self.assertEqual(next(args['view'] for name,args in self.calls if name=='pi.restart.prepare'),view)
         text=str(self.ext.live['agents-restart-confirm'])
         self.assertIn('agents-r165',text)
-        self.assertIn('left unchanged',text)
+        self.assertIn('All its panes follow the restarted agent',text)
+        self.assertNotIn('left unchanged',text)
         self.assertIn('not placed in any pane',text)
         self.assertEqual({old:self.ext.entries[old],canonical:self.ext.entries[canonical]},before)
         self.assertFalse(self.executed)

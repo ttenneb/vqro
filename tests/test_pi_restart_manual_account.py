@@ -65,7 +65,10 @@ class ManualAccount(unittest.TestCase):
                 self.assertFalse(case.operational)
 
     def test_account_b_is_frozen_in_owner_claim_and_exact_successor_record(self):
-        case=self.fixture();prepared=self.prepare(case)
+        case=self.fixture()
+        case.ext.entries['view/alias'] = copy.deepcopy(case.ext.entries['view/pane'])
+        case.ext.entries['doc/agent-restore/views/alias'] = copy.deepcopy(case.ext.entries['doc/agent-restore/views/pane'])
+        prepared=self.prepare(case)
         original=case.launch
         def launch(ext,params,**kwargs):
             answer=original(ext,params,**kwargs)
@@ -82,6 +85,11 @@ class ManualAccount(unittest.TestCase):
         self.assertEqual(saved['account']['account'],'b')
         self.assertEqual(saved['model']['native']['provider'],'alias-b')
         self.assertTrue(saved['resume_current_model'])
+        self.assertEqual(case.ext.value('view/alias')['resource'], 'new')
+        alias = case.ext.value('doc/agent-restore/views/alias')
+        self.assertEqual(alias['resource'], 'new')
+        self.assertEqual(alias['account']['account'], 'b')
+        self.assertEqual(alias['model']['native']['provider'], 'alias-b')
         value=next(iter(case.operational.values()))['value']
         self.assertEqual(value['purpose'],'manual_account')
         self.assertEqual(value['effective_account']['account'],'b')

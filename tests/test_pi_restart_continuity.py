@@ -260,7 +260,7 @@ class PiContinuityPipelineTests(unittest.TestCase):
                         raise VqroError('active lineage reply lost', 'indeterminate')
                     return answer
                 def lost_binding(ops, note, **kwargs):
-                    if note == 'pi: exact-session restart in original pane':
+                    if note == 'pi: exact-session restart in all agent panes':
                         attempts.append(copy.deepcopy(ops))
                         if len(attempts) == 1:
                             raise VqroError('binding outcome unknown', 'timeout')
@@ -289,7 +289,7 @@ class PiContinuityPipelineTests(unittest.TestCase):
                 raise VqroError('presentation claim reply lost', 'timeout')
             return answer
         def binding(ops, note, **kwargs):
-            if note == 'pi: exact-session restart in original pane':
+            if note == 'pi: exact-session restart in all agent panes':
                 attempts.append(copy.deepcopy(ops))
             return apply(ops, note, **kwargs)
         self.ext.call, self.ext.apply = lose_claim, binding
@@ -317,7 +317,7 @@ class PiContinuityPipelineTests(unittest.TestCase):
                         raise VqroError('claim committed; reply lost', 'timeout')
                     return answer
                 def bind(ops, note, **kwargs):
-                    if note == 'pi: exact-session restart in original pane':
+                    if note == 'pi: exact-session restart in all agent panes':
                         bindings.append(copy.deepcopy(ops))
                     return apply(ops, note, **kwargs)
                 self.ext.call, self.ext.apply = lose_claim, bind
@@ -358,7 +358,7 @@ class PiContinuityPipelineTests(unittest.TestCase):
         bindings = []
         def lose_binding(ops, note, **kwargs):
             answer = apply(ops, note, **kwargs)
-            if note == 'pi: exact-session restart in original pane':
+            if note == 'pi: exact-session restart in all agent panes':
                 bindings.append(copy.deepcopy(ops))
                 raise VqroError('binding committed; reply lost', 'timeout')
             return answer

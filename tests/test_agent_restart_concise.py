@@ -53,6 +53,16 @@ class ConciseRestart(unittest.TestCase):
         reply = self.f.flow.report(action['args'])
         self.assertIn(reason, str(self.f.ext.live[reply['client']['popup']['view']]))
 
+    def test_confirmation_discloses_all_alias_panes_follow(self):
+        self.f.ext.entries['view/alias'] = {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r1'}}
+        self.f.ext.entries['doc/agent-restore/views/alias'] = {'version': 1, 'value': {'runtime': 'pi', 'resource': 'r1'}}
+        self.f.flow.prepare({'resource': 'r1'})
+        panel = self.f.ext.live['agents-restart-confirm']
+        self.compact(panel)
+        self.assertIn('All its panes follow the restarted agent', str(panel))
+        self.assertNotIn('left unchanged', str(panel))
+        self.assertNotIn('only pane', str(panel))
+
     def test_current_model_confirmation_is_one_headline_one_action_and_collapsed_details(self):
         invoke=self.f.ext.invoke
         def current(name,args):

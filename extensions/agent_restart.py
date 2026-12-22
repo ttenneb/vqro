@@ -139,13 +139,13 @@ class AgentRestarts:
         else:
             choice = 'Agent '+rid+' is not placed in any pane; restart will open it in a new pane using normal launch placement.'
         if len(placed) > 1:
-            choice += '; ' + str(len(placed)) + ' placed panes: only ' + view + ' will be rebound; unchanged: ' + ', '.join(item for item in placed if item != view)
+            choice += '; all ' + str(len(placed)) + ' placed panes follow the restarted agent.'
         prefix = 'doc/agent-restore/views/'
         aliases = sorted(key[len(prefix):] for key,entry in self.ext.entries.items()
                          if key.startswith(prefix) and key != prefix+view and isinstance(entry.get('value'),dict)
                          and entry['value'].get('resource') == rid)
         if aliases:
-            choice += ' Using saved record '+view+'; other saved record(s) for '+rid+': '+', '.join(aliases)+'; left unchanged.'
+            choice += ' All its panes follow the restarted agent, including '+', '.join(aliases)+'.'
         return view, choice
 
     def prepare(self, args):

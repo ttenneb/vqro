@@ -20,7 +20,15 @@ credential restrictions and the unverified-source refusal above remain. No error
 Missing-guard confirmations keep the concurrent-input risk in their headline, including mixed bulk selections.
 
 Pi resumes the same native conversation/history, configured account context, observed model and thinking level in
-the original pane. Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
+all its existing agent panes, including aliases and repeated occurrences in other tabs/workspaces. The replacement
+bindings, saved records and affected ended/gone tab hints commit together with version checks: if any pinned pane
+or record changed, none are rebound. Explicit publication holds stay held. A brief ended hint while the old process
+has exited and the replacement is registering remains honest; failed/aborted restarts keep the usual ended/gone hints.
+Alias membership is rescanned before stop and before binding; observed additions/removals refuse cleanly. These are
+per-key checks, not an atomic binding-set lock: a new alias created concurrently after the final scan can still miss
+the cut. No session-name matching or automatic repair/replay is used to hide that limitation.
+
+Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
 wait until fresh idle evidence is available; cancel waiting work in the report. Cancellation cannot recall an
 already-dispatched native stop or spawn. Codex/Claude, missing restore metadata and unsupported execution routes
 say why they are skipped. No previous input is resent.
@@ -48,6 +56,9 @@ The live owner claims before notice authorization; a worker must separately rece
 acknowledgement. Lost claim/dispatch replies send nothing and remain fenced across launcher loss, not released by
 a timeout or a fresh click. The existing error guard/policy remains independent. Its explicit post-stop recovery
 still requires positive old exit and an unused protected launch slot; it never repeats the stop.
+Healthy manual account choice uses the all-pane restart binding above. Error-driven `accounts.continuation` /
+`pi.resume` is a separate known gap: it currently opens a fresh canonical pane and does not rebind the old panes.
+Sharing the physical-source fence does not make those presentation paths equivalent.
 
 ## If restart is not finished
 
@@ -62,7 +73,9 @@ If the presentation claim or pane-write reply is lost, the restarted agent can b
 this pane is unconfirmed. The final card says so and offers **Open running agent**; claim/attempt evidence is in
 **Details**. This is a manual reconnection boundary: a lost claim reply cannot be distinguished from a sent write,
 so neither host Finish nor reservation Finish dispatches the binding again. Fresh readback can still report
-**Restarted** when the exact pane is already bound. Opening the running agent uses the existing generic action,
+**Restarted** when the entire recorded binding transaction is read back, including its tab-hint cleanup.
+Protected recovery stores binding versions and readback digests, not copied pane/record contents or credentials.
+Opening the running agent uses the existing generic action,
 not another stop, spawn, prompt or automatic binding retry.
 
 Restart does not initialize a new-launch default request route under a waiting worker's identity. Existing route,
