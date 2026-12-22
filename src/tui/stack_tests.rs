@@ -30,6 +30,16 @@ fn line(buf: &Buffer, y: u16) -> String {
 }
 
 #[tokio::test]
+async fn collection_heading_insets_text_without_moving_child_geometry() {
+    for width in [40,80] {
+        let mut app=setup();let buf=paint(&mut app,width,24);
+        assert!(line(&buf,0).starts_with(" Helpers"),"{}",line(&buf,0));
+        let hit=&app.hit.stacks[0];assert_eq!(hit.heading,Rect::new(0,0,width,1));
+        assert_eq!(hit.list.y,1);assert_eq!(hit.entries[0].title.x,0);assert_eq!(hit.entries[0].title.y,1);
+    }
+}
+
+#[tokio::test]
 async fn stack_status_composer_typing_keeps_optional_pinned_siblings() {
     for width in [80, 40, 24] { for with_status in [false, true] { for with_pinned in [false, true] {
         let mut app = setup();

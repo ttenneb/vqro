@@ -661,12 +661,12 @@ impl App {
                 Rect::default()
             };
             let heading = visible(x, y, width, 1, clip);
-            if heading.height > 0 {
+            if heading.height > 0 && heading.width > 1 {
                 buf.set_stringn(
-                    heading.x,
+                    heading.x + 1,
                     heading.y,
                     node["title"].as_str().unwrap_or(id),
-                    heading.width as usize,
+                    heading.width.saturating_sub(1) as usize,
                     pal.style(None),
                 );
             }
