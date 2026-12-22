@@ -739,3 +739,19 @@ checked against the headers by the C compiler (`src/tui/ghostty/bindings_check.c
 the TUI does not call them. `docs/research/rex.md`.)*
 The wrapper reuses herdr's patterns as an unvetted baseline that is audited independently (plan G8). Plan:
 `<private-notes>`.
+
+## D31. One solid Pi experience first; other surfaces paused, not removed (2026-12-22, CONFIRMED by the human)
+**Decision.** Until the Pi core is solid, development concentrates on: Pi agents in the main (Rust) window (sending and
+queue, history/thinking/tools views, start-up block), restart/restore/Reopen/account switch proven on a real Pi,
+sidebar + tabs + short notices, the upgraded-workspace check, real-Pi tests, and announced installs. The plain-text
+window stays (recovery). The Helpers stack stays (bugs fixed, no new features).
+Paused (code kept, still built, no new features or parity work; bugs fixed only if they block the core or data):
+OpenTUI (one smoke test per change); the testing extension and the Pi testing plugin (off by default; their heavy
+checks run nightly); coordination depth (notice continuity, coordination review); Codex/Claude feature work (they keep
+running and their existing tests stay); new collection features; terminal-agents, the vqro plugin, tmux, tasking,
+Windows/macOS portability. Scale/perf budgets run nightly instead of per change.
+**Why.** Seven days of data (relay-116): ~35% of work went to restart/restore/accounts, a third of window work to
+OpenTUI parity, 16% of every release check to the testing extension; most bugs were interactions between surfaces
+and paths never exercised for real. The human uses OpenTUI almost never.
+**Un-pausing.** Each paused area resumes by a human decision; first step is always: rerun its moved checks per change,
+then a parity/catch-up pass before new features. Nothing paused is deleted.
