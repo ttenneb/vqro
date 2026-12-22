@@ -30,7 +30,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
-from pi_testing import testing_args, testing_environment, testing_enabled, require_testing_enabled
+from pi_testing import testing_args, testing_environment, testing_enabled, require_testing_enabled, final_testing_check
 from vqro_display import label
 from vqro_process import background_kwargs
 from account_credentials import choose as choose_account, environment as account_environment, provider_argv, fact as account_fact, require_fresh, snapshot as account_snapshot
@@ -708,6 +708,10 @@ class Tier1:
         params = {"argv": ["python3", str(RUN), "--", *argv], "name": runtime + "-" + nonce,
                   "env": account_environment(account, {"VQRO_PRINCIPAL": principal, "VQRO_TIER1_LAUNCH": nonce,
                                                        **(testing_environment(self.ext, HERE) if runtime == "pi" and testing_selected else {})})}
+        # Internal preparation evidence only; spawn removes it before the wire.
+        # No saved record, core field or policy state is introduced.
+        if runtime == 'pi':
+            params['_testing_selected'] = bool(testing_selected)
         if restoring:
             params['env']['VQRO_TIER1_RESTORE'] = '1'
         if cwd:
@@ -767,6 +771,7 @@ class Tier1:
             nonce, principal, declaration, params = self.prepare_spawn(runtime, argv, settings, cwd, account,
                                                                       restoring=restoring, provider=provider, artifact_root=artifact_root)
             plugin_context = params.pop('_plugin_context', None)
+            selected_testing = params.pop('_testing_selected', False)
             if plugin_context and not plugin_context['plain']:
                 self.recheck_normal_package(runtime, launcher['argv'], plugin_context)
             if plugin_context and plugin_context.get('profile'):
@@ -780,6 +785,8 @@ class Tier1:
                 # Catch already-observable local failures inside the no-dispatch refusal boundary.
                 # This is not backend evidence: the wrapper must repeat the reads before native exec.
                 verify_bundle(params['env']['VQRO_TIER1_MANIFEST'], params['env']['VQRO_TIER1_MANIFEST_SHA256'], nonce)
+            if runtime == 'pi':
+                final_testing_check(self.ext, selected_testing or bool(plugin_context and plugin_context.get('testing_context')))
         except (VqroError, OSError, ValueError, KeyError, ImportError, RuntimeError) as error:
             if restoring:
                 raise VqroError(str(error), PRE_SPAWN_REFUSED) from None

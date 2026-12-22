@@ -93,6 +93,22 @@ class Restore(unittest.TestCase):
                     self.assertEqual(result['notice'], 'testing hooks not restored: original setting unknown')
                 self.assertEqual(self.record.get('testing_enabled'), original)
 
+    def test_testing_toggle_in_restore_handoff_refuses_before_native_dispatch(self):
+        self.record['testing_enabled'] = True
+        dispatches = []
+        def handoff(ext, params, **kwargs):
+            self.global_testing = False
+            kwargs.get('before_spawn', lambda: None)()
+            dispatches.append(copy.deepcopy(params))
+            return {'agent': 'new', 'host': 'terminal'}
+        with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
+                   (['--testing-plugin', '/installed/testing.ts'], dict(env, VQRO_TESTING_SOCKET='private'))), patch(
+                'pi_restore.launch', side_effect=handoff):
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertIn('Testing settings changed', result['reason'])
+        self.assertEqual(dispatches, [])
+
     def test_normal_login_restore_qualifies_the_observed_model_provider(self):
         self.record['model']['native'] = {'provider':'observed-provider'}
         with patch('pi_restore.launch', return_value={'agent':'new','host':'terminal'}) as launch:

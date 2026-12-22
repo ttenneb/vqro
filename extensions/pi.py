@@ -9,7 +9,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
-from pi_testing import testing_notice, rpc_testing_launch, testing_enabled, without_testing
+from pi_testing import testing_notice, rpc_testing_launch, testing_enabled, without_testing, final_testing_check
 from pi_restore import restore as restore_pi
 from vqro_display import label
 from vqro_placement import prepare as prepare_placement, forwarded
@@ -110,7 +110,7 @@ class Pi:
         answer = launch(self.ext, params, brand="Pi", initialize_route=self.initialize_request_route,
                         show_terminal=self.terminal,
                         restore=dict(launch_metadata(self.ext, runtime, account), testing_enabled=bool(testing)),
-                        placement_args=args)
+                        placement_args=args, before_spawn=lambda: final_testing_check(self.ext, bool(testing)))
         if not answer.get('agent') or answer.get('ready') is False:
             # The shared launcher has already budgeted its reply. Do not spend
             # the exhausted callback on readback/notifications after starting.

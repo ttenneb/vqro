@@ -137,8 +137,10 @@ def restore(pi, args):
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
             _attempted.add(session['id'])
         # New endpoint has no coordination permit. Never resume its scope or admit input.
+        from pi_testing import final_testing_check
         answer = launch(ext, params, brand='Pi restore', initialize_route=pi.initialize_request_route,
-                        show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1)
+                        show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1,
+                        before_spawn=lambda: final_testing_check(ext, '--testing-plugin' in params['argv']))
         host, agent = answer.get('host'), answer.get('agent')
         if not agent:
             return {'outcome': 'could_not_resume', 'host': host, 'reason': 'native endpoint startup unconfirmed; do not retry'}

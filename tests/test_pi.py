@@ -141,6 +141,19 @@ class PiTests(unittest.TestCase):
                 if not global_on:
                     self.assertNotIn('testing_plugin', result)
 
+    def test_testing_toggle_during_shared_placement_handoff_refuses_before_spawn(self):
+        import agent_launch
+        original = agent_launch.prepare_placement
+        def handoff(ext, choices):
+            result = original(ext, choices)
+            self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': False}}], 'off at handoff')
+            return result
+        with patch('pi.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
+                   (['--testing-plugin', '/installed/testing.ts'], dict(env, VQRO_TESTING_SOCKET='private'))), patch(
+                'agent_launch.prepare_placement', side_effect=handoff), self.assertRaisesRegex(VqroError, 'Testing settings changed'):
+            self.command('new')
+        self.assertEqual(self.native(), [])
+
     def test_testing_flag_read_failure_refuses_before_any_native_launch(self):
         call = self.core.call
         def unavailable(method, args):

@@ -136,6 +136,16 @@ class Tier1Tests(unittest.TestCase):
                 self.launch(runtime, **args)
         self.assertEqual(self.spawns(), [])
 
+    def test_testing_toggle_after_legacy_preparation_refuses_before_dispatch(self):
+        original = self.ext.prepare_spawn
+        def handoff(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': False}}], 'off after preparation')
+            return result
+        with patch.object(self.ext, 'prepare_spawn', side_effect=handoff), self.assertRaisesRegex(VqroError, 'Testing settings changed'):
+            self.launch('pi')
+        self.assertEqual(self.spawns(), [])
+
     def test_global_off_omits_injected_testing_argv_and_selectors(self):
         self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': False}}], 'testing off')
         self.core.info = {'socket': '/private/core.sock', 'state_dir': '/private/core-state'}

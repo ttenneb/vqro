@@ -17,6 +17,17 @@ def testing_enabled(ext):
     return isinstance(value, dict) and value.get("enabled", True) is True
 
 
+def final_testing_check(ext, selected):
+    """Last dispatch cut: a prior optional selection cannot override current OFF.
+
+    A launch with no hooks remains safe if testing was enabled in the meantime;
+    do not add new hooks after preparation or retry an effect.
+    """
+    if not testing_enabled(ext) and selected:
+        from vqro_ext import VqroError
+        raise VqroError('Testing settings changed; confirm the launch again', 'stale')
+
+
 def require_testing_enabled(ext):
     """A sealed testing profile cannot be silently stripped or re-approved."""
     if not testing_enabled(ext):
