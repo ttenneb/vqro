@@ -40,6 +40,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, is_stack, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import required_string
+from vqro_empty_tabs import clear_empty_placeholder
 from vqro_views import WORKTREES_DEFAULT, listed_worktrees, title  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
 from vqro_scratch import CLAIM, FirstShell, clear_moot_claim, empty as scratch_empty, new_shell_hint, shell_tree, unconfirmed_notice
@@ -561,6 +562,7 @@ def add_tab(name, resource):
     if tabs is None:
         root = {"tabs": [{"title": "main", "node": root}], "active": 0}
         tabs = root
+    clear_empty_placeholder(ext, tabs)
     tabs["tabs"].append({"title": title(resource, {}), "node": {"view": view}})
     tabs["active"] = len(tabs["tabs"]) - 1
     return ops + [{"op": "set", "key": f"layout/{name}", "value": root, "expect": ext.version(f"layout/{name}")}] + select(name)

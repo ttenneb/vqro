@@ -120,6 +120,22 @@ class WorkspaceMaterialize(unittest.TestCase):
         self.assertEqual(root["children"], [{"view": "sidebar"}, {"tabs": [placeholder_tab()], "active": 0}])
         self.assert_only_placeholder_calls(self.core)
 
+    def test_normal_open_race_replaces_a_materialized_placeholder_not_real_tabs(self):
+        self.core.name = "tabs"  # the shared fake Core otherwise labels every extension as fake
+        load(self.core, "tabs")
+        name = self.ws["layout_name"](str(self.node))
+        self.core.handlers["workspaces.open"]({"path": str(self.node), "materialize": True})
+        # open_layout already observed/spawned its first shell when a concurrent materializer won.
+        self.core.apply(self.ws["add_tab"](name, {"id": "observed-shell", "argv": ["sh"]}), "open race")
+        root = self.core.value("layout/" + name)
+        self.assertEqual(len(root["tabs"]), 1)
+        self.assertEqual(root["tabs"][0]["node"], {"view": "term-observed-shell"})
+        real = copy.deepcopy(root["tabs"][0])
+        self.core.apply(self.ws["add_tab"](name, {"id": "second-shell", "argv": ["sh"]}), "next observed shell")
+        self.assertEqual(self.core.value("layout/" + name)["tabs"][0], real)
+        self.assertEqual(len(self.core.value("layout/" + name)["tabs"]), 2)
+        self.assert_only_placeholder_calls(self.core)
+
     def test_normal_open_and_explicit_false_still_spawn_and_select(self):
         for path, flag in ((self.node, {}), (self.models, {"materialize": False})):
             result = self.core.handlers["workspaces.open"]({"path": str(path), **flag})
