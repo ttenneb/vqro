@@ -115,16 +115,17 @@ class VisibleAliases(unittest.TestCase):
         ticket=case.flow.prepare({'resource':'r2','view':selected})['ticket']
         self.assertTrue(case.flow.tickets[ticket]['unplaced_source'])
         self.assertEqual(case.flow.tickets[ticket]['bindings'],{})
-        apply=case.ext.apply;notes=[]
+        apply=case.ext.apply;writes=[]
         def observed(ops,note,**kwargs):
-            notes.append(note)
+            if note.startswith('pi: exact-session restart'):writes.append(copy.deepcopy(ops))
             return apply(ops,note,**kwargs)
         case.ext.apply=observed
         result=case.execute(ticket)
         self.assertTrue(result['stopped']);self.assertTrue(result['resumed']);self.assertTrue(result['bound'],result)
         self.assertEqual(result['running_agent'],'new');self.assertEqual(result['pane_placement'],'offered')
-        self.assertFalse(result.get('binding_attempted',False))
-        self.assertFalse(any(note.startswith('pi: exact-session restart') for note in notes))
+        self.assertTrue(result.get('binding_attempted',False))
+        self.assertEqual(len(writes),1)
+        self.assertEqual({op['key'] for op in writes[0]}, {'doc/agent-restore/views/agents-new'})
         panel=case.ext.value('view/'+selected)
         self.assertTrue(panel is None or panel['resource']=='r2')
         self.assertEqual(sum(method=='fake.launch' for method,_ in case.ext.calls),1)
@@ -213,7 +214,9 @@ class VisibleAliases(unittest.TestCase):
         case.delayed=True
         first=case.execute(case.prepare()['ticket'])
         for key,row in case.operational.items():
-            if '/attempts/' in key:row['value'].pop('unplaced_source',None)
+            if '/attempts/' in key:
+                row['value'].pop('unplaced_source',None)
+                row['value'].pop('canonical_restore',None)
         case.flow=PiRestarts(case.pi)
         result=case.flow.finish({'reservation':first['notices']['reservation']})
         self.assertTrue(result['bound'],result);self.assertEqual(case.ext.value('view/pane')['resource'],'r2')

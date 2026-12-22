@@ -163,6 +163,7 @@ class PiRestarts:
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
                                     'view': view, 'bindings': bindings, 'open_pane':open_pane, 'unplaced_source':open_pane,
+                                    'canonical_restore':open_pane,
                                     'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
@@ -372,7 +373,8 @@ class PiRestarts:
                 or journal.get('binding_version') != plan['entries']['view/'+plan['view']]['version']
                 or journal.get('restore_version') != plan['entries'][PREFIX+plan['view']]['version']
                 or journal.get('bindings') != (guards(plan['bindings']) if 'bindings' in plan else None)
-                or journal.get('unplaced_source', False) != plan.get('unplaced_source', False)):
+                or journal.get('unplaced_source', False) != plan.get('unplaced_source', False)
+                or journal.get('canonical_restore', False) != plan.get('canonical_restore', False)):
             raise VqroError('Protected presentation attempt does not match; no binding dispatched.', 'conflict')
         # Fence before the claim RPC too: a lost receipt never licenses this
         # caller to continue. The protected CAS serializes host/reservation
@@ -405,6 +407,7 @@ class PiRestarts:
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
                  'open_pane': plan.get('open_pane', False), 'unplaced_source':plan.get('unplaced_source', False),
+                 'canonical_restore':plan.get('canonical_restore', False),
                  'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
                  'effective_account': effective_account,
                  'effective_account_observation': copy.deepcopy(plan.get('expected_account_observation')) if plan.get('manual_account')
@@ -474,8 +477,8 @@ class PiRestarts:
 
     def binding_readback(self, plan, agent, host, session):
         if 'bindings' in plan:
-            if not plan['bindings']:
-                return True  # no shown panes: no binding effect exists to confirm or retry
+            if not plan['bindings'] and not plan.get('canonical_restore'):
+                return True  # older empty scopes had no canonical-record effect to confirm
             from pi_restart_bindings import readback
             return readback(self.ext, plan)
         current = self.ext.vqro.call('workspace.get', {'key':'view/'+plan['view']})
@@ -538,6 +541,10 @@ class PiRestarts:
                       model={'id': actual_model['id'], 'provider': (actual_model.get('native') or {}).get('provider'),
                              'thinking': actual_model['effort']},
                       account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
+        if plan.get('unplaced_source'):
+            # The successor is verified even if its configuration CAS later
+            # refuses. Offer the ordinary canonical pane, never a hidden view.
+            result.update(unplaced_source=True, running_agent=resumed['id'], pane_placement='offered')
         # Finish has the same current catalog/reference check as ordinary stop,
         # without replaying launch/testing setup or granting another spawn.
         resume_account(self.ext, plan['record'])
@@ -558,6 +565,13 @@ class PiRestarts:
         binding = plan['entries']['view/' + view]
         record = dict(plan['record'], resource=resumed['id'], host=answer['host'], session=actual_session,
                       model=actual_model, account_observation=observed_account, notice_parent=None, resume_current_model=True)
+        canonical_record = None
+        if plan.get('canonical_restore'):
+            from agent_restore import launch_record
+            self.ext.fresh()
+            canonical_record = launch_record(self.ext, resumed, 'Pi', plan['record'])
+            canonical_record.update(provider=record['provider'], notice_parent=None, resume_current_model=True)
+            canonical_record.pop('notice_parent_error', None)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
         if result.get('binding_attempted') and not result.get('bound'):
@@ -567,9 +581,9 @@ class PiRestarts:
         if not result.get('bound'):
             from pi_restart_bindings import operations, proofs
             if not result.get('binding_attempted'):
-                ops, preconditions = operations(self.ext, plan, record, presentation)
+                ops, preconditions = operations(self.ext, plan, record, presentation, canonical_record=canonical_record)
                 plan.update(binding_ops=ops, binding_proofs=proofs(ops), binding_preconditions=preconditions)
-            if plan['binding_ops']:
+            if result.get('binding_attempted') or plan['binding_ops']:
                 self.binding_fence(plan, result, resumed['id'], answer['host'])
                 try:
                     self.ext.apply(plan['binding_ops'], 'pi: exact-session restart in all agent panes',
@@ -582,11 +596,6 @@ class PiRestarts:
         self.binding_status(plan, result)
         result.pop('finish_host', None)
         result.pop('finish_reservation', None)
-        if plan.get('unplaced_source'):
-            # There was no shown source pane. Offer the existing generic action
-            # for the successor's canonical pane; never recreate a hidden view
-            # or add an automatic placement effect that recovery could replay.
-            result.update(unplaced_source=True, running_agent=resumed['id'], pane_placement='offered')
         if notice_error:
             result['state'] = 'failed'
             raise VqroError('Pi resumed, but protected notice continuity is unconfirmed: ' + str(notice_error), 'indeterminate')

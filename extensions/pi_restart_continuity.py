@@ -174,6 +174,7 @@ class PiRestartContinuity:
         # original CAS expectations so complete() cannot overwrite that change.
         plan = {'source':expected,'view':view,'owner':owner,'ticket':journal['ticket'],
                 'unplaced_source':journal.get('unplaced_source', False),
+                'canonical_restore':journal.get('canonical_restore', False),
                 'continuity_intent':record['intent'],'continuity_reservation':reservation,
                 'record':copy.deepcopy((restored or {}).get('value') or {}),
                 'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},

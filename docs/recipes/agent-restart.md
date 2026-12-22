@@ -169,9 +169,12 @@ A single-pane action pins the selected layout-placed pane; if it changes, restar
 For several placed agent panes, bulk deterministically selects the first eligible saved pane in layout/tab order;
 all placed aliases share the binding cut. Hidden declarations and unplaced saved records are not aliases to rewrite.
 If no verified saved agent view is placed, the canonical saved view is preferred for native configuration only.
-Confirmation says restart will offer the running agent in its normal pane. After exact resume/readback the report's
-**Open running agent** action opens that successor through the ordinary agent presenter. Restart itself neither
-recreates the hidden old view nor dispatches an automatic placement; Finish cannot replay a placement or launch.
+Confirmation explains that after restart **Open running agent** shows it in its usual pane. After exact resume/readback
+the report offers that ordinary agent presenter. The same guarded binding transaction saves its verified canonical
+restore configuration, testing selection and account references, accepting only an absent record, matching verified
+metadata, or an exact-identity adopted placeholder with missing settings. Conflicting identity/settings refuse the
+whole batch. Restart itself neither recreates the hidden old view nor dispatches an automatic placement; an unknown
+record/write acknowledgement is read back from the protected proofs, never replayed by Finish.
 A newly placed old-source view after the binding cut is still a membership change, not permission to overwrite it.
 Older protected attempts retain their recorded binding/placement expectations and never gain a retry.
 An old view name legitimately rebound to its successor is not treated as corrupt identity. An absent saved view, differently owned visible panel and

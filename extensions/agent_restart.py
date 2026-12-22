@@ -138,7 +138,7 @@ class AgentRestarts:
             choice = 'Pane ' + view + ' in ' + location['context']['layout']
             if location['tab']: choice += ' / ' + location['tab']
         else:
-            choice = 'Agent '+rid+' is not placed in any pane; restart will offer the running agent in its normal pane.'
+            choice = 'Agent '+rid+' is not shown in any pane. After the restart, use Open running agent to show it in its usual pane.'
         if len(placed) > 1:
             choice += '; all ' + str(len(placed)) + ' placed panes follow the restarted agent.'
         aliases = sorted(alias for alias in placed if alias != view)

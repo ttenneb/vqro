@@ -78,7 +78,7 @@ def confirmation_details(rows, items, job):
             plain = ('Restart is not supported yet for this type of agent.'
                      if 'Native restart for this runtime' in row.get('reason', '') else refusal_text(row.get('reason', '')))
             result.append({'type':'text','text':rid + ': ' + (plain or 'Restart is unavailable.')})
-        elif any(value in choice for value in ('not placed', 'placed panes', 'All its panes')):
+        elif any(value in choice for value in ('not placed', 'not shown', 'placed panes', 'All its panes')):
             result.append({'type':'text','text':choice})  # retain explicit alias/unplaced-pane disclosure
         elif row.get('open_pane'):
             result.append({'type':'text','text':rid + ': reopens its saved pane.'})

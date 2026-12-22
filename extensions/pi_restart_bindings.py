@@ -83,7 +83,52 @@ def validate(ext, plan):
         raise VqroError('Agent panes or saved bindings changed; no panes reconnected. Reopen restart.', 'stale')
 
 
-def operations(ext, plan, record, presentation):
+def canonical_restore_operation(ext, verified):
+    """Fill only verified launcher metadata, never a conflicting successor record."""
+    from agent_restore import binding_conflicts
+    # Same canonical name used by Agents.view and the shared launch fallback.
+    key = PREFIX + 'agents-' + verified['resource']
+    current = ext.vqro.call('workspace.get', {'key':key})
+    value = copy.deepcopy(verified)
+    if current is not None:
+        saved = current.get('value')
+        def refuse():
+            raise VqroError('Running agent restore configuration changed; no panes or records reconnected.', 'stale')
+        if not isinstance(saved, dict) or any(saved.get(field) != verified.get(field)
+                for field in ('resource','host','principal','runtime','provider','cwd')):
+            refuse()
+        session, expected = saved.get('session'), verified.get('session')
+        if (not isinstance(session, dict) or not isinstance(expected, dict)
+                or not isinstance(session.get('native'),dict) or not isinstance(expected.get('native'),dict)
+                or any(session.get(field) != expected.get(field) for field in ('id','cwd'))
+                or session['native'].get('file') != expected['native'].get('file')):
+            refuse()
+        def model_pin(model):
+            model = model if isinstance(model,dict) else {}
+            native = model.get('native') if isinstance(model.get('native'),dict) else {}
+            return (model.get('id'),model.get('effort'),native.get('provider'),native.get('api'))
+        if model_pin(saved.get('model')) != model_pin(verified.get('model')):
+            refuse()
+        fields = ('configuration','testing_enabled','account')
+        if any(saved.get(field) is not None and saved.get(field) != verified.get(field) for field in fields):
+            refuse()
+        missing = any(saved.get(field) is None and verified.get(field) is not None for field in fields)
+        if missing and saved.get('adopted') is not True:
+            refuse()
+        observed = saved.get('account_observation')
+        if observed is not None and (not isinstance(observed,dict)
+                or not isinstance(observed.get('account'),dict) or not isinstance(observed.get('credential'),dict)
+                or binding_conflicts(verified.get('account'), observed)):
+            refuse()
+        # Preserve existing title/annotations and observation labels. Only the
+        # verified launcher selection and its current public binding fact move.
+        value = copy.deepcopy(saved)
+        for field in (*fields,'account_unknown','account_observation','resume_current_model'):
+            if field in verified:value[field] = copy.deepcopy(verified[field])
+    return {'op':'set','key':key,'expect':(current or {}).get('version',0),'value':value}
+
+
+def operations(ext, plan, record, presentation, *, canonical_record=None):
     """One CAS batch includes aliases and only the affected ended/gone hints."""
     validate(ext, plan)
     view = plan['view']
@@ -91,6 +136,10 @@ def operations(ext, plan, record, presentation):
     if bindings is None:  # protected pre-upgrade attempts retain their original scope
         bindings = {view: {'view': plan['entries']['view/' + view], 'record': plan['entries'][PREFIX + view]}}
     ops, preconditions = [], []
+    if plan.get('canonical_restore'):
+        if canonical_record is None:
+            raise VqroError('Verified successor restore metadata is unavailable; nothing reconnected.', 'unavailable')
+        ops.append(canonical_restore_operation(ext, canonical_record))
     for target, saved in bindings.items():
         original = saved['view']
         value = dict(original['value'], resource=record['resource'], agent_binding=True,
