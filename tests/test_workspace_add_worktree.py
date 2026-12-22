@@ -22,7 +22,12 @@ class WorkspaceAddWorktree(unittest.TestCase):
                 with self.assertRaises(VqroError) as error:
                     self.core.handlers["workspaces.add"]({"path": str(path)})
             self.assertEqual(error.exception.kind, "conflict")
-            self.assertEqual(str(error.exception), f"already listed as a worktree of {self.repo}; open it from there")
+            refusal = error.exception
+            self.assertEqual(str(refusal), "already listed as a worktree of coop — nothing added; next: open it from coop")
+            self.assertEqual(set(refusal.data), {"impact", "next", "confirm_args"})
+            self.assertIsNone(refusal.data["confirm_args"])
+            self.assertEqual(str(refusal).count("next:"), 1)
+            self.assertNotIn("\n", str(refusal))
             self.assertEqual(before, self.core.entries)
             mkdir.assert_not_called()
         self.assertIn("already listed", self.core.titles["workspaces.add"])

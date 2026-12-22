@@ -1,13 +1,20 @@
 """Removal authority on a private real repository with three linked checkouts."""
 import copy
 import unittest
+from unittest import mock
 
 from test_workspace_tabs import VqroError
 import test_workspace_tree as tree
 
 
 class WorkspaceRemove(unittest.TestCase):
-    setUp = tree.WorkspaceTree.setUp
+    def setUp(self):
+        tree.WorkspaceTree.setUp(self)
+        self.core.caller = mock.Mock(return_value={"author": "client:epoch:17"})
+        call = self.core.call
+        self.core.call = mock.Mock(side_effect=lambda method, params=None: {"clients": [
+            {"actual_author": "client:epoch:17", "profiles": ["base"]}]} if method == "client.list" else call(method, params))
+
     git = tree.WorkspaceTree.git
     scan = tree.WorkspaceTree.scan
 
@@ -44,10 +51,12 @@ class WorkspaceRemove(unittest.TestCase):
         self.assertEqual(result["client"]["popup"]["view"], self.ws["REMOVE_CONFIRM"])
         self.assertEqual(self.core.entries, before)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertIn("Remove coop and the tabs of its 2 worktrees (3 tabs)?", popup["items"][0]["text"])
+        self.assertIn("would also remove the tabs of 2 worktrees (3 tabs total)", popup["items"][0]["text"])
         self.assertNotIn("layouts", popup["items"][0]["text"])
         self.assertEqual(popup["items"][-1]["text"], "Remove")
-        self.assertIn("Programs keep running", popup["items"][0]["text"])
+        self.assertIn("programs keep running", popup["items"][0]["text"])
+        self.assertEqual(popup["items"][0]["text"].count("next:"), 1)
+        self.assertNotIn("\n", popup["items"][0]["text"])
         cancel, confirm = popup["items"][1:]
         self.assertEqual(cancel["text"], "Cancel")
         self.core.handlers[cancel["command"]](cancel["args"])
@@ -62,12 +71,44 @@ class WorkspaceRemove(unittest.TestCase):
         self.layouts(self.repo, self.node, self.models)
         self.remove(self.node)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertIn("2 worktrees (3 tabs)", popup["items"][0]["text"])
+        self.assertIn("2 worktrees (3 tabs total)", popup["items"][0]["text"])
         for path in (self.repo, self.node, self.models):
             self.assertIsNotNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
         self.core.handlers["workspaces.remove"](popup["items"][-1]["args"])
         for path in (self.repo, self.node, self.models):
             self.assertIsNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
+
+    def test_script_gets_structured_refusal_even_with_ui_shaped_context(self):
+        self.scan(self.repo)
+        self.layouts(self.repo, self.node, self.models)
+        self.core.caller.return_value = {"author": "client:epoch:18"}
+        before = copy.deepcopy(self.core.entries)
+        with self.assertRaises(VqroError) as error:
+            self.remove(self.repo, context={"layout": "main"})
+        refusal = error.exception
+        self.assertEqual(refusal.kind, "conflict")
+        self.assertEqual(set(refusal.data), {"impact", "next", "confirm_args"})
+        self.assertEqual(str(refusal).count("next:"), 1)
+        self.assertNotIn("\n", str(refusal))
+        self.assertIn("programs keep running", refusal.data["impact"])
+        self.assertIn("confirm:true", refusal.data["next"])
+        self.assertNotIn(self.ws["REMOVE_CONFIRM"], self.core.live)
+        self.assertEqual(self.core.entries, before)
+        self.core.handlers["workspaces.remove"](refusal.data["confirm_args"])
+        self.assertEqual(self.core.value(self.ws["LIST"]), {"items": []})
+
+    def test_unknown_or_nonrendering_client_is_not_interactive(self):
+        for caller, reply in ((None, {}), ({"author": "client:epoch:17"}, {"clients": [
+                {"actual_author": "client:epoch:17", "profiles": None}]})):
+            with self.subTest(caller=caller):
+                self.scan(self.repo)
+                self.layouts(self.repo, self.node, self.models)
+                self.core.caller.return_value = caller
+                self.core.call = mock.Mock(return_value=reply)
+                with self.assertRaises(VqroError) as error:
+                    self.remove(self.repo)
+                self.assertEqual(error.exception.kind, "conflict")
+                self.assertNotIn(self.ws["REMOVE_CONFIRM"], self.core.live)
 
     def test_primary_repo_script_confirmation(self):
         self.scan(self.repo)

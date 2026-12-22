@@ -463,7 +463,11 @@ def set_project_dir(args):
 def refuse_listed_worktree(path, items):
     for item in items:
         if layout_name(path) in owned_layouts(item["path"]) and os.path.realpath(item["path"]) != os.path.realpath(path):
-            raise VqroError(f"already listed as a worktree of {item['path']}; open it from there", "conflict")
+            name = folder_title(item["path"])
+            impact = f"already listed as a worktree of {name} — nothing added"
+            next_ = f"open it from {name}"
+            raise VqroError(f"{impact}; next: {next_}", "conflict",
+                            data={"impact": impact, "next": next_, "confirm_args": None})
 
 
 @ext.command("workspaces.add", 'Add a workspace folder, creating one level if missing; refuses paths already listed as a repo worktree: open them from there (args: text or path). Example: {"path":"./project"}',
@@ -515,6 +519,24 @@ def owned_layouts(path):
 REMOVE_CONFIRM = "workspaces.remove-confirm"
 
 
+def interactive_caller():
+    """UI hint, not authority: match the core caller's actual connection to a rendering client.
+
+    SDK caller() is core-supplied, unlike args.context which scripts can also provide. client.list
+    reports actual_author and declared profiles; base is the interactive rendering profile. Unknown
+    facts conservatively refuse in structured form. Explicit confirm:true works for every caller.
+    """
+    caller = ext.caller() or {}
+    author = caller.get("author")
+    if not author:
+        return False
+    try:
+        clients = ext.vqro.call("client.list", {}).get("clients", [])
+    except VqroError:
+        return False
+    return any(c.get("actual_author") == author and "base" in (c.get("profiles") or []) for c in clients)
+
+
 @ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, confirm:true to approve worktree layout removal; files and running programs untouched)")
 def remove(args):
     if args.get("cancel"):
@@ -544,11 +566,18 @@ def remove(args):
             raise VqroError("workspace layouts changed; reopen removal confirmation", "conflict")
         if any(n != layout_name(path) for n in doomed) and not args.get("confirm"):
             tabs = sum(len(node.get("tabs", [])) for n in doomed for node in walk(ext.value(f"layout/{n}")))
+            count = sum(n != layout_name(path) for n in doomed)
+            impact = f"would also remove the tabs of {count} worktrees ({tabs} tabs total); programs keep running"
+            next_ = "confirm:true to remove them, or cancel"
+            message = f"{impact} — next: {next_}"
             common = {"path": path, "_remove_guard": guard}
+            confirm_args = dict(common, confirm=True)
+            if not interactive_caller():
+                raise VqroError(message, "conflict", data={"impact": impact, "next": next_, "confirm_args": confirm_args})
             ext.publish(REMOVE_CONFIRM, {"title": f"Remove {folder_title(path)}?", "items": [
-                {"type": "text", "text": f"Remove {folder_title(path)} and the tabs of its {sum(n != layout_name(path) for n in doomed)} worktrees ({tabs} tabs)? Programs keep running.", "style": "warn"},
+                {"type": "text", "text": message, "style": "warn"},
                 {"text": "Cancel", "command": "workspaces.remove", "args": dict(common, cancel=True)},
-                {"text": "Remove", "style": "error", "command": "workspaces.remove", "args": dict(common, confirm=True)}]})
+                {"text": "Remove", "style": "error", "command": "workspaces.remove", "args": confirm_args}]})
             return {"client": {"popup": {"view": REMOVE_CONFIRM, "width": 64}}}
         # Their terminal views go too unless another layout shows them; the programs keep running.
         kept = set()
