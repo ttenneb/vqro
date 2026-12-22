@@ -17,9 +17,9 @@ MAX_BYTES = 256 * 1024
 MUTABLE_RESERVE = 4096  # stage/mode, <=128-byte operation, <=300-character error, choice revision, echo flag
 MAX_PRUNED_BYTES = 4096
 QUEUE_TABLE_BYTES = 16 * 1024
-# State has no fixed width: it sizes to its short plain captions (widest cell, at most a third of the
-# table; relay-105 follow-up), so the message preview keeps the room at narrow widths.
-QUEUE_COLUMNS = [{'sortable': True}, {'width': 'fill', 'min_width': 8, 'sortable': True},
+# State is sized per publication to the widest caption actually shown (relay-105 follow-up):
+# never truncating a plain state word, never wider than it needs, so the message keeps the room.
+QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'min_width': 8, 'sortable': True},
                  {'width': 7, 'priority': 1, 'sortable': True}]
 RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript message (no expiry timer); '
                   f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
@@ -30,6 +30,14 @@ CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending',
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
             'supplied': 'Provided as context', 'unknown': 'Not confirmed',
             'rejected': 'Failed', 'choosing': 'Waiting', 'cancelled': 'Cancelled'}
+def queue_columns(rows):
+    """QUEUE_COLUMNS with State as wide as its widest shown caption (at least the "State" label)."""
+    captions = [row['columns'][0] for row in rows if isinstance(row.get('columns'), list) and row['columns']]
+    columns = copy.deepcopy(QUEUE_COLUMNS)
+    columns[0]['width'] = max([len('State'), *map(len, captions)])
+    return columns
+
+
 MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome'))
 
 
@@ -284,7 +292,7 @@ class SendQueue:
         unconfirmed = sum(r['stage'] == 'unknown' for r in records)
         return [{'id': 'send-queue', 'pin': 'bottom', 'text': f'Queue · {len(records)}' +
                  (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
-                 'child_table': {'columns': QUEUE_COLUMNS, 'max_width': 128},
+                 'child_table': {'columns': queue_columns(children), 'max_width': 128},
                  'children': [{'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time · Action',
                                'columns': ['State', 'Message', 'Time'], 'detail': 'Action',
                                'style': 'heading', 'focusable': False, 'table_header': True}] + children}]

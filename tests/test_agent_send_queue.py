@@ -33,13 +33,15 @@ class SendQueueTests(unittest.TestCase):
         # columns. State sizes to its (short, plain) captions and never exceeds the longest one
         # a pinned row can show; the message keeps its min_width.
         import agent_send_queue as queue
-        state, message = queue.QUEUE_COLUMNS[0], queue.QUEUE_COLUMNS[1]
-        pinned = {'Queued', 'Sending', 'Accepted', 'Delivered', 'Not confirmed', 'Failed', 'Waiting'}
-        self.assertTrue(pinned <= set(queue.CAPTIONS.values()) | {'Waiting', 'Not confirmed'})
-        width = state.get('width')
-        self.assertTrue(width is None or (isinstance(width, int) and width <= max(map(len, pinned))), state)
-        self.assertEqual(message.get('width'), 'fill')
-        self.assertGreaterEqual(message.get('min_width', 0), 8)
+        rows = [{'columns': [caption, 'preview', '—']} for caption in ('Queued', 'Waiting')]
+        columns = queue.queue_columns(rows)
+        self.assertEqual(columns[0]['width'], len('Waiting'), 'State fits the widest shown caption, no wider')
+        self.assertEqual(queue.queue_columns([{'columns': ['Not confirmed', 'p', '—']}])[0]['width'],
+                         len('Not confirmed'), 'a plain state word is never truncated')
+        self.assertEqual(queue.queue_columns([])[0]['width'], len('State'))
+        self.assertEqual(columns[1]['width'], 'fill')
+        self.assertGreaterEqual(columns[1]['min_width'], 8)
+        self.assertEqual(queue.QUEUE_COLUMNS[0]['width'], 16, 'the module default is not mutated')
 
     def test_relay100_unmatched_acceptance_uses_plain_words_without_claiming_delivery(self):
         record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')

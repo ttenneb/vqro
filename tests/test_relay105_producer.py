@@ -196,9 +196,10 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertNotIn('priority', columns[1], 'Message must not be the dropped column')
         rows = [{'item': row} for row in group['children'] if 'columns' in row]
         # Acceptance's 40-column pane leaves 26 cells for columns after chrome/actions:
-        # the previous fixed 16/7 plus two gaps squeezed Message to one cell.
+        # the previous fixed 16/7 plus two gaps squeezed Message to one cell. State now sizes to
+        # its widest shown caption ("Queued"), so Message and Time both fit (follow-up c).
         widths = model.column_widths(columns, rows, 40 - 14)
-        self.assertEqual(widths, [16, 9, 0])
+        self.assertEqual(widths, [len('Queued'), 11, 7])
         self.assertGreaterEqual(widths[1], 8)
         wide = model.column_widths(columns, rows, 80 - 14)
         self.assertEqual(wide[2], 7, 'Time returns when it fits without squeezing Message')
