@@ -20,6 +20,8 @@ and makes it the shared default where new windows open (`workspace/active`), cre
 the folder the first time. The
 layout's settings (`doc/layout/<name>` = {cwd, title}) say which folder it starts in; tabs, panes and the
 Pi launcher read that, never this extension. Terminals not in any workspace stay in the `main` layout.
+Scripts can ensure an unopened folder has empty tabs and cwd/title for placement using
+`workspaces.open {path, materialize:true}`: no shell, selection or focus change; existing tabs stay untouched.
 Removing a workspace removes only layouts no remaining entry owns, never its terminals: they keep
 running and stay reachable from the sidebar and the resource chooser. Removing multiple owned layouts
 asks first; script confirmation must carry the observed scope guard. only_this:true unregisters
@@ -513,19 +515,41 @@ def frame(node, tabs):
     return out
 
 
-def create(name, cwd, label, resource, args=None):
-    """Ops for a new layout `name` with one tab showing `resource`, started in `cwd`, and selected."""
-    view = f"term-{resource['id']}"
+def create_layout(name, cwd, label, tabs, args=None):
+    """New layout/settings ops only; callers own any execution and selection."""
     active = ext.context_layout(args)  # the invoking window's layout lends its panels (the sidebar)
-    tabs = {"tabs": [{"title": title(resource, {}), "node": {"view": view}}], "active": 0}
-    ops = [] if ext.value(f"view/{view}") else [{"op": "set", "key": f"view/{view}", "value": {"kind": "terminal", "resource": resource["id"]}}]
     root = frame(active[2] if active else None, tabs)
     fixed_sidebar(root)
-    ops += [{"op": "set", "key": f"layout/{name}", "value": root, "expect": 0}]
+    ops = [{"op": "set", "key": f"layout/{name}", "value": root, "expect": 0}]
     settings = {k: v for k, v in (("cwd", cwd), ("title", label)) if v}
     if settings and ext.value(f"doc/layout/{name}") != settings:
         ops.append({"op": "set", "key": f"doc/layout/{name}", "value": settings, "expect": ext.version(f"doc/layout/{name}")})
-    return ops + select(name)
+    return ops
+
+
+def create(name, cwd, label, resource, args=None):
+    """Ops for a new layout `name` with one tab showing `resource`, started in `cwd`, and selected."""
+    view = f"term-{resource['id']}"
+    tabs = {"tabs": [{"title": title(resource, {}), "node": {"view": view}}], "active": 0}
+    ops = [] if ext.value(f"view/{view}") else [{"op": "set", "key": f"view/{view}", "value": {"kind": "terminal", "resource": resource["id"]}}]
+    return ops + create_layout(name, cwd, label, tabs, args) + select(name)
+
+
+def materialize_layout(name, cwd, label, args):
+    """Ensure a placement target exists, without execution, navigation or overwriting a winner."""
+    ext.fresh()
+    placeholder = [None]
+
+    def attempt():
+        if ext.value(f"layout/{name}") is not None:
+            return {"layout": name, "created": False}
+        if placeholder[0] is None:
+            # Tabs is the sole publisher/owner; this extension only references its neutral placeholder.
+            placeholder[0] = ext.invoke("tabs.placeholder", {})["tab"]
+        result = ext.apply(create_layout(name, cwd, label, {"tabs": [placeholder[0]], "active": 0}, args),
+                           f"workspaces: materialize {label}")
+        return dict(result or {}, layout=name, created=True)
+    return ext.retrying(attempt, attempts=8)
 
 
 def add_tab(name, resource):
@@ -891,15 +915,23 @@ def remove(args):
     return ext.retrying(attempt)
 
 
-@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}',
-             execution={'script': True}, description='Switch focus to a workspace folder.',
-             args_schema={'type':'object','properties':{'path':{'type':'string'}},'required':['path']},
-             examples=[{'args':{'path':'./project'}}],
-             careful='Changes focus; may open a shell when materializing missing tabs.')
+@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there; materialize:true instead ensures empty tabs + cwd/title without shell, focus or switching (args: path, materialize). Example: {"path":"./project","materialize":true}',
+             execution={'script': True},
+             description='Switch focus to a workspace folder; materialize:true only ensures its empty tabs and cwd/title.',
+             args_schema={'type':'object','properties':{'path':{'type':'string'},'materialize':{'type':'boolean'}},
+                          'required':['path']},
+             examples=[{'args':{'path':'./project','materialize':True},
+                        'description':'Placement target only: no shell, focus or switch; existing tabs stay.'},
+                       {'args':{'path':'./project'}, 'description':'Switch there, opening a shell if tabs are missing.'}],
+             careful='Changes focus; may open a shell in missing tabs. materialize:true does neither.')
 def open_workspace(args):
     path = norm(required_string(args, "path"))
+    if "materialize" in args and not isinstance(args["materialize"], bool):
+        raise VqroError("materialize must be true or false", "invalid")
     if not os.path.isdir(path):
         raise VqroError(f"not a folder: {path}", "invalid")
+    if args.get("materialize"):
+        return materialize_layout(layout_name(path), path, folder_title(path), args)
     result, _ = open_layout(layout_name(path), path, folder_title(path), args)
     return result
 

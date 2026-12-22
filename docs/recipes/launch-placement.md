@@ -18,6 +18,28 @@ path. Tabs use their tab index; splits use their child index. An empty path
 selects the root. This can target an arbitrary nested tabs group. Without a path,
 `tab` uses the first tabs group (or wraps a layout without tabs).
 
+### An unopened workspace or worktree
+
+Its layout does not exist until opened or explicitly materialized. To create an empty
+placement target without opening a shell, changing the shared workspace selection or
+moving any window's focus, run:
+
+```sh
+vqro run workspaces.open '{"path":"/observed/worktree/path","materialize":true}'
+```
+
+The result includes `layout` (the stable name) and `created` (whether this call created
+it). Empty means the tabs extension's neutral “No tabs yet” placeholder, not a shell:
+the next tab placement replaces that sole placeholder, never real tabs. Tabs must be
+available to prepare its single-owner placeholder. Read `workspace.get` for
+`layout/<returned name>` and use that observed version
+in `pi.new`'s explicit `placement`. Materialization sets the new layout's cwd/title;
+it preserves any existing tabs/settings on repeats or concurrent creation, and returns
+no client navigation directives. It does not add a workspace-list entry. Normal
+`workspaces.open` remains a switching command; opening an already-materialized empty
+layout keeps it empty. Explicit placement still returns client focus/reveal hints to
+its own caller; a separate script does not apply those hints to another open window.
+
 For `right`, `below` or `replace`, `path` must point to a view pane:
 
 ```json
