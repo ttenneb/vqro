@@ -35,9 +35,16 @@ class AdaptiveAgent(unittest.TestCase):
         fixture = Path(__file__).parent / 'fixtures/client/agent-adaptive.json'
         self.assertEqual(self.panel(), json.loads(fixture.read_text()))
 
+    def test_tall_ordinary_agent_panes_do_not_enter_collection_density_by_width(self):
+        adaptive = self.panel()['adaptive']
+        self.assertEqual(adaptive['below_rows'], 18)
+        self.assertNotIn('below_cols', adaptive,
+                         'normal-width tall panes keep boxed input, footer and full transcript')
+        self.assertEqual((adaptive['tail_rows'], adaptive['tail_group']), (10, 'agent-output'))
+
     def test_one_source_declares_profile_and_local_tail_not_a_second_composer(self):
         panel = self.panel()
-        self.assertEqual(panel['adaptive'], {'below_rows': 18, 'below_cols': 72, 'tail_rows': 10, 'tail_group': 'agent-output'})
+        self.assertEqual(panel['adaptive'], {'below_rows': 18, 'tail_rows': 10, 'tail_group': 'agent-output'})
         self.assertNotIn('presentation', panel, 'axis semantics are producer-resolved, size fitting stays local')
         self.assertEqual(panel['view_modes']['values'], {'tools': 'summary', 'thinking': 'hide', 'system': 'show'})
         rows = list(source.all_rows(panel['items']))

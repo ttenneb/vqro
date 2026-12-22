@@ -342,7 +342,6 @@
   },
   "adaptive": {
     "below_rows": 18,
-    "below_cols": 72,
     "tail_rows": 10,
     "tail_group": "agent-output"
   },

@@ -3393,7 +3393,9 @@ class Agents:
             setting = self.ext.value("doc/settings/collections")
             tail = setting.get("expanded_tail_lines") if isinstance(setting, dict) else None
             tail = tail if type(tail) is int and 1 <= tail <= 100 else 10
-            content["adaptive"] = {"below_rows": 18, "below_cols": 72, "tail_rows": tail, "tail_group": "agent-output"}
+            # Density is for short bodies, not ordinary narrow-but-tall panes:
+            # keep their boxed input, facts footer and full-height transcript.
+            content["adaptive"] = {"below_rows": 18, "tail_rows": tail, "tail_group": "agent-output"}
             content['view_modes'] = {'values': {axis: settings[axis] for axis in agent_transcript.KINDS},
                                      'conflicts': conflicts, 'occurrences': occurrences}
             # The pane menu owns settings; no per-child gear or second composer. Input
