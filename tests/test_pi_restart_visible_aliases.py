@@ -131,7 +131,9 @@ class VisibleAliases(unittest.TestCase):
         self.assertEqual(sum(method=='fake.launch' for method,_ in case.ext.calls),1)
         from agent_restart import AgentRestarts
         driver=AgentRestarts(case.ext,asynchronous=False)
-        driver.jobs['unplaced']={'job':'unplaced','state':'confirmed','agents':[dict(result,label='Original')]}
+        driver.jobs['unplaced']={'job':'unplaced','state':'confirmed',
+            'owner':case.ext.vqro.call('workspace.get',{'key':'doc/principals/owner'}),
+            'agents':[dict(result,label='Original')]}
         driver.report({'job':'unplaced'})
         primary=case.ext.live['agents-restart-report']['items'][1]
         self.assertEqual(primary['text'],'Open running agent')

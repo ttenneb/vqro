@@ -91,6 +91,8 @@ class Restart(unittest.TestCase):
             if name.startswith('coordination.notice.restart.'):
                 action = name.rsplit('.',1)[1]
                 records = self.continuity_records
+                if action == 'check':
+                    raise VqroError('No protected launch receipt in this owner-only fixture.', 'forbidden')
                 if action == 'prepare':
                     intent = 'intent:' + args['attempt']
                     records[intent] = {'state':'prepared','intent':intent,'attempt':args['attempt'],
@@ -603,7 +605,7 @@ class Restart(unittest.TestCase):
         second = self.prepare()
         self.assertNotEqual(first['ticket'], second['ticket'])
 
-    def test_only_authenticated_owner_can_prepare(self):
+    def test_nonowner_without_protected_launch_receipt_cannot_prepare(self):
         self.ext.caller_record = {'principal': 'some-agent', 'actor': 'some-agent', 'initiator': 'some-agent'}
         with self.assertRaises(VqroError): self.prepare()
 
