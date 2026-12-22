@@ -480,6 +480,19 @@ class PiRestarts:
                 and record.get('resource') == agent and record.get('host') == host
                 and record.get('session') == session)
 
+    def binding_status(self, plan, result):
+        """Whole-set observation is separate from the recorded dispatch readback."""
+        from pi_restart_bindings import remaining
+        result['bound'] = False  # a failed rescan never inherits a positive label
+        result['remaining_views'] = remaining(self.ext, plan['source'])
+        if result['remaining_views']:
+            count = len(result['remaining_views'])
+            result['binding_notice'] = (str(count) + (' other pane still shows' if count == 1 else ' other panes still show')
+                                        + ' the old agent. Check Details.')
+        else:
+            result['bound'] = result.get('bindings_committed') is True
+            result.pop('binding_notice', None)
+
     def complete(self, plan, source, answer, result):
         partial_setup = answer.get('state') == 'partial' and answer.get('setup_confirmed') is False
         if answer.get('outcome') != 'observed' or not answer.get('agent') or (answer.get('ready') is False and not partial_setup):
@@ -559,15 +572,7 @@ class PiRestarts:
                     raise
                 result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
         result.update(state='restarted', bindings_committed=True, bound=False)
-        from pi_restart_bindings import remaining
-        result['remaining_views'] = remaining(self.ext, plan['source'])
-        if result['remaining_views']:
-            count = len(result['remaining_views'])
-            result['binding_notice'] = (str(count) + (' other pane still shows' if count == 1 else ' other panes still show')
-                                        + ' the old agent. Check Details.')
-        else:
-            result['bound'] = True
-            result.pop('binding_notice', None)
+        self.binding_status(plan, result)
         result.pop('finish_host', None)
         result.pop('finish_reservation', None)
         if plan.get('open_pane') and not result.get('pane_placement'):

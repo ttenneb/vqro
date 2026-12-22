@@ -193,10 +193,59 @@ class RestartAliases(unittest.TestCase):
         driver.publish_details('race')
         self.assertIn('Panes still showing the old agent: late', str(case.ext.live['agents-restart-details']))
         for count in (3, 9999, 10000):
-            driver.jobs['race']['agents'][0]['remaining_views'] = ['late'] * count
+            for key in [key for key in case.ext.entries if key.startswith('view/label-test-')]:
+                del case.ext.entries[key]
+            for index in range(count - 1):
+                case.ext.entries['view/label-test-' + str(index)] = {'version': 1, 'value': {'resource': 'old'}}
             short = driver.pane_warning('new')[0]['short']
             self.assertLessEqual(len(short), 16)
             self.assertIn('stale panes', short)
+
+    def test_busy_fresh_recovery_keeps_stale_alias_disclosure(self):
+        import test_pi_restart_continuity as protected_fixture
+        from pi_restart import PiRestarts
+        case = protected_fixture.PiContinuityPipelineTests()
+        case.setUp(); self.addCleanup(case.doCleanups)
+        original = case.ext.apply
+        def concurrent(ops, note, **kwargs):
+            if note.startswith('pi: exact-session restart'):
+                case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/pane'])
+            return original(ops, note, **kwargs)
+        case.ext.apply = concurrent
+        first = case.execute(case.prepare()['ticket'])
+        case.ext.resources['r2']['data']['agent']['state'] = 'working'
+        case.flow = PiRestarts(case.pi)
+        recovered = case.flow.finish({'reservation': first['notices']['reservation']})
+        self.assertFalse(recovered['bound'])
+        self.assertEqual(recovered['state'], 'pending')
+        self.assertTrue(recovered['bindings_committed'])
+        self.assertEqual(recovered['remaining_views'], ['late'])
+        self.assertIn('1 other pane still shows', recovered['binding_notice'])
+        self.assertEqual(sum(method == 'fake.launch' for method, _ in case.ext.calls), 1)
+
+    def test_warning_report_survives_eviction_until_actual_stale_bindings_are_resolved(self):
+        from agent_restart import AgentRestarts
+        case = self.case(); original = case.ext.apply
+        def concurrent(ops, note, **kwargs):
+            if note.startswith('pi: exact-session restart'):
+                case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/pane'])
+            return original(ops, note, **kwargs)
+        case.ext.apply = concurrent
+        result = case.execute(case.prepare()['ticket'])
+        driver = AgentRestarts(case.ext, asynchronous=False)
+        driver.jobs['warning'] = {'job': 'warning', 'state': 'confirmed', 'agents': [
+            dict(result, label='Original', reservation='completed-reservation')]}
+        for index in range(7):
+            driver.jobs[str(index)] = {'job': str(index), 'state': 'confirmed', 'agents': []}
+        self.assertTrue(driver.pane_warning('new'))
+        driver.prepare({'resource': 'new'})
+        self.assertIn('warning', driver.jobs)
+        self.assertTrue(driver.pane_warning('new'))
+        # No stale row rewrite or new restart is needed to clear a repaired condition.
+        del case.ext.entries['view/late']
+        self.assertFalse(driver.pane_warning('new'))
+        driver.prepare({'resource': 'new'})
+        self.assertNotIn('warning', driver.jobs)
 
     def test_clean_affected_layout_is_fenced_against_a_late_ended_hint(self):
         case = self.case(); original = case.ext.apply

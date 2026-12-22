@@ -186,17 +186,23 @@ class AgentRestarts:
                 row.pop('account_choices', None)
                 row.pop('account_revision', None)
             rows.append(row)
+        with self.ext.cache_lock:
+            shown_sources = {entry['value'].get('resource') for key, entry in self.ext.entries.items()
+                             if key.startswith('view/') and isinstance(entry.get('value'), dict)
+                             and isinstance(entry['value'].get('resource'), str)}
         with self.lock:
-            # Keep completed reports bounded; never evict a live job or its tickets.
+            # Retain unresolved stale-pane reports as well as live jobs/tickets.
             if len(self.jobs) >= 8:
                 done = next((key for key, job in self.jobs.items() if all(row['state'] not in ('waiting', 'restarting')
-                    and self.reservations.get(row['resource']) != row['reservation'] for row in job['agents'])), None)
+                    and self.reservations.get(row['resource']) != row['reservation']
+                    and not (row.get('bindings_committed') and row['resource'] in shown_sources)
+                    for row in job['agents'])), None)
                 if done: del self.jobs[done]
                 else:
                     for row in rows:
                         self.release(row['resource'], row['reservation'])
                         if row.get('ticket'): self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
-                    raise VqroError('Restart job capacity reached; cancel older jobs first.', 'overloaded')
+                    raise VqroError('Restart report capacity reached; resolve stale panes or cancel waiting jobs first.', 'overloaded')
             job_id = uuid.uuid4().hex
             self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id}
         items = [{'type': 'text', 'text': 'Restart the listed agents in their existing panes. No earlier input is replayed.'},
@@ -742,15 +748,19 @@ class AgentRestarts:
     def pane_warning(self, rid):
         """Live restart status, not another binding transaction or transcript block."""
         with self.lock:
-            match = next(((job_id, copy.deepcopy(row)) for job_id, job in reversed(list(self.jobs.items()))
-                          for row in job['agents'] if row.get('agent') == rid and row.get('remaining_views')), None)
+            candidates = [(job_id, row['resource']) for job_id, job in reversed(list(self.jobs.items()))
+                          for row in job['agents'] if row.get('agent') == rid and row.get('bindings_committed')]
+        from pi_restart_bindings import remaining
+        match = next(((job_id, source, views) for job_id, source in candidates
+                      if (views := remaining(self.ext, {'id': source}, fresh=False))), None)
         if match is None:
             return []
-        job_id, row = match
-        count = len(row['remaining_views'])
+        job_id, source, views = match
+        count = len(views)
         short_count = str(count) if count < 10000 else 'Many'
-        return [{'id': 'agents:' + row['resource'] + ':restart', 'type': 'text', 'focusable': True,
-                 'display_hint': 'status', 'style': 'warn', 'text': row['binding_notice'],
+        notice = str(count) + (' other pane still shows' if count == 1 else ' other panes still show') + ' the old agent. Check Details.'
+        return [{'id': 'agents:' + source + ':restart', 'type': 'text', 'focusable': True,
+                 'display_hint': 'status', 'style': 'warn', 'text': notice,
                  'short': short_count + (' stale pane' if count == 1 else ' stale panes'),
                  'expanded': False, 'children': [{'text': 'Details', 'command': 'agents.restart.report',
                                                 'args': {'job': job_id, 'details': True}}]}]

@@ -27,8 +27,11 @@ has exited and the replacement is registering remains honest; failed/aborted res
 Alias membership is rescanned before stop and before binding; observed additions/removals refuse cleanly. These are
 per-key checks, not an atomic binding-set lock: a new alias created concurrently after the final scan can still miss
 the cut. A post-write scan reports any panes still pointing at the old agent as incomplete binding, with a count
-in the result and a compact pane status; their view names are in Details. This observation is not a lock against
-still later edits. No session-name matching or automatic repair/replay is used to hide that limitation.
+in the result and a compact pane status; their view names are in Details. Protected recovery repeats that scan
+even when the replacement is busy. Unresolved warning reports are retained within the existing eight-report limit;
+if all reports are still needed, a new preview refuses rather than silently dropping a live warning. The pane status
+tracks current bindings and clears when those stale views are removed or explicitly rebound. This observation is
+not a lock against still later edits. No session-name matching or automatic repair/replay hides that limitation.
 
 Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
 wait until fresh idle evidence is available; cancel waiting work in the report. Cancellation cannot recall an

@@ -140,9 +140,10 @@ def readback(ext, plan):
                for fence in plan.get('binding_preconditions', []))
 
 
-def remaining(ext, source):
+def remaining(ext, source, *, fresh=True):
     """Disclose post-cut additions; observation is not a binding-set lock."""
-    ext.fresh()
+    if fresh:
+        ext.fresh()
     with ext.cache_lock:
         return sorted(key[5:] for key, row in ext.entries.items() if key.startswith('view/')
                       and isinstance(row.get('value'), dict) and row['value'].get('resource') == source['id'])

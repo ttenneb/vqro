@@ -202,7 +202,8 @@ class PiRestartContinuity:
         already_bound = self.flow.binding_readback(plan, live[0]['id'], host,
                                                   (live[0].get('data') or {}).get('agent', {}).get('session'))
         result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],
-                  'stopped':True,'resumed':False,'bound':already_bound,'path':journal.get('path','observed prior restart'),
+                  'stopped':True,'resumed':False,'bound':False,'bindings_committed':already_bound,
+                  'path':journal.get('path','observed prior restart'),
                   'old_exit_evidence':'protected local spawn witness after the original exit gate',
                   'binding_attempted':journal.get('binding_attempted') is True}
         if journal.get('open_pane'):
@@ -212,11 +213,13 @@ class PiRestartContinuity:
             result.update(pane_placement='unconfirmed', notice=NOTICE +
                           ' Previous pane placement is unconfirmed and not replayed; inspect the bound agent view.')
         try:
+            if already_bound:
+                self.flow.binding_status(plan, result)
             self.flow.complete(plan, source, {'outcome':'observed','host':host,'agent':live[0]['id'],'ready':True}, result)
             result['account'] = journal.get('account_label', 'see verified public account binding')
         except Exception as error:
             result.update(state='failed',reason=str(error),error=getattr(error,'kind','unknown'))
-            if getattr(error, 'kind', None) == 'busy' and (not result.get('binding_attempted') or result.get('bound')):
+            if getattr(error, 'kind', None) == 'busy' and (not result.get('binding_attempted') or result.get('bindings_committed')):
                 # A pure observation is not a final failed attempt. Retain the
                 # protected route (also after launcher loss), never a new spawn.
                 result.update(state='pending', finish_reservation=reservation,
