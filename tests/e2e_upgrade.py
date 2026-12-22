@@ -279,10 +279,15 @@ class Upgrade:
         return self.call('workspace.apply', {'note': 'Private upgraded-workspace fixture', 'ops': ops})
 
     def checkout(self, revision, name):
+        # A private clone sharing REPO's object store (read-only alternates), never `git worktree`
+        # on the shared repository: a killed worktree add/remove left ~/Projects/vqro/.git/index.lock
+        # behind and blocked merges. Every lock this can leave lives inside the private root.
         path = self.root / name
-        subprocess.run(['git', '-C', str(REPO), 'worktree', 'add', '--detach', str(path), revision],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
         self.checkouts.append(path)
+        subprocess.run(['git', 'clone', '--shared', '--no-checkout', '--quiet', str(REPO), str(path)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
+        subprocess.run(['git', '-C', str(path), 'checkout', '--quiet', '--detach', revision],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
         return path
 
     def install(self, checkout, phase):
@@ -886,7 +891,7 @@ class Upgrade:
                 time.sleep(.05)
 
         # These stages are unconditional: native stop, scans, signals, each reap,
-        # every worktree removal and directory unfreezing cannot skip one another.
+        # every directory unfreezing and checkout removal cannot skip one another.
         for sig in (signal.SIGTERM, signal.SIGKILL):
             attempt('ownership scan', observe)
             for process in self.children:
@@ -903,13 +908,13 @@ class Upgrade:
                 attempt('child final reap', lambda p=process: p.wait(timeout=3))
         survivors = attempt('final ownership scan', lambda: owned_processes(self.root))
         attempt('survivor receipt', lambda: self.check('cleanup: no owned processes survive', survivors == {}, survivors))
-        for path in reversed(self.checkouts):
-            attempt('worktree removal ' + str(path), lambda p=path: subprocess.run(
-                ['git', '-C', str(REPO), 'worktree', 'remove', '--force', str(p)], check=True, timeout=30))
         # The installer freezes closures; never traverse the shared dependency symlink.
         directories = attempt('list frozen directories', lambda: list(os.walk(self.root, followlinks=False))) or []
         for directory, _, _ in directories:
             attempt('unfreeze ' + directory, lambda p=directory: Path(p).chmod(0o700))
+        # Private clones: removing them touches nothing outside the private root.
+        for path in reversed(self.checkouts):
+            attempt('checkout removal ' + str(path), lambda p=path: shutil.rmtree(p))
         self.check('cleanup: every teardown stage completed without errors', not errors, json.dumps(errors))
 
 
