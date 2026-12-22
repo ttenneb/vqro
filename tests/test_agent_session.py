@@ -37,6 +37,30 @@ class SessionPanel(unittest.TestCase):
         reply = handler({'resource': 'r2', **args})
         return self.core.live[reply['client']['popup']['view']]
 
+    def test_session_only_release_omits_open_and_says_so(self):
+        for state in ('live', 'finished'):
+            self.r['state'] = state
+            panel = self.open()
+            self.assertFalse(any(str(row.get('command', '')).startswith('pi.session.open') for row in walk(panel['items'])))
+            self.assertIn('Open in Pi is not offered', str(panel))
+            self.assertFalse(any(method in ('resource.spawn', 'resource.invoke') for method, _ in self.core.calls))
+
+    def test_saved_copy_remains_read_only_after_removal_and_agents_restart(self):
+        self.core.entries['doc/agent-restore/views/agents-r2'] = {'version': 10, 'value': {
+            'runtime': 'pi', 'resource': 'r2', 'session': copy.deepcopy(self.r['data']['agent']['session']), 'title': 'Saved Pi'}}
+        self.core.entries['layout/main'] = {'version': 1, 'value': {'tabs': [{'node': {'view': 'agents-r2'}}]}}
+        self.core.resources.pop('r2')
+        self.agents.event('resource.removed', {'id': 'r2'})
+        self.assertIn('agents.session', str(self.core.live['agents-r2']))
+        self.assertEqual(self.core.value('view/agents-session-r2')['kind'], 'panel')
+        for restart in (False, True):
+            if restart: self.agents = Agents(self.core)
+            panel = self.open()
+            copy_path = next(row for row in walk(panel['items']) if row.get('text') == 'Copy path')
+            self.assertEqual(copy_path['args'], {'text': FILE})
+            self.assertIn('Open in Pi is not offered', str(panel))
+            self.assertFalse(any(str(row.get('command', '')).startswith('pi.session.open') for row in walk(panel['items'])))
+
     def test_session_popup_is_declared_before_a_click(self):
         declaration = self.core.value('view/agents-session-r2')
         self.assertIsNotNone(declaration, 'clients need a known view before a popup reply')
