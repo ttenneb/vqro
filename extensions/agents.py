@@ -806,7 +806,7 @@ class Agents:
         ext.command("agents.context", 'Read your bound identity and all evidenced resource/view/layout associations (read-only). Example: {}', execution={'script': True})(lambda args: agent_context.query(ext))
         from agent_launch_wait import finish, remember
         remember(ext)
-        ext.command('agents.finish_launch', 'Finish an observed launch under your authority (host); never spawn or send a prompt')(lambda args: finish(ext, args))
+        ext.command('agents.finish_launch', 'Finish an observed launch under your authority (host); never spawn or send a prompt', execution={'script': True})(lambda args: finish(ext, args))
         for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, 'Show an agent in a tab (resource or context.resource). Example: {"resource":"r2"}'),
                                 ("refresh_history", self.refresh_history, "Refresh the agent's reported history (read-only; never resends input)"),
                                 ("bind", self.bind, "Bind an agent to an existing agent view (args: view, resource)"),

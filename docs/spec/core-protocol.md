@@ -1673,6 +1673,12 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
 - `pi.new` refuses required runtime/account choices before chooser publication, policy cursor writes or
   spawn. Layout context never overrides script interaction. Known provider conflicts keep the exact
   alternative while saying nothing launched; ordinary interactive errors keep their inline wording.
+  A Helpers placement failure **after** observed spawn instead returns the original outcome/host/agent,
+  `membership` evidence, `state:"indeterminate"` and one read-only `next` action, never a recovery popup
+  or pre-effect rejection. Interactive recovery popups remain unchanged. Deferred Pi launches name the
+  script-qualified `agents.finish_launch` → owner-fenced `pi.finish_launch` chain; it finishes only the
+  already-spawned host. Cached interactive popup requests are omitted on script receipt reads, never
+  replayed. Other launchers' finish handlers are not implicitly qualified by this Pi declaration.
 - `agents.send` requires an explicit mode in script interaction. `auto` may use its existing evidenced-idle
   start path, but cannot open a chooser; stale mode choices refuse without publication or native send.
 - `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement

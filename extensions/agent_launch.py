@@ -3,6 +3,7 @@
 Runtime selection, authentication and request-routing defaults remain launcher policy.
 """
 import copy
+import json
 import re
 import uuid
 
@@ -218,6 +219,12 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
     location = 'not newly placed; use the resource picker' if refused else 'placement unconfirmed; inspect the layout or resource picker'
     result = {'resource': resource, 'membership': {'state': 'failed', 'error': error.kind,
               'message': message, 'location': location, 'recovery': recovery}}
+    if ext.script_mode():
+        # The spawn was already observed. Return its recovery evidence, never publish a chooser
+        # or turn this into a pre-effect rejection (and never ask the caller to spawn again).
+        return dict(result, state='indeterminate', next={
+            'text': 'inspect the original delivery; do not resend.',
+            'argv': ['vqro', 'call', 'resource.list', json.dumps({'id': resource})]})
     try:
         ext.notify('Resource ' + resource + ' exists; Helpers placement failed (' + error.kind + '): ' + location + '. '
                    'Open existing resource; do not replay launch.', 'warn')
@@ -395,6 +402,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             answer['client']['close'] = True
         if membership is not None:
             answer['membership'] = membership
+        if shown and shown.get('state') == 'indeterminate':
+            answer.update(state='indeterminate', ready=False, next=shown['next'])
         if placement_result:
             answer['placement'] = placement_result['placement']
         if shown and 'replaced' in shown:
@@ -403,7 +412,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             answer['request_route'] = route
         if setup_fields is not None:
             answer.update(setup_fields())
-        answer['setup_confirmed'] = (record_confirmed and answer.get('presentation_confirmed') is not False
+        answer['setup_confirmed'] = (record_confirmed and answer.get('state') != 'indeterminate'
+                                     and answer.get('presentation_confirmed') is not False
                                      and (route or {}).get('confirmed') is not False
                                      and (answer.get('session') or {}).get('confirmed') is not False)
         import agent_launch_wait as waiting
@@ -451,6 +461,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                 **notice_fields, **({'launch_error': error} if error else {}),
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
                 **({'membership': shown['membership']} if shown and 'membership' in shown else {}),
+                **({'next': shown['next']} if shown and 'next' in shown else {}),
                 'client': (shown or {}).get('client', {})}
 
     record = launches.add(result['resource'], complete, failure, ticket=ticket, deadline=deadline, outcome=result['outcome'])

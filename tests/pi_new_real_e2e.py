@@ -129,10 +129,32 @@ class Probe(E2E):
         assert not self.boots(), 'account admission refusal spawned native Pi'
         self.log.append({'account_script_error':'PASS','interactive_account_picker':'PASS',
             'runtime_and_account_provider_refusals_no_rotation_write':'PASS','credential_access':False})
-        for row in selected:
+        for ordinal, row in enumerate(selected):
             model = row['argv'][row['argv'].index('--model')+1]
             provider = row['argv'][row['argv'].index('--provider')+1]
-            result = self.invoke({'runtime':row['name'], 'model':model, 'account':'normal', 'cwd':str(self.root/'work')})
+            launch_args = {'runtime':row['name'], 'model':model, 'account':'normal', 'cwd':str(self.root/'work')}
+            if ordinal == 0:
+                starting = self.command([str(self.args.vqro), 'call', 'command.invoke',
+                    json.dumps({'name':'pi.new','args':launch_args,'deadline_ms':5000})])
+                assert starting['state'] == 'starting' and starting['outcome'] == 'observed', starting
+                continuation = starting['finish_launch']
+                assert continuation['command'] == 'agents.finish_launch'
+                def registered():
+                    for agent in self.call('resource.list', {'host':starting['host']})['resources']:
+                        native = agent.get('data', {}).get('agent', {})
+                        current_model = native.get('session', {}).get('model', {})
+                        if (agent.get('kind') == 'agent' and agent.get('available') and current_model.get('id') == model
+                                and current_model.get('native', {}).get('provider') == provider):
+                            return agent
+                    return None
+                self.wait(registered, 'native Pi metadata before explicit strict finish', timeout=25)
+                result = self.command([str(self.args.vqro),'run',continuation['command'],json.dumps(continuation['args'])])
+                again = self.command([str(self.args.vqro),'run',continuation['command'],json.dumps(continuation['args'])])
+                assert again['state'] == 'already_set_up' and again['host'] == starting['host'], again
+                self.log.append({'changed_path':'strict pi.new starting -> agents.finish_launch -> pi.finish_launch; repeat reads receipt',
+                    'host':starting['host'],'starting':starting,'completion':result,'repeat':again,'spawn_replayed':False})
+            else:
+                result = self.invoke(launch_args)
             assert result.get('agent') and result.get('ready') is not False, result
             rid = result['agent']
             def observed():

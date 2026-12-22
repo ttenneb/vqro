@@ -6,6 +6,7 @@ Only a live, authorized command callback can consume the in-memory setup record.
 import collections
 import contextlib
 import copy
+import json
 import threading
 import time
 import weakref
@@ -139,7 +140,8 @@ class Launches:
         self.work_generation = 0
         self.wake = threading.Event()
         self.snapshot_wake = threading.Event()
-        ext.command(self.command, 'Finish your observed launch (host); never spawn or send a prompt')(self.finish)
+        ext.command(self.command, 'Finish your observed launch (host); never spawn or send a prompt',
+                    execution={'script': True} if ext.name == 'pi' else None)(self.finish)
         ext.on_event(self.event)
         # Snapshot hooks hold cache_lock: only signal an Event, never changed.
         # The RPC-free notifier is independent of potentially busy locator RPCs.
@@ -495,7 +497,9 @@ class Launches:
         self.wake.set()
         return {'host': host, 'outcome': record['outcome'], 'ready': False, 'state': 'starting', 'notice': notice, **fields,
                 'host_state': 'unknown' if unknown else 'observed',
-                'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host, 'launcher': self.ext.name}}}
+                'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host, 'launcher': self.ext.name}},
+                'next': {'text': 'finish only this already spawned host; never launch it again',
+                         'argv': ['vqro', 'run', 'agents.finish_launch', json.dumps({'host': host, 'launcher': self.ext.name})]}}
 
     def wait(self, record):
         try:
@@ -549,11 +553,16 @@ class Launches:
             else:
                 problem = setup_problem(record, 'record_unconfirmed' if returned else error_category(error))
             record['stage'] = 'partial'
+            # A completed callback may report known post-spawn placement failure. Preserve
+            # that evidence/next action when the confirmation guard archives it as partial.
+            reported = {key: copy.deepcopy(answer[key]) for key in ('membership', 'placement', 'next')
+                        if returned and key in answer}
+            state = 'indeterminate' if returned and answer.get('state') == 'indeterminate' else 'partial'
             answer = {'host': record['host']['id'], 'agent': resource['id'], 'outcome': record['outcome'],
-                      'ready': False, 'setup_confirmed': False, 'state': 'partial',
+                      'ready': False, 'setup_confirmed': False, 'state': state,
                       'notice': 'Setup cut short (' + str(getattr(error, 'kind', 'extension'))
                                 + '); some steps may have happened. No setup effect will be replayed.',
-                      **copy.deepcopy(record['progress'])}
+                      **copy.deepcopy(record['progress']), **reported}
             with self.changed:
                 self._archive(record, answer)
             self.wake.set()
@@ -570,6 +579,13 @@ class Launches:
 
     def completed_reply(self, record, host, deadline):
         answer = copy.deepcopy(record['answer'])
+        if self.ext.script_mode() and isinstance(answer.get('client'), dict) and answer['client'].get('popup'):
+            # A prior interactive attempt may have cached a recovery popup. Reading its
+            # receipt in script mode must not return that chooser or repeat any setup.
+            answer['client'].pop('popup', None)
+            answer['popup_omitted'] = True
+            answer['next'] = {'text': 'inspect the original delivery; do not resend.',
+                              'argv': ['vqro', 'call', 'resource.list', json.dumps({'id': host})]}
         if deadline - time.monotonic() <= REPLY_MARGIN:
             return dict(answer, ready=False, notice='Already attempted; callback budget exhausted before host status read.')
         try:
