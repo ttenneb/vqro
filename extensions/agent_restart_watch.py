@@ -126,7 +126,7 @@ class LegacyWatches:
         if human and (self.continuity_cut() != watch.get('confirmed_observation_generation')
                       or watch.get('confirmed_observation_instance') != self.parent.admission_instance):
             self.disarm(watch, self.lost(rid))
-            raise VqroError(watch['reason'], 'conflict')
+            raise VqroError(watch['reason'], 'conflict', data={'outcome': 'rejected', 'sent': False})
         if human and (activity(row) != watch.get('confirmed_activity')
                       or self.publications.get(rid, 0) != watch.get('confirmed_publication')):
             self.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')

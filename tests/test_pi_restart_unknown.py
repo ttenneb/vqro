@@ -261,6 +261,22 @@ class UnknownPi(unittest.TestCase):
             self.execute(plan['ticket'])
         self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
 
+    def test_degraded_at_physical_send_cut_is_known_no_stop_and_releases_source(self):
+        from unittest.mock import patch
+        plan = self.prepared()
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        guarded = self.ext.guarded_call
+        def lost(method, args, guard):
+            self.ext.degraded = 'observation continuity lost before sendall'
+            return guarded(method, args, guard)
+        self.ext.guarded_call = lost
+        with patch('pi_restart.EXIT_WAIT', 0):
+            result = self.execute(plan['ticket'])
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+        self.assertFalse(result['stop_requested'], result)
+        self.assertIn('vqro lost track of old after your confirmation', result['reason'])
+        self.assertNotIn('old', self.flow.sources)
+
     def test_activity_change_at_physical_send_cut_is_no_stop_not_a_retry(self):
         plan = self.prepared()
         self.flow.confirm_idle({'ticket': plan['ticket']})
