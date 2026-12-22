@@ -15,7 +15,10 @@ agent, arbitrary-file import, account-cutover recovery, or a promise to recover 
    Unpause accepts; a default-denied card can hide history until then.
 
 The saved configuration, account observation and original per-agent testing selection are retained, rather
-than guessed from today's defaults. Saved model/thinking are restored; settings selected in an outside Pi
+than guessed from today's defaults. Testing is off by default under D31: the current global test-unit OFF
+switch suppresses hooks even for saved `testing_enabled:true` without rewriting that saved value. Details
+says “Testing is off; hooks not restored”. While globally ON, only the saved true selection attempts hooks;
+false/unknown never becomes an opt-in. Saved model/thinking are restored; settings selected in an outside Pi
 are not inferred. Native authentication, entitlement and a subsequent model turn are not proven by opening
 history. The file's current branch/recent bounded history is loaded; divergent cached branches are not merged.
 

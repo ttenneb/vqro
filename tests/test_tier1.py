@@ -42,6 +42,7 @@ class Tier1Tests(unittest.TestCase):
             self.assertEqual(argv[0], str(self.hook))
             return run_hook([sys.executable, *argv])
         self.core = FakeCore("tier1")
+        self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': True}}], 'testing fixture opt-in')
         self.core.make_agent = False
         self.core.epoch = 'core-current'
         self.core.info = {'state_dir': str(self.state)}
@@ -134,6 +135,17 @@ class Tier1Tests(unittest.TestCase):
             with self.subTest(runtime=runtime, args=args), self.assertRaises(VqroError):
                 self.launch(runtime, **args)
         self.assertEqual(self.spawns(), [])
+
+    def test_global_off_omits_injected_testing_argv_and_selectors(self):
+        self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': False}}], 'testing off')
+        self.core.info = {'socket': '/private/core.sock', 'state_dir': '/private/core-state'}
+        with patch('tier1.testing_args', return_value=['-e', '/testing.ts', '--skill', '/testing/SKILL.md']) as select:
+            self.launch('pi')
+        params = self.spawns()[0]
+        self.assertNotIn('/testing.ts', params['argv'])
+        self.assertFalse(any(key.startswith('VQRO_TESTING_') for key in params['env']))
+        select.assert_not_called()
+        self.assertFalse((self.home / '.pi').exists())
 
     def test_pi_testing_selection_is_per_launch_and_no_profile_is_modified(self):
         self.core.info = {"socket": "/private/core.sock", "state_dir": "/private/core-state", "extension_token": "never-forward"}

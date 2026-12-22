@@ -9,7 +9,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
-from pi_testing import testing_notice, rpc_testing_launch
+from pi_testing import testing_notice, rpc_testing_launch, testing_enabled, without_testing
 from pi_restore import restore as restore_pi
 from vqro_display import label
 from vqro_placement import prepare as prepare_placement, forwarded
@@ -97,7 +97,11 @@ class Pi:
         # The local isolated launcher locates its installed package itself. Neither it nor
         # a configured host launcher injects a module path into the agent environment.
         env = account_environment(account, runtime_environment('pi', runtime))
-        testing, env = rpc_testing_launch(self.ext, EXTENSIONS, launcher, default_bridge(), env)
+        testing = []
+        if testing_enabled(self.ext):
+            testing, env = rpc_testing_launch(self.ext, EXTENSIONS, launcher, default_bridge(), env)
+        else:
+            env = without_testing(env)
         # A new agent owns its own logical work, not its launching TUI's undo scope.
         env.setdefault("VQRO_PRINCIPAL", "p:"+uuid.uuid4().hex)
         params = {"bridge": True, "name": "pi-bridge-"+uuid.uuid4().hex[:12], "argv": [*launcher, *testing, "--", *native_argv], "env": env}

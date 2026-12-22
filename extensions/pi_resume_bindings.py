@@ -114,6 +114,25 @@ class ResumePresentations:
                 panel = dict(plan['bindings'][view]['view']['value'], resource=rid, agent_binding=True,
                              agent_notice=[{'type':'text','style':'warn','text':checked['notice']}])
                 ops, preconditions = operations(self.ext, plan, record, panel)
+                # Account switches never inject testing. Preserve each pinned
+                # saved selection as intent; do not relabel it from this launch.
+                from pi_testing import testing_enabled
+                try:
+                    global_testing = testing_enabled(self.ext)
+                except VqroError:
+                    global_testing = None  # An unavailable hint cannot veto observed native/binding evidence.
+                for target, saved in plan['bindings'].items():
+                    previous = (saved['record'] or {}).get('value', {})
+                    for op in ops:
+                        if op['key'] == 'doc/agent-restore/views/' + target:
+                            if 'testing_enabled' in previous:
+                                op['value']['testing_enabled'] = copy.deepcopy(previous['testing_enabled'])
+                            else:
+                                op['value'].pop('testing_enabled', None)
+                        elif (op['key'] == 'view/' + target and global_testing
+                              and previous.get('testing_enabled') is True):
+                            op['value']['agent_notice'].append({'type': 'text', 'style': 'dim',
+                                'text': 'Testing hooks are not restored on an account switch'})
             else:
                 validate(self.ext, plan)
             current_key, entry = self.physical.read(context['source'])

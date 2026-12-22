@@ -18,6 +18,7 @@ SESSION = '01234567-89ab-4cde-8fab-0123456789ab'
 class Restart(unittest.TestCase):
     def setUp(self):
         self.ext = FakeCore('pi')
+        self.ext.entries['extension/test-unit'] = {'version': 1, 'value': {'enabled': True}}
         self.ext.epoch = 'fixture-core'
         self.native = {'v': 0, 'lifecycle': 'live', 'state': 'idle', 'epoch': 'old-epoch', 'queue': [], 'requests': [],
                        'tool_principal': 'p:original', 'caps': {'rev': 1, 'agent': {'tool_principal': 'env'}, 'agent.command': {}},
@@ -233,6 +234,32 @@ class Restart(unittest.TestCase):
         self.assertNotIn('--testing-plugin', params['argv'])
         self.assertIn('testing hooks not restored: original setting unknown', result['notice'])
         self.assertIn('testing hooks not restored: original setting unknown', str(self.ext.value('view/pane')['agent_notice']))
+
+    def test_global_off_wins_restart_without_rewriting_saved_testing_intent(self):
+        for on, saved in ((on, saved) for on in (True, False) for saved in (True, False, None)):
+            with self.subTest(global_on=on, saved=saved):
+                case = Restart()
+                case.setUp()
+                try:
+                    case.ext.entries['extension/test-unit']['value']['enabled'] = on
+                    if saved is not None:
+                        case.record['testing_enabled'] = saved
+                    before = copy.deepcopy(case.record)
+                    with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
+                               (['--testing-plugin', '/fake/testing.ts'], dict(env, VQRO_TESTING_SOCKET='private'))):
+                        prepared = case.prepare()
+                        result = case.execute(prepared['ticket'])
+                    params = next(params for name, params in case.ext.calls if name == 'fake.launch')
+                    self.assertEqual('--testing-plugin' in params['argv'], on and saved is True)
+                    self.assertEqual('VQRO_TESTING_SOCKET' in params['env'], on and saved is True)
+                    self.assertEqual(case.record, before)
+                    self.assertEqual(case.ext.value('doc/agent-restore/views/pane').get('testing_enabled'), saved)
+                    if not on:
+                        self.assertIn('Testing is off; hooks not restored', result['notice'])
+                    elif saved is None:
+                        self.assertIn('testing hooks not restored: original setting unknown', result['notice'])
+                finally:
+                    case.doCleanups()
 
     def test_observed_model_thinking_replace_configured_flags_and_load_current_testing_assets(self):
         self.record['testing_enabled'] = True

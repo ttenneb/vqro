@@ -23,9 +23,13 @@ class NormalLaunch(unittest.TestCase):
         self.snapshot['features']['testing']['admitted'] = True  # SYNTHETIC qualification only
         self.registry = {'version': 7, 'value': {'v': 2, 'profiles': [self.cut['profile']]}}
         self.calls, self.ops, self.grants, self.notices = [], [], [], []
+        self.global_testing = True
         def call(method, args):
             self.calls.append((method, copy.deepcopy(args)))
-            if method == 'workspace.get': return copy.deepcopy(self.registry)
+            if method == 'workspace.get':
+                if args.get('key') == 'extension/test-unit':
+                    return {'version': 1, 'value': {'enabled': self.global_testing}}
+                return copy.deepcopy(self.registry)
             if method == 'resource.spawn': return {'outcome': 'spawned', 'resource': {'id': 'new'}}
             raise AssertionError(method)
         self.launcher = tier1.Tier1.__new__(tier1.Tier1)
@@ -45,6 +49,23 @@ class NormalLaunch(unittest.TestCase):
         with mock.patch('agent_integrations_assets.Assets', return_value=SimpleNamespace(installed=lambda *args, **kwargs: copy.deepcopy(self.snapshot))), \
              mock.patch.object(testing, 'capture', return_value=self.context):
             return self.launcher.spawn('pi', self.cut['profile']['executable_argv'], {}, self.cut['selection']['session']['cwd'], None)
+
+    def test_global_off_refuses_testing_profile_before_spawn_without_reapproving_package(self):
+        before = copy.deepcopy(self.snapshot)
+        self.global_testing = False
+        with self.assertRaisesRegex(VqroError, 'Testing is off'):
+            self.launch()
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in self.calls))
+        self.assertEqual(self.snapshot, before)
+        self.assertEqual(self.ops, [])
+        self.assertEqual(self.grants, [])
+
+    def test_global_off_refuses_identity_resume_of_testing_profile_before_staging(self):
+        self.global_testing = False
+        with self.assertRaisesRegex(VqroError, 'Testing is off'):
+            self.launcher.prepare_package_identity(self.cut, self.state, 'private-nonce')
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in self.calls))
+        self.assertEqual(self.ops, [])
 
     def test_actual_caller_carries_verified_backend_selectors_and_package_origin_without_inbox_grant(self):
         self.launch()

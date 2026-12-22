@@ -11,13 +11,17 @@ from vqro_ext import VqroError
 
 
 class ResumeBindings(unittest.TestCase):
-    def fixture(self, automatic=False, dispatch=True):
+    def fixture(self, automatic=False, dispatch=True, testing=None, global_on=False):
         core,journal,frontend,token=consumption.ResumeConsumption().fixture(automatic=automatic)
         source=core.resources['r1']
         source.update(available=True);source.pop('exit');source['data']['agent']['lifecycle']='live'
         for view in ('selected','alias'):
             core.entries['view/'+view]={'version':1,'value':{'owner':'agents','kind':'panel','resource':'r1','title':view}}
             core.entries['doc/agent-restore/views/'+view]={'version':1,'value':{'runtime':'pi','resource':'r1','host':'terminal-1','title':view}}
+        core.entries['extension/test-unit'] = {'version': 1, 'value': {'enabled': global_on}}
+        if testing is not None:
+            for view in ('selected', 'alias'):
+                core.entries['doc/agent-restore/views/' + view]['value']['testing_enabled'] = testing
         core.entries['layout/main']={'version':1,'value':{'tabs':[
             {'title':view,'node':{'view':view}} for view in ('selected','alias')]}}
         if dispatch:
@@ -58,6 +62,23 @@ class ResumeBindings(unittest.TestCase):
         self.assertEqual(len(batches),1)
         self.assertIn('view/alias',{op['key'] for op in batches[0]})
         self.assertFalse(any(name=='agents.show' for name,_ in core.calls))
+
+    def test_account_switch_never_injects_testing_and_keeps_the_saved_selection(self):
+        note = 'Testing hooks are not restored on an account switch'
+        for on, saved in ((on, saved) for on in (True, False) for saved in (True, False, None)):
+            with self.subTest(global_on=on, saved=saved):
+                core, journal, frontend, token = self.fixture(testing=saved, global_on=on)
+                with patch('pi.launch', side_effect=lambda _ext, _params, **kw: self.launch(core, **kw)) as launch:
+                    frontend.resume({'_claim': token})
+                params = launch.call_args.args[1]
+                self.assertNotIn('--testing-plugin', params['argv'])
+                self.assertFalse(any(key.startswith('VQRO_TESTING_') for key in params['env']))
+                for view in ('selected', 'alias'):
+                    record = core.value('doc/agent-restore/views/' + view)
+                    self.assertEqual(record.get('testing_enabled'), saved)
+                    self.assertEqual('testing_enabled' in record, saved is not None)
+                    notices = core.value('view/' + view).get('agent_notice', [])
+                    self.assertEqual(any(note in row.get('text', '') for row in notices), on and saved is True)
 
     def test_stale_alias_refuses_whole_set(self):
         core,journal,frontend,token=self.fixture()

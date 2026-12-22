@@ -30,7 +30,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
-from pi_testing import testing_args, testing_environment
+from pi_testing import testing_args, testing_environment, testing_enabled, require_testing_enabled
 from vqro_display import label
 from vqro_process import background_kwargs
 from account_credentials import choose as choose_account, environment as account_environment, provider_argv, fact as account_fact, require_fresh, snapshot as account_snapshot
@@ -297,6 +297,8 @@ class Tier1:
 
     def prepare_package_identity(self, cut, root, nonce):
         """Stage a sealed common adapter plan; no native process, principal or grant."""
+        if cut['installed'].get('features', {}).get('testing', {}).get('admitted') is True:
+            require_testing_enabled(self.ext)
         from identity_restore import runtime_registry
         from identity_restore_runtime import RestoreContext
         from identity_saved_file import validate, reference
@@ -403,6 +405,8 @@ class Tier1:
             # Claim already exists. Re-read BOTH versions and exact selection AFTER preparation,
             # immediately before dispatch. No no-op writes, hidden native effect or future promise.
             unchanged(self.ext, cut, require_resume=True)
+            if package and cut['installed'].get('features', {}).get('testing', {}).get('admitted') is True:
+                require_testing_enabled(self.ext)
         except (VqroError, OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError) as error:
             raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
         with self.restore_lock:
@@ -566,6 +570,7 @@ class Tier1:
         if current != context['snapshot']:
             raise VqroError('installed package changed before launch', PRE_SPAWN_REFUSED)
         if context['testing_context'] is not None:
+            require_testing_enabled(self.ext)
             from plugin_testing_context import capture
             if capture(self.ext, HERE) != context['testing_context']:
                 raise VqroError('testing backend selection changed before launch', PRE_SPAWN_REFUSED)
@@ -615,6 +620,7 @@ class Tier1:
         env = account_environment(account, {'VQRO_PRINCIPAL': principal, 'VQRO_TIER1_LAUNCH': nonce,
                                             config_env: value['config_dir']})
         if snapshot['features']['testing']['admitted']:
+            require_testing_enabled(self.ext)
             from plugin_testing_context import capture, SELECTORS
             testing = capture(self.ext, HERE)
             env.update(dict(zip(SELECTORS, (testing['extensions_dir'], testing['state_dir'], testing['socket']))))
@@ -696,11 +702,12 @@ class Tier1:
                 metadata={key:account[key] for key in ('id','label','provider','native_provider')}
                 argv=[*argv,'-e',str(alias_plugin),'--vqro-account',
                       json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
-            testing_selected = testing_args(HERE, self.ext)
+            if testing_enabled(self.ext):
+                testing_selected = testing_args(HERE, self.ext)
             argv = [*argv, "-e", str(PI_PLUGIN), *testing_selected]
         params = {"argv": ["python3", str(RUN), "--", *argv], "name": runtime + "-" + nonce,
                   "env": account_environment(account, {"VQRO_PRINCIPAL": principal, "VQRO_TIER1_LAUNCH": nonce,
-                                                       **(testing_environment(self.ext, HERE) if runtime == "pi" else {})})}
+                                                       **(testing_environment(self.ext, HERE) if runtime == "pi" and testing_selected else {})})}
         if restoring:
             params['env']['VQRO_TIER1_RESTORE'] = '1'
         if cwd:

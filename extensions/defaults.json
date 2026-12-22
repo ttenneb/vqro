@@ -182,18 +182,21 @@
     },
     {
       "name": "test-perf",
+      "enabled": false,
       "since": 13,
       "argv": ["python3", "testing_perf.py"],
       "description": "On-demand repeated performance measurements in disposable copies; configurable limits warn, broken measurements fail."
     },
     {
       "name": "test-integration",
+      "enabled": false,
       "since": 11,
       "argv": ["python3", "testing_integration.py"],
       "description": "On-demand disposable setup copies, recovery smoke and baseline/candidate scenarios; never changes the live workspace."
     },
     {
       "name": "test-unit",
+      "enabled": false,
       "since": 10,
       "argv": ["python3", "testing_unit.py"],
       "description": "On-demand, read-only installed-extension health report, offline tests and fingerprinted receipts. No behavioural coverage."

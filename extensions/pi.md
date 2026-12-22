@@ -25,6 +25,20 @@ On first activation, existing `doc/settings/agents.runtimes` is copied to `doc/s
 
 Use the separate runtime-neutral agents extension for declared native controls, request answers and panels. No prompt is sent automatically by the launcher. Spawn/registration/tab failures report what happened without automatically repeating effects. Existing agents are unaffected by later settings changes.
 
+## Optional testing (off by default under D31)
+
+The current test-unit extension enabled declaration is read fresh at launch. Off means no managed testing
+plugin argv or selectors on new agents or Restart/restore/Reopen, including a saved true selection. Details
+says “Testing is off; hooks not restored”; saved records are not rewritten. When on, new launches opt in,
+and exact resumes use the original true/false/unknown selection. Enable test-unit in Settings → Extensions;
+this does not hot-load hooks into running agents or turn the independent Unit completion rule on.
+
+Account resume never injects hooks. With global testing on and saved true, Details says “Testing hooks are
+not restored on an account switch”. An approved native profile with sealed testing admission refuses before
+spawn while global testing is off, rather than silently changing approved bytes. Open profile settings to
+re-approve it without testing, or turn testing on. Detection, Open in Pi and the native restart guard remain
+independent of these optional hooks.
+
 ## Running-agent models
 
 Agent settings lists Pi's native `get_available_models` snapshot grouped by provider. Shared-login choices

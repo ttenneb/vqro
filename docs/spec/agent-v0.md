@@ -23,9 +23,12 @@ compensates (D10, D14). There are no per-protocol profiles; adapters are judged 
 (Pi's observed history file plus id, Codex thread id, Claude session id), cwd, backend provider,
 account binding (`account`, opaque credential `ref`, registry `revision`; null means shared login),
 model/effort, title and endpoint principal. Pi launch records also carry the actual per-launch
-`testing_enabled` selection. Exact resume restores installed testing assets/selectors only when that
-original selection is `true`; `false` stays off. Legacy records without per-agent selection evidence
-stay off and the restore result and pane notice say “testing hooks not restored: original setting unknown”.
+`testing_enabled` selection. Under D31, the freshly read `extension/test-unit` enabled declaration is the
+global switch: OFF wins for new launches and exact Restart/restore/Reopen, omitting testing assets/selectors
+without rewriting saved intent; Details says “Testing is off; hooks not restored”. While ON, an original
+`true` attempts hooks, `false` stays off, and legacy records without selection stay off with the existing
+“testing hooks not restored: original setting unknown” notice. Account switches never inject testing hooks;
+ON plus saved `true` reports “Testing hooks are not restored on an account switch”, retaining saved selection.
 A current/global default never supplies another agent's missing setting. Records are written at launch, observed native
 session-reference changes, and account/credential binding changes, not status/token/label churn.
 Binding observations keep only public account identity/reference/revision fields. In-place

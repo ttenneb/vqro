@@ -28,7 +28,7 @@ def resume_account(ext, record):
 def resume_parameters(ext, record, *, observed_model=None, settings_version=None):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
     from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
-    from pi_testing import rpc_testing_launch
+    from pi_testing import rpc_testing_launch, testing_enabled, without_testing
     entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
     if settings_version is not None and (type(settings_version) is not int or settings_version <= 0
             or not entry or entry.get('version') != settings_version):
@@ -73,13 +73,12 @@ def resume_parameters(ext, record, *, observed_model=None, settings_version=None
     env['VQRO_PRINCIPAL'] = record['principal']
     launcher = runtime.get('bridge_argv', default_bridge())
     testing = []
-    # Only this agent's recorded launch selection can enable optional hooks. A new global
-    # default or another agent's configuration cannot fill a missing legacy selection.
-    if record.get('testing_enabled') is True:
+    # Global OFF wins without rewriting the saved selection. While ON, only
+    # this exact agent's recorded selection can enable optional hooks.
+    if testing_enabled(ext) and record.get('testing_enabled') is True:
         testing, env = rpc_testing_launch(ext, EXTENSIONS, launcher, default_bridge(), env)
     else:
-        for key in ('VQRO_TESTING_SOCKET', 'VQRO_TESTING_STATE_DIR'):
-            env.pop(key, None)
+        env = without_testing(env)
     return {'bridge': True, 'provider': record['provider'], 'name': 'pi-restore-' + uuid.uuid4().hex[:12],
             'cwd': record['cwd'], 'env': env,
             'argv': [*launcher, *testing, '--', *argv]}
@@ -156,8 +155,10 @@ def restore(pi, args):
             return {'outcome': 'could_not_resume', 'resource': agent, 'host': host,
                     'reason': 'native session identity/idle state did not confirm exact resume; no input sent'}
         result = {'outcome': 'resumed', 'resource': agent, 'host': host}
-        if 'testing_enabled' not in record:
-            result['notice'] = 'testing hooks not restored: original setting unknown'
+        from pi_testing import restore_notice
+        notice = restore_notice(ext, record, params)
+        if notice:
+            result['notice'] = notice
         elif record.get('testing_enabled') is True:
             result['testing_plugin'] = actual_facts.get('testing_plugin') or {'state': 'unverified'}
         return result

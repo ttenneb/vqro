@@ -3,6 +3,51 @@ from pathlib import Path
 import sys
 
 
+OFF_NOTICE = "Testing is off; hooks not restored"
+
+
+def testing_enabled(ext):
+    """Read the current declaration, never a startup cache or asset-presence guess.
+
+    The declaration's ordinary omitted-enabled default is on; no declaration
+    means there is no enabled testing extension. Transport errors remain errors.
+    """
+    entry = ext.vqro.call("workspace.get", {"key": "extension/test-unit"})
+    value = entry.get("value") if isinstance(entry, dict) else None
+    return isinstance(value, dict) and value.get("enabled", True) is True
+
+
+def require_testing_enabled(ext):
+    """A sealed testing profile cannot be silently stripped or re-approved."""
+    if not testing_enabled(ext):
+        from vqro_ext import VqroError
+        raise VqroError('Testing is off, and this approved profile includes the testing plugin. '
+                        'Open profile settings (agent-integrations.show) to turn testing on or re-approve the profile without it.',
+                        'unavailable')
+
+
+def without_testing(env):
+    return {key: value for key, value in env.items() if not key.startswith("VQRO_TESTING_")}
+
+
+def restore_notice(ext, record, params=None):
+    # A switch changed after dispatch cannot unload hooks already requested.
+    # This read is presentation only: its failure must not turn an observed
+    # native resume into a false no-effect outcome.
+    from vqro_ext import VqroError
+    try:
+        enabled = testing_enabled(ext)
+    except VqroError:
+        enabled = None
+    # Reconstructed read-only recovery has no native argv. Its absence is not
+    # evidence that a prior launch dropped hooks; never require or replay it.
+    if enabled is False and params is not None and '--testing-plugin' not in params['argv']:
+        return OFF_NOTICE
+    if 'testing_enabled' not in record:
+        return 'testing hooks not restored: original setting unknown'
+    return None
+
+
 def testing_environment(ext, extensions_dir):
     """Bind this plugin to the managed selection, not ambient endpoint/path overrides."""
     info = getattr(ext, "info", {})

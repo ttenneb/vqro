@@ -557,9 +557,10 @@ class PiRestarts:
         if partial_setup:
             result.update(setup_confirmed=False, setup_notice=answer.get('notice'))
         result.setdefault('notice', NOTICE)
-        testing_notice = ' testing hooks not restored: original setting unknown.'
-        if 'testing_enabled' not in plan['record'] and testing_notice not in result['notice']:
-            result['notice'] += testing_notice
+        from pi_testing import restore_notice
+        testing_notice = restore_notice(self.ext, plan['record'], plan.get('params'))
+        if testing_notice and testing_notice not in result['notice']:
+            result['notice'] += ' ' + testing_notice + '.'
         notice_error = None
         try:
             result['notices'] = self.continuity.attest(plan, resumed)

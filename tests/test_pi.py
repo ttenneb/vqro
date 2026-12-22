@@ -18,6 +18,8 @@ from agent_fixture import FakeCore
 class PiTests(unittest.TestCase):
     def setUp(self):
         self.core = FakeCore("pi")
+        # Positive testing fixtures opt in explicitly; production defaults are off.
+        self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': True}}], 'testing fixture opt-in')
         self.pi = Pi(self.core)
 
     def command(self, name, **args):
@@ -115,6 +117,56 @@ class PiTests(unittest.TestCase):
             self.command("new")
             self.assertEqual(self.native()[2][1]["argv"][:6], [*host_launcher, "--testing-plugin", str(plugin)])
             self.assertEqual(len(self.native()), 3)
+
+    def test_new_testing_uses_fresh_global_declaration_not_cached_selection(self):
+        call = self.core.call
+        self.core.info = {'socket': 'private.sock', 'state_dir': '/private/state'}
+        for global_on in (False, True, False):
+            with self.subTest(global_on=global_on):
+                def fresh(method, args):
+                    if method == 'workspace.get' and args.get('key') == 'extension/test-unit':
+                        return {'version': 1, 'value': {'enabled': global_on}}
+                    return call(method, args)
+                def selected(_ext, _root, _launcher, _default, env):
+                    return ['--testing-plugin', '/installed/testing.ts'], dict(env,
+                        VQRO_TESTING_SOCKET='private.sock', VQRO_TESTING_STATE_DIR='/private/state')
+                with patch.object(self.core, 'call', side_effect=fresh), patch('pi.rpc_testing_launch', side_effect=selected) as select:
+                    result = self.command('new')
+                params = self.native()[-1][1]
+                self.assertEqual('--testing-plugin' in params['argv'], global_on)
+                self.assertEqual(any(key.startswith('VQRO_TESTING_') for key in params['env']), global_on)
+                self.assertEqual(select.call_count, int(global_on))
+                saved = self.core.value('doc/agent-restore/views/agents-' + result['agent'])
+                self.assertIs(saved['testing_enabled'], global_on)
+                if not global_on:
+                    self.assertNotIn('testing_plugin', result)
+
+    def test_testing_flag_read_failure_refuses_before_any_native_launch(self):
+        call = self.core.call
+        def unavailable(method, args):
+            if method == 'workspace.get' and args.get('key') == 'extension/test-unit':
+                raise VqroError('current testing declaration unavailable', 'disconnected')
+            return call(method, args)
+        with patch.object(self.core, 'call', side_effect=unavailable), self.assertRaises(VqroError):
+            self.command('new')
+        self.assertEqual(self.native(), [])
+
+    def test_testing_notice_cannot_unload_dispatched_hooks_or_undo_an_observed_resume(self):
+        from pi_testing import restore_notice
+        self.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': False}}], 'off after dispatch')
+        requested = {'argv': ['bridge', '--testing-plugin', '/installed/plugin.ts', '--', 'pi']}
+        self.assertIsNone(restore_notice(self.core, {'testing_enabled': True}, requested))
+        self.assertIsNone(restore_notice(self.core, {'testing_enabled': True}), 'recovery without argv cannot claim hooks were dropped')
+        with patch.object(self.core, 'call', side_effect=VqroError('lost presentation read', 'disconnected')):
+            self.assertIsNone(restore_notice(self.core, {'testing_enabled': True}, {'argv': ['bridge', '--', 'pi']}))
+
+    def test_three_testing_extensions_are_off_in_fresh_defaults(self):
+        specs = {row['name']: row for row in json.loads((Path(EXTENSIONS) / 'defaults.json').read_text())['extensions']}
+        for name in ('test-unit', 'test-integration', 'test-perf'):
+            with self.subTest(name=name):
+                self.assertIs(specs[name].get('enabled', True), False)
+        for name in ('pi', 'agents', 'agent-restore', 'accounts', 'session-observer'):
+            self.assertIs(specs[name].get('enabled', True), True)
 
     def test_new_uses_only_scoped_reads_even_for_source_cwd(self):
         self.core.resources["r88"]={"id":"r88","cwd":"/private/source"}

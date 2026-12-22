@@ -80,7 +80,18 @@ for the three bundled renames, first-install/upgrade behavior and one-transactio
 
 ## Checking your installed setup
 
-Run `vqro run test.unit` to check observed extension status, crashes, manifests, dependencies, launch paths,
+Under D31, test-unit, test-integration and test-perf are OFF in fresh defaults; their code, assets and CLI
+remain installed, and heavy checks run in `scripts/check.sh nightly`. Existing declarations and user choices
+are not forcibly migrated. Enable test-unit through Settings → Extensions (or `vqro.extension.enable` with
+`{"name":"test-unit"}`) to restore the Testing menu and opt into hooks for subsequent new Pi agents. Enable
+Integration/Performance separately for their commands. The independent require_unit rule remains opt-in.
+Global test-unit OFF suppresses hooks on new Pi launches and Restart/restore/Reopen without rewriting saved
+selection; account switches never restore hooks. Running agents keep already loaded plugin bytes until their
+next restart/restore; old agent chips may persist until an ordinary status observation. A sealed approved native
+profile that requires testing refuses before spawn while OFF; use profile settings to re-approve it without
+that feature or turn testing on. No native profiles are silently edited.
+
+With test-unit enabled, run `vqro run test.unit` to check observed extension status, crashes, manifests, dependencies, launch paths,
 log tracebacks and any installed `tests/<extension>/test_*.py` suites. `test.unit.show` reopens the last panel.
 There are no background checks. The report only reads core facts; it never restarts or changes extensions.
 UI dependency facts caused solely by the checkers' own non-rendering client labels are ignored; another

@@ -20,6 +20,7 @@ class Restore(unittest.TestCase):
                        'model': {'id': 'model', 'effort': 'high'}, 'testing_enabled': False}
         self.calls = []
         self.rows = []
+        self.global_testing = True
         self.ext = SimpleNamespace(vqro=SimpleNamespace(call=self.call), cache_lock=threading.Lock(),
                                    providers={'herdr': {'connected': True, 'capabilities': {'terminal.spawn': {'env': True}}}})
         self.pi = SimpleNamespace(ext=self.ext, initialize_request_route=lambda _: {})
@@ -27,6 +28,8 @@ class Restore(unittest.TestCase):
     def call(self, method, args):
         self.calls.append((method, args))
         if method == 'workspace.get':
+            if args['key'] == 'extension/test-unit':
+                return {'value': {'enabled': self.global_testing}, 'version': 1}
             if args['key'].startswith('doc/agent-restore/'):
                 return {'value': copy.deepcopy(self.record), 'version': 1}
             return {'value': {'runtimes': [{'name': 'pi', 'argv': ['pi', '--mode', 'rpc']}]}, 'version': 1}
@@ -63,8 +66,9 @@ class Restore(unittest.TestCase):
         self.assertEqual(self.record['incarnation'], '')
 
     def test_restore_preserves_only_the_original_testing_selection(self):
-        for original in (True, False, None):
-            with self.subTest(original=original):
+        for global_on, original in ((on, saved) for on in (True, False) for saved in (True, False, None)):
+            with self.subTest(global_on=global_on, original=original):
+                self.global_testing = global_on
                 _attempted.clear()
                 if original is None:
                     self.record.pop('testing_enabled', None)
@@ -78,11 +82,16 @@ class Restore(unittest.TestCase):
                     result = restore(self.pi, {'view': 'agent-pane', 'record': self.record})
                 self.assertEqual(result['outcome'], 'resumed')
                 params = launch.call_args.args[1]
-                self.assertEqual('--testing-plugin' in params['argv'], original is True)
-                self.assertEqual('VQRO_TESTING_SOCKET' in params['env'], original is True)
-                self.assertEqual(select.call_count, int(original is True))
-                if original is None:
+                expected = global_on and original is True
+                self.assertEqual('--testing-plugin' in params['argv'], expected)
+                self.assertEqual('VQRO_TESTING_SOCKET' in params['env'], expected)
+                self.assertEqual(select.call_count, int(expected))
+                if not global_on:
+                    self.assertEqual(result.get('notice'), 'Testing is off; hooks not restored')
+                    self.assertNotIn('testing_plugin', result)
+                elif original is None:
                     self.assertEqual(result['notice'], 'testing hooks not restored: original setting unknown')
+                self.assertEqual(self.record.get('testing_enabled'), original)
 
     def test_normal_login_restore_qualifies_the_observed_model_provider(self):
         self.record['model']['native'] = {'provider':'observed-provider'}

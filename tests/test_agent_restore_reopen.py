@@ -105,6 +105,47 @@ class ReopenTests(unittest.TestCase):
         self.assertFalse(self.attempts.rows)
         self.prepare()  # expiry does not strand a slot
 
+    def test_reopen_real_builder_obeys_global_switch_and_preserves_saved_testing_selection(self):
+        import pi_restore
+        self.addCleanup(pi_restore._attempted.clear)
+        for on, saved in ((on, saved) for on in (True, False) for saved in (True, False, None)):
+            with self.subTest(global_on=on, saved=saved):
+                pi_restore._attempted.clear()
+                case = ReopenTests()
+                case.setUp()
+                case.ext.entries['extension/test-unit'] = {'version': 1, 'value': {'enabled': on}}
+                if saved is None:
+                    case.record.pop('testing_enabled', None)
+                else:
+                    case.record['testing_enabled'] = saved
+                case.ext.entries[case.key]['value'] = copy.deepcopy(case.record)
+                _, args = case.prepare()
+                invoke = case.ext.invoke
+                launches = []
+                def launched(ext, params, **kwargs):
+                    launches.append(copy.deepcopy(params))
+                    native = copy.deepcopy(case.base.agent)
+                    native.update(id='r3', available=True)
+                    native['data']['agent']['state'] = 'idle'
+                    case.ext.resources['r3'] = native
+                    return {'host': 'r4', 'agent': 'r3'}
+                def dispatch(name, payload):
+                    if name == 'pi.restore':
+                        return pi_restore.restore(SimpleNamespace(ext=case.ext, initialize_request_route=lambda _: {}), payload)
+                    return invoke(name, payload)
+                case.ext.invoke = dispatch
+                def testing(ext, root, launcher, default, env):
+                    return ['--testing-plugin', '/private/testing.ts'], dict(env, VQRO_TESTING_SOCKET='private')
+                with mock.patch('pi_restore.launch', side_effect=launched), mock.patch(
+                        'pi_testing.rpc_testing_launch', side_effect=testing):
+                    result = case.policy.reopen_confirm(args)
+                self.assertEqual(result['state'], 'resumed', result)
+                self.assertEqual(len(launches), 1)
+                self.assertEqual('--testing-plugin' in launches[0]['argv'], on and saved is True)
+                self.assertEqual('VQRO_TESTING_SOCKET' in launches[0]['env'], on and saved is True)
+                self.assertEqual(case.ext.value(case.key).get('testing_enabled'), saved)
+                case.doCleanups()
+
     def test_confirmed_settings_version_reaches_real_pi_parameter_builder(self):
         import pi_restore
         _, args = self.prepare()
