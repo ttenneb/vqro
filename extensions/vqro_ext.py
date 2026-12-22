@@ -674,8 +674,11 @@ class Vqro:
                     reply = {"jsonrpc": "2.0", "id": msg["id"], "error": error}
                     # Fallback may omit a result that cannot be encoded, but cannot erase
                     # known effect uncertainty or turn it into a clean-rejection-looking error.
-                    compact = {'kind': kind if isinstance(kind, str) and len(kind.encode('utf-8', errors='replace')) <= 128 else 'extension',
-                               'incomplete': True}
+                    try:
+                        compact_kind = kind if isinstance(kind, str) and len(kind.encode('utf-8')) <= 128 else 'extension'
+                    except UnicodeError:
+                        compact_kind = 'extension'
+                    compact = {'kind': compact_kind, 'incomplete': True}
                     outcome = data.get('outcome')
                     if isinstance(outcome, str) and outcome in ('rejected', 'recorded', 'dispatched', 'accepted', 'observed', 'indeterminate'):
                         compact['outcome'] = outcome

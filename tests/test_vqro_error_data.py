@@ -126,6 +126,12 @@ class OutboundErrorDataTests(unittest.TestCase):
         self.assertEqual(reply['data']['kind'], 'quota')
         self.assertTrue(reply['data']['incomplete'])
 
+    def test_unencodable_kind_uses_safe_literal_without_losing_known_uncertainty(self):
+        reply = self.dispatch_error(sdk.VqroError('known effect uncertainty', '\ud800', data={'outcome':'indeterminate'}))
+        json.dumps(reply, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        self.assertEqual(reply['data'], {'kind':'extension','outcome':'indeterminate','incomplete':True,
+            'next':{'text':'inspect the original delivery; do not resend.'}})
+
     def test_exception_with_raising_string_gets_one_generic_incomplete_reply(self):
         calls = []
         class BadString(RuntimeError):
