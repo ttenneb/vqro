@@ -1326,6 +1326,24 @@ test("Stack status chip keeps caret and dot, with one/two conditions and narrow 
   }
 });
 
+test("collapsed focused children retain title focus without a body guard notice",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app"),{occurrence}=await import("./stack");
+  for(const allClosed of [true,false]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:60,height:24});
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",{presentation:"stack",id:"helpers",title:"Helpers",tabs:[{id:"first",title:"First",expanded:false,node:{view:"p"}},{id:"second",title:"Second",expanded:!allClosed,size:{cells:8},node:{view:"q"}}]});
+    a.ws.entries.set("view/p",{kind:"panel",items:[{id:"draft",type:"composer",text:"Message",prefill:"retained draft",command:"fixture.send"}]});a.ws.entries.set("view/q",{kind:"panel",items:[{text:"Other body"}]});
+    a.reconcileStackDeclarations();a.reconcileComposers();
+    a.composerOf(a.state(occurrence("main",["helpers","first"],[],"p")),m.rows(a.panelValue("p")).find(r=>r.id==="draft")!);
+    const writes:string[]=[],paint=()=>{writes.length=0;(screen as any).renderSelf({drawText(s:string){writes.push(s);},fillRect(){}});};
+    try {
+      paint();expect(a.titleFocus).toEqual({stackId:"helpers",entryId:"first"});expect(a.inputWarning).toBeNull();
+      expect(writes.some(s=>s.includes("Cannot fit panel context"))).toBe(false);
+      const key=a.keyOf(a.leaves[0]);expect(a.state(key).composers.get("draft")!.editor.string()).toBe("retained draft");
+      a.onKey({name:"right",sequence:"\x1b[C"} as any);paint();expect(a.stackStates.get(JSON.stringify(["main","helpers"]))!.expanded.get("first")).toBe(true);
+    }finally{a.spinner.finish();}
+  }
+});
+
 test("tiny Details uses title controls or Stack body fallback without losing the draft",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");
   for(const stacked of [false,true]){

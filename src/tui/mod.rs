@@ -4287,6 +4287,14 @@ impl App {
         if self.focus >= self.leaves.len() {
             self.focus = 0;
         }
+        // An initially all-collapsed collection has no body to inherit focus
+        // from. Its first visible title remains the usable expansion control.
+        if self.stack_title.is_none() && self.leaves.is_empty() {
+            self.stack_title=self.hit.stacks.iter().flat_map(|stack|&stack.entries)
+                .filter(|entry|entry.body_rows==0&&entry.title.width>0&&entry.title.height>0)
+                .min_by_key(|entry|(entry.title.y,entry.title.x))
+                .map(|entry|(entry.stack.clone(),entry.entry.clone()));
+        }
         let now = self.leaves.get(self.focus).cloned();
         if now.is_some() && now != self.focus_now {
             self.focus_last = std::mem::replace(&mut self.focus_now, now);

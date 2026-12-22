@@ -1621,6 +1621,12 @@ export class Screen extends Renderable {
     const now = leaves[a.focus]?a.keyOf(leaves[a.focus]):null;
     if (now !== null && now !== a.focusNow) { a.focusLast = a.focusNow; a.focusNow = now; }
     const focused=leaves[a.focus],stackFrame=focused?.stackId?a.stacks.get(focused.stackId):null;
+    if(!a.titleFocus&&focused?.chain)for(let i=0;i+1<focused.chain.length;i+=2) {
+      const stackId=focused.chain[i],entryId=focused.chain[i+1],frame=a.stacks.get(stackId);
+      if(frame?.entries.find(e=>e.id===entryId)?.expanded===false) {
+        frame.state.focused=entryId;frame.state.body=false;a.titleFocus={stackId,entryId};break;
+      }
+    }
     if(stackFrame&&!a.titleFocus){stackFrame.state.focused=focused.entryId;stackFrame.state.body=true;}
     a.autofocus();
     const seen = new Set<string>();

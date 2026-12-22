@@ -165,6 +165,15 @@ async fn stack_real_children_plain_titles_and_adjacent_handle() {
 }
 
 #[tokio::test]
+async fn initially_collapsed_collection_focuses_its_first_title_control() {
+    let mut app=setup();for entry in app.ws.entries.get_mut("layout/main").unwrap()["tabs"].as_array_mut().unwrap(){entry["expanded"]=json!(false);}
+    paint(&mut app,60,12);assert!(app.leaves.is_empty());
+    assert_eq!(app.stack_title.as_ref().map(|(_,id)|id.as_str()),Some("a"));
+    app.on_key(KeyEvent::new(KeyCode::Right,KeyModifiers::NONE));paint(&mut app,60,12);
+    assert!(app.hit.stacks[0].entries[0].body_rows>0,"Right expands the focused title");
+}
+
+#[tokio::test]
 async fn stack_collapse_is_not_composer_deletion() {
     let mut app = setup();
     app.ws.entries.get_mut("view/p").unwrap()["items"] = json!([{"id":"draft","type":"composer","text":"Message exact target","command":"send.exact","pin":"bottom"}]);
