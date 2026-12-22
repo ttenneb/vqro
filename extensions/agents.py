@@ -2605,9 +2605,10 @@ class Agents:
 
     def send_failure(self, record, error):
         data = error.data or {}
-        # Core/provider outcome=rejected is explicit no-effect evidence; it need not carry
-        # the SDK's local sent=False flag. Error kinds (including timeout) alone prove nothing.
-        self.send_queue.update(record, 'rejected' if data.get('outcome') == 'rejected' else 'unknown', str(error))
+        # A timeout kind alone says nothing about admission. Only explicit local no-write proof rejects.
+        proven = data.get('sent') is False and data.get('outcome') == 'rejected'
+        self.send_queue.update(record, 'rejected' if proven else 'unknown', str(error),
+                               error_kind=error.kind if proven else None)
         error.data = {**data, 'delivery': record['delivery'], 'queue_entry': record['delivery']}
 
     def _send_mode(self, r, mode, text, timing):
@@ -2773,7 +2774,8 @@ class Agents:
                                 'rejected' if result.get('outcome') == 'rejected' else
                                 'admitted' if result.get('outcome') in ('accepted', 'observed') else 'dispatched')
                         if operation_ok:
-                            self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
+                            self.send_queue.update(record, stage, (result.get('error') or {}).get('message'),
+                                                   error_kind=(result.get('error') or {}).get('kind'))
             except VqroError as error:
                 with self.lock:
                     if ((error.data or {}).get('composer_refusal') is True
@@ -2784,7 +2786,7 @@ class Agents:
                     if (error.data or {}).get('delivery') != record['delivery']:
                         self.send_queue.update(record, 'unknown' if error.kind in
                                                ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension')
-                                               else 'rejected', str(error))
+                                               else 'rejected', str(error), error_kind=error.kind)
                 if record['stage'] == 'rejected':
                     with self.lock:
                         self.publish_panel(r)

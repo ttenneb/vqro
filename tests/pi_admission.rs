@@ -238,7 +238,7 @@ async fn timed_native_preflight_delay_is_measured_until_ack() {
     let release=f.root.path().join("release");let ledger=f.root.path().join("ledger");
     let _release_on_exit=ReleaseOnDrop(release.clone());
     f.idle().await;
-    let mut ticket=f.native.submit_timed("prompt",json!({"message":"gated"}),Instant::now()+Duration::from_secs(15)).unwrap();
+    let mut ticket=f.native.submit_timed("prompt",json!({"message":"gated"}),Instant::now()+Duration::from_secs(15)).await.unwrap();
     // No detached releaser can panic while an unbounded reply wait hides its failure. Cancellation/unwind
     // drops the release guard; every ordinary error reaches close() before it is asserted.
     let workflow=tokio::time::timeout(Duration::from_secs(20),async {

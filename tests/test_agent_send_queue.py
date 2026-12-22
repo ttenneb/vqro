@@ -291,6 +291,39 @@ class SendQueueTests(unittest.TestCase):
         self.assertGreaterEqual(columns[1]['min_width'], 8)
         self.assertEqual(queue.QUEUE_COLUMNS[0]['width'], 16, 'the module default is not mutated')
 
+    def test_pre_admission_startup_refusal_keeps_plain_headline_for_outcome_and_error(self):
+        message = 'Not sent: Pi was still starting. Send again.'
+        for exception in (False, True):
+            with self.subTest(exception=exception):
+                self.setUp()
+                original = self.core.call
+                invokes = []
+                def call(method, args):
+                    if method != 'resource.invoke':
+                        return original(method, args)
+                    invokes.append(args)
+                    if exception:
+                        raise VqroError(message, 'starting', data={'sent': False, 'outcome': 'rejected'})
+                    return {'outcome': 'rejected', 'error': {'kind': 'starting', 'message': message}}
+                with mock.patch.object(self.core, 'call', side_effect=call):
+                    if exception:
+                        with self.assertRaises(VqroError):
+                            self.agents.compose(self.args())
+                    else:
+                        self.agents.compose(self.args())
+                record = next(iter(self.agents.send_queue.records.values()))
+                self.assertEqual(record['stage'], 'rejected')
+                self.assertEqual(record['error_kind'], 'starting')
+                self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], message)
+                self.assertEqual(len(invokes), 1, 'no implicit retry after pre-admission refusal')
+
+    def test_starting_kind_without_explicit_no_write_proof_stays_unknown(self):
+        record = self.agents.send_queue.admit(self.resource, 'unconfirmed message', 'start', principal='owner')
+        self.agents.send_failure(record, VqroError('unconfirmed startup response', 'starting'))
+        self.assertEqual(record['stage'], 'unknown')
+        self.assertNotIn('error_kind', record)
+        self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], '1 send not confirmed')
+
     def test_async_startup_rejection_retains_plain_reason_and_never_replays(self):
         record = self.agents.send_queue.admit(self.resource, 'first ordinary message', 'start', principal='owner')
         message = 'Not sent: Pi was still starting. Send again.'

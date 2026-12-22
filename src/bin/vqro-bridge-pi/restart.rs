@@ -93,7 +93,7 @@ pub(super) async fn dispatch(shared: &std::sync::Arc<super::Shared>, args: &Valu
     };
     shared.wake();
     let native = shared.native.get().unwrap().clone();
-    let mut ticket = match native.submit("prompt", json!({"message": message}), deadline) {
+    let mut ticket = match native.submit("prompt", json!({"message": message}), deadline).await {
         Ok(ticket) => ticket,
         Err(error) => { shared.agent.lock().unwrap().configuration_pending(false); shared.wake(); return native_failure(error); }
     };

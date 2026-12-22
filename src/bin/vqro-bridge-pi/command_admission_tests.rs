@@ -32,7 +32,7 @@ for line in sys.stdin.buffer:
     let (shared,provider,_core)=fixture_native_observed(root.path(),&argv,Some(observe)).await;
     tokio::time::timeout(Duration::from_secs(3),observed.wait_for(|stage|*stage>=1)).await.unwrap().unwrap();
     let native=shared.native.get().unwrap();
-    let mut filler=native.submit("fixture_filler",json!({"padding":"x".repeat(512*1024)}),Instant::now()+Duration::from_secs(30)).unwrap();
+    let mut filler=native.submit("fixture_filler",json!({"padding":"x".repeat(512*1024)}),Instant::now()+Duration::from_secs(30)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3),observed.wait_for(|stage|*stage>=2)).await.unwrap().unwrap();
     assert!(filler.write_begun(),"the native fixture observed an actual first byte");
     assert!(!filler.written(),"the fixture must still hold the actual native writer");

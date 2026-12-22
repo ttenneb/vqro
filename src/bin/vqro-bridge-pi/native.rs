@@ -126,18 +126,21 @@ impl Native {
     }
     #[cfg_attr(test,allow(dead_code))] // Independent native path fixtures do not publish resource facts.
     pub fn saved_guard_fact(&self)->Option<Value>{self.1.fact()}
-    fn submit_checked(&self,command:&str,args:Value,deadline:tokio::time::Instant,timed:bool)->Result<Ticket,Error>{
+    async fn submit_checked(&self,command:&str,args:Value,deadline:tokio::time::Instant,timed:bool)->Result<Ticket,Error>{
         let Some(guard)=self.1.prepare(command,&args)? else{return if timed{self.0.submit_timed(command,args,deadline)}else{self.0.submit(command,args,deadline)};};
-        let token=guard.token.clone();
-        let result=self.0.submit_guarded(command,args,deadline,guard,timed);
-        if result.is_err(){token.cancel_before_write();}result
+        // Pre-admission FIFO: no native writer slot, RPC, detached task or replay.
+        // Dropping this future drops Prepared, revokes its UNSENT token and wakes
+        // the next waiter. Metadata/abort never enter this queue.
+        guard.ready(deadline).await?;
+        guard.submit(|write|self.0.submit_guarded(command,args,deadline,write,timed))
     }
-    pub fn submit(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,false)}
+    pub async fn submit(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,false).await}
     #[cfg_attr(test,allow(dead_code))] // Production timed dispatch uses this; independent path fixtures omit diagnostics.
-    pub fn submit_timed(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,true)}
+    pub async fn submit_timed(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,true).await}
     pub async fn call(&self,command:&str,args:Value,timeout:std::time::Duration)->Result<Reply,Error>{
-        let mut ticket=self.submit(command,args,tokio::time::Instant::now()+timeout)?;
-        match tokio::time::timeout(timeout,ticket.reply()).await{
+        let deadline=tokio::time::Instant::now()+timeout;
+        let mut ticket=self.submit(command,args,deadline).await?;
+        match tokio::time::timeout_at(deadline,ticket.reply()).await{
             Ok(reply)=>reply,
             Err(_) if ticket.cancel_before_write() || !ticket.write_begun()=>Err(Error{kind:"timeout",message:"native deadline before dispatch".into(),may_have_acted:false}),
             Err(_)=>Err(Error{kind:"timeout",message:"native response deadline; outcome unknown after a write, never resent".into(),may_have_acted:true}),

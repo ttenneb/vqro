@@ -26,11 +26,17 @@ Read-only observations and existing explicit interrupt/guarded-Restart controls
 remain available. Other unwritten mutations, including queue clearing, stay fenced;
 the detector never invokes those effects automatically. A managed launch waits
 for positively reported native guard metadata rather than assuming it loaded.
-RPC metadata can arrive before that detached startup check. At the writer, an initial
-send waits at most one second for a positive check (a pending notice is not enough),
-without writing input or making another RPC. Otherwise it is refused with **“Not sent:
-Pi was still starting. Send again.”** This reason reaches the composer; only an explicit
-new send can retry. No saved-file path, failed/unsupported integration or late callback
+RPC metadata can arrive before that detached startup check. Before shared writer
+admission, an initial send waits at most one second (and never beyond its original
+deadline) for a positive check; pending is not enough. At most 32 adapter-owned UNSENT
+requests may wait, in FIFO submission order. Metadata and abort skip this readiness
+queue and can reach the writer while a send waits. Cancelling/dropping a waiting
+future immediately removes its FIFO entry, revokes its token and wakes later waiters;
+there is no detached waiter task or executable outbox. No input or extra RPC is sent
+by waiting. Otherwise it is refused with **“Not sent: Pi was still starting. Send again.”**
+This reason reaches the composer for both synchronous refusals and later receipts;
+only an explicit new send can retry. The final write still rechecks binding, positive
+readiness and the existing fresh-file/latch rules, without waiting for initial readiness. No saved-file path, failed/unsupported integration or late callback
 can bypass positive readiness. Read-only metadata/abort remain available.
 Previously acknowledged, unknown or started native work remains owned by Pi:
 **nothing stops, clears, releases or replays it.** The public hook reports only

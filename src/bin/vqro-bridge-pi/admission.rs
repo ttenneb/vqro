@@ -140,7 +140,7 @@ impl Starts {
         if let Some(arm)=arm {arm();}
         self.signals.changed.send_modify(|value|*value=value.wrapping_add(1));
         if let Some(timing) = timing.as_deref_mut() { timing.mark(vqro::send_timing::Stage::Preflight); }
-        let submitted = if timing.is_some() { self.native.submit_timed("prompt",args,deadline) } else { self.native.submit("prompt",args,deadline) };
+        let submitted = if timing.is_some() { self.native.submit_timed("prompt",args,deadline).await } else { self.native.submit("prompt",args,deadline).await };
         let mut ticket = match submitted {
             Ok(ticket)=>ticket,
             Err(error)=>{

@@ -102,7 +102,7 @@ async fn oversized_agent_end_and_other_frames_do_not_kill_pi() {
     // Exercise retained submit(), not just timeout-protected call(): the read barrier
     // must retire an omitted response even if no caller is enforcing a reply deadline.
     for command in ["oversized_response","oversized_unclassified_response"] {
-        let mut ticket=native.submit(command,json!({}),Instant::now()+Duration::from_secs(2)).unwrap();
+        let mut ticket=native.submit(command,json!({}),Instant::now()+Duration::from_secs(2)).await.unwrap();
         let error=tokio::time::timeout(Duration::from_secs(2),ticket.reply()).await
             .expect("omitted response must resolve the retained Ticket").unwrap_err();
         assert!(error.may_have_acted);assert_eq!(error.kind,"incomplete");
@@ -151,7 +151,7 @@ async fn no_ack_does_not_block_control_queries_or_replay_native_input() {
     assert!(error.message.contains("never resent"));
     assert!(error.may_have_acted);
     assert_eq!(f.native.pending(),0);
-    let mut ticket = f.native.submit("get_state",json!({}),Instant::now()+Duration::from_secs(2)).unwrap();
+    let mut ticket = f.native.submit("get_state",json!({}),Instant::now()+Duration::from_secs(2)).await.unwrap();
     assert!(ticket.id.starts_with('n'));
     assert!(ticket.reply().await.unwrap().success);
     assert!(ticket.write_begun()); assert!(ticket.written());
@@ -176,9 +176,9 @@ async fn late_reply_is_not_a_retry_or_a_second_native_write() {
 #[tokio::test]
 async fn oversized_and_expired_native_submissions_do_not_write() {
     let f = Fixture::new().await;
-    let huge = f.native.submit("prompt",json!({"message":"x".repeat(MAX_RECORD)}),Instant::now()+Duration::from_secs(2)).err().unwrap();
+    let huge = f.native.submit("prompt",json!({"message":"x".repeat(MAX_RECORD)}),Instant::now()+Duration::from_secs(2)).await.err().unwrap();
     assert_eq!(huge.kind,"too_large"); assert!(!huge.may_have_acted);
-    let expired = f.native.submit("prompt",json!({"message":"expired"}),Instant::now()).err().unwrap();
+    let expired = f.native.submit("prompt",json!({"message":"expired"}),Instant::now()).await.err().unwrap();
     assert_eq!(expired.kind,"timeout"); assert!(!expired.may_have_acted);
     f.native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap();
     assert!(f.ledger().iter().all(|record|record["type"]!="prompt"));
@@ -189,11 +189,11 @@ async fn oversized_and_expired_native_submissions_do_not_write() {
 async fn queued_ticket_cancel_is_definite_but_started_write_is_not() {
     let f = Fixture::new().await;
     f.native.call("pause_read",json!({}),Duration::from_secs(2)).await.unwrap();
-    let big = f.native.submit("prompt",json!({"message":"x".repeat(900_000)}),Instant::now()+Duration::from_secs(3)).unwrap();
+    let big = f.native.submit("prompt",json!({"message":"x".repeat(900_000)}),Instant::now()+Duration::from_secs(3)).await.unwrap();
     let start = Instant::now();
     while !big.write_begun() && start.elapsed()<Duration::from_secs(1) { tokio::time::sleep(Duration::from_millis(1)).await; }
     assert!(big.write_begun()); assert!(!big.cancel_before_write());
-    let small = f.native.submit("prompt",json!({"message":"cancel-before-write"}),Instant::now()+Duration::from_secs(2)).unwrap();
+    let small = f.native.submit("prompt",json!({"message":"cancel-before-write"}),Instant::now()+Duration::from_secs(2)).await.unwrap();
     assert!(small.cancel_before_write());
     assert!(!small.write_begun());
     f.close().await;
@@ -214,7 +214,7 @@ async fn malformed_or_mismatched_native_records_end_owned_runtime() {
 #[tokio::test]
 async fn inherited_pipe_does_not_hide_exit_or_lose_partial_framing() {
     let f = Fixture::new().await;
-    let mut ticket = f.native.submit("split_exit",json!({}),Instant::now()+Duration::from_secs(2)).unwrap();
+    let mut ticket = f.native.submit("split_exit",json!({}),Instant::now()+Duration::from_secs(2)).await.unwrap();
     // The descendant holds stdout and the second half until AFTER the process-exit observation.
     let exit = tokio::time::timeout(Duration::from_secs(2),f.native.exited()).await.unwrap();
     assert!(exit.success);
@@ -228,8 +228,9 @@ async fn inherited_pipe_does_not_hide_exit_or_lose_partial_framing() {
 #[tokio::test]
 async fn all_active_pending_bound_refuses_without_native_write() {
     let f = Fixture::new().await;
-    let tickets: Vec<_> = (0..32).map(|_|f.native.submit("hang",json!({}),Instant::now()+Duration::from_secs(3)).unwrap()).collect();
-    let error = f.native.submit("extra",json!({}),Instant::now()+Duration::from_secs(3)).err().unwrap();
+    let mut tickets=Vec::new();
+    for _ in 0..32{tickets.push(f.native.submit("hang",json!({}),Instant::now()+Duration::from_secs(3)).await.unwrap());}
+    let error = f.native.submit("extra",json!({}),Instant::now()+Duration::from_secs(3)).await.err().unwrap();
     assert_eq!(error.kind,"overloaded");
     f.close().await;
     assert!(f.ledger().iter().all(|record|record["type"]!="extra"));

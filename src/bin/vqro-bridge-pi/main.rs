@@ -512,7 +512,7 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
     let native=shared.native.get().unwrap();
     let command_data=match &change{Mutation::Command{command,..}=>commands::safe_result(command,&reply.data),_=>Value::Null};
     if matches!(&change,Mutation::Configure(change) if change.command=="set_model") || matches!(&change,Mutation::Command{command:"cycle_model",..}){
-        let levels=match native.submit("get_available_thinking_levels",json!({}),Instant::now()+Duration::from_secs(3)){Ok(mut ticket)=>ticket.reply().await,Err(error)=>Err(error)};
+        let levels=match native.submit("get_available_thinking_levels",json!({}),Instant::now()+Duration::from_secs(3)).await{Ok(mut ticket)=>ticket.reply().await,Err(error)=>Err(error)};
         if !matches!(levels,Ok(ref reply) if reply.success){shared.agent.lock().unwrap().configuration.observe_levels(&Value::Null);}
     }
     if let Mutation::Command{name,command,operation,epoch,..}=&change{
@@ -522,7 +522,7 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
         if !reply.success{value["error"]=json!({"message":native_message(&reply).chars().take(300).collect::<String>()});}
         shared.agent.lock().unwrap().control_result(operation,value);shared.wake();
     }
-    let read=match native.submit("get_state",json!({}),Instant::now()+Duration::from_secs(3)){
+    let read=match native.submit("get_state",json!({}),Instant::now()+Duration::from_secs(3)).await{
         Ok(mut ticket)=>ticket.reply().await,
         Err(error)=>Err(error),
     };
@@ -643,7 +643,7 @@ async fn dispatch_mutation(shared:&Arc<Shared>,provider:&Provider,mut change:Mut
     let id=change.id().to_string();let operation=change.operation().map(str::to_string);let (command,args)=change.request();
     let native=shared.native.get().unwrap();
     if let Mutation::Command{name,operation,epoch,..}=&change{shared.agent.lock().unwrap().begin_command(name,operation,epoch);shared.wake();}
-    let mut ticket=match native.submit(command,args,deadline){Ok(ticket)=>ticket,Err(error)=>{let mut agent=shared.agent.lock().unwrap();
+    let mut ticket=match native.submit(command,args,deadline).await{Ok(ticket)=>ticket,Err(error)=>{let mut agent=shared.agent.lock().unwrap();
         if let Some(operation)=change.operation(){agent.finish_command(operation);agent.control_result(operation,json!({"command":change.command_name(),"source_epoch":change.source_epoch(),"outcome":"rejected","error":{"kind":error.kind,"message":error.message}}));}
         change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return native_failure(error);}};
     if queued {
@@ -754,7 +754,7 @@ async fn direct(native:&Native,command:&str,args:Value,deadline:Instant,receipt:
 }
 async fn direct_traced(native:&Native,command:&str,args:Value,deadline:Instant,receipt:admission::Receipt,mut timing:Option<&mut vqro::send_timing::Trace>)->Admission {
     if let Some(timing)=timing.as_deref_mut(){timing.mark(vqro::send_timing::Stage::Preflight);}
-    let submitted=if timing.is_some(){native.submit_timed(command,args,deadline)}else{native.submit(command,args,deadline)};
+    let submitted=if timing.is_some(){native.submit_timed(command,args,deadline).await}else{native.submit(command,args,deadline).await};
     let mut ticket=match submitted{Ok(ticket)=>ticket,Err(error)=>{if let Some(timing)=timing{timing.mark(vqro::send_timing::Stage::Preflight);}return if error.may_have_acted{Admission::Unknown(error)}else{Admission::Refused(admission::Refusal {kind:error.kind,message:error.message})}}};
     let id=ticket.id.clone();
     if let Some(timing)=timing.as_deref_mut(){

@@ -740,8 +740,11 @@ concatenated.
   runtime acknowledgement and `inserted` only from insertion evidence. A `rejected` receipt may carry
   `error: {kind, message, source: "adapter"}` for a bounded adapter-generated pre-write diagnostic (never
   native stderr). Unknown kinds degrade to the message/ordinary failed presentation. Pi's `starting` means
-  its initial positive session check did not arrive within one second at the writer; no input was written.
-  The composer retains this reason and offers only an explicit user retry, never automatic replay. `unknown`
+  its initial positive session check did not arrive within one second before writer admission (or its
+  earlier original deadline); no input was written. Pi bounds this adapter-owned pre-admission FIFO to 32
+  UNSENT requests; metadata/abort bypass it, and cancelling its future removes the waiter/token without
+  a deferred dispatch. FIFO ownership is retained through shared writer admission. Final binding, ready
+  and fresh-file checks still apply at the actual write cut. The composer retains this reason and offers only an explicit user retry, never automatic replay. `unknown`
   or already-started work must not be described as "not sent". Guard serialization lasts until its
   existing evidenced release, not until the early provider reply. Nothing fabricates `accepted`, waits for slow
   runtime work in the compose callback, or writes the input again. Explicit command operations likewise may
