@@ -81,6 +81,9 @@ class Core(FakeCore):
         if not method.startswith('operational.'): return super().call(method,params)
         self.calls.append((method,copy.deepcopy(params)))
         if params.get('domain')=='pi-restart':
+            if method=='operational.list':
+                return {'epoch':self.epoch, 'entries':[{'key':key,'entry':copy.deepcopy(entry)}
+                        for key,entry in self.physical_entries.items()], 'next':None}
             if method=='operational.get':return {'epoch':self.epoch,'entry':copy.deepcopy(self.physical_entries.get(params['key']))}
             if method=='operational.apply':
                 op=params['ops'][0];old=self.physical_entries.get(op['key'],{})
