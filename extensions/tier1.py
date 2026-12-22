@@ -287,12 +287,21 @@ class Tier1:
             resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
         except VqroError as error:
             raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
+        testing_on = testing_enabled(self.ext) if runtime == 'pi' else False
         result = self.spawn(runtime, resumed_argv, settings, cwd, account, launcher_argv=argv, descriptor=descriptor,
-                            restoring=True, provider=record['provider'], artifact_root=artifact_root)
+                            restoring=True, provider=record['provider'], artifact_root=artifact_root,
+                            saved_testing=testing_on and record.get('testing_enabled') is True)
         observed = self.confirm_restore(result['resource'], session['id'],
                                         bundle=result.get('bundle'), launch=result.get('launch'))
+        notice = None
+        if runtime == 'pi':
+            if not testing_on:
+                notice = 'Testing is off; hooks not restored'
+            elif 'testing_enabled' not in record:
+                notice = 'testing hooks not restored: original setting unknown'
         return {**observed, "resource": result['resource'], "principal": result['principal'],
                 "cwd": observed.get('session', {}).get('cwd') or cwd,
+                **({'notice': notice} if notice else {}),
                 **({'problems': result['problems']} if result['problems'] else {})}
 
     def prepare_package_identity(self, cut, root, nonce):
@@ -653,7 +662,7 @@ class Tier1:
         if provider: params['provider'] = provider
         return nonce, principal, declaration, params
 
-    def prepare_spawn(self, runtime, argv, settings, cwd, account, *, restoring=False, provider=None, artifact_root=None):
+    def prepare_spawn(self, runtime, argv, settings, cwd, account, *, restoring=False, provider=None, artifact_root=None, saved_testing=None):
         """Build runtime wiring only. This function must never dispatch resource.spawn."""
         # herdr-core terminal names cap at 32 ASCII bytes; keep the full runtime prefix plus a fresh nonce.
         nonce, principal = uuid.uuid4().hex[:24], "p:" + uuid.uuid4().hex
@@ -702,7 +711,7 @@ class Tier1:
                 metadata={key:account[key] for key in ('id','label','provider','native_provider')}
                 argv=[*argv,'-e',str(alias_plugin),'--vqro-account',
                       json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
-            if testing_enabled(self.ext):
+            if testing_enabled(self.ext) and (not restoring or saved_testing is True):
                 testing_selected = testing_args(HERE, self.ext)
             argv = [*argv, "-e", str(PI_PLUGIN), *testing_selected]
         params = {"argv": ["python3", str(RUN), "--", *argv], "name": runtime + "-" + nonce,
@@ -763,13 +772,14 @@ class Tier1:
             params['env']['VQRO_CLAUDE_STATE'] = str(bundle['root'] / 'hook-state')
         return params
 
-    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None, artifact_root=None):
+    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None, artifact_root=None, saved_testing=None):
         """Shared one-shot launch; only preparation errors prove no terminal effect was attempted."""
         launcher = {'runtime': runtime, 'argv': list(launcher_argv if launcher_argv is not None else argv), 'cwd': cwd,
                     'account': descriptor}
         try:
             nonce, principal, declaration, params = self.prepare_spawn(runtime, argv, settings, cwd, account,
-                                                                      restoring=restoring, provider=provider, artifact_root=artifact_root)
+                                                                      restoring=restoring, provider=provider, artifact_root=artifact_root,
+                                                                      saved_testing=saved_testing)
             plugin_context = params.pop('_plugin_context', None)
             selected_testing = params.pop('_testing_selected', False)
             if plugin_context and not plugin_context['plain']:

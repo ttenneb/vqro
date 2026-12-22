@@ -362,6 +362,33 @@ class Tier1Tests(unittest.TestCase):
         self.assertIn('restore record not saved (io)', self.core.notices[-1][0])
         self.assertEqual(len(self.spawns()), 1)
 
+    def test_legacy_restore_obeys_global_and_saved_testing_matrix_without_rewriting_record(self):
+        for on, saved in ((on, saved) for on in (True, False) for saved in (True, False, None)):
+            with self.subTest(global_on=on, saved=saved):
+                case = Tier1Tests()
+                case.setUp()
+                try:
+                    case.configure(pi=['pi'])
+                    case.core.apply([{'op': 'set', 'key': 'extension/test-unit', 'value': {'enabled': on}}], 'matrix global flag')
+                    record = case.record()
+                    if saved is not None:
+                        record['testing_enabled'] = saved
+                    before = copy.deepcopy(record)
+                    with patch.object(case.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': record['session']}):
+                        result = case.restore(record)
+                    params = case.spawns()[0]
+                    selected = any('vqro-testing.ts' in arg for arg in params['argv'])
+                    self.assertEqual(selected, on and saved is True)
+                    self.assertNotIn('_testing_selected', params)
+                    self.assertEqual(record, before)
+                    if not on:
+                        self.assertIn('Testing is off; hooks not restored', result.get('notice', ''))
+                    elif saved is None:
+                        self.assertIn('testing hooks not restored: original setting unknown', result.get('notice', ''))
+                finally:
+                    case.tearDown()
+                    case.doCleanups()
+
     def test_restore_wires_fresh_native_resume_without_tabs_input_or_inbox_resume(self):
         for runtime in ('pi', 'claude'):
             with self.subTest(runtime=runtime):

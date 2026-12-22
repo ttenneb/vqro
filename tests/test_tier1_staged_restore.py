@@ -54,7 +54,7 @@ class StagedRestore(unittest.TestCase):
                 self.f.core.entries.pop('doc/agents/terminals/r1', None)  # fixture reuses r1, unlike real spawn
                 self.f.configure(**{runtime: [runtime]}, hook=str(self.f.hook))
                 with patch.object(self.f.ext, 'confirm_restore', return_value={'outcome': 'resumed'}):
-                    self.f.restore(self.f.record(runtime))
+                    self.f.restore(self.f.record(runtime, **({'testing_enabled': True} if runtime == 'pi' else {})))
                 spawn = self.f.spawns()[-1]
                 manifest = Path(spawn['env']['VQRO_TIER1_MANIFEST'])
                 bundle = manifest.parent
