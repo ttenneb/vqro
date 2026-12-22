@@ -176,7 +176,37 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def effect(self, op, args=None):
         self.effects += 1
         return await self.core.call("effect.invoke", {"effect": f"e{self.effects}", "op": "agent." + op,
-            "ref": "agent", "incarnation": "", "args": args or {}, "deadline_ms": 1000})
+            "ref": "agent", "incarnation": self.bridge.facts()['incarnation'], "args": args or {}, "deadline_ms": 1000})
+
+    async def test_native_launch_incarnation_is_nonempty_and_not_the_injected_provider_instance(self):
+        bridge = await self.start()
+        incarnation = bridge.facts()['incarnation']
+        self.assertTrue(incarnation)
+        self.assertLessEqual(len(incarnation.encode()), 256)
+        self.assertNotEqual(incarnation, bridge.provider.instance)
+        self.assertEqual(bridge.facts()['incarnation'], incarnation)
+        another = Bridge(['not-executed'], cwd=self.root.name, env={}, token='test', fallback=self.frames,
+                         provider=Provider('pi-test', 'one-process', CAPABILITIES, role='runtime', token='test'))
+        self.assertNotEqual(another.incarnation, incarnation)
+
+    async def test_empty_and_stale_incarnations_never_reach_native_input(self):
+        bridge = await self.start()
+        for index, incarnation in enumerate(('', 'previous-native-launch')):
+            refused = await self.core.call('effect.invoke', {'effect':f'stale-{index}', 'op':'agent.prompt',
+                'ref':'agent', 'incarnation':incarnation, 'args':{'message':'must-not-run'}, 'deadline_ms':1000})
+            self.assertIn('error', refused, 'stale incarnation reached native input')
+            self.assertEqual(refused['error']['data']['kind'], 'stale')
+        accepted = await bridge.pi.request('test_accepted')
+        self.assertEqual(accepted['data']['accepted'], [])
+        current = bridge.facts()['incarnation']
+        await self.core.call('effect.invoke', {'effect':'current-native', 'op':'agent.prompt',
+            'ref':'agent', 'incarnation':current, 'args':{'message':'start'}, 'deadline_ms':1000})
+        accepted = await bridge.pi.request('test_accepted')
+        self.assertEqual(accepted['data']['accepted'], ['start'])
+        self.stop.set()
+        await asyncio.wait_for(self.task, 5)
+        await self.core.wait(lambda:bool(self.core.notes('resource.gone')))
+        self.assertEqual(self.core.notes('resource.gone')[0]['params']['incarnation'], current)
 
     async def test_default_bridge_bounds_recent_effect_history_without_changing_sdk_default(self):
         bridge = Bridge(["not-executed"], cwd=self.root.name, env={}, token="test", fallback=self.frames)
@@ -315,7 +345,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await core.wait(lambda: bool(core.notes("view.publish")))
             if native_exit:
                 await core.call("effect.invoke", {"effect": "exit-test", "op": "agent.prompt",
-                    "ref": "agent", "incarnation": "", "args": {"message": "crash"}, "deadline_ms": 1000})
+                    "ref": "agent", "incarnation": core.resources['r7']['incarnation'], "args": {"message": "crash"}, "deadline_ms": 1000})
                 # communicate() would close stdin and hide the daemon reader bug.
                 await asyncio.wait_for(process.wait(), 4)
                 stderr = await process.stderr.read()
@@ -566,13 +596,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         class Stub:
             def __init__(self, failures):
                 self.generation, self.failure, self.calls, self.failures = 7, None, 0, failures
-            async def gone(self, ref, why=None):
+            async def gone(self, ref, incarnation, why=None):
                 self.calls += 1
                 if self.calls <= self.failures:
                     raise ProviderError("timeout", "answer deadline; delivery unknown")
         def bare(provider, rid="r7"):
             bridge = Bridge.__new__(Bridge)
             bridge.provider, bridge._setup, bridge.rid, bridge.connections = provider, asyncio.Lock(), rid, 1
+            bridge.incarnation = 'private-native-launch'
             bridge.failure = bridge.retirement_problem = None
             return bridge
         for failures, calls, reported in ((1, 2, False), (2, 2, True)):
@@ -624,6 +655,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await provider.connect(sock=sockets.pop(0))
         bridge = await self.start(connector=connector)
         child = bridge.pi.process.pid
+        incarnation = bridge.facts()['incarnation']
+        self.assertTrue(incarnation)
         await self.effect("prompt", {"message": "start"})
         await self.core.wait(lambda: self.core.run_facts().get("active") is True)
         old = bridge.provider
@@ -632,6 +665,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await other.wait(lambda: bool(other.notes("provider.sync")) and bool(other.notes("view.publish")))
         self.assertEqual(bridge.pi.process.pid, child)
         self.assertIsNone(bridge.pi.process.returncode)
+        self.assertEqual(other.resources['r7']['incarnation'], incarnation)
+        self.assertEqual(bridge.facts()['incarnation'], incarnation)
         self.assertTrue(other.run_facts()["active"])
         register = other.notes("provider.register")[0]["params"]
         self.assertEqual(register["token"], "resume-1")

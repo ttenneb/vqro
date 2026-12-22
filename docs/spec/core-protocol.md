@@ -1012,6 +1012,13 @@ The fake gets a random instance per start. Instance/incarnation changes retire o
 `reason: {reason: "closed"}`. Views/layouts are never rebound automatically. A disconnect instead keeps known facts
 with `available: false, stale: true`; the same instance and identity returns with its original id after fresh facts.
 
+The core preserves a provider's incarnation; it does not manufacture one from an agent's host terminal. Bundled
+Pi bridges publish a non-empty, bounded opaque identity per native launch, unchanged on core reconnect or a
+session/observation-epoch change in that process, and new after restart/restore/resume. Their effect and item-stream
+routers require the exact current value (empty/old values refuse before native dispatch); retirement reports the
+same value. Caller-selected provider instances are not native launch identities. Existing saved empty pins remain
+readable but are not silently migrated to a new launch; the usual exact-identity checks still apply.
+
 Active mappings, bounded cached-forget reservations and the monotonic allocation high-water mark are durable
 before publication. Native-retired records are dropped, not retained as a growing tombstone table. Opening old files accounts for every saved id
 (including retired and legacy records) before pruning them, so restart cannot reuse or rebind an id. Active tuple

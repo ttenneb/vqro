@@ -105,6 +105,9 @@ impl Agent {
         agent.refresh();agent
     }
     pub fn with_cwd(instance:String,signals:Arc<Signals>,cwd:String)->Self{let mut agent=Self::new(instance,signals);agent.startup.cwd(&cwd);agent.publish_startup();if cwd.len()<=4096{agent.launch_cwd=Some(cwd);}else{agent.incomplete.insert("session.cwd".into());}agent}
+    /// One bridge owns one native launch; reconnect/session changes retain this
+    /// opaque boot identity, independently of the caller's provider instance.
+    pub fn incarnation(&self)->&str{&self.boot}
     pub fn usage_revision(&self)->u64{self.usage_revision}
     fn invalidate_usage(&mut self){self.usage_revision=self.usage_revision.wrapping_add(1);self.usage=None;}
     pub fn usage_result(&mut self,epoch:&str,revision:u64,data:Option<&Value>){
@@ -178,14 +181,14 @@ impl Agent {
     }
     pub fn facts(&self,provider:&str,cwd:&str)->Value {
         let phase=match self.state() {"running"=>Some("working"),"requires_action"=>Some("blocked"),"idle" if self.completion.as_ref().is_some_and(|c|c["reason"]=="error")=>Some("error"),"idle"=>Some("idle"),_=>None};
-        let mut facts=json!({"ref":"agent","incarnation":"","kind":"agent","state":if self.exit.is_some(){"finished"}else{"live"},"name":"Pi","cwd":cwd,"exit":self.exit.as_ref().map(|exit|json!({"code":exit.code,"success":exit.success})),
+        let mut facts=json!({"ref":"agent","incarnation":self.boot,"kind":"agent","state":if self.exit.is_some(){"finished"}else{"live"},"name":"Pi","cwd":cwd,"exit":self.exit.as_ref().map(|exit|json!({"code":exit.code,"success":exit.success})),
             "status":phase.map(|phase|json!({"state":phase,"app":"pi"})),
             "data":{"agent":{"v":0,"state":self.state(),"lifecycle":if self.exit.is_some(){"ended"}else{"live"},
                 "availability":if self.exit.is_some(){None}else{self.availability.as_ref()},
                 // agent-v0 7: extensions may transform input, but Pi's command inventory does not report hooks.
                 // Keep the conservative "may" without guessing names; controlled launches without them use "none".
                 "input_transform":if self.expanders_on{json!({"state":"may","names_complete":false})}else{json!({"state":"none"})},
-                "host":{"id":format!("{}.child",self.boot),"provider":provider,"instance":self.instance,"incarnation":"","kind":"process","owns_lifecycle":true},
+                "host":{"id":format!("{}.child",self.boot),"provider":provider,"instance":self.instance,"incarnation":self.boot,"kind":"process","owns_lifecycle":true},
                 "session":if self.session_pending {None}else{self.session.as_ref()},
                 "tool_principal":if self.tool_principal_env{std::env::var("VQRO_PRINCIPAL").ok()}else{None},"epoch":self.epoch(),"caps":self.caps,"completion":self.completion,"settled":self.settled,"queue":self.queue,"requests":self.request_summaries(),"background":null,
                 "config":self.configuration.options(),"commands":self.commands.facts(),"usage":if self.session_pending || self.configuration.pending{None}else{self.usage.as_ref()},"incomplete":self.incomplete,

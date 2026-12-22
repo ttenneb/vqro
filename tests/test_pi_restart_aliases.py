@@ -114,6 +114,15 @@ class RestartAliases(unittest.TestCase):
         self.assertTrue(result['bound'])
         self.assertEqual(case.ext.value('view/elsewhere')['resource'], 'another')
 
+    def test_old_empty_incarnation_pin_never_attaches_to_a_new_native_launch(self):
+        case = self.case()
+        case.source['incarnation'] = ''
+        ticket = case.prepare()['ticket']
+        case.source['incarnation'] = 'new-native-launch'
+        with self.assertRaises(VqroError):case.execute(ticket)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in case.ext.calls))
+        self.assertEqual(case.ext.value('view/alias')['resource'], 'old')
+
     def test_source_incarnation_change_refuses_before_stop(self):
         case = self.case(); ticket = case.prepare()['ticket']
         case.source['incarnation'] = 'changed'

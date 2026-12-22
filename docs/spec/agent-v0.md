@@ -227,6 +227,17 @@ Three dimensions stay separate:
   `owns_lifecycle: true` declares that the host's end entails this endpoint's end (true for a bridge that owns its
   runtime child). Only an end event for the bound host incarnation counts; a late event from an old one does not.
 
+Bundled Pi bridges mint a non-empty opaque `resource.incarnation` for each native Pi launch, independently of
+caller-supplied provider labels or instances. It stays fixed across core reconnects and session/observation-epoch
+changes in that same process; restart, restore and account resume launch a new process and mint a new value.
+Effects and item-stream opens must name the exact current incarnation; empty or previous-launch values are
+refused before native dispatch. Retirement names that same incarnation. The native child host uses the same
+launch identity, not a platform-specific process id. Codex already qualifies its server launch by a nonce;
+Claude separately reports its endpoint boot identity and supervised native-child generation.
+
+Saved empty-incarnation metadata remains readable, without retagging or guessing. An old exact identity pin does
+not match a new non-empty launch: existing guarded restore/continuity admission must establish any successor.
+
 A **run** is an interval of foreground work, possibly started without vqro input.
 
 | Id | Meaning |

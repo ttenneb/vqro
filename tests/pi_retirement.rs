@@ -17,7 +17,7 @@ impl Core {
     }
     async fn reply(&mut self,request:&Value,result:Value){self.w.write_all(format!("{}\n",json!({"jsonrpc":"2.0","id":request["id"],"result":result})).as_bytes()).await.unwrap();self.w.flush().await.unwrap();}
 }
-fn facts(ended:bool)->Value {json!({"ref":"agent","incarnation":"","kind":"agent","state":if ended{"finished"}else{"live"},"data":{"agent":{"lifecycle":if ended{"ended"}else{"live"}},"blob":"x".repeat(2048)}})}
+fn facts(ended:bool)->Value {json!({"ref":"agent","incarnation":"private-native-launch","kind":"agent","state":if ended{"finished"}else{"live"},"data":{"agent":{"lifecycle":if ended{"ended"}else{"live"}},"blob":"x".repeat(2048)}})}
 async fn registered()->(Provider,Core) {
     let (a,b)=tokio::io::duplex(256);let (r,w)=tokio::io::split(b);let mut core=Core {r:BufReader::new(r),w};
     let mut config=Config::new("pi-test","instance",json!({"agent.stop":{}}).as_object().unwrap().clone());
@@ -49,7 +49,7 @@ async fn native_exit_while_core_is_slow_reports_gone_before_teardown() {
     let p=provider.clone();let retirement=tokio::spawn(async move{retirement::retire(&p,facts(true),"pi-test").await});
     for _ in 0..2 {assert_eq!(core.recv().await["method"],"resource.upsert");}
     let final_facts=core.recv().await;assert_eq!(final_facts["method"],"provider.sync");assert_eq!(final_facts["params"]["resources"][0]["state"],"finished");core.reply(&final_facts,json!({})).await;
-    let gone=core.recv().await;assert_eq!(gone["method"],"resource.gone");assert_eq!(gone["params"]["reason"]["reason"],"exited");assert!(gone.get("id").is_none());
+    let gone=core.recv().await;assert_eq!(gone["method"],"resource.gone");assert_eq!(gone["params"]["reason"]["reason"],"exited");assert_eq!(gone["params"]["incarnation"],facts(true)["incarnation"]);assert!(gone.get("id").is_none());
     let fence=core.recv().await;assert_eq!(fence["method"],"resource.list");assert_eq!(fence["params"]["provider"],"pi-test");assert_eq!(fence["params"]["backend_ref"],"agent");
     assert!(!retirement.is_finished(),"enqueuing gone is not a core acknowledgement");
     core.reply(&fence,json!({"resources":[]})).await;

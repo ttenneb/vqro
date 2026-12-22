@@ -251,7 +251,8 @@ async fn run()->Result<std::process::ExitCode> {
                                 request=requests.recv()=>match request {
                                     Some(Request::Effect(effect))=>{let s=shared.clone();let p=provider.clone();tokio::spawn(async move{let result=invoke(&s,&p,&effect).await;effect.respond(result);});}
                                     Some(Request::Open(open))=>{
-                                        if open.stream.r#ref!="agent" || open.stream.incarnation!="" || open.items.is_none(){open.respond(Err(ProviderError::new("unsupported","one agent item channel only")));continue;}
+                                        if open.stream.r#ref!="agent" || open.items.is_none(){open.respond(Err(ProviderError::new("unsupported","one agent item channel only")));continue;}
+                                        if open.stream.incarnation!=shared.agent.lock().unwrap().incarnation(){open.respond(Err(ProviderError::new("stale","Pi agent incarnation changed; stale stream refused")));continue;}
                                         let cursor=shared.agent.lock().unwrap().journal.open(open.items.as_ref().and_then(|items|items.get("after")));
                                         if let Some(stream)=open.respond_items(cursor.reset(),cursor.epoch()){tokio::spawn(viewer(shared.clone(),stream,cursor));}
                                     }
@@ -355,7 +356,8 @@ async fn viewer(shared:Arc<Shared>,mut stream:ProviderStream,mut cursor:ItemCurs
     }
 }
 async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->Result<Outcome,ProviderError> {
-    if effect.r#ref.as_deref()!=Some("agent") || !effect.incarnation.is_empty() {return rejected("not_found","unknown endpoint incarnation");}
+    if effect.r#ref.as_deref()!=Some("agent") {return rejected("not_found","unknown Pi endpoint");}
+    if effect.incarnation!=shared.agent.lock().unwrap().incarnation() {return rejected("stale","Pi agent incarnation changed; stale effect refused");}
     // C2 lifts root/args causal links into canonical SDK metadata while leaving args unchanged.
     // Reuse its public annotation mechanism so root-only links reach receipts without invention.
     let mut args=effect.args.clone();effect.attribution.causality.annotate(&mut args);let args=&args;

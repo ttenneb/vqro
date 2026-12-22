@@ -86,7 +86,7 @@ impl Core {
     fn view(&self)->ItemView {let mut view=ItemView::new();view.feed(&self.bytes.lock().unwrap());view}
     async fn effect(&self,id:&str,op:&str,args:Value)->Value {
         self.peer.call_with_timeout("effect.invoke",json!({"generation":1,"effect":id,"author":"client:test","actor":"test","principal":"p:test","initiator":"test",
-            "ref":"agent","incarnation":"","op":op,"args":args,"deadline_ms":3000}),Duration::from_secs(5)).await.unwrap()
+            "ref":"agent","incarnation":self.fact()["incarnation"],"op":op,"args":args,"deadline_ms":3000}),Duration::from_secs(5)).await.unwrap()
     }
 }
 
@@ -109,7 +109,7 @@ async fn resumed_bridge_with_over_cap_session_registers_projects_tail_and_contro
     let facts=core.fact();assert_eq!(facts["data"]["agent"]["session"]["id"],"long-saved-session");
     assert_eq!(facts["data"]["agent"]["queue"],json!([]));
     assert!(bridge.try_wait().unwrap().is_none());
-    let opened=core.peer.call_with_timeout("stream.open",json!({"generation":1,"stream":1,"ref":"agent","incarnation":"","channel":"items","after":null,"window_bytes":262144}),Duration::from_secs(3)).await.unwrap();
+    let opened=core.peer.call_with_timeout("stream.open",json!({"generation":1,"stream":1,"ref":"agent","incarnation":facts["incarnation"],"channel":"items","after":null,"window_bytes":262144}),Duration::from_secs(3)).await.unwrap();
     assert_eq!(opened["initial"],"reset");core.wait(|c|c.view().snapshots>=1).await;
     let view=core.view();let notice=&view.entity("notice","history").unwrap().1;
     assert_eq!(notice["text"],"Earlier messages not shown");
@@ -151,4 +151,57 @@ async fn resumed_bridge_with_over_cap_session_registers_projects_tail_and_contro
     core.effect("cleanup","agent.stop",json!({"v":0,"caps_rev":native["caps"]["rev"],"epoch":native["epoch"],"covers":["foreground","queued"]})).await;
     // agent.stop kills the owned native child: the host must not disguise that signal as success.
     assert_eq!(tokio::time::timeout(Duration::from_secs(5),bridge.wait()).await.unwrap().unwrap().code(),Some(71));
+}
+
+#[tokio::test]
+async fn real_bridge_incarnation_survives_reconnect_changes_on_relaunch_and_qualifies_account_source() {
+    use tokio::io::AsyncWriteExt;
+    let root=tempfile::tempdir().unwrap();let endpoint=root.path().join("core.sock");
+    let listener=UnixListener::bind(&endpoint).unwrap();let session=root.path().join("session.jsonl");
+    std::fs::write(&session,"{\"type\":\"session\",\"id\":\"long-saved-session\",\"version\":3}\n").unwrap();
+    let script=root.path().join("native.py");std::fs::write(&script,NATIVE).unwrap();
+    let ledger=root.path().join("ledger.jsonl");
+    let mut previous=None;
+    for launch in 0..2 {
+        let mut bridge=Command::new(env!("CARGO_BIN_EXE_vqro-bridge-pi"));
+        bridge.env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("PI_CODING_AGENT_DIR",root.path())
+            .env("PI_STARTUP_LEDGER",&ledger).env("VQRO_SOCKET",&endpoint).env("VQRO_BRIDGE_TOKEN","private-bootstrap")
+            .current_dir(root.path()).args(["--name","pi-same-label","--instance","same-label","--",test_python::python(),"-I"])
+            .arg(&script).arg("--session").arg(&session).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        let mut bridge=bridge.spawn().unwrap();let mut core=Core::accept(&listener).await;
+        core.wait(|c|c.fact()["data"]["agent"]["state"]=="idle").await;
+        let facts=core.fact();let incarnation=facts["incarnation"].as_str().expect("native incarnation string").to_owned();
+        assert!(!incarnation.is_empty() && incarnation.len()<=256);
+        assert_ne!(incarnation,"same-label");assert_ne!(previous.as_ref(),Some(&incarnation));
+        // Source admission consumes the production bridge's actual identity
+        // shape, not a non-empty incarnation manufactured by an account fake.
+        let mut source=facts.clone();source["id"]=json!("r1");
+        let mut policy=Command::new(test_python::python());
+        policy.env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").arg("-I").arg("-c")
+            .arg("import json,sys;sys.path.insert(0,sys.argv[1]);import accounts_policy;assert accounts_policy.episode(json.load(sys.stdin))")
+            .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions"))
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut policy=policy.spawn().unwrap();policy.stdin.take().unwrap().write_all(source.to_string().as_bytes()).await.unwrap();
+        let checked=policy.wait_with_output().await.unwrap();assert!(checked.status.success(),"{}",String::from_utf8_lossy(&checked.stderr));
+        for (id,stale) in [String::new(),previous.clone().unwrap_or_else(||"previous-native-launch".into())].into_iter().enumerate() {
+            let refused=core.peer.call_with_timeout("effect.invoke",json!({"generation":1,"effect":format!("stale-{launch}-{id}"),
+                "ref":"agent","incarnation":stale,"op":"agent.command","args":{},"deadline_ms":1000}),Duration::from_secs(3)).await.unwrap();
+            assert_eq!(refused["outcome"],"rejected");assert_eq!(refused["error"]["kind"],"stale");
+            assert!(core.peer.call_with_timeout("stream.open",json!({"generation":1,"stream":id+10,"ref":"agent",
+                "incarnation":stale,"channel":"items","after":null,"window_bytes":262144}),Duration::from_secs(3)).await.is_err());
+        }
+        if launch==0 {
+            drop(core);core=Core::accept(&listener).await;
+            core.wait(|c|c.fact()["data"]["agent"]["state"]=="idle").await;
+            assert_eq!(core.fact()["incarnation"],incarnation);
+        }
+        let latest=core.fact();let native=&latest["data"]["agent"];
+        core.effect("cleanup","agent.stop",json!({"v":0,"caps_rev":native["caps"]["rev"],"epoch":native["epoch"],"covers":["foreground","queued"]})).await;
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5),bridge.wait()).await.unwrap().unwrap().code(),Some(71));
+        previous=Some(incarnation);
+    }
+    let rows:Vec<Value>=std::fs::read_to_string(&ledger).unwrap().lines().map(|line|serde_json::from_str(line).unwrap()).collect();
+    let pids:std::collections::BTreeSet<u64>=rows.iter().map(|row|row["pid"].as_u64().unwrap()).collect();
+    assert_eq!(pids.len(),2,"core reconnect must not spawn another native process");
+    assert!(rows.iter().all(|row|row["type"]!="prompt"),"identity probes must not send input");
 }

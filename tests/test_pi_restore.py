@@ -55,6 +55,13 @@ class Restore(unittest.TestCase):
         self.assertEqual(launch.call_args.kwargs['show_agent']('new'), {})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.calls))
 
+    def test_saved_empty_incarnation_metadata_loads_without_retagging_or_replay(self):
+        self.record['incarnation'] = ''
+        before = copy.deepcopy(self.record)
+        self.test_exact_session_no_input_no_extra_tab()
+        self.assertEqual(self.record, before)
+        self.assertEqual(self.record['incarnation'], '')
+
     def test_restore_preserves_only_the_original_testing_selection(self):
         for original in (True, False, None):
             with self.subTest(original=original):

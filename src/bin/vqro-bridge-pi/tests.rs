@@ -412,6 +412,33 @@ async fn fixture_native_observed(root:&std::path::Path,argv:&[String],observed:O
     (shared,provider,core)
 }
 async fn dispose(shared:&Shared,provider:&Provider){let native=shared.native.get().unwrap();native.stop();tokio::time::timeout(Duration::from_secs(2),native.exited()).await.unwrap();provider.close();}
+#[test]
+fn native_launch_incarnation_is_opaque_stable_and_independent_of_provider_instance(){
+    let first=Agent::new("same-caller-instance".into(),admission::Signals::new());
+    let incarnation=first.facts("provider","/fixture")["incarnation"].as_str().unwrap().to_owned();
+    assert!(!incarnation.is_empty(),"published native launch identity must not be empty");
+    assert!(incarnation.len()<=256);
+    assert_ne!(incarnation,"same-caller-instance");
+    assert_eq!(first.facts("reconnected-provider","/fixture")["incarnation"],incarnation);
+    let next=Agent::new("same-caller-instance".into(),admission::Signals::new());
+    assert_ne!(next.facts("provider","/fixture")["incarnation"],incarnation);
+    assert_eq!(first.facts("provider","/fixture")["data"]["agent"]["host"]["incarnation"],incarnation);
+}
+#[tokio::test]
+async fn native_launch_router_refuses_empty_and_stale_before_native_write(){
+    let root=tempfile::tempdir().unwrap();let (shared,provider,mut core)=fixture(root.path(),true).await;
+    for (id,incarnation) in ["","previous-native-launch"].into_iter().enumerate(){
+        let wire=json!({"jsonrpc":"2.0","id":id,"method":"effect.invoke","params":{"generation":1,
+            "effect":format!("stale-native-{id}"),"op":"agent.command","ref":"agent","incarnation":incarnation,
+            "args":{},"deadline_ms":1000,"principal":"owner","actor":"owner","initiator":"owner"}});
+        core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
+        let Request::Effect(effect)=core.requests.as_mut().unwrap().recv().await.unwrap() else{panic!("not an effect")};
+        let result=invoke(&shared,&provider,&effect).await.unwrap();
+        assert!(matches!(result,Outcome::Rejected{ref kind,..} if kind=="stale"),"stale launch accepted: {result:?}");
+        effect.respond(Ok(result));let _=core.recv().await;
+    }
+    assert!(!root.path().join("ledger").exists());dispose(&shared,&provider).await;
+}
 #[tokio::test]
 async fn review_named_account_setter_refuses_before_native_write(){
     let root=tempfile::tempdir().unwrap();let (shared,provider,_core)=fixture(root.path(),true).await;
@@ -429,7 +456,7 @@ async fn c2_effect_identity_mismatch_is_forbidden_before_any_native_write(){
     for (index,field) in [Some("principal"),Some("actor"),Some("initiator"),None].into_iter().enumerate(){
         let mut args=json!({"v":0,"mode":"start","delivery":format!("d{index}"),"content":[{"type":"text","text":"exact literal"}],"origin":{"principal":"p:sender","actor":"extension:coord","kind":"agent","agent":"r99"},"quoted":{"label":"asserted source"}});
         if let Some(field)=field{args["origin"][field]=json!("owner");}else{args["origin"].as_object_mut().unwrap().remove("principal");args["origin"].as_object_mut().unwrap().remove("actor");}
-        let wire=json!({"jsonrpc":"2.0","id":index,"method":"effect.invoke","params":{"generation":1,"effect":format!("e{index}"),"op":"agent.send","ref":"agent","incarnation":"","args":args,"deadline_ms":2000,"principal":"p:sender","actor":"extension:coord","initiator":"p:original","cause":{"kind":"delivery","id":"original-delivery","provenance":"asserted","extra":"preserved"},"correlation":"root-only-thread"}});
+        let wire=json!({"jsonrpc":"2.0","id":index,"method":"effect.invoke","params":{"generation":1,"effect":format!("e{index}"),"op":"agent.send","ref":"agent","incarnation":shared.agent.lock().unwrap().incarnation(),"args":args,"deadline_ms":2000,"principal":"p:sender","actor":"extension:coord","initiator":"p:original","cause":{"kind":"delivery","id":"original-delivery","provenance":"asserted","extra":"preserved"},"correlation":"root-only-thread"}});
         core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();let request=core.requests.as_mut().unwrap().recv().await.unwrap();let Request::Effect(effect)=request else{panic!("not an effect")};
         let result=if field.is_none(){
             invoke_identity(&shared,&provider,&effect,&mut core,json!({"value":"actual-owner"}),json!({"resources":[]})).await
@@ -447,7 +474,7 @@ async fn injectable_frame_metadata_is_rejected_before_any_native_write(){
     let base=json!({"v":0,"mode":"start","delivery":"invalid-frame","content":[{"type":"text","text":"literal body"}],"origin":{"kind":"agent"}});
     for (index,(label,mut args)) in frame_metadata::invalid_inputs(&base).into_iter().enumerate(){
         args["delivery"]=json!(format!("invalid-frame-{index}"));
-        let wire=json!({"jsonrpc":"2.0","id":index,"method":"effect.invoke","params":{"generation":1,"effect":format!("invalid-frame-{index}"),"op":"agent.send","ref":"agent","incarnation":"","args":args,"deadline_ms":2000,"principal":"p:sender","actor":"extension:coord","initiator":"p:original"}});
+        let wire=json!({"jsonrpc":"2.0","id":index,"method":"effect.invoke","params":{"generation":1,"effect":format!("invalid-frame-{index}"),"op":"agent.send","ref":"agent","incarnation":shared.agent.lock().unwrap().incarnation(),"args":args,"deadline_ms":2000,"principal":"p:sender","actor":"extension:coord","initiator":"p:original"}});
         core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
         let request=core.requests.as_mut().unwrap().recv().await.unwrap();let Request::Effect(effect)=request else{panic!("not an effect")};
         let result=invoke_identity(&shared,&provider,&effect,&mut core,json!({"value":"other-owner"}),json!({"resources":[]})).await;
@@ -463,7 +490,7 @@ async fn injectable_frame_metadata_is_rejected_before_any_native_write(){
 async fn owner_human_effect_reaches_native_as_exact_typed_text(){
     let root=tempfile::tempdir().unwrap();let (shared,provider,mut core)=fixture(root.path(),true).await;
     let typed="  Hello?\n\n{\"literal\": true}\t  ";
-    let wire=json!({"jsonrpc":"2.0","id":99,"method":"effect.invoke","params":{"generation":1,"effect":"owner-send","op":"agent.send","ref":"agent","incarnation":"","deadline_ms":2000,
+    let wire=json!({"jsonrpc":"2.0","id":99,"method":"effect.invoke","params":{"generation":1,"effect":"owner-send","op":"agent.send","ref":"agent","incarnation":shared.agent.lock().unwrap().incarnation(),"deadline_ms":2000,
         "principal":"person:alice","actor":"extension:agents","initiator":"person:alice",
         "args":{"v":0,"mode":"start","delivery":"owner-send","origin":{"kind":"human"},"content":[{"type":"text","text":typed}]}}});
     core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
@@ -623,7 +650,7 @@ async fn setter_ack_without_matching_readback_is_only_accepted_and_waits_for_cor
 /// An agent.send through the public provider path. Native-content tests additionally observe its later
 /// receipt before inspecting native state; the returned value remains the original admission-only reply.
 async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:&str,text:&str)->Outcome{
-    let wire=json!({"jsonrpc":"2.0","id":id,"method":"effect.invoke","params":{"generation":1,"effect":format!("e{id}"),"op":"agent.send","ref":"agent","incarnation":"","deadline_ms":2000,
+    let wire=json!({"jsonrpc":"2.0","id":id,"method":"effect.invoke","params":{"generation":1,"effect":format!("e{id}"),"op":"agent.send","ref":"agent","incarnation":shared.agent.lock().unwrap().incarnation(),"deadline_ms":2000,
         "principal":"p:sender","actor":"extension:agents","initiator":"p:sender",
         "args":{"v":0,"mode":mode,"delivery":format!("d{id}"),"origin":{"kind":"agent"},"content":[{"type":"text","text":text}]}}});
     core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
@@ -902,7 +929,7 @@ async fn a_late_registered_command_name_is_refused_while_extensions_are_loaded()
     assert!(shared.agent.lock().unwrap().commands.slash_names().is_some_and(|names|!names.iter().any(|n|n=="late")),"/late is not advertised");
     // The proven owner's own plain text: the only text Pi could read as a leading /name (others are framed).
     async fn owner_send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:&str,text:&str)->Outcome{
-        let wire=json!({"jsonrpc":"2.0","id":id,"method":"effect.invoke","params":{"generation":1,"effect":format!("o{id}"),"op":"agent.send","ref":"agent","incarnation":"","deadline_ms":2000,
+        let wire=json!({"jsonrpc":"2.0","id":id,"method":"effect.invoke","params":{"generation":1,"effect":format!("o{id}"),"op":"agent.send","ref":"agent","incarnation":shared.agent.lock().unwrap().incarnation(),"deadline_ms":2000,
             "principal":"person:owner","actor":"extension:agents","initiator":"person:owner",
             "args":{"v":0,"mode":mode,"delivery":format!("o{id}"),"origin":{"kind":"human"},"content":[{"type":"text","text":text}]}}});
         core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();

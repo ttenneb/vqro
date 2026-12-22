@@ -67,6 +67,9 @@ class Bridge:
                 if not is_bridge:paths.append(entry)
             if paths:self.env["PYTHONPATH"]=os.pathsep.join(paths)
             else:self.env.pop("PYTHONPATH")
+        # One Bridge owns one native launch. Provider labels/instances may be
+        # supplied by callers; this opaque process identity never comes from them.
+        self.incarnation = uuid.uuid4().hex
         instance = str(uuid.uuid4())
         self.provider = provider or Provider("pi-" + instance, instance, CAPABILITIES, role="runtime", token=token,
                                             software={"name": "pi-rpc", "version": "unknown"},
@@ -122,7 +125,7 @@ class Bridge:
 
     def facts(self):
         snapshot = self.pi.snapshot()
-        facts = {"ref": "agent", "incarnation": "", "kind": "agent", "state": "live",
+        facts = {"ref": "agent", "incarnation": self.incarnation, "kind": "agent", "state": "live",
                 "name": "Pi", "title": "Pi RPC", "cwd": str(self.cwd),
                 "status": {"state": snapshot["status"]}, "data": {**agent_data(snapshot),
                     # Agent standard v0 section 6.3 lists (the rest of data.agent is not adopted yet).
@@ -136,8 +139,10 @@ class Bridge:
     async def _effect(self, effect, args):
         if self.closing or self.pi is None:
             raise ProviderError("unavailable", "bridge is closing")
-        if effect.ref != "agent" or effect.incarnation != "":
+        if effect.ref != "agent":
             raise ProviderError("not_found", "no matching Pi agent")
+        if effect.incarnation != self.incarnation:
+            raise ProviderError("stale", "Pi agent incarnation changed; stale effect refused")
         if effect.remaining <= 0:
             raise ProviderError("backend", "deadline expired before runtime dispatch")
         op = effect.op.removeprefix("agent.")
@@ -501,7 +506,7 @@ class Bridge:
             if provider.failure is not None:
                 return "provider disconnected: " + str(provider.failure), unknown
             try:
-                await asyncio.wait_for(provider.gone("agent", why=why), 1)
+                await asyncio.wait_for(provider.gone("agent", self.incarnation, why=why), 1)
                 return None, False  # written; the core's processing is not acknowledged
             except (TimeoutError, ProviderError) as error:
                 # A timed-out write may already have reached the core: unknown, never "not sent".
