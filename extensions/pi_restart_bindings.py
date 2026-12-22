@@ -7,19 +7,14 @@ from vqro_ext import VqroError, is_stack, views_in
 PREFIX = 'doc/agent-restore/views/'
 
 
-def shown(entries, selected=None):
-    """Placement, not a generated declaration, makes a pane an alias.
-
-    The explicit selected pane also remains in scope when it is unplaced.
-    """
+def shown(entries):
+    """Only actual layout placement makes a view a presentation alias."""
     views = {view for key, row in entries.items() if key.startswith('layout/')
              for view in views_in(row.get('value') or {})}
-    if selected is not None:
-        views.add(selected)
     return views
 
 
-def capture(ext, source, *, selected=None):
+def capture(ext, source):
     """Resource ids are incarnation-qualified by the producer's pinned identity.
 
     Missing records are pinned absent, not manufactured from another pane.
@@ -32,7 +27,7 @@ def capture(ext, source, *, selected=None):
     if current is not None and any(current.get(key) != source.get(key)
                                    for key in ('provider', 'instance', 'incarnation', 'host')):
         raise VqroError('Original agent incarnation changed; restart panes left unchanged.', 'stale')
-    visible = shown(entries, selected)
+    visible = shown(entries)
     bindings = {}
     for key, row in entries.items():
         value = row.get('value')
@@ -84,7 +79,7 @@ def validate(ext, plan):
     pinned = plan.get('bindings')
     if pinned is None:  # protected pre-upgrade attempts retain their original one-pane scope
         return
-    if capture(ext, plan['source'], selected=plan.get('view')) != pinned:
+    if capture(ext, plan['source']) != pinned:
         raise VqroError('Agent panes or saved bindings changed; no panes reconnected. Reopen restart.', 'stale')
 
 
@@ -92,8 +87,9 @@ def operations(ext, plan, record, presentation):
     """One CAS batch includes aliases and only the affected ended/gone hints."""
     validate(ext, plan)
     view = plan['view']
-    bindings = plan.get('bindings') or {view: {'view': plan['entries']['view/' + view],
-                                             'record': plan['entries'][PREFIX + view]}}
+    bindings = plan.get('bindings')
+    if bindings is None:  # protected pre-upgrade attempts retain their original scope
+        bindings = {view: {'view': plan['entries']['view/' + view], 'record': plan['entries'][PREFIX + view]}}
     ops, preconditions = [], []
     for target, saved in bindings.items():
         original = saved['view']
@@ -155,11 +151,11 @@ def readback(ext, plan):
                for fence in plan.get('binding_preconditions', []))
 
 
-def remaining(ext, source, *, fresh=True, selected=None):
+def remaining(ext, source, *, fresh=True):
     """Disclose post-cut additions; observation is not a binding-set lock."""
     if fresh:
         ext.fresh()
     with ext.cache_lock:
-        visible = shown(ext.entries, selected)
+        visible = shown(ext.entries)
         return sorted(key[5:] for key, row in ext.entries.items() if key.startswith('view/') and key[5:] in visible
                       and isinstance(row.get('value'), dict) and row['value'].get('resource') == source['id'])

@@ -89,7 +89,7 @@ class PiRestarts:
         if not isinstance(view, str) or not view or '/' in view:
             raise VqroError('Restart requires the original agent pane.', 'invalid')
         from pi_restart_bindings import capture
-        bindings = capture(self.ext, identity(source), selected=view)
+        bindings = capture(self.ext, identity(source))
         keys = ['view/' + view, PREFIX + view, 'doc/settings/pi', 'doc/settings/accounts']
         entries = {key: self.ext.vqro.call('workspace.get', {'key': key}) for key in keys}
         binding = (entries['view/' + view] or {}).get('value') or {}
@@ -162,7 +162,8 @@ class PiRestarts:
             ticket = uuid.uuid4().hex
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
-                                    'view': view, 'bindings': bindings, 'open_pane':open_pane, 'record': effective, 'params': params, 'state': 'prepared',
+                                    'view': view, 'bindings': bindings, 'open_pane':open_pane, 'unplaced_source':open_pane,
+                                    'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
         from accounts_manual import prepare as account_prepare
@@ -221,6 +222,8 @@ class PiRestarts:
         from pi_restart_bindings import validate
         validate(self.ext, plan)
         for key, expected in plan['entries'].items():
+            if plan.get('unplaced_source') and key == 'view/' + plan['view']:
+                continue  # a hidden declaration is not a pane-write target
             if self.ext.vqro.call('workspace.get', {'key': key}) != expected:
                 raise VqroError('Restart configuration or pane changed; nothing stopped.', 'conflict')
     def revalidate(self, plan):
@@ -368,7 +371,8 @@ class PiRestarts:
                 or journal.get('continuity_reservation') != plan['continuity_reservation']
                 or journal.get('binding_version') != plan['entries']['view/'+plan['view']]['version']
                 or journal.get('restore_version') != plan['entries'][PREFIX+plan['view']]['version']
-                or journal.get('bindings') != (guards(plan['bindings']) if 'bindings' in plan else None)):
+                or journal.get('bindings') != (guards(plan['bindings']) if 'bindings' in plan else None)
+                or journal.get('unplaced_source', False) != plan.get('unplaced_source', False)):
             raise VqroError('Protected presentation attempt does not match; no binding dispatched.', 'conflict')
         # Fence before the claim RPC too: a lost receipt never licenses this
         # caller to continue. The protected CAS serializes host/reservation
@@ -400,7 +404,7 @@ class PiRestarts:
                  **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH else {}),
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
-                 'open_pane': plan.get('open_pane', False),
+                 'open_pane': plan.get('open_pane', False), 'unplaced_source':plan.get('unplaced_source', False),
                  'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
                  'effective_account': effective_account,
                  'effective_account_observation': copy.deepcopy(plan.get('expected_account_observation')) if plan.get('manual_account')
@@ -470,6 +474,8 @@ class PiRestarts:
 
     def binding_readback(self, plan, agent, host, session):
         if 'bindings' in plan:
+            if not plan['bindings']:
+                return True  # no shown panes: no binding effect exists to confirm or retry
             from pi_restart_bindings import readback
             return readback(self.ext, plan)
         current = self.ext.vqro.call('workspace.get', {'key':'view/'+plan['view']})
@@ -484,7 +490,7 @@ class PiRestarts:
         """Whole-set observation is separate from the recorded dispatch readback."""
         from pi_restart_bindings import remaining
         result['bound'] = False  # a failed rescan never inherits a positive label
-        result['remaining_views'] = remaining(self.ext, plan['source'], selected=plan.get('view'))
+        result['remaining_views'] = remaining(self.ext, plan['source'])
         if result['remaining_views']:
             count = len(result['remaining_views'])
             result['binding_notice'] = (str(count) + (' other pane still shows' if count == 1 else ' other panes still show')
@@ -563,33 +569,27 @@ class PiRestarts:
             if not result.get('binding_attempted'):
                 ops, preconditions = operations(self.ext, plan, record, presentation)
                 plan.update(binding_ops=ops, binding_proofs=proofs(ops), binding_preconditions=preconditions)
-            self.binding_fence(plan, result, resumed['id'], answer['host'])
-            try:
-                self.ext.apply(plan['binding_ops'], 'pi: exact-session restart in all agent panes',
-                               preconditions=plan.get('binding_preconditions', []))
-            except Exception as error:
-                if not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
-                    raise
-                result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
+            if plan['binding_ops']:
+                self.binding_fence(plan, result, resumed['id'], answer['host'])
+                try:
+                    self.ext.apply(plan['binding_ops'], 'pi: exact-session restart in all agent panes',
+                                   preconditions=plan.get('binding_preconditions', []))
+                except Exception as error:
+                    if not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
+                        raise
+                    result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
         result.update(state='restarted', bindings_committed=True, bound=False)
         self.binding_status(plan, result)
         result.pop('finish_host', None)
         result.pop('finish_reservation', None)
-        if plan.get('open_pane') and not result.get('pane_placement'):
-            self.ext.fresh()
-            placed = {item for key,row in self.ext.entries.items() if key.startswith('layout/')
-                      for item in views_in(row.get('value') or {})}
-            if view in placed:
-                result['pane_placement'] = 'already placed'
-            else:
-                result['pane_placement'] = 'unconfirmed'  # never replay an uncertain placement
-                shown=self.ext.invoke('tabs.show_unplaced',{'view':view,'title':record.get('title') or 'Pi '+resumed['id']})
-                if shown.get('placement') not in ('opened','already placed'):
-                    raise VqroError('Placement was not confirmed; inspect the existing bound agent, never replay.','indeterminate')
-                result['pane_placement'] = shown['placement']
+        if plan.get('unplaced_source'):
+            # There was no shown source pane. Offer the existing generic action
+            # for the successor's canonical pane; never recreate a hidden view
+            # or add an automatic placement effect that recovery could replay.
+            result.update(unplaced_source=True, running_agent=resumed['id'], pane_placement='offered')
         if notice_error:
             result['state'] = 'failed'
-            raise VqroError('Pi resumed in its pane, but protected notice continuity is unconfirmed: ' + str(notice_error), 'indeterminate')
+            raise VqroError('Pi resumed, but protected notice continuity is unconfirmed: ' + str(notice_error), 'indeterminate')
 
     @staticmethod
     def startup_observation(answer):

@@ -122,7 +122,7 @@ class Bulk(unittest.TestCase):
         self.assertEqual(row['view'],view)
         text=str(self.ext.live['agents-restart-confirm'])
         self.assertIn('not placed in any pane',text)
-        self.assertIn('new pane',text)
+        self.assertIn('normal pane',text)
         self.assertFalse(any(name=='tabs.show' for name,_ in self.calls))
 
     def test_exact_r201_prefers_canonical_without_promising_hidden_record_aliases(self):

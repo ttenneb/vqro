@@ -20,9 +20,9 @@ credential restrictions and the unverified-source refusal above remain. No error
 Missing-guard confirmations keep the concurrent-input risk in their headline, including mixed bulk selections.
 
 Pi resumes the same native conversation/history, configured account context, observed model and thinking level in
-its selected agent pane and all other shown panes, including aliases and repeated occurrences in other
-tabs/workspaces. An automatically declared, unplaced canonical view is not a shown alias; pruning it after native
-exit cannot block the restart. An explicitly selected unplaced pane stays in scope. The replacement
+all layout-placed agent panes, including aliases and repeated occurrences in other tabs/workspaces. An unplaced
+view is not a binding target, even if its saved configuration was selected; pruning it after native exit cannot
+block the restart. For that selection, the report offers the verified running successor in its normal pane. The replacement
 bindings, saved records and affected ended/gone tab hints commit together with version checks: if any pinned pane
 or record changed, none are rebound. Explicit publication holds stay held. A brief ended hint while the old process
 has exited and the replacement is registering remains honest; failed/aborted restarts keep the usual ended/gone hints.
@@ -165,16 +165,15 @@ and original-pane binding. A typed no-effect refusal says **Not restarted** and 
 admission. A missing/uncertain stop reply is not the same thing; it stays fenced and is never retried automatically.
 One source cannot be reserved by overlapping single/bulk jobs: the other job says **already restarting**.
 
-A single-pane action pins the selected visible pane; if it changes, restart refuses rather than choosing another.
-For several placed agent panes, bulk deterministically selects the first eligible saved pane in layout/tab order
-and names it in confirmation/report, including which other panes remain unchanged. Unplaced adopted panels are
-ignored when a saved placed pane exists. If a verified saved agent view is not placed in any pane, confirmation
-says restart will open it in a new pane using normal launch placement. That placement occurs only after exact
-resume/readback and binding; failed readback opens nothing. `tabs.show_unplaced` checks all observed layouts
-and fences every observed layout version plus the shared active-layout key in its placement transaction.
-An existing placement is left alone; a concurrent change to any observed layout refuses, without rebase or retry.
-An older Tabs missing that command or an uncertain reply never falls back to unfenced `tabs.show`. For an unplaced agent with several valid same-resource
-records, the canonical saved view is preferred; confirmation names the other records and leaves them unchanged.
+A single-pane action pins the selected layout-placed pane; if it changes, restart refuses rather than choosing another.
+For several placed agent panes, bulk deterministically selects the first eligible saved pane in layout/tab order;
+all placed aliases share the binding cut. Hidden declarations and unplaced saved records are not aliases to rewrite.
+If no verified saved agent view is placed, the canonical saved view is preferred for native configuration only.
+Confirmation says restart will offer the running agent in its normal pane. After exact resume/readback the report's
+**Open running agent** action opens that successor through the ordinary agent presenter. Restart itself neither
+recreates the hidden old view nor dispatches an automatic placement; Finish cannot replay a placement or launch.
+A newly placed old-source view after the binding cut is still a membership change, not permission to overwrite it.
+Older protected attempts retain their recorded binding/placement expectations and never gain a retry.
 An old view name legitimately rebound to its successor is not treated as corrupt identity. An absent saved view, differently owned visible panel and
 missing matching resume record have distinct messages. An all-skipped selection has no restart action or
 misleading waiting-cancellation footer.

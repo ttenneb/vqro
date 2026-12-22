@@ -123,7 +123,7 @@ class LegacyNoticeComposition(unittest.TestCase):
         self.assertEqual(recovered['notices']['state'], 'cancelled')
         self.assertFalse(any(name == 'fake.launch' for name, _ in self.ext.calls))
 
-    def test_uncertain_unplaced_attempt_is_not_repeated_by_delayed_finish(self):
+    def test_unplaced_offer_dispatches_no_placement_during_delayed_finish(self):
         self.ext.entries['layout/main']['value'] = {'tabs': []}
         self.skip_witness = True
         invoke = self.ext.invoke
@@ -136,9 +136,10 @@ class LegacyNoticeComposition(unittest.TestCase):
         self.ext.invoke = uncertain
         result = self.execute(self.prepare()['ticket'])
         self.assertTrue(result['bound'])
-        self.assertEqual(result['pane_placement'], 'unconfirmed')
+        self.assertEqual(result['pane_placement'], 'offered')
+        self.assertEqual(result['running_agent'], 'r2')
         self.flow.finish({'host': result['host']})
-        self.assertEqual(len(attempts), 1)
+        self.assertEqual(len(attempts), 0)
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
     def test_fresh_recovery_with_recorded_testing_setting_has_a_visible_notice(self):
@@ -152,15 +153,15 @@ class LegacyNoticeComposition(unittest.TestCase):
         self.assertIsInstance(recovered['notice'], str)
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
-    def test_fresh_recovery_discloses_unknown_unplaced_effect_without_attempting_it(self):
+    def test_fresh_recovery_offers_unplaced_successor_without_a_placement_effect(self):
         self.ext.entries['layout/main']['value'] = {'tabs': []}
         self.delayed = True
         result = self.execute(self.prepare()['ticket'])
         self.flow = PiRestarts(self.pi)
         recovered = self.flow.finish({'reservation': result['notices']['reservation']})
         self.assertTrue(recovered['bound'])
-        self.assertEqual(recovered['pane_placement'], 'unconfirmed')
-        self.assertIn('not replayed', recovered['notice'])
+        self.assertEqual(recovered['pane_placement'], 'offered')
+        self.assertEqual(recovered['running_agent'], 'r2')
         self.assertFalse(any(name == 'tabs.show_unplaced' for name, _ in self.ext.calls))
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 

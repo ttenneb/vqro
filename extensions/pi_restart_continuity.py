@@ -173,6 +173,7 @@ class PiRestartContinuity:
         # Presentation is not notice authority. If a human changed it, retain the
         # original CAS expectations so complete() cannot overwrite that change.
         plan = {'source':expected,'view':view,'owner':owner,'ticket':journal['ticket'],
+                'unplaced_source':journal.get('unplaced_source', False),
                 'continuity_intent':record['intent'],'continuity_reservation':reservation,
                 'record':copy.deepcopy((restored or {}).get('value') or {}),
                 'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},
@@ -206,7 +207,9 @@ class PiRestartContinuity:
                   'path':journal.get('path','observed prior restart'),
                   'old_exit_evidence':'protected local spawn witness after the original exit gate',
                   'binding_attempted':journal.get('binding_attempted') is True}
-        if journal.get('open_pane'):
+        if journal.get('unplaced_source'):
+            result.update(unplaced_source=True, running_agent=live[0]['id'], pane_placement='offered')
+        elif journal.get('open_pane'):
             from pi_restart import NOTICE
             # The previous launcher may have attempted placement before losing
             # its reply. Recover binding/readback, never repeat that UI effect.

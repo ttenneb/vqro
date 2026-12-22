@@ -137,7 +137,7 @@ class Restart(unittest.TestCase):
         with patch('pi_restart.launch', side_effect=self.launch):
             return self.flow.restart({'ticket': ticket})
 
-    def test_unplaced_saved_agent_opens_a_pane_only_after_confirmed_resume(self):
+    def test_unplaced_saved_agent_offers_successor_without_automatic_placement(self):
         self.ext.entries['layout/main']['value']={'tabs':[]}
         invoke=self.ext.invoke
         def show(name,args):
@@ -151,10 +151,12 @@ class Restart(unittest.TestCase):
         self.assertTrue(plan['open_pane'])
         self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
         result=self.execute(plan['ticket'])
-        self.assertEqual(result['pane_placement'],'opened')
-        self.assertEqual(sum(method=='tabs.show_unplaced' for method,_ in self.ext.calls),1)
+        self.assertEqual(result['pane_placement'],'offered')
+        self.assertEqual(result['running_agent'],'new')
+        self.assertEqual(self.ext.value('view/pane')['resource'],'old')
+        self.assertEqual(sum(method=='tabs.show_unplaced' for method,_ in self.ext.calls),0)
 
-    def test_old_tabs_or_unconfirmed_placement_never_falls_back_to_unfenced_show(self):
+    def test_unplaced_offer_never_dispatches_placement_even_without_tabs(self):
         for reply in ('missing',{}):
             with self.subTest(reply=reply):
                 self.setUp(); self.ext.entries['layout/main']['value']={'tabs':[]}
@@ -168,9 +170,9 @@ class Restart(unittest.TestCase):
                 self.ext.invoke=show
                 plan=self.prepare(); result=self.execute(plan['ticket'])
                 self.assertTrue(result['resumed']); self.assertTrue(result['bound'])
-                self.assertEqual(result['pane_placement'],'unconfirmed')
-                self.assertFalse(any(method=='tabs.show' for method,_ in self.ext.calls))
-                self.assertEqual(sum(method=='tabs.show_unplaced' for method,_ in self.ext.calls),1)
+                self.assertEqual(result['pane_placement'],'offered')
+                self.assertEqual(result['running_agent'],'new')
+                self.assertFalse(any(method in ('tabs.show','tabs.show_unplaced') for method,_ in self.ext.calls))
 
     def test_unplaced_failed_readback_never_opens_a_pane(self):
         self.ext.entries['layout/main']['value']={'tabs':[]}
@@ -179,7 +181,7 @@ class Restart(unittest.TestCase):
         self.assertFalse(result['resumed'])
         self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
 
-    def test_unplaced_new_human_placement_is_not_duplicated(self):
+    def test_new_human_placement_after_cut_refuses_binding_without_overwriting_it(self):
         self.ext.entries['layout/main']['value']={'tabs':[]}
         plan=self.prepare()
         def launch(ext,params,**kwargs):
@@ -188,7 +190,9 @@ class Restart(unittest.TestCase):
             return answer
         with patch('pi_restart.launch',side_effect=launch):
             result=self.flow.restart({'ticket':plan['ticket']})
-        self.assertEqual(result['pane_placement'],'already placed')
+        self.assertTrue(result['resumed']);self.assertFalse(result['bound'])
+        self.assertEqual(self.ext.value('view/pane')['resource'],'old')
+        self.assertEqual(result['running_agent'],'new')
         self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
     def test_waiting_worker_needs_live_owner_authorization_before_any_native_stop(self):
         ticket = self.prepare()['ticket']
