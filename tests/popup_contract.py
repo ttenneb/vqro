@@ -54,18 +54,41 @@ class Contract:
                     fields = {key.value: val for key, val in zip(node.keys, node.values) if isinstance(key, ast.Constant)}
                     if isinstance(fields.get('op'), ast.Constant) and fields['op'].value == 'set' and 'key' in fields:
                         self.declarations.extend((key[5:], scope) for key in self.strings(fields['key'], scope) if key.startswith('view/'))
-                    popup = fields.get('popup')
-                    if popup is not None and not isinstance(popup, ast.Constant) and getattr(scope.node, 'name', '') != 'confirm_popup':
-                        for expression, owner in self.dictionaries(popup, scope):
-                            if expression is None:
-                                self.unresolved.add(f'{scope.filename}:{node.lineno}: unresolved popup {ast.unparse(popup)}')
-                                continue
-                            for key, view in zip(expression.keys, expression.values):
-                                if isinstance(key, ast.Constant) and key.value == 'view':
-                                    self.popups.extend((name, owner, node.lineno) for name in self.strings(view, owner))
+                    if 'client' in fields:
+                        self.client_popups(fields['client'], scope, node.lineno)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'dict':
+                    for keyword in node.keywords:
+                        if keyword.arg == 'client':
+                            self.client_popups(keyword.value, scope, node.lineno)
                 if isinstance(node, ast.Call) and ((isinstance(node.func, ast.Name) and node.func.id == 'confirm_popup')
                         or isinstance(node.func, ast.Attribute) and node.func.attr == 'confirm_popup') and len(node.args) > 1:
                     self.popups.extend((name, scope, node.lineno) for name in self.strings(node.args[1], scope))
+
+    def client_popups(self, client, scope, line, seen=frozenset()):
+        # A bookkeeping field named popup is not a client hint. Resolve only
+        # dictionaries reachable from a client field, including both alias layers.
+        token = (id(client), id(scope))
+        if token in seen or isinstance(client, ast.Constant) or getattr(scope.node, 'name', '') == 'confirm_popup':
+            return
+        seen = seen | {token}
+        for hint, owner in self.dictionaries(client, scope):
+            if hint is None:
+                # Forwarding another command's opaque client result introduces no
+                # popup field here; its emitter owns the declaration check.
+                continue
+            for key, popup in zip(hint.keys, hint.values):
+                if key is None:
+                    self.client_popups(popup, owner, line, seen)
+                    continue
+                if not isinstance(key, ast.Constant) or key.value != 'popup' or isinstance(popup, ast.Constant):
+                    continue
+                for expression, popup_owner in self.dictionaries(popup, owner):
+                    if expression is None:
+                        self.unresolved.add(f'{scope.filename}:{line}: unresolved popup {ast.unparse(popup)}')
+                        continue
+                    for field, view in zip(expression.keys, expression.values):
+                        if isinstance(field, ast.Constant) and field.value == 'view':
+                            self.popups.extend((name, popup_owner, line) for name in self.strings(view, popup_owner))
 
     def local_nodes(self, node):
         yield node
@@ -309,6 +332,35 @@ class PopupContractTests(unittest.TestCase):
                 self.assertEqual(Contract({'new.py': declaration + code}).failures(), [])
         unresolved = "def show(popup):\n return {'client': {'popup': popup}}\n"
         self.assertIn('unresolved popup', '\n'.join(Contract({'new.py': unresolved}).failures()))
+
+    def test_bookkeeping_popup_fields_are_not_client_hints(self):
+        for code in (
+            "def remember(token, popup):\n previews = {}\n previews[token] = {'view': 'saved-view', 'popup': popup}\n return previews\n",
+            "def remember():\n popup = {'view': 'bookkeeping-only'}\n return {'popup': popup}\n",
+        ):
+            with self.subTest(code=code):
+                contract = Contract({'new.py': code})
+                self.assertEqual(contract.popups, [])
+                self.assertEqual(contract.failures(), [])
+
+    def test_real_client_hint_remains_fail_closed_through_aliases(self):
+        code = ("def show():\n popup = {'view': 'undeclared-client-popup'}\n previews = {'popup': popup}\n"
+                " hint = {'popup': popup}\n alias = hint\n return {'client': alias}\n")
+        contract = Contract({'new.py': code})
+        self.assertIn('undeclared popup undeclared-client-popup', '\n'.join(contract.failures()))
+        self.assertEqual(len(contract.popups), 1)
+        unresolved = "def show(popup):\n hint = {'popup': popup}\n alias = hint\n return {'client': alias}\n"
+        self.assertIn('unresolved popup', '\n'.join(Contract({'new.py': unresolved}).failures()))
+        for aliased in (
+            "def show():\n popup = dict(view='undeclared-client-popup')\n hint = dict(popup=popup)\n return dict(client=hint)\n",
+            "def show():\n popup = {'view': 'undeclared-client-popup'}\n hint = {'popup': popup}\n return {'client': {**hint}}\n",
+        ):
+            with self.subTest(code=aliased):
+                self.assertIn('undeclared popup undeclared-client-popup', '\n'.join(Contract({'new.py': aliased}).failures()))
+
+    def test_opaque_client_forwarding_introduces_no_popup_field(self):
+        code = "def forward(result):\n return {'client': dict(result['client'], close=True)}\n"
+        self.assertEqual(Contract({'new.py': code}).failures(), [])
 
     def test_new_untested_popup_is_rejected(self):
         code = "def new_command(ext):\n return {'client': {'popup': {'view': 'new-untested-popup'}}}\n"
