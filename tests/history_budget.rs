@@ -115,7 +115,7 @@ fn full_legacy_pretty_history_migrates_and_undo_works_after_restart() {
 }
 
 #[test]
-#[ignore="release durable 500x37KiB latency/size regression; scripts/check.sh full"]
+#[ignore="release durable 500x37KiB latency/size regression; scripts/check.sh nightly"]
 fn history_500_layouts_have_bounded_file_and_commit_p99() {
     let dir=root();let path=dir.path().join("workspace.json");let mut store=Store::open(path.clone()).unwrap();
     store.apply("seed",None,vec![set("view/p",json!({"kind":"panel"}))]).unwrap();

@@ -41,7 +41,7 @@ associations and never forwarding/loss witnesses; their unknown labels stay inta
 Scale requires nonempty, finite load-window RSS, no missing RSS attempts, and finite
 start/setup/end RSS; a genuinely not-applicable slow-reader phase remains allowed.
 
-In full mode, 78 plus observed contention is SKIP, reason `unverified (contended)`.
+In nightly mode, 78 plus observed contention is SKIP, reason `unverified (contended)`.
 With no contention it is FAIL. `check.sh timing`, or any gate admitted with
 `--exclusive`, is strict: 78 is always FAIL. Sampler facts and the original step
 exit, grading exit and reason are embedded in each sampled step's check receipt
@@ -114,7 +114,7 @@ checks that the nominated file exists, is executable and canonically inside
 `CARGO_TARGET_DIR` (symlink escapes rejected). Missing/invalid paths fail with
 `prebuild the release scale test and pass its path`; they are not skips. Timing
 never invokes Cargo or scans the artifact directory. Stale extra binaries are
-irrelevant. Full gates may prebuild with Cargo JSON and run the selected artifact.
+irrelevant. Nightly gates may prebuild with Cargo JSON and run the selected artifact.
 
 Stable Cargo `--no-run` still compiles, and `fresh:false` is reported afterward.
 Therefore no build-capable Cargo freshness query runs in timing admission. The

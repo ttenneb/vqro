@@ -4,7 +4,7 @@
 Uses the existing private Pi E2E environment and private herdr-core/tmux, never live
 sessions. OpenTUI optionally borrows a lockfile-matched dependency tree read-only.
 Usage: e2e_close_confirm.py TARGET --client tui|opentui [--modules NODE_MODULES]
-The full gate passes --require-opentui: missing Bun/dependencies then FAIL rather than SKIP.
+The nightly OpenTUI step passes --require-opentui: missing Bun/dependencies then FAIL rather than SKIP.
 """
 import argparse
 import json
