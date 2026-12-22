@@ -148,6 +148,14 @@ def workspace_layout(spec, agents, terminals):
             {'title': 'Build', 'node': {'view': terminals[1]}}], 'active': 1}]}
 
 
+def agent_beside_collection_layout(spec, agents):
+    return {'split': 'h', 'sizes': [{'cells': spec['agent_cells']}, 1], 'children': [
+        {'view': 'agents-' + agents[spec['agent']]},
+        {'presentation': 'stack', 'id': 'upgrade-helpers', 'title': 'Phase 2 agents',
+         'tabs': [{'id': f'helper-{index}', 'title': f'Agent {index:02}', 'expanded': False,
+                   'node': {'view': 'agents-' + agents[index]}} for index in spec['children']]}]}
+
+
 class Upgrade:
     def __init__(self, args, root, evidence, tools):
         self.args, self.root, self.evidence, self.tools = args, root, evidence, tools
@@ -411,6 +419,8 @@ class Upgrade:
         disabled = copy.deepcopy(snap['entries']['extension/icons']['value'])
         disabled.update(enabled=False, upgrade_user_choice='keep disabled')
         self.layouts = {spec['name']: workspace_layout(spec, self.agents, self.terminals) for spec in FIXTURE['layouts']}
+        beside = FIXTURE['agent_beside_collection']
+        self.layouts[beside['name']] = agent_beside_collection_layout(beside, self.agents)
         self.settings = {'view': {'tools': 'summary', 'thinking': 'summary'}}
         # Both preference eras and an ambiguous adoption-shaped conflict. The
         # last is intentionally not forged into core-derived extension adoption proof.
@@ -440,6 +450,9 @@ class Upgrade:
             'key': key, 'priority': 10000, 'label': 'Private upgrade ' + spec['name'],
             'command': 'client.layout', 'args': {'name': spec['name']}}}
             for i, (key, spec) in enumerate(zip(('e', 's'), FIXTURE['layouts']))]
+        ops.append({'op': 'set', 'key': 'binding/upgrade.beside', 'value': {
+            'key': 'b', 'priority': 10000, 'label': 'Private upgrade beside collection',
+            'command': 'client.layout', 'args': {'name': beside['name']}}})
         self.apply(ops)
         wait(lambda: all('Synthetic retained upgrade conversation line 099' in json.dumps(
             self.snapshot().get('live', {}).get('agents-' + rid, {})) for rid in self.agents), 30)
@@ -671,8 +684,60 @@ class Upgrade:
                 finally:
                     (self.evidence / f'{kind}-{width}x{height}-last.txt').write_text(self.screen())
                     self.tmux('kill-server', check=False)
+        self.rust_agent_beside_collection()
         # UI tab activation was deliberate test input, not a restart migration.
         self.apply([{'op': 'set', 'key': 'layout/' + name, 'value': layout} for name, layout in self.layouts.items()])
+
+    def rust_agent_beside_collection(self):
+        """relay-115: normal ordinary-pane fit beside collapsed Helpers; D31 Rust only."""
+        spec = FIXTURE['agent_beside_collection']
+        width, height, cells = spec['columns'], spec['rows'], spec['agent_cells']
+        self.harness = [self.tools['tmux'], '-S', str(self.root / 't-beside'), '-f', '/dev/null']
+        launch = '/usr/bin/env -i ' + shlex.join(
+            [f'{key}={value}' for key, value in self.env.items()] + [str(self.bin / 'vqro'), 'tui'])
+        log = self.evidence / 'rust-beside-collection.err'
+        self.tmux('new-session', '-d', '-s', 'upgrade', '-x', str(width), '-y', str(height),
+                  launch + ' 2>' + shlex.quote(str(log)))
+        self.tmux('set-option', '-g', 'status', 'off')
+        self.tmux('resize-window', '-t', 'upgrade', '-x', str(width), '-y', str(height))
+        name = 'rust ordinary62 beside collapsed collection'
+        try:
+            wait(lambda: 'vqro' in self.screen(), 15)
+            self.tmux('send-keys', '-t', 'upgrade', 'C-g')
+            wait(lambda: 'vqro (' in self.screen(), 8)
+            self.tmux('send-keys', '-t', 'upgrade', 'b')
+            wait(lambda: 'Phase 2 agents' in self.screen(), 8)
+            def message_row():
+                return next((y for y, line in enumerate(self.screen().splitlines())
+                             if 'Message ' in line[:cells]), None)
+            # Row zero is the title, so a positive row also works with the existing wait helper.
+            y = wait(message_row, 8)
+            text = self.screen(); left = [line[:cells] for line in text.splitlines()]
+            self.check(name + ' boxed input', left[y - 1].count('─') > 20, text)
+            first = next((row for row in range(1, y)
+                          if any(ch.isalnum() for ch in left[row][1:cells - 1])), y)
+            self.check(name + ' transcript from top without empty band', first <= 2, text)
+            rid = self.agents[spec['agent']]
+            panel = self.snapshot().get('live', {}).get('agents-' + rid, {})
+            footer = next((row.get('text', '') for row in reversed(panel.get('items', []))
+                           if row.get('pin') == 'bottom' and row.get('type') == 'text'), '')
+            self.check(name + ' facts footer painted', bool(footer) and footer[:12] in left[height - 3], text)
+            self.check(name + ' short-body-only producer policy',
+                       panel.get('adaptive', {}).get('below_rows') == 18 and
+                       'below_cols' not in panel.get('adaptive', {}), panel.get('adaptive'))
+            x = left[y].index('Message ') + 2
+            self.tmux('send-keys', '-t', 'upgrade', '-l',
+                      f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m')
+            self.tmux('send-keys', '-t', 'upgrade', '-l', 'UP-BESIDE-BOX')
+            wait(lambda: any('UP-BESIDE-BOX' in line[:cells] for line in self.screen().splitlines()), 3)
+            self.check(name + ' local typing retained without send', True)
+        except AssertionError as error:
+            self.check(name + ' native layout proof', False, error)
+        finally:
+            (self.evidence / 'rust-beside-collection.txt').write_text(self.screen())
+            (self.evidence / 'rust-beside-collection.ansi').write_text(
+                self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N').stdout)
+            self.tmux('kill-server', check=False)
 
     def stable_entries(self):
         entries = self.snapshot()['entries']

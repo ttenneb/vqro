@@ -59,6 +59,20 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(nested['split'], 'h')
         self.assertEqual(len(nested['children'][1]['tabs']), 12)
 
+    def test_relay115_seed_has_one_ordinary_agent_beside_five_collapsed_children(self):
+        agents = [f'r{i}' for i in range(upgrade.FIXTURE['agents'])]
+        spec = upgrade.FIXTURE['agent_beside_collection']
+        layout = upgrade.agent_beside_collection_layout(spec, agents)
+        self.assertEqual((spec['columns'], spec['rows'], spec['agent_cells']), (124, 48, 62))
+        self.assertEqual(layout['sizes'], [{'cells': 62}, 1])
+        ordinary, collection = layout['children']
+        self.assertEqual(ordinary, {'view': 'agents-' + agents[spec['agent']]})
+        self.assertEqual(collection['presentation'], 'stack')
+        self.assertEqual(len(collection['tabs']), 5)
+        self.assertTrue(all(child['expanded'] is False for child in collection['tabs']))
+        self.assertEqual([child['node']['view'] for child in collection['tabs']],
+                         ['agents-' + agents[index] for index in spec['children']])
+
     def test_health_fails_crashes_stops_and_manifest_errors_but_not_intentional_off(self):
         class Fake:
             def call(self, method):

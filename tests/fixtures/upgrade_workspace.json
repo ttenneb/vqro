@@ -6,5 +6,13 @@
     {"name": "upgrade-main", "agents": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "split": true},
     {"name": "upgrade-second", "agents": [13, 14], "split": false}
   ],
-  "history_lines": 100
+  "history_lines": 100,
+  "agent_beside_collection": {
+    "name": "upgrade-agent-beside-collection",
+    "agent": 0,
+    "children": [1, 2, 3, 4, 5],
+    "agent_cells": 62,
+    "columns": 124,
+    "rows": 48
+  }
 }
