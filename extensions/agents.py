@@ -2785,8 +2785,8 @@ class Agents:
                         raise
                     if (error.data or {}).get('delivery') != record['delivery']:
                         self.send_queue.update(record, 'unknown' if error.kind in
-                                               ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension')
-                                               else 'rejected', str(error), error_kind=error.kind)
+                                               ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension', 'starting')
+                                               else 'rejected', str(error))
                 if record['stage'] == 'rejected':
                     with self.lock:
                         self.publish_panel(r)
@@ -3087,10 +3087,11 @@ class Agents:
                 with timing.stage("invoke"):
                     result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
             except VqroError as error:
-                if (error.data or {}).get('outcome') != 'rejected':
-                    raise
-                raise VqroError('Not sent: /' + native['name'] + ' was refused — next: review the available commands.',
-                                error.kind, data={'outcome': 'rejected', 'composer_refusal': True}) from error
+                # A command kind alone never proves no write; keep the same evidence rule as literal sends.
+                if record is not None:
+                    with self.lock:
+                        self.send_failure(record, error)
+                raise
             if result.get('outcome') == 'rejected':
                 raise VqroError('Not sent: /' + native['name'] + ' was refused — next: review the available commands.',
                                 (result.get('error') or {}).get('kind', 'unsupported'),

@@ -317,6 +317,38 @@ class SendQueueTests(unittest.TestCase):
                 self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], message)
                 self.assertEqual(len(invokes), 1, 'no implicit retry after pre-admission refusal')
 
+    def test_explicit_command_starting_error_requires_the_same_no_write_proof_as_literal_send(self):
+        for proven in (False, True):
+            with self.subTest(proven=proven):
+                case = pane.AgentPane()
+                case.setUp()
+                resource, args = case.invocation_fixture()
+                original = case.core.call
+                invokes = []
+                def call(method, params):
+                    if method != 'resource.invoke':
+                        return original(method, params)
+                    invokes.append(params)
+                    raise VqroError('unconfirmed startup response', 'starting',
+                                    data={'sent': False, 'outcome': 'rejected'} if proven else None)
+                with mock.patch.object(case.core, 'call', side_effect=call):
+                    try:
+                        case.agents.compose(args)
+                    except VqroError:
+                        pass
+                record = next(iter(case.agents.send_queue.records.values()))
+                self.assertEqual(invokes[0]['op'], 'agent.command')
+                self.assertEqual(len(invokes), 1, 'no implicit retry')
+                self.assertEqual(record['stage'], 'rejected' if proven else 'unknown')
+                status = case.agents.send_queue.status_rows(resource['id'])[0]
+                if proven:
+                    self.assertEqual(record.get('error_kind'), 'starting')
+                    self.assertEqual(status['short'], 'Not sent')
+                else:
+                    self.assertNotIn('error_kind', record)
+                    self.assertEqual(status['text'], '1 send not confirmed')
+                    self.assertNotEqual(status['short'], 'Not sent')
+
     def test_starting_kind_without_explicit_no_write_proof_stays_unknown(self):
         record = self.agents.send_queue.admit(self.resource, 'unconfirmed message', 'start', principal='owner')
         self.agents.send_failure(record, VqroError('unconfirmed startup response', 'starting'))
