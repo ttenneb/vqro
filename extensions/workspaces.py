@@ -49,9 +49,11 @@ last_data = [[]]  # what scan() last published (this extension doesn't receive i
 
 
 def git(path, *args):
-    """git's output, or None when it fails or git isn't installed (folders are then plain folders)."""
+    """Read-only git output, or None on failure; observations never take optional index locks."""
     try:
-        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=10, **background_kwargs())
+        # status may refresh the index; a timeout under disk stalls must not leave index.lock behind.
+        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=10,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"), **background_kwargs())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
