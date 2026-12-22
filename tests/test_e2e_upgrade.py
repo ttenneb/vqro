@@ -71,6 +71,43 @@ class UpgradeTests(unittest.TestCase):
         self.assertFalse(upgrade.settings_preserved(current, original))
         self.assertFalse(upgrade.settings_preserved({'view': {}}, original))
 
+    def test_second_restart_health_follows_the_composer_barrier(self):
+        order = []
+        class Fake:
+            agents = ['r1']
+            env = {'VQRO_SOCKET': '/nonexistent'}
+            bin = Path('/nonexistent')
+            evidence = Path(tempfile.mkdtemp())
+            children = []
+            def stable_entries(self):
+                return {}
+            def call(self, method, *args, **kwargs):
+                order.append(method)
+            def snapshot(self):
+                order.append('snapshot')
+                return {'resources': [{'id': 'r1', 'available': True}],
+                        'live': {'agents-r1': {'items': [{'type': 'composer'}]}}}
+            def health(self, phase):
+                order.append('health')
+                return True
+            def check(self, name, condition, detail=''):
+                order.append(('check', name, bool(condition)))
+                return condition
+            def view_modes(self, phase):
+                order.append('view_modes')
+        def fake_wait(predicate, timeout):
+            value = predicate()
+            if not value:
+                raise AssertionError('timeout')
+            return value
+        with patch.object(upgrade, 'wait', side_effect=fake_wait), \
+             patch.object(upgrade.Path, 'exists', side_effect=[False, True]), \
+             patch.object(upgrade.subprocess, 'Popen', return_value=Mock()):
+            upgrade.Upgrade.restart(Fake())
+        self.assertLess(order.index('snapshot'), order.index('health'),
+                        'second-restart health must sample panels only after the composer barrier')
+        self.assertIn(('check', 'second restart: every existing agent returns with its composer', True), order)
+
     def test_spawn_running_without_production_panels_is_not_startup_success(self):
         class Fake:
             agents = ['r1']

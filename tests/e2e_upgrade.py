@@ -678,14 +678,20 @@ class Upgrade:
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             self.children.append(process)
         wait(lambda: Path(self.env['VQRO_SOCKET']).exists(), 15)
-        self.health('second restart')
         def agents_ready():
             snap = self.snapshot()
             return all(any(resource['id'] == rid and resource.get('available') for resource in snap['resources']) and
                        any(row.get('type') == 'composer' for row in snap.get('live', {}).get('agents-' + rid, {}).get('items', []))
                        for rid in self.agents)
-        wait(agents_ready, 30)
-        self.check('second restart: every existing agent returns with its composer', True)
+        # Health samples agent panels, so it must follow the same composer barrier the
+        # next check waits on; a slow persistence commit otherwise races the sample.
+        try:
+            wait(agents_ready, 30)
+            returned = True
+        except AssertionError:
+            returned = False
+        self.health('second restart')
+        self.check('second restart: every existing agent returns with its composer', returned)
         self.view_modes('second restart')
         # Tabs legitimately write and clear transient gone hints while providers reconnect.
         # Final layout values must match exactly; defaults/choices must retain their versions too.
