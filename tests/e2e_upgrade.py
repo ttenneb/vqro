@@ -31,6 +31,9 @@ REPO = Path(__file__).resolve().parents[1]
 FIXTURE = json.loads((REPO / 'tests/fixtures/upgrade_workspace.json').read_text())
 
 
+HC_HOLDER_SUFFIX = len('.holder.') + 8 + len('.sock')  # herdr-core per-session holder socket
+
+
 def clean_environment(root, target, tools):
     """Construct, never filter, the environment; no HERDR_*, credentials or live endpoints."""
     home = Path.home()
@@ -51,7 +54,15 @@ def clean_environment(root, target, tools):
         'LIBGHOSTTY_VT_ZIG_PKG_DIR': os.environ.get('LIBGHOSTTY_VT_ZIG_PKG_DIR', str(home / '.cache/vqro/zig-pkg')),
         'VQRO_LIBGHOSTTY_CACHE': os.environ.get('VQRO_LIBGHOSTTY_CACHE', str(home / '.cache/vqro/libghostty-vt'))}
     assert not any(key.startswith('HERDR_') for key in env)
-    assert all(len(os.fsencode(env[key])) < 103 for key in ('VQRO_SOCKET', 'HC_SOCKET'))
+    # herdr-core derives a holder socket next to HC_SOCKET ("<HC_SOCKET>.holder.<8 hex>.sock", 21 more
+    # bytes) and refuses past the platform limit, which the provider only reports as an EOF. Refuse here,
+    # before any checkout, build or install, keeping the 103-byte macOS margin.
+    limits = {'VQRO_SOCKET': len(os.fsencode(env['VQRO_SOCKET'])),
+              'HC_SOCKET holder': len(os.fsencode(env['HC_SOCKET'])) + HC_HOLDER_SUFFIX}
+    long = {name: size for name, size in limits.items() if size >= 103}
+    if long:
+        raise SystemExit(f'upgrade scratch root {root} is too long for its sockets ({long}; limit 102 bytes): '
+                         'set VQRO_UPGRADE_SCRATCH to a shorter directory')
     return env
 
 

@@ -28,6 +28,21 @@ class UpgradeTests(unittest.TestCase):
         self.assertNotIn('VQRO_SOCKET_SOURCE', env)
         self.assertNotIn('VQRO_HOST_CONTEXT', env)
 
+    def test_scratch_root_too_long_for_the_hc_holder_socket_is_refused_up_front(self):
+        tools = {'cargo': '/tools/cargo', 'hc': '/tools/hc', 'zig': '/tools/zig'}
+        self.assertEqual(upgrade.HC_HOLDER_SUFFIX, 21)
+        # 86-byte root (the failing gate): HC_SOCKET 88 passes the old check, the holder needs 109.
+        long_root = Path('/' + 'x' * 85)
+        self.assertEqual(len(str(long_root)), 86)
+        with self.assertRaises(SystemExit) as refused:
+            upgrade.clean_environment(long_root, Path('/target'), tools)
+        self.assertIn('VQRO_UPGRADE_SCRATCH', str(refused.exception))
+        self.assertIn('HC_SOCKET holder', str(refused.exception))
+        # 68-byte root (the passing rerun) still works: holder 70 + 21 = 91.
+        ok_root = Path('/' + 'y' * 67)
+        env = upgrade.clean_environment(ok_root, Path('/target'), tools)
+        self.assertEqual(env['HC_SOCKET'], str(ok_root / 'h'))
+
     def test_live_shaped_seed_preserves_ordinary_nested_tabs_and_sidebar_geometry(self):
         agents = [f'r{i}' for i in range(upgrade.FIXTURE['agents'])]
         terminals = ['term-a', 'term-b', 'term-c']
