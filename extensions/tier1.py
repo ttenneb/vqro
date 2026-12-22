@@ -748,7 +748,7 @@ class Tier1:
             files['tier1/vqro-pull.ts'] = PI_PLUGIN
             replacements[str(PI_PLUGIN)] = 'tier1/vqro-pull.ts'
             if account:
-                for name in ('index.mjs', 'provider.mjs'):
+                for name in ('index.mjs', 'provider.mjs', 'session.mjs'):
                     relative = 'pi_accounts/' + name
                     files[relative] = HERE / relative
                 replacements[str(HERE / 'pi_accounts/index.mjs')] = 'pi_accounts/index.mjs'

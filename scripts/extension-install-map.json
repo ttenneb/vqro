@@ -138,6 +138,10 @@
       "destination": "agent_restore.py"
     },
     {
+      "source": "extensions/agent_saved_session.py",
+      "destination": "agent_saved_session.py"
+    },
+    {
       "source": "extensions/agent_send_queue.py",
       "destination": "agent_send_queue.py"
     },
@@ -484,6 +488,11 @@
     {
       "source": "extensions/pi_accounts/provider.mjs",
       "destination": "pi_accounts/provider.mjs",
+      "copy": "metadata"
+    },
+    {
+      "source": "extensions/pi_accounts/session.mjs",
+      "destination": "pi_accounts/session.mjs",
       "copy": "metadata"
     },
     {

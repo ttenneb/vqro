@@ -89,7 +89,7 @@ PI_ASSETS = (
     'integrations/pi/vqro-plugin-entry.ts', 'integrations/pi/vqro-plugin.ts',
     'integrations/pi/vqro-plugin-metadata.ts', 'extensions/vqro-session.ts',
     'integrations/pi/vqro-pull.ts', 'integrations/pi/vqro-testing.ts',
-    'extensions/pi_accounts/index.mjs', 'extensions/pi_accounts/provider.mjs',
+    'extensions/pi_accounts/index.mjs', 'extensions/pi_accounts/provider.mjs', 'extensions/pi_accounts/session.mjs',
 )
 PACKAGE_ROWS = {'pi': ('pi', 'vqro.pi', '0.87.0'), 'pi1': ('pi', 'vqro.pi1', '1.5.2'),
                 'claude': ('claude-code', 'vqro.claude-code', '2.1.329'),

@@ -1,0 +1,58 @@
+# Saved Pi session changed
+
+The Pi integration checks a bounded saved-file tail against at most eight native
+cache entries. A stable idle cache miss can show **“Saved session changed; this
+Pi has not loaded saved records.”** Other changes or unavailable checks are dim
+and explicitly **writer unconfirmed**. Neither message identifies another Pi,
+proves who edited the file, or establishes exclusive use. Known cached records,
+normal own appends and tree navigation do not imply another writer.
+
+New ordinary prompt, steer and follow-up admissions are fenced by the native
+input hook. The bridge and Agents extension also refuse known-fenced unsent work.
+Previously acknowledged, unknown or started native work remains owned by Pi:
+**nothing stops, clears, releases or replays it.** The public hook reports only
+current pending state, not the queue count before a past file change; that count
+stays unknown. Blocking consumption of previously native-queued work would need
+a future native veto capability, not adapter emulation.
+
+## Reload versus Restart
+
+- Expand the warning's Details and choose **Reload saved history (view only)**
+  to display a newest-tail text excerpt of a bounded current-file snapshot,
+  fitted to the existing item/view budget with explicit omission labels. This
+  reads only the session path already reported by this native runtime. It is not
+  an arbitrary-file importer or a promise to show the complete saved transcript.
+- Reload does **not** refresh Pi's active model context and never clears its
+  process-lifetime send fence. A later `get_state`, snapshot, reconnect, known tail
+  or native session switch cannot clear that fence either.
+- Quit every other Pi using this session and wait for their shell prompts. vqro
+  cannot prove the absence of outside copies or prevent concurrent relaunch.
+- Use the existing **Restart agent…** confirmation. Its normal idle/queue,
+  identity, configuration, binding and successful-old-exit guards still apply.
+  Only a fresh native process can positively observe the saved records as loaded.
+  Check the latest saved history before submitting new work.
+- **Stop is not Save:** it kills this copy and does not promise a file flush.
+
+The detector and Reload never write, repair, merge, import or export a session,
+start a model operation, stop a process, or replay input. An already-running
+native turn may still own work; observation does not turn it into a refused turn.
+
+## Bounds and limits
+
+Observations run on the execution host, not a UI filesystem poll. File generation
+is an opaque stat trigger, not authorship or exit evidence. Header reads are capped
+at 4 KiB, tail reads at 512 KiB/4,096 records; one racing read may be repeated
+read-only. Responses project metadata only, never the native cache/tree contents.
+At most eight tail IDs are checked per observation: this is a sample, not complete
+file integrity verification. An older external edit outside that sample or edits
+preserving sampled entry metadata can remain undetected. Truncation, replacement,
+header mismatch, same-size rewrites and failed checks are not silently repaired.
+No global writer lease, native-context reload or lifetime guarantee is added.
+
+The optional native status is `data.agent.native.saved_session` (version 1),
+reported through Pi's `setStatus` event by the managed `pi_accounts` integration.
+It is bound to the observed native session id/file before bridge use. Unknown
+fields degrade normally; it is not restore, owner or dispatch authority. Older
+running native integrations must be replaced through the normal guarded Restart
+before they provide this observation/input-hook feature. Native mode must be
+positively reported as RPC; native TUI/account-login behavior is unchanged.

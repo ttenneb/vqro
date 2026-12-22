@@ -30,7 +30,7 @@ class AccountInstallAssets(unittest.TestCase):
         self.assertIn("'scripts/install_extensions.py'), '--platform', 'windows', '--check', $extensions",script)
         self.assertIn("'scripts/install_extensions.py'), '--platform', 'windows', $extensions",script)
         assets=[p.name for p in package_files(ROOT/'extensions','pi_accounts') if p.suffix!='.py']
-        self.assertEqual(set(assets),{'index.mjs','provider.mjs','limit_messages.json'})
+        self.assertEqual(set(assets),{'index.mjs','provider.mjs','session.mjs','limit_messages.json'})
         mapping=json.loads((ROOT/'scripts/extension-install-map.json').read_text())['files']
         for name in assets:
             self.assertIn({'source':'extensions/pi_accounts/'+name,'destination':'pi_accounts/'+name,'copy':'metadata'},mapping)
@@ -193,7 +193,7 @@ for name in sys.argv[2:]:
             bridge=root/'pi_bridge';bridge.mkdir();(bridge/'__init__.py').write_text('')
             tools=root/'tasking_tools';tools.mkdir()
             for name in ('__init__.py','index.mjs','commands.json'):(tools/name).write_text('')
-            for name in ('__init__.py','limits.py','index.mjs','provider.mjs'):(package/name).write_text('')
+            for name in ('__init__.py','limits.py','index.mjs','provider.mjs','session.mjs'):(package/name).write_text('')
             destination=Path(temporary)/'destination'
             with self.assertRaisesRegex(ValueError,'limit_messages.json'):copy_packages(root,destination)
             self.assertFalse(destination.exists())
@@ -246,7 +246,7 @@ for name in sys.argv[2:]:
                 root=Path(temporary)/'source';root.mkdir()
                 if marker=='absent-marker':
                     package=root/'pi_accounts';package.mkdir()
-                    for name in ('limits.py','index.mjs','provider.mjs','limit_messages.json'):(package/name).write_text('')
+                    for name in ('limits.py','index.mjs','provider.mjs','session.mjs','limit_messages.json'):(package/name).write_text('')
                 destination=Path(temporary)/'destination'
                 with self.assertRaisesRegex(ValueError,'pi_accounts'):copy_packages(root,destination)
                 self.assertFalse(destination.exists())
@@ -254,7 +254,7 @@ for name in sys.argv[2:]:
     def test_missing_bridge_refuses_before_copy_or_installer_replacement(self):
         with tempfile.TemporaryDirectory(prefix='vq-bridge-absent-') as temporary:
             root=Path(temporary)/'source';package=root/'pi_accounts';package.mkdir(parents=True)
-            for name in ('__init__.py','limits.py','index.mjs','provider.mjs','limit_messages.json'):(package/name).write_text('')
+            for name in ('__init__.py','limits.py','index.mjs','provider.mjs','session.mjs','limit_messages.json'):(package/name).write_text('')
             destination=Path(temporary)/'destination'
             with self.assertRaisesRegex(ValueError,'pi_bridge'):copy_packages(root,destination)
             self.assertFalse(destination.exists())
@@ -263,7 +263,7 @@ for name in sys.argv[2:]:
         self.assertTrue((ROOT/'extensions/pi_accounts/__init__.py').is_file())
         mapping=json.loads((ROOT/'scripts/extension-install-map.json').read_text())
         selected={row['source']:row['destination'] for row in mapping['files'] if 'source' in row}
-        for filename in ('__init__.py','limits.py','index.mjs','provider.mjs','limit_messages.json'):
+        for filename in ('__init__.py','limits.py','index.mjs','provider.mjs','session.mjs','limit_messages.json'):
             path='pi_accounts/'+filename
             self.assertEqual(selected['extensions/'+path],path)
         shell=(ROOT/'scripts/dev-install.sh').read_text(encoding='utf-8')

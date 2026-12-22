@@ -1,6 +1,7 @@
 //! Headless Pi agent-v0 provider. Backends own the bridge; this bridge owns one native child.
 mod native;
 mod history;
+mod saved_session;
 mod admission;
 mod contract;
 mod state;
@@ -367,6 +368,14 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
             images:agent.caps()["agent.send"]["content"]["types"].as_array().is_some_and(|types|types.iter().any(|kind|kind=="image")),literal:true,slash_names:None};
         if let Err(error)=contract::common(args,&context){return rejected(error.kind,error.message);}
     }
+    {
+        let agent=shared.agent.lock().unwrap();
+        let readonly_or_restart=effect.op=="agent.command" && matches!(args["name"].as_str(),Some("get_state"|"reload_saved_history"|"vqro-restart-quiesce"|"vqro-saved-session-check-v1"));
+        if saved_session::fenced(agent.saved_session.as_ref()) && !readonly_or_restart
+            && matches!(effect.op.as_str(),"agent.send"|"agent.command"|"agent.configure"|"agent.session"){
+            return rejected("conflict","Saved session changed; new input is fenced until guarded Restart. Existing native work is not stopped, cleared or replayed.");
+        }
+    }
     match effect.op.as_str() {
         "agent.receipt"=>{
             let delivery=match contract::id(&args["delivery"]){Ok(delivery)=>delivery,Err(error)=>return rejected(error.kind,error.message)};
@@ -416,6 +425,7 @@ fn record_receipt(shared:&Shared,delivery:&str,value:Value){shared.agent.lock().
 async fn send_with_sender(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool,sender_name:Option<&str>,timing:&mut vqro::send_timing::Trace)->Result<Outcome,ProviderError> {
     let prepared={
         let agent=shared.agent.lock().unwrap();let current=agent.signals.current();
+        if saved_session::fenced(agent.saved_session.as_ref()){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("conflict","Saved session changed; new input is fenced until guarded Restart.");}
         if agent.configuration.pending{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","native configuration change is unresolved");}
         if args["mode"]=="start" && agent.state()!="idle"{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","endpoint is not evidenced idle");}
         if agent.caps()["agent.send"]["modes"].get(args["mode"].as_str().unwrap_or("")).is_none(){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("unsupported","mode not in current capabilities");}
@@ -564,13 +574,14 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
     let name=match contract::id(&args["name"]){Ok(name)=>name,Err(error)=>return rejected(error.kind,error.message)};
     if args.as_object().unwrap().keys().any(|key|!["v","caps_rev","epoch","guard","cause","correlation","name","args"].contains(&key.as_str())){return rejected("unsupported","undeclared command arguments");}
     let prepared={let agent=shared.agent.lock().unwrap();
-        if agent.configuration.pending{return rejected("busy","native mutation is unresolved");}
+        if agent.configuration.pending && name!=saved_session::RELOAD{return rejected("busy","native mutation is unresolved");}
         if !agent.facts(&shared.provider_name,&shared.cwd)["data"]["agent"]["commands"].as_array().is_some_and(|rows|rows.iter().any(|row|row["name"]==name)){return rejected("unsupported","command is not currently advertised");}
         match agent.commands.prepare(name,args.get("args")){Ok(prepared)=>prepared,Err(error)=>return rejected(error.kind,error.message)}
     };
     if name=="get_state" {return restart::observe(shared,args,deadline).await;}
     if name=="vqro-restart-quiesce" {return restart::dispatch(shared,args,deadline).await;}
     match prepared{
+        commands::Prepared::ReloadSaved=>saved_session::reload(shared,args,deadline).await,
         commands::Prepared::NewSession=>session_new(shared,provider,&json!({"action":"new"}),deadline,true).await,
         commands::Prepared::Rpc{name,command,args}=>{
             if Instant::now()>=deadline{return rejected("timeout","command deadline elapsed before write");}

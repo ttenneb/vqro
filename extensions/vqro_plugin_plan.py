@@ -18,7 +18,7 @@ ROOT_SENTINEL = b'/* VQRO_PLUGIN_PACKAGE_ROOT */ null'
 PI_ASSETS = frozenset(('integrations/pi/vqro-plugin.ts', PI_ENTRY,
                        'integrations/pi/vqro-plugin-metadata.ts', 'extensions/vqro-session.ts',
                        'integrations/pi/vqro-pull.ts', 'integrations/pi/vqro-testing.ts',
-                       'extensions/pi_accounts/index.mjs', 'extensions/pi_accounts/provider.mjs'))
+                       'extensions/pi_accounts/index.mjs', 'extensions/pi_accounts/provider.mjs', 'extensions/pi_accounts/session.mjs'))
 REPORTER = 'observer-bin/vqro-session-report'
 ALLOWED_ASSETS = {'pi': PI_ASSETS, 'pi1': PI_ASSETS,
                   'claude': frozenset((REPORTER,)), 'codex': frozenset((REPORTER,))}

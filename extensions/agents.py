@@ -28,6 +28,7 @@ import agent_work
 import agent_context
 import agent_model_settings
 import agent_session
+import agent_saved_session
 from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES
 import agent_native_queue
 from coordination_store import OperationalStore
@@ -810,6 +811,7 @@ class Agents:
         ext.command('agents.finish_launch', 'Finish an observed launch under your authority (host); never spawn or send a prompt', execution={'script': True})(lambda args: finish(ext, args))
         for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, 'Show an agent in a tab (resource or context.resource). Example: {"resource":"r2"}'),
                                 ("refresh_history", self.refresh_history, "Refresh the agent's reported history (read-only; never resends input)"),
+                                ("reload_saved_history", self.reload_saved_history, "Reload saved history in the view only; native context and send fence stay unchanged"),
                                 ("bind", self.bind, "Bind an agent to an existing agent view (args: view, resource)"),
                                 ("child_view", self.child_view, "Open an observed child's endpoint or read-only scoped view"),
                                 ("config", self.settings, "Agent settings and commands (popup)"),
@@ -2139,6 +2141,20 @@ class Agents:
         self.publish_panel(r)
         return {'resource': r['id'], 'requested': 'reported_history', 'native_input': 'none'}
 
+    def reload_saved_history(self, args):
+        """Provider's read-only bounded file projection; never a native context reload."""
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        if not any(row.get('name') == 'reload_saved_history' for row in advertised(r, 'commands')):
+            raise VqroError('This agent does not offer a read-only saved-history view reload.', 'unsupported')
+        native = {**self.v0_args(r), 'name': 'reload_saved_history'}
+        epoch = agent_facts(r).get('epoch')
+        if isinstance(epoch, str):
+            native['epoch'] = epoch
+        result = self.invoke_agent({'resource': r['id'], 'op': 'agent.command', 'args': native})
+        return {'resource': r['id'], 'requested': 'saved_history_view', 'outcome': result.get('outcome', 'unknown'),
+                'view_only': True, 'native_context': 'unchanged', 'send_fence': 'unchanged', 'result': result}
+
     def write_binding(self, target, value, expected):
         key = 'view/' + target
         result = self.ext.apply([{'op': 'set', 'key': key, 'value': value, 'expect': expected}],
@@ -2476,6 +2492,9 @@ class Agents:
         return {**result, "client": {"close": True}}
 
     def invoke_agent(self, params):
+        if params.get('op') in ('agent.send', 'agent.prompt', 'agent.steer', 'agent.follow_up'):
+            self.ext.fresh()
+            agent_saved_session.guard(self.ext.resources.get(params.get('resource')), params['op'])
         restarts = getattr(self, 'restarts', None)
         return restarts.dispatch(params) if restarts is not None else self.ext.vqro.call('resource.invoke', params)
 
@@ -3643,6 +3662,7 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
+        content['items'][0:0] = agent_saved_session.rows(r)
         if conversation is None:
             # Queue and waiting are agent state, independent of native transcript support.
             content['items'].extend(row for row in self.bottom_rows(r, target)

@@ -4,7 +4,7 @@ use super::admission::Refusal;
 pub const MAX_COMMANDS:usize=64;
 #[derive(Default)]
 pub struct Commands {native:Vec<Value>,pub incomplete:bool,observed:bool,slash:Vec<String>}
-pub enum Prepared {NewSession,Rpc {name:String,command:&'static str,args:Value},Prompt {message:String}}
+pub enum Prepared {NewSession,ReloadSaved,Rpc {name:String,command:&'static str,args:Value},Prompt {message:String}}
 pub fn observed_result(command:&str,data:&Value)->bool{match command{
     "cycle_model"=>data.is_null() || (data["model"]["provider"].is_string() && data["model"]["id"].is_string()),
     "compact"=>data["summary"].is_string() && data["firstKeptEntryId"].is_string() && data["tokensBefore"].as_u64().is_some(),
@@ -40,11 +40,15 @@ impl Commands {
         (self.observed && !self.incomplete).then(||self.slash.clone())
     }
     pub fn facts(&self)->Vec<Value>{
-        let mut rows=vec![json!({"name":"get_state","description":"Read native current session/status on the ordered RPC channel; no input."}),json!({"name":"new_session","description":"Start a fresh native Pi conversation."}),json!({"name":"cycle_model","description":"Switch to the next available native model."}),json!({"name":"compact","description":"Summarise the conversation (one native model operation).","input":{"hint":"Custom instructions (optional)"}})];rows.extend(self.native.iter().cloned());rows
+        let mut rows=vec![json!({"name":"reload_saved_history","description":"Reload bounded saved history in the view only; native context and send fence are unchanged."}),json!({"name":"get_state","description":"Read native current session/status on the ordered RPC channel; no input."}),json!({"name":"new_session","description":"Start a fresh native Pi conversation."}),json!({"name":"cycle_model","description":"Switch to the next available native model."}),json!({"name":"compact","description":"Summarise the conversation (one native model operation).","input":{"hint":"Custom instructions (optional)"}})];rows.extend(self.native.iter().cloned());rows
     }
     pub fn prepare(&self,name:&str,args:Option<&Value>)->Result<Prepared,Refusal>{
         let text=match args{None=>None,Some(Value::String(text)) if text.len()<=16*1024=>Some(text.as_str()),_=>return Err(error("invalid","command args must be a string of at most16KiB"))};
         match name{
+            "reload_saved_history"=>{
+                if text.is_some_and(|text|!text.is_empty()){return Err(error("invalid","saved history reload takes no arguments"));}
+                Ok(Prepared::ReloadSaved)
+            }
             "new_session"|"cycle_model"|"get_state"=>{
                 if text.is_some_and(|text|!text.is_empty()){return Err(error("unsupported","this native command takes no arguments"));}
                 if name=="new_session"{Ok(Prepared::NewSession)}else{Ok(Prepared::Rpc{name:name.into(),command:if name=="get_state"{"get_state"}else{"cycle_model"},args:json!({})})}

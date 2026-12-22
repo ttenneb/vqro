@@ -8,7 +8,7 @@ BRIDGES = ('vqro-bridge-pi', 'vqro-bridge-codex', 'vqro-bridge-claude')
 # Exact managed guard imports and shipped Python bridge entry/import closure.
 # In particular, pi_accounts/limits.py and limit_messages.json are workspace
 # Accounts policy, never imported by index.mjs/provider.mjs in the native agent.
-LOADED_FILES = ('pi_accounts/index.mjs', 'pi_accounts/provider.mjs',
+LOADED_FILES = ('pi_accounts/index.mjs', 'pi_accounts/provider.mjs', 'pi_accounts/session.mjs',
                 'pi_bridge/launch.py', 'pi_bridge/python_launch.py', 'pi_bridge/__init__.py',
                 'pi_bridge/__main__.py', 'pi_bridge/program.py', 'pi_bridge/client.py',
                 'pi_bridge/control.py', 'pi_bridge/display.py', 'pi_bridge/testing.py',

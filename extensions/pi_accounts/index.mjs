@@ -1,6 +1,7 @@
 // Installed as the first explicit native extension, never into a user directory.
 // Only public Pi APIs. Native Pi alone opens credentials, logs in and refreshes.
 import { aliasProvider } from './provider.mjs';
+import {createSavedSessionWatch} from './session.mjs';
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Pi1.5.2 was observed publishing configured auth ~13 ms after refresh resolved.
@@ -31,10 +32,19 @@ export default function accountExtension(pi) {
   let failed = false;
   let quiescing = false;
   let latestErrorTimestamp;
+  const savedSession=createSavedSessionWatch();
+  pi.on('session_shutdown', event=>{if(event.reason==='quit')savedSession.close();});
+  pi.registerCommand('vqro-saved-session-check-v1', {
+    description:'Read-only bounded saved-session/cache check; never reloads native context',
+    handler:async (_args,ctx)=>{await savedSession.check(ctx);},
+  });
   // Metadata only, never history contents. New work invalidates the old error
   // before a quiescent shutdown can act on it, even within one adapter epoch.
-  pi.on('agent_start', () => {latestErrorTimestamp = undefined;});
+  pi.on('agent_start', () => {latestErrorTimestamp = undefined;savedSession.activity();});
+  pi.on('model_select',()=>savedSession.activity());
+  pi.on('session_tree',()=>savedSession.activity());
   pi.on('message_end', event => {
+    savedSession.activity();
     const message = event.message;
     latestErrorTimestamp = message?.role === 'assistant' && message.stopReason === 'error'
       && Number.isSafeInteger(message.timestamp) && message.timestamp >= 0 ? message.timestamp : undefined;
@@ -60,10 +70,19 @@ export default function accountExtension(pi) {
       try {ctx.ui.notify('Account setup unavailable; nothing submitted. Inspect Accounts/native status.', 'error');} catch { /* Fail closed without UI. */ }
       return {action: 'handled'};
     }
-    return {action: 'continue'};
+    if(ctx.mode!=='rpc')return {action:'continue'};
+    // Native input hooks run before prompt/steer/follow-up admission. This also
+    // fences an owned bridge write that waited in its writer queue. Pi already
+    // owns earlier ACKed/unknown/started work; never stop, clear or replay it.
+    const blocked=()=>{
+      try {ctx.ui.notify('New input was not submitted: saved-session check requires guarded Restart. Earlier native work is unchanged.','info');}catch{/* Fail closed without UI. */}
+      return {action:'handled'};
+    };
+    return savedSession.check(ctx).then(allowed=>allowed?{action:'continue'}:blocked(),blocked);
   });
 
   pi.on('session_start', async (_event, ctx) => {
+    savedSession.start(ctx);
     const raw = pi.getFlag('vqro-account');
     if (raw === undefined) {ready = true; return;}
     try {

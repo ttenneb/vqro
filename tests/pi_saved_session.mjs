@@ -76,5 +76,7 @@ try {
   await assert.rejects(readSaved(file,null));
   await writeFile(file,data+'{"type":"message"');
   assert.equal((await readSaved(file,null)).racing,true);
+  await writeFile(file,JSON.stringify({...header,id:'not-a-native-uuid'})+'\n');
+  await assert.rejects(readSaved(file,null));
 }finally {await rm(root,{recursive:true,force:true});}
 console.log('PASS bounded native saved-session membership, truthful uncertainty, latched admission, queued ownership and binding controls');

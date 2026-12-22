@@ -6,8 +6,8 @@
   "assets": [
     {
       "path": "extensions/pi_accounts/index.mjs",
-      "sha256": "68ca2d1ab49635112cd3456301a67d744c0f87733a277e4df69ff1e61e07ea6a",
-      "size": 10583,
+      "sha256": "c2933a741534f652b88ba34c0acfdb7e56d2540296d9d45abae2267b633426a4",
+      "size": 11781,
       "staged_source_mode": 420,
       "native_asset_mode": 384
     },
@@ -17,6 +17,13 @@
       "size": 3218,
       "staged_source_mode": 420,
       "native_asset_mode": 384
+    },
+    {
+      "path": "extensions/pi_accounts/session.mjs",
+      "staged_source_mode": 420,
+      "native_asset_mode": 384,
+      "sha256": "e35787e0391142de53e370dd85dec49184f186ab55a25cfc3ad5c57c1dabca5c",
+      "size": 10744
     },
     {
       "path": "extensions/vqro-session.ts",
@@ -60,5 +67,6 @@
       "staged_source_mode": 420,
       "native_asset_mode": 384
     }
-  ]
+  ],
+  "pi_saved_session_source": "remeasured native read-only bounded saved-file/cache observation and admission latch; source bytes only, no native or release qualification transfer"
 }

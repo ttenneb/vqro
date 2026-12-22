@@ -60,6 +60,7 @@ fn project_usage(data:&Value,metadata:&Value)->Option<Value>{
 pub struct Agent {
     pub journal:ItemJournal,
     pub signals:Arc<Signals>,
+    pub saved_session:Option<Value>,saved_report:Option<Value>,
     pub incomplete:BTreeSet<String>,
     pub receipts:BTreeMap<String,Value>,
     pub queue:Option<Value>,pub queue_version:u64,
@@ -104,7 +105,7 @@ impl Agent {
         let boot=bytes.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
         let mut journal=ItemJournal::new(format!("{boot}.e1"),JournalConfig {max_entities:ENTITY_COUNT,max_entity_bytes:ENTITY_TOTAL,snapshot_buffer_bytes:1024*1024,..Default::default()});
         journal.set_coverage(Coverage::Tail);
-        let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,account_model_provider:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),pending_command:None,availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),private_ui:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
+        let mut agent=Self {journal,signals,saved_session:None,saved_report:None,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,account_model_provider:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),pending_command:None,availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),private_ui:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
             current_assistant:None,native_draft:None,ignored_message_updates:0,settled_deltas:None,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,settled:None,settled_seq:0,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
         agent.refresh();agent
     }
@@ -201,6 +202,7 @@ impl Agent {
         if self.ignored_message_updates>0 {
             facts["data"]["agent"]["diagnostics"]=json!({"ignored_message_updates":self.ignored_message_updates});
         }
+        if let Some(fact)=&self.saved_session{facts["data"]["agent"]["native"]=json!({"saved_session":fact});}
         if let Some(account)=&self.account{facts["data"]["agent"]["account"]=account.clone();}
         if let Some(plugin)=&self.testing_plugin{facts["data"]["agent"]["testing_plugin"]=plugin.fact();}
         if self.commands.slash_names().is_none(){facts["data"]["agent"]["incomplete"].as_array_mut().unwrap().push(json!("commands"));}
@@ -242,6 +244,13 @@ impl Agent {
         self.store("message",&id,json!({"position":self.position,"role":"system","content":[{"type":"text","text":text}],"final":true,"native":{"type":kind,"attempt":record["attempt"],"delayMs":record["delayMs"],"success":record["success"]}}),true);
     }
     pub fn refresh(&mut self) {
+        // A later get_state, view reload, epoch or a forged clear cannot release
+        // the native process-lifetime fence. Old binding callbacks are not authority.
+        if !super::saved_session::fenced(self.saved_session.as_ref()) {
+            if let Some(fact)=self.saved_report.as_ref().filter(|fact|super::saved_session::matches(fact,&self.signals.current().metadata)){
+                self.saved_session=Some(fact.clone());
+            }
+        }
         let mut caps=self.declarations();
         let rev=self.caps["rev"].as_u64().unwrap_or(0);
         let mut prior=self.caps.clone();if let Some(object)=prior.as_object_mut(){object.remove("rev");}
@@ -478,6 +487,32 @@ impl Agent {
         // Position zero is before every restored/live timeline item, even when
         // the notice is created after projecting the bounded history.
         self.store("notice","history",json!({"position":0,"text":"Earlier messages not shown","severity":"info","display_hint":"conversation_gap","native":{"reason":reason}}),true);
+    }
+
+    /// One replaceable, bounded saved-file view snapshot, not native model context.
+    pub fn saved_history_snapshot(&mut self,data:&Value,omitted:Option<u64>){
+        let header="Saved history — view only. Pi's active context and send fence are unchanged.\n";
+        let mut text=String::from(header);
+        for message in data["messages"].as_array().into_iter().flatten().take(128){
+            let role=match message["role"].as_str(){Some(role @ ("user"|"assistant"|"system"|"toolResult"|"custom"))=>role,_=>"native"};
+            let body=if let Some(body)=message["content"].as_str(){body.to_owned()}else{
+                message["content"].as_array().into_iter().flatten().filter(|block|block["type"]=="text")
+                    .filter_map(|block|block["text"].as_str()).collect::<Vec<_>>().join("\n")};
+            text.push_str(&format!("\n{role}> {body}\n"));
+        }
+        if omitted!=Some(0){text.push_str("\nEarlier saved history is omitted (bounded current branch only).");}
+        // Keep the newest excerpt BEFORE the normal prefix fitter. Reserve six
+        // encoded bytes per raw byte plus envelope room, including control escapes.
+        let budget=ENTITY_BYTES.saturating_sub(2048)/6;
+        if text.len()>budget{
+            let mut start=text.len()-budget;
+            while !text.is_char_boundary(start){start+=1;}
+            text=format!("{header}[Earlier snapshot text omitted]\n{}",&text[start..]);
+        }
+        self.position+=1;
+        let mut value=json!({"position":self.position,"text":text,"historical":true,"severity":"info","native":{"view_only":true}});
+        if content::fit_text(&mut value,"Saved history snapshot",ENTITY_BYTES){value["incomplete"]=json!(["saved_history"]);}
+        self.store("notice","saved-history-view",value,true);
     }
 
     /// Pi's default custom-message renderer: [customType] plus text blocks only.
@@ -788,6 +823,9 @@ impl Agent {
               if !(record["type"]=="message_start" && record["message"]["role"]=="user") {self.origins.other_record();}
               match record["type"].as_str() {
                 Some("native_record_omitted")=>self.omitted_record(record),
+                Some("extension_ui_request") if record["method"]=="setStatus" && record["statusKey"]==super::saved_session::KEY=>{
+                    if let Some(fact)=super::saved_session::parse(record){self.saved_report=Some(fact);}
+                },
                 Some("extension_ui_request")=>self.ui(record),
                 Some("auto_retry_start"|"auto_retry_end"|"compaction_start"|"compaction_end"|"auto_compaction_start"|"auto_compaction_end")=>{
                     // Pi's own retry class (pi-ai isRetryableAssistantError): blocked until its auto_retry_end.
