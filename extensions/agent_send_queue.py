@@ -246,7 +246,9 @@ class SendQueue:
             delivered = stage in ('inserted', 'read', 'completed')
             actions = [] if delivered else [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}]
             if self.retryable(record):
-                actions.append(self.retry_action(record))
+                # Most important action first (relay-105 follow-up c): narrow clients show only the
+                # first declared action inline, and for an unconfirmed or failed send that is Send again….
+                actions.insert(0, self.retry_action(record))
             choices = []
             if stage == 'choosing':
                 choices = [{'text': name.capitalize(), 'command': 'agents.send_choose',

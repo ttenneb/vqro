@@ -147,7 +147,7 @@ class SendQueueTests(unittest.TestCase):
             first = self.agents.compose(self.args())
         row = self.queue()[0]
         self.assertIn('Failed', row['text'])
-        self.assertEqual([a['text'] for a in row['actions']], ['Edit', 'Send again…'])
+        self.assertEqual([a['text'] for a in row['actions']], ['Send again…', 'Edit'])
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
         self.assertEqual(edited['client']['composer']['text'], 'private queue fixture')
@@ -263,7 +263,8 @@ class SendQueueTests(unittest.TestCase):
     def test_unknown_or_failed_entry_keeps_controls_until_exact_late_message_replaces_it(self):
         # Retry is offered only while native admission is NOT known (relay-97): a rejected send, or an unknown one
         # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
-        for stage, native, expected in (('unknown', 'indeterminate', ['Edit', 'Send again…']), ('rejected', 'rejected', ['Edit', 'Send again…']),
+        # Send again… is declared FIRST on those rows: narrow clients inline only the first action (relay-105 c).
+        for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit']), ('rejected', 'rejected', ['Send again…', 'Edit']),
                                         ('unknown', 'accepted', ['Edit'])):
             with self.subTest(stage=stage, native=native):
                 self.setUp()

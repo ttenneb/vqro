@@ -86,7 +86,7 @@ class TextPanels(unittest.TestCase):
     def test_real_queue_actions_are_listed_and_activated_by_the_text_client(self):
         from test_agent_send_queue import SendQueueTests
         fixture = SendQueueTests(); fixture.setUp()
-        for stage, labels in [('rejected', ('Edit', 'Send again…')), ('unknown', ('Edit', 'Send again…')),
+        for stage, labels in [('rejected', ('Send again…', 'Edit')), ('unknown', ('Send again…', 'Edit')),
                               ('choosing', ('Start', 'Boundary', 'Edit', 'Cancel'))]:
             with self.subTest(stage=stage):
                 record = fixture.agents.send_queue.admit(fixture.resource, 'text action fixture', 'auto')
@@ -113,7 +113,15 @@ class TextPanels(unittest.TestCase):
                 calls = []
                 c.invoke = lambda name, args, ctx: calls.append((name, args)) or ['activated']
                 number, _row = chips[-1]
-                self.assertEqual(c.handle(f'do {number}.1'), ['activated'])
+                if labels[0] == 'Send again…':
+                    # The first action of an unconfirmed or failed send is Send again…: it asks first,
+                    # with "Don't send again" as the first (default) choice, and sends nothing yet.
+                    prompt = c.handle(f'do {number}.1')
+                    self.assertIn("1) Don't send again", ' '.join(prompt))
+                    self.assertEqual(calls, [])
+                    self.assertEqual(c.handle(f'do {number}.2'), ['activated'])
+                else:
+                    self.assertEqual(c.handle(f'do {number}.1'), ['activated'])
                 self.assertTrue(calls[0][0].startswith('agents.send_'))
 
     def test_status_action_is_reachable_by_clients_without_status_chips(self):
