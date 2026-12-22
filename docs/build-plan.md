@@ -1508,3 +1508,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   one count per resource within each workspace; client cell tests cover marker styling and independent selection.
 - Initial targeted Python and OpenTUI model/renderer suites pass. Exact-pin quick and private native checks in
   both clients remain release gates; this entry does not claim installation or live verification.
+
+## Concise notices and one message queue per pane (2026-12-21; relay-105)
+
+- relay-105: concise notices: warnings leave the conversation for a bracketed top-border problem button (status_chip@1; Problems list; prefix B), one general message queue per pane (folded "Queue · N" above the input, Tool-Use-style table, Edit on every not-yet-delivered row, Send again… with a named, "Don't send again"-default confirmation), plain status words ("Send option: Auto"), [Unzoom]/Esc back, tiny-pane Zoom/Details recovery, menu title lines (options_title/options_description), OpenTUI table parity, opaque inset dialogs. 
+
+## Read-only Session inspection (2026-12-21; relay-110 session-only)
+
+- Relay110 ships read-only generic Session inspection: separate exact reported id/native file, exact Copy path, explicit filename/id mismatch and local Pi `/session` before input admission. Saved details remain copy-only after endpoint removal/restart; missing paths/lifecycles are not invented. The known fixed-launcher restart refusal has a separate specific headline with full diagnostics retained. Open in Pi is explicitly omitted until shared cross-producer single-writer protection, gap invalidation and terminal-holder checks pass their own review; native export is also omitted. The reduced source passed fresh review,205 focused/popup/install controls, exact quick9/9 (Python5,120/64 skips), and a new-copy realHC/Core/SDK/Pi read-only check with cleanupPASS. The coordinator will restack/full-gate it at its install-queue turn.
