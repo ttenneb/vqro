@@ -23,7 +23,7 @@ TERMINAL_STARTUP = frozenset(('ended', 'replaced', 'lost', 'ambiguous', 'retired
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
 
 
-from agent_restart_watch import facts, idle, identity
+from agent_restart_watch import facts, idle, identity, human_available, activity
 
 
 class PiRestarts:
@@ -40,7 +40,7 @@ class PiRestarts:
                                 ('authorize', self.continuity.authorize, 'Confirm protected notice continuity under the live owner'),
                                 ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
                                 ('arm', self.arm, 'Arm the next qualifying bridge publication; never reuse a snapshot'),
-                                ('confirm_idle', self.confirm_idle, 'Confirm personally that this one older agent is idle'),
+                                ('confirm_idle', self.confirm_idle, 'Confirm personally that this one agent is idle'),
                                 ('cancel', self.cancel, 'Cancel an unstarted exact-session restart'),
                                 ('finish', self.finish, 'Finish a delayed observed restart; never spawn or send input'),
                                 ('', self.restart, 'Consume a confirmed exact-session restart ticket')]:
@@ -245,11 +245,11 @@ class PiRestarts:
             raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
         return source
 
-    def arm(self,args):
+    def arm(self,args, *, human=False):
         if set(args)!={'ticket'}: raise VqroError('Arming accepts only its prepared ticket.','invalid')
         self.owner()
         plan,source=self.current(args.get('ticket'))
-        if plan['path']!=LEGACY_PATH: return {'state':'not needed'}
+        if plan['path']!=LEGACY_PATH and not human: return {'state':'not needed'}
         if not plan.get('continuity_intent'):
             self.continuity.authorize({'ticket': args['ticket']})
             plan,source=self.current(args['ticket'])
@@ -272,13 +272,14 @@ class PiRestarts:
         if set(args)!={'ticket'}: raise VqroError('Human confirmation accepts only this prepared agent ticket.','invalid')
         owner=self.owner()  # never the waiting worker's standing identity
         plan,source=self.current(args.get('ticket'))
-        if plan['path']!=LEGACY_PATH or not idle(source):
-            raise VqroError('This per-agent confirmation requires the selected older agent to be reported idle.','conflict')
+        if not human_available(source) or (plan['path'] != LEGACY_PATH and idle(source)):
+            raise VqroError('This agent is working or no longer needs human idle confirmation; nothing stopped.','conflict')
         if not plan.get('legacy_armed') or not plan.get('continuity_intent'):
-            self.arm({'ticket':args['ticket']})
+            self.arm({'ticket':args['ticket']}, human=True)
         authority={'kind':'human_confirmation','principal':owner['value'],'at_ms':int(time.time()*1000),
                    'resource':source['id'],'core_epoch':self.ext.epoch,'identity':plan['source']}
-        closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],'human_confirmed':True})
+        closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],
+            'human_confirmed':True,'activity':activity(source)})
         if closed.get('closed') is not True or closed.get('reservation')!=plan['reservation']:
             raise VqroError('Owned send admission is unconfirmed; nothing stopped.','indeterminate')
         self.current(args['ticket'])  # drain cannot silently change the confirmed target
@@ -335,12 +336,14 @@ class PiRestarts:
         ticket = args.get('ticket')
         plan, source = self.current(ticket)
         source = self.refresh_unknown_queue(ticket, plan, source)
-        if plan['path']==LEGACY_PATH:
+        human = plan.get('authorization', {}).get('kind') == 'human_confirmation'
+        if plan['path']==LEGACY_PATH or human:
             authority=self.legacy_authorization(plan)
-            return {'resource':source['id'],'state':'ready' if authority and idle(source) else 'waiting',
-                    'human_available':idle(source),'legacy_notice':LEGACY_NOTICE,
+            return {'resource':source['id'],'state':'ready' if authority and (human or idle(source)) else 'waiting',
+                    'human_available':human_available(source),'legacy_notice':LEGACY_NOTICE if plan['path']==LEGACY_PATH else None,
                     'waiting_reason':(plan.get('legacy_status') or {}).get('reason')}
-        return {'resource': source['id'], 'state': 'ready' if idle(source) else 'waiting'}
+        return {'resource': source['id'], 'state': 'ready' if idle(source) else 'waiting',
+                'human_available':human_available(source) and not idle(source)}
 
     def cancel(self, args):
         self.owner(waiting=True)
@@ -415,7 +418,7 @@ class PiRestarts:
                     for name in ('native_provider', 'login_ref', 'secret_ref', 'host') if name in binding['ref']}}
         value = {'state': 'claimed', 'purpose': 'manual_account' if plan.get('manual_account') else 'ordinary',
                  'owner': copy.deepcopy(plan['owner']), 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
-                 **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH else {}),
+                 **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH or plan.get('authorization',{}).get('kind')=='human_confirmation' else {}),
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
                  'open_pane': plan.get('open_pane', False), 'unplaced_source':plan.get('unplaced_source', False),
@@ -687,12 +690,13 @@ class PiRestarts:
         source = self.refresh_unknown_queue(ticket, plan, source)
         if plan['path'] == EXTERNAL_PATH and args.get('older_confirmed') is not True:
             raise VqroError('The missing-safe-restart-check risk requires a separate explicit confirmation for this run.', 'forbidden')
-        if plan['path']==LEGACY_PATH:
+        human = plan.get('authorization', {}).get('kind') == 'human_confirmation'
+        if plan['path']==LEGACY_PATH or human:
             authority=self.legacy_authorization(plan)
             if not authority:
                 raise VqroError('Waiting until the agent\'s bridge reports its turn finished with nothing queued, or this agent\'s human confirmation; nothing stopped.','busy')
             plan['authorization']=copy.deepcopy(authority)
-        if not idle(source):
+        if not idle(source) and not human:
             raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
         # Revalidate account/runtime/backend before the irreversible one-shot fence.
         resume_parameters(self.ext, plan['record'], observed_model=plan['record']['model'])
@@ -712,9 +716,9 @@ class PiRestarts:
         fence = None
         try:
             fence = self.fence(plan)
-            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
+            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH) or human:
                 legacy_args=({'event':True} if plan.get('authorization',{}).get('kind')=='bridge_publication'
-                             else {'human_confirmed':True}) if plan['path']==LEGACY_PATH else {}
+                             else {'human_confirmed':True}) if plan['path']==LEGACY_PATH or human else {}
                 admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation'],**legacy_args})
                 if legacy_args.get('event') and admission.get('settlement')!=plan['authorization']['settlement']:
                     raise VqroError('Exact settlement watch changed while input drained; nothing stopped.','conflict')
@@ -723,7 +727,7 @@ class PiRestarts:
             result['notices'] = self.reserve_continuity(plan, fence)
             # The fence write can wait. Recheck the pinned state and idle after it.
             source = self.revalidate(plan)
-            if plan['path'] != EXTERNAL_PATH and not idle(source):
+            if plan['path'] != EXTERNAL_PATH and not idle(source) and not human:
                 raise VqroError('Pi changed before native stop; nothing stopped.', 'busy')
             native = facts(source)
             session = native['session']
@@ -752,18 +756,18 @@ class PiRestarts:
             # native input. Recheck owner, settings, catalogue and source AFTER
             # the final handoff, while this producer still proves no stop sent.
             source = self.revalidate(plan)
-            if plan['path'] != EXTERNAL_PATH and not idle(source):
+            if plan['path'] != EXTERNAL_PATH and not idle(source) and not human:
                 raise VqroError('Pi changed during stop admission; nothing stopped.', 'busy')
             result['stop_requested'] = True
             wire = {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']}}
-            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
+            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH) or human:
                 wire['covers'] = ['foreground', 'queued']
                 operation = 'agent.stop'
             else:
                 wire.update(name=COMMAND, args=json.dumps(request, separators=(',', ':')))
                 operation = 'agent.command'
             try:
-                if plan['path']==LEGACY_PATH:
+                if plan['path']==LEGACY_PATH or human:
                     result['stop_actor']='extension:agents'
                     stopped=self.ext.invoke('agents.restart.admission',{'action':'stop','resource':source['id'],'reservation':plan['reservation']})
                 else:
@@ -842,7 +846,7 @@ class PiRestarts:
                 safe_release = not result.get('stop_requested') or result.get('stopped')
                 if safe_release and self.sources.get(source['id']) == ticket:
                     self.sources.pop(source['id'])
-            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
+            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH) or human:
                 if safe_release:
                     try:
                         released = self.ext.invoke('agents.restart.admission',

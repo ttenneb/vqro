@@ -145,7 +145,9 @@ def compact_panel(job, items, *, confirmation=False):
             headline, style = rid + ' restarted.', 'ok'
         elif state == 'waiting':
             headline = 'Waiting for ' + rid + ' to become idle.'
-            if single.get('path') == LEGACY_PATH:
+            if single.get('human_available'):
+                headline, style = "vqro can't confirm " + rid + ' is idle.', 'warn'
+            elif single.get('path') == LEGACY_PATH:
                 headline, style = rid + ' has no native idle guard; concurrent input may be cut off.', 'warn'
         elif state == 'restarting':
             headline = 'Restarting ' + rid + '.'

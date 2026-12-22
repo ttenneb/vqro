@@ -129,16 +129,21 @@ any active human confirmation.
   qualify. A sequence/SDK snapshot gap, reconnect, identity change or new activity disarms plainly. A missing
   declared settled capability cannot be invented from matching-looking fields. Arming refuses while SDK cache
   replacement is pending, then baselines only from the fully replaced cache (cache → admission lock order).
-- **Per-agent human confirmation:** an already-idle older agent says it has **no native idle guard**. Its report offers **Restart now (I can see it is idle)**. Only the live workspace owner can press it
-  for that exact agent; the protected Pi attempt records who, when and which agent as **human authority**,
-  not vqro/native idle proof. vqro blocks/drains its sends and stops once. Bulk confirmation never presses these
-  buttons for the human. The target still must match the saved session/account/model and be reported idle.
+- **Per-agent human confirmation:** when idle is not proven and the bridge does not positively report working,
+  including an unknown native-guarded agent, the waiting report says **vqro can't confirm r292 is idle.**
+  (with the selected ID) and offers **Restart now (I can see it is idle)**. Only the live workspace owner can press
+  it for that exact agent. The click is human authority, not vqro/native idle proof; it does not require a cached
+  idle state. vqro freezes state/status/queue/requests/settlement, blocks/drains owned sends, and stops once through
+  the existing Pi-only stop service—no native quiesce followed by fallback. Any activity change after the click
+  revokes it: **r292 changed after your confirmation; nothing stopped. Confirm again.** Identity, session,
+  account/model, owner, observation continuity and the physical pre-stop cut remain fenced. A bridge-proven
+  working agent keeps waiting with Cancel; bulk confirmation never presses human buttons.
 
-Both legacy routes preserve the existing positive-exit, one-spawn/readback/binding and no-input-replay rules.
+Publication and human routes preserve the existing positive-exit, one-spawn/readback/binding and no-input-replay rules.
 Another route can start activity between observation/confirmation and stop; no native atomic-idle claim is made.
 Cancellation releases only known unstarted work; uncertain effects stay fenced.
 
-The legacy stop alone is delegated by managed Pi to a **Pi-only** agents admission action. Its fixed `agent.stop`
+The publication/human stop is delegated by managed Pi to a **Pi-only** agents admission action. Its fixed `agent.stop`
 payload comes from the exact reservation/current identity and provider generation, never caller-selected input.
 The watch remains revocable after admission, including human confirmation, until the same local lock guards the
 physical SDK `sendall`; the lock is released before waiting for its reply. Native effect actor is honestly

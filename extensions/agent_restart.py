@@ -11,7 +11,7 @@ import time
 import uuid
 
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM, compact_panel
-from agent_restart_watch import LegacyWatches, facts
+from agent_restart_watch import LegacyWatches, facts, activity
 from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
 from vqro_display import label
@@ -41,7 +41,7 @@ class AgentRestarts:
         ext.command('agents.restart_all', 'Restart all agents…')(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
         ext.command('agents.restart.account', 'Preview this idle Pi restart with a registered subscription alias')(self.select_account)
-        ext.command('agents.restart.confirm_idle', 'Restart this one older agent on my human idle confirmation')(self.confirm_idle)
+        ext.command('agents.restart.confirm_idle', 'Restart this one agent on my human idle confirmation')(self.confirm_idle)
         ext.command('agents.restart.cancel', 'Cancel waiting agent restarts')(self.cancel)
         ext.command('agents.restart.report', 'Show the per-agent restart report')(self.report)
         ext.command('agents.restart.finish', 'Finish an observed delayed restart in its original pane')(self.finish)
@@ -308,7 +308,7 @@ class AgentRestarts:
             job=self.jobs.get(args.get('job'))
             row=next((row for row in (job or {}).get('agents',[]) if row['resource']==args.get('resource')),None)
             if (not job or job['owner']!=owner or job['state']!='confirmed' or not row
-                    or row['state']!='waiting' or row.get('path')!=LEGACY_PATH):
+                    or row['state']!='waiting' or not row.get('human_available')):
                 raise VqroError('This per-agent idle confirmation is stale; nothing repeated.','conflict')
         answer=self.ext.invoke('pi.restart.confirm_idle',{'ticket':row['ticket']})
         with self.lock:
@@ -349,15 +349,13 @@ class AgentRestarts:
                 if owner != self.jobs[job_id]['owner']:
                     raise VqroError('Workspace owner changed; waiting restart cancelled.', 'conflict')
                 readiness = self.ext.invoke('pi.restart.inspect', {'ticket': row['ticket']})
-                if row.get('path')==LEGACY_PATH:
-                    with self.lock:
-                        row['human_available']=readiness.get('human_available',False)
-                        if readiness.get('waiting_reason'):row['reason']=readiness['waiting_reason']
-                        elif row['state']=='waiting':row.pop('reason',None)
-                    if readiness.get('state')!='ready':
-                        self.publish(job_id)
-                        continue
-                elif readiness.get('state') != 'ready': continue
+                with self.lock:
+                    row['human_available']=readiness.get('human_available',False)
+                    if readiness.get('waiting_reason'):row['reason']=readiness['waiting_reason']
+                    elif row['state']=='waiting':row.pop('reason',None)
+                if readiness.get('state')!='ready':
+                    self.publish(job_id)
+                    continue
                 with self.lock:
                     if row['state'] != 'waiting': continue
                     if self.asynchronous and not self.slots.acquire(blocking=False): continue
@@ -491,6 +489,7 @@ class AgentRestarts:
         deadline = deadline or time.monotonic() + 30
         reservation = args.get('reservation') or uuid.uuid4().hex
         with self.admissions,self.human_close_scope(args,rid,reservation):
+            confirmed_activity = copy.deepcopy(args.get('activity', activity(self.ext.resources.get(rid, {}))))
             self.leases.assert_restart_known(rid)
             if args.get('event') is True or args.get('human_confirmed') is True:
                 watch=self.legacy.inspect(args)
@@ -506,6 +505,10 @@ class AgentRestarts:
                              else 'Local input is still settling; restarting admission stays closed, nothing stopped.')
                     raise VqroError(message,'timeout',data={'outcome':'rejected','sent':False})
                 self.admissions.wait(remaining)
+            if args.get('human_confirmed') is True and activity(self.ext.resources.get(rid, {})) != confirmed_activity:
+                watch = self.legacy.rows[rid]
+                self.legacy.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')
+                raise VqroError(watch['reason'], 'conflict', data={'outcome': 'rejected', 'sent': False})
             if any(row.get('completion')=='unreported' for row in draining):
                 self.release(rid,reservation)
                 raise VqroError('A send to this agent did not report back; nothing stopped.','conflict')
@@ -521,7 +524,8 @@ class AgentRestarts:
             elif args.get('human_confirmed') is True:
                 watch=self.legacy.rows[rid]
                 if watch['state']!='consumed':
-                    watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'))
+                    watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'),
+                                 confirmed_activity=confirmed_activity)
                 watch['state']='consumed'
                 self.legacy.validate(watch)
         return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}
@@ -542,7 +546,7 @@ class AgentRestarts:
                 if watch['state']=='disarmed':self.wake.set()
 
     def stop_legacy(self,args):
-        """Pi's one fixed stop, beside its revocable cut. No caller-selected native payload."""
+        """Pi's one fixed human/older-bridge stop beside its revocable cut; no caller-selected payload."""
         if set(args)-{'action','resource','reservation','context'} or not isinstance(args.get('reservation'),str):
             raise VqroError('Stop accepts only its exact source reservation.','invalid',data={'outcome':'rejected','sent':False})
         rid=args['resource']; reservation=args['reservation']
@@ -817,7 +821,8 @@ class AgentRestarts:
             elif state == 'restarted':
                 text = 'Reconnected. Check startup details.' if row.get('setup_confirmed') is False else 'Restarted.'
             elif state == 'waiting':
-                text = 'Waiting for this turn to finish.'
+                text = ("vqro can't confirm " + row['resource'] + ' is idle.' if row.get('human_available')
+                        else 'Waiting for this turn to finish.')
             elif row.get('resumed') and not row.get('bound'):
                 text = 'Reconnection is unconfirmed. Check the current pane.'
             elif row.get('stopped'):
@@ -842,9 +847,9 @@ class AgentRestarts:
                 continue  # one primary action; internals use the shared Details view
             if row.get('path') == LEGACY_PATH:
                 items.append({'type': 'text', 'style': 'warn', 'text': LEGACY_NOTICE})
-                if state == 'waiting' and row.get('human_available') and job['state'] == 'confirmed':
-                    items.append({'text': HUMAN_CONFIRM, 'command': 'agents.restart.confirm_idle',
-                                  'args': {'job': job_id, 'resource': row['resource']}})
+            if state == 'waiting' and row.get('human_available') and job['state'] == 'confirmed':
+                items.append({'text': HUMAN_CONFIRM, 'command': 'agents.restart.confirm_idle',
+                              'args': {'job': job_id, 'resource': row['resource']}})
             if state == 'waiting':
                 items.append({'text': 'Cancel waiting restart', 'command': 'agents.restart.cancel',
                               'args': {'job': job_id, 'resource': row['resource']}})
@@ -886,9 +891,9 @@ class AgentRestarts:
                     + ('bound' if row.get('bound') else 'unconfirmed' if row.get('binding_attempted') else 'not attempted')})
             if row.get('path')==LEGACY_PATH:
                 items.append({'type':'text','style':'warn','text':LEGACY_NOTICE})
-                if row['state']=='waiting' and row.get('human_available') and job['state']=='confirmed':
-                    items.append({'text':HUMAN_CONFIRM,'command':'agents.restart.confirm_idle',
-                                  'args':{'job':job_id,'resource':row['resource']}})
+            if row['state']=='waiting' and row.get('human_available') and job['state']=='confirmed':
+                items.append({'text':HUMAN_CONFIRM,'command':'agents.restart.confirm_idle',
+                              'args':{'job':job_id,'resource':row['resource']}})
             if row.get('authorization'):
                 authority=row['authorization']
                 if authority['kind']=='human_confirmation':
@@ -898,7 +903,7 @@ class AgentRestarts:
                     text="The agent's bridge reported its turn finished with nothing queued; this coalesced report is not a native guard."
                 items.append({'type':'text','text':text})
             if row.get('stop_actor'):
-                items.append({'type':'text','text':'Legacy stop dispatch service: '+row['stop_actor']+'; live principal/initiator forwarded.'})
+                items.append({'type':'text','text':'Stop dispatch service: '+row['stop_actor']+'; live principal/initiator forwarded.'})
             for key, label in (('startup', 'Original startup observation'), ('finish_observation', 'Latest finish observation')):
                 if row.get(key):
                     items.append({'type': 'text', 'text': label + ': ' + str(row[key])})

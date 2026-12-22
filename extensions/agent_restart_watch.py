@@ -13,6 +13,24 @@ def idle(row):
             and native.get('state')=='idle' and native.get('queue')==[] and native.get('requests')==[])
 
 
+def working(row):
+    native = facts(row)
+    status = row.get('status') or {}
+    return (native.get('state') in ('running', 'working')
+            or isinstance(status, dict) and status.get('state') in ('running', 'working'))
+
+
+def human_available(row):
+    return (row.get('available') is True and row.get('state') == 'live'
+            and facts(row).get('lifecycle') == 'live' and not working(row))
+
+
+def activity(row):
+    native = facts(row)
+    return {'status': copy.deepcopy(row.get('status')),
+            **{key: copy.deepcopy(native.get(key)) for key in ('state', 'queue', 'requests', 'settled')}}
+
+
 def identity(row):
     native=facts(row)
     return {**{key:copy.deepcopy(row.get(key)) for key in ('id','host','provider','instance','incarnation','principal')},
@@ -70,11 +88,15 @@ class LegacyWatches:
         row=self.ext.resources.get(rid,{})
         provider=self.ext.providers.get(watch['identity']['provider']) or {}
         seq=(facts(row).get('settled') or {}).get('seq')
-        expected=watch.get('confirmed_seq') if watch.get('kind')=='human_confirmation' else (watch.get('settlement') or {}).get('seq')
+        human = watch.get('kind') == 'human_confirmation'
+        expected=watch.get('confirmed_seq') if human else (watch.get('settlement') or {}).get('seq')
+        if human and activity(row) != watch.get('confirmed_activity'):
+            self.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')
+            raise VqroError(watch['reason'], 'conflict', data={'outcome': 'rejected', 'sent': False})
         if (getattr(self.ext,'degraded',None) or self.ext.epoch!=watch['core_epoch']
                 or identity(row)!=watch['identity'] or self.generation(row)!=watch['generation']
                 or provider.get('connected') is not True or provider.get('synced') is False
-                or provider.get('generation')!=watch['generation'] or not idle(row) or seq!=expected
+                or provider.get('generation')!=watch['generation'] or (not human and not idle(row)) or seq!=expected
                 or self.parent.reservations.get(rid)!=watch['reservation']
                 or watch['state']=='consumed' and (self.parent.block_owners.get(rid)!=watch['reservation'] or rid not in self.parent.blocked)
                 or watch.get('kind')!='human_confirmation' and (facts(row).get('caps',{}).get('agent.settled') or {}).get('v')!=0):
@@ -83,7 +105,7 @@ class LegacyWatches:
         return row
 
     def disarm(self,row,reason):
-        row.update(state='disarmed',reason=reason+'; restart disarmed, nothing retried.')
+        row.update(state='disarmed',reason=reason if reason.endswith('Confirm again.') else reason+'; restart disarmed, nothing retried.')
         self.parent.release(row['resource'],row['reservation'])
 
     def drained(self,rid):
@@ -113,7 +135,10 @@ class LegacyWatches:
             n=facts(data); event=n.get('settled') or {}; seq=event.get('seq')
             if watch['state'] in ('observed','consumed'):
                 expected=watch.get('confirmed_seq') if watch.get('kind')=='human_confirmation' else watch['settlement']['seq']
-                if seq!=expected or not idle(data):self.disarm(watch,'Activity changed after restart authorization')
+                if watch.get('kind') == 'human_confirmation':
+                    if activity(data) != watch.get('confirmed_activity'):
+                        self.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')
+                elif seq!=expected or not idle(data):self.disarm(watch,'Activity changed after restart authorization')
                 continue
             if not watch['settled_supported']: continue
             if not self.parent.in_flight.get(rid):self.drained(rid)

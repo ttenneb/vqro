@@ -193,6 +193,29 @@ class Bulk(unittest.TestCase):
         self.assertEqual(self.executed,['r1'])
         self.assertEqual([args['ticket'] for name,args in self.calls if name=='pi.restart.confirm_idle'],['r1'])
 
+    def test_native_unknown_wait_offers_the_same_per_agent_human_action(self):
+        invoke = self.ext.invoke
+        ready = set()
+        def unknown(name, args):
+            if name == 'pi.restart.prepare':
+                return {'ticket': args['resource'], 'state': 'waiting', 'path': 'native guarded', 'human_available': True}
+            if name == 'pi.restart.inspect':
+                return {'state': 'ready' if args['ticket'] in ready else 'waiting', 'human_available': True}
+            if name == 'pi.restart.confirm_idle':
+                self.calls.append((name, copy.deepcopy(args)))
+                ready.add(args['ticket'])
+                return {'state': 'confirmed', 'authorization': {'kind': 'human_confirmation', 'principal': 'owner'}}
+            return invoke(name, args)
+        self.ext.invoke = unknown
+        plan = self.flow.prepare({'resource': 'r1'})
+        self.flow.confirm({'job': plan['job']})
+        report = str(self.ext.live['agents-restart-report'])
+        self.assertIn("vqro can't confirm r1 is idle.", report)
+        self.assertIn('Restart now (I can see it is idle)', report)
+        self.assertEqual(self.executed, [])
+        self.flow.confirm_idle({'job': plan['job'], 'resource': 'r1'})
+        self.assertEqual(self.executed, ['r1'])
+
     def test_worker_cannot_press_a_human_confirmation_button(self):
         self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:agents')
         with self.assertRaises(VqroError):self.flow.confirm_idle({'job':'anything','resource':'r1'})

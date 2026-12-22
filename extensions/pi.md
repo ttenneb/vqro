@@ -151,13 +151,17 @@ Arming refuses during the entire SDK cache replacement (including reentrant call
 baseline. Unreported expired sends block arming until an actual holder report or a new matching live settlement;
 snapshot baselines alone never resolve their uncertainty.
 
-`pi.restart.confirm_idle {ticket}` is a separate live-owner action for one reported-idle older agent. It records
-`human_confirmation` principal/time/resource/core epoch/exact identity, blocks and drains owned sends, and never
-claims native proof. Bulk only arms event waiting; `agents.restart.confirm_idle {job,resource}` is the per-agent
+`pi.restart.confirm_idle {ticket}` is a separate live-owner action for one agent whose idle state cannot be
+confirmed, including the native-guarded path with unknown activity. A bridge-proven working agent is not offered
+this override. The click replaces only the idle precondition: it records `human_confirmation`
+principal/time/resource/core epoch/exact identity and freezes state/status/queue/requests/settlement across owned
+send drain and the physical stop cut. Any later activity change revokes it. No cached idle state is required and
+no native idle proof is claimed. Bulk only arms event waiting; `agents.restart.confirm_idle {job,resource}` is the per-agent
 button. A worker cannot fabricate the human authorization. `authorization` is persisted in the existing protected
 Pi attempt fence before stop; publication records include the retained settled reference and the coalesced
 queue/requests/provider generation, labelled `source:coalesced_bridge_publication`, never native proof.
-Both routes delegate their ONE fixed legacy `agent.stop` to the Pi-only `agents.restart.admission` stop action.
+Publication and human routes delegate their ONE fixed `agent.stop` to the Pi-only `agents.restart.admission`
+stop action; a human-confirmed native-path restart never tries quiesce and then falls back.
 Its local watch/identity/provider-generation guard covers the SDK physical write, not the reply wait; consumed
 human/publication authority still revokes before that write. Native actor is **extension:agents**, with the actual
 live effective principal/original initiator forwarded by core, never a fabricated Pi/human actor. Pi journals this
