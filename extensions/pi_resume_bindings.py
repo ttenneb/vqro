@@ -31,7 +31,7 @@ class ResumePresentations:
             revision = page.get('revision')
             for item in page.get('entries', []):
                 value = item['entry']['value']
-                if value.get('purpose') == 'error_account' and value.get('binding_attempted'):
+                if value.get('purpose') == 'error_account' and (value.get('binding_observed') or value.get('binding_attempted')):
                     self.attempts[item['key']] = value
             after = page.get('next')
             if not after:break
@@ -58,7 +58,7 @@ class ResumePresentations:
         key, entry = self.physical.read(source)
         value = entry['value'] if entry else {}
         if (value.get('purpose') != 'error_account' or value.get('account_claim') != token
-                or value.get('source') != source or value.get('binding_attempted')):
+                or value.get('source') != source or value.get('binding_observed') or value.get('binding_attempted')):
             raise VqroError('Account presentation source is changed or already attempted; no replay.', 'conflict')
         if 'bindings' not in value:
             # Existing unused-slot recovery has no earlier pane cut. Pin before
@@ -69,12 +69,35 @@ class ResumePresentations:
         plan = self.plan(source, value['bindings'])
         return key, plan
 
+    def observe(self, context, token, key, plan, result, rid):
+        """Observation is not dispatch authority; retain it even if planning refuses."""
+        result.update(binding_attempt=key, bound=False, bindings_committed=False, presentation_confirmed=False)
+        self.pi.restarts.binding_status(plan, result, fresh=False)
+        current_key, entry = self.physical.read(context['source'])
+        value = (entry or {}).get('value') or {}
+        if (current_key != key or value.get('source') != context['source']
+                or value.get('account_claim') != token or value.get('purpose') != 'error_account'
+                or value.get('state') != 'attempted' or value.get('launch_claimed') is not True
+                or value.get('bindings') != guards(plan['bindings'])
+                or value.get('binding_observed') or value.get('binding_attempted')):
+            raise VqroError('Account presentation observation changed; no panes reconnected.', 'conflict')
+        value = dict(value, binding_observed=True, binding_agent=rid, binding_proofs=[], binding_preconditions=[])
+        self.attempts[key] = value
+        try:
+            return self.physical.write(key, entry['version'], value, 'pi: retain account presentation observation; no dispatch authority')
+        finally:
+            self.publish()
+
     def presenter(self, context, metadata, token, key, plan, result):
         source = copy.deepcopy(self.pi.restarts.resource(context['source']['id']))
         claim = context['claim']
         def show(rid):
             if result.get('binding_attempt'):
                 raise VqroError('Account presentation acknowledgement is uncertain; never repeat it.', 'indeterminate')
+            observed = self.observe(context, token, key, plan, result, rid)
+            # Scan before any successor/planning read can refuse. The live status
+            # derives current bindings; the journal retains only discovery pins.
+            self.pi.restarts.binding_status(plan, result)
             from accounts_pi import confirm_resume
             from agent_restore import launch_record
             resumed = self.pi.restarts.resource(rid)
@@ -97,6 +120,7 @@ class ResumePresentations:
             if (current_key != key or value.get('source') != context['source']
                     or value.get('account_claim') != token or value.get('purpose') != 'error_account'
                     or value.get('state') != 'attempted' or value.get('launch_claimed') is not True
+                    or entry['version'] != observed['version'] or value != observed['value']
                     or value.get('bindings') != guards(plan['bindings']) or value.get('binding_attempted')):
                 raise VqroError('Account presentation claim changed; no panes reconnected.', 'conflict')
             plan.update(binding_proofs=proofs(ops), binding_preconditions=preconditions)
@@ -115,6 +139,7 @@ class ResumePresentations:
                 if not readback(self.ext, plan):raise
             result['bindings_committed'] = True
             self.pi.restarts.binding_status(plan, result)
+            result['presentation_confirmed'] = result['bound']
             self.publish()
             return {}
         return show
@@ -143,13 +168,14 @@ class ResumePresentations:
         saved = self.ext.vqro.call('operational.get', {'domain':'pi-restart','key':args['attempt']})
         value = ((saved or {}).get('entry') or {}).get('value') or {}
         if (saved.get('epoch') != self.ext.epoch or value.get('core_epoch') != self.ext.epoch
-                or value.get('purpose') != 'error_account' or not value.get('binding_attempted')
+                or value.get('purpose') != 'error_account' or not (value.get('binding_observed') or value.get('binding_attempted'))
                 or self.physical.key(value['source']) != args['attempt']):
             raise VqroError('Protected account presentation evidence is unavailable.', 'conflict')
         plan = {'source':value['source'], 'bindings':recover(self.ext, value['bindings']),
                 'binding_proofs':value['binding_proofs'], 'binding_preconditions':value['binding_preconditions']}
         result = {'binding_attempt':args['attempt'], 'agent':value['binding_agent'],
-                  'bindings_committed':readback(self.ext, plan) if plan['bindings'] else True, 'bound':False}
+                  'bindings_committed':bool(value.get('binding_attempted')) and (readback(self.ext, plan) if plan['bindings'] else True),
+                  'bound':False}
         self.pi.restarts.binding_status(plan, result)
         self.attempts[args['attempt']] = value
         self.publish()

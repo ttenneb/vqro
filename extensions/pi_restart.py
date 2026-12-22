@@ -494,11 +494,11 @@ class PiRestarts:
                 and record.get('resource') == agent and record.get('host') == host
                 and record.get('session') == session)
 
-    def binding_status(self, plan, result):
+    def binding_status(self, plan, result, *, fresh=True):
         """Whole-set observation is separate from the recorded dispatch readback."""
         from pi_restart_bindings import remaining
         result['bound'] = False  # a failed rescan never inherits a positive label
-        result['remaining_views'] = remaining(self.ext, plan['source'])
+        result['remaining_views'] = remaining(self.ext, plan['source'], fresh=fresh)
         if result['remaining_views']:
             count = len(result['remaining_views'])
             result['binding_notice'] = (str(count) + (' other pane still shows' if count == 1 else ' other panes still show')

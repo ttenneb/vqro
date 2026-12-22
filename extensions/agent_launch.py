@@ -403,7 +403,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             answer['request_route'] = route
         if setup_fields is not None:
             answer.update(setup_fields())
-        answer['setup_confirmed'] = (record_confirmed and (route or {}).get('confirmed') is not False
+        answer['setup_confirmed'] = (record_confirmed and answer.get('presentation_confirmed') is not False
+                                     and (route or {}).get('confirmed') is not False
                                      and (answer.get('session') or {}).get('confirmed') is not False)
         import agent_launch_wait as waiting
         record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session') if key in answer})
