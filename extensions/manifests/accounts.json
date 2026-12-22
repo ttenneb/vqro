@@ -15,6 +15,7 @@
                 {"cap":"command/pi.resume.claim","suggest":"pi","without":"Pi restarts refuse before stopping without the shared physical source claim"},
                 {"cap":"command/pi.resume.dispatch","suggest":"pi","without":"Pi restarts refuse unless physical dispatch consumption was acknowledged"},
                 {"cap":"command/pi.resume.reject","suggest":"pi","without":"A known pre-effect refusal cannot release its physical fence; no native retry"},
+                {"cap":"command/pi.resume.exit","suggest":"pi","without":"Gone Pi endpoints without a committed exact native exit observation remain unconfirmed; no replacement or replay"},
                 {"cap":"command/pi.resume.recover","suggest":"pi","without":"Stopped Pi owner recovery is unavailable; retained native session references remain visible"},
                 {"cap":"command/codex.new","suggest":"codex","without":"Codex account launches are unavailable"},
                 {"cap":"command/tier1.claude","suggest":"tier1","without":"Shared Claude terminal launches are unavailable"},

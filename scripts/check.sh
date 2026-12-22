@@ -520,6 +520,7 @@ if [ "$MODE" = full ]; then
   step e2e-tui-smoke "${CLEAN[@]}" bash tests/e2e_tui_smoke.sh "$TARGET/debug/vqro"
   step e2e-pi-provider "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --large-workspace --probe-terminal-invoke --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"
   step e2e-pi-rust-default "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --rust-bridge --agents-extension --large-workspace --probe-terminal-invoke --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"
+  step e2e-pi-account-auto "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --account-auto-cutover --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"
   step e2e-agents-ui "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --agents-ui --large-workspace --probe-terminal-invoke --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"
   step e2e-codex-launcher "${CLEAN[@]}" python3 tests/codex_launcher_e2e.py --run --vqro "$TARGET/debug/vqro" --bridge "$TARGET/debug/vqro-bridge-codex" --hc "$HOME/.local/bin/herdr-core"
   step e2e-claude-launcher "${CLEAN[@]}" python3 tests/claude_launcher_e2e.py --run --vqro "$TARGET/debug/vqro" --bridge "$TARGET/debug/vqro-bridge-claude" --hc "$HOME/.local/bin/herdr-core"

@@ -66,6 +66,7 @@ class PiRestarts:
 
     def event(self, kind, data=None):
         if kind != 'resource' or not isinstance(data, dict) or facts(data).get('lifecycle') != 'ended': return
+        self.physical.observe_account_exit(data)
         with self.lock:
             for plan in self.tickets.values():
                 if plan['core_epoch'] == self.ext.epoch and identity(data) == plan['source']:

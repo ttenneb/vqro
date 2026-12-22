@@ -31,6 +31,7 @@ class ResumePresentations:
             revision = page.get('revision')
             for item in page.get('entries', []):
                 value = item['entry']['value']
+                self.physical.index_account(item['key'], value)  # observation lookup, never dispatch ACK authority
                 if value.get('purpose') == 'error_account' and (value.get('binding_observed') or value.get('binding_attempted')):
                     self.attempts[item['key']] = value
             after = page.get('next')
@@ -89,7 +90,7 @@ class ResumePresentations:
             self.publish()
 
     def presenter(self, context, metadata, token, key, plan, result):
-        source = copy.deepcopy(self.pi.restarts.resource(context['source']['id']))
+        source = copy.deepcopy(context['source_observation'])
         claim = context['claim']
         def show(rid):
             if result.get('binding_attempt'):

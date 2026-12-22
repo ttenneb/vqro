@@ -93,6 +93,7 @@ class PiCutover:
         ext.command('accounts.cutover.pi','Restart this Pi conversation on another account')(self.restart)
 
     def source(self,args):
+        self.ext.fresh()  # authenticate against a current public snapshot, not pre-launch provider caches
         rows=self.ext.vqro.call('resource.list',{'id':args.get('resource')}).get('resources',[])
         if len(rows)!=1 or not eligible_error(rows[0]):
             raise VqroError('Pi requires an idle, unqueued native error with a stable record; nothing restarted','busy')
@@ -251,10 +252,17 @@ class PiCutover:
         deadline=time.monotonic()+8
         while True:
             rows=self.ext.vqro.call('resource.list',{'id':source['id']}).get('resources',[])
-            if len(rows)!=1:
-                raise VqroError('old Pi exit evidence unavailable; no replacement started','indeterminate')
-            ended=rows[0];old=policy.facts(ended);exit_info=ended.get('exit')
-            if old.get('lifecycle')=='ended':
+            if len(rows)>1:
+                raise VqroError('old Pi exit evidence ambiguous; no replacement started','indeterminate')
+            if rows:
+                ended=rows[0];old=policy.facts(ended);exit_info=ended.get('exit')
+                observed=old.get('lifecycle')=='ended'
+            else:
+                from agent_restart_watch import identity
+                proof=self.ext.invoke('pi.resume.exit',{'_claim':args['_claim']})
+                observed=(isinstance(proof,dict) and proof.get('observed') is True and proof.get('source')==identity(source))
+                exit_info=proof.get('exit') if observed else None
+            if observed:
                 if not isinstance(exit_info,dict) or exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code']!=0:
                     raise VqroError('old Pi did not confirm successful native shutdown; no replacement started','indeterminate')
                 progress['stopped']=True

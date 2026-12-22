@@ -8,6 +8,7 @@ from vqro_ext import VqroError
 class PhysicalRestarts:
     def __init__(self, ext):
         self.ext, self.registered = ext, False
+        self.account_sources = {}  # lookup only, bounded by journal records; never dispatch ACK authority
 
     @staticmethod
     def key(source):
@@ -39,8 +40,10 @@ class PhysicalRestarts:
         key, entry = self.read(value['source'])
         if entry is not None and (entry.get('value') or {}).get('state') != 'rejected':
             raise VqroError('This physical Pi source is already claimed; inspect it, never replay.', 'conflict')
-        return self.write(key, entry['version'] if entry else 0, dict(value, state='claimed', core_epoch=self.ext.epoch),
-                          'pi: claim physical restart source before authorization')
+        acknowledged = self.write(key, entry['version'] if entry else 0, dict(value, state='claimed', core_epoch=self.ext.epoch),
+                                  'pi: claim physical restart source before authorization')
+        self.index_account(key, acknowledged['value'])
+        return acknowledged
 
     def prepare_dispatch(self, acknowledged):
         key, entry = self.read(acknowledged['value']['source'])
@@ -76,6 +79,72 @@ class PhysicalRestarts:
             raise VqroError('Account dispatch is uncertain or changed; its physical fence stays held.', 'indeterminate')
         return self.write(key, entry['version'], dict(entry['value'], state='rejected'),
                           'pi: managed account producer confirms refusal before any native stop')
+
+    def index_account(self, key, value):
+        if (value.get('purpose') == 'error_account' and isinstance(value.get('account_claim'),str)
+                and value.get('core_epoch') == self.ext.epoch and isinstance(value.get('source'),dict)
+                and self.key(value['source']) == key):
+            self.account_sources[key] = {'token':value['account_claim'], 'source':copy.deepcopy(value['source'])}
+
+    def account_record(self, token):
+        pinned = next((row for row in list(self.account_sources.values()) if row['token'] == token),None)
+        if pinned is None:return None
+        key, entry = self.read(pinned['source'])
+        value = (entry or {}).get('value') or {}
+        if (value.get('core_epoch') != self.ext.epoch or value.get('purpose') != 'error_account'
+                or value.get('account_claim') != token or value.get('ticket') != 'account:'+token
+                or value.get('source') != pinned['source']):
+            return None
+        return key, entry
+
+    @staticmethod
+    def successful_exit(row):
+        native = (row.get('data') or {}).get('agent') or {}; ended = row.get('exit') or {}
+        return (native.get('lifecycle') == 'ended' and ended.get('success') is True
+                and type(ended.get('code')) is int and ended['code'] == 0)
+
+    def observe_account_exit(self, data):
+        # Called ONLY at the authenticated SDK live-resource listener cut. A
+        # snapshot/bootstrap/cache lookup is not an exit observation.
+        if (not getattr(getattr(self.ext,'_listening',None),'active',False)
+                or getattr(self.ext,'degraded',None) or not self.successful_exit(data)):
+            return
+        from agent_restart_watch import identity
+        for pinned in list(self.account_sources.values()):
+            if identity(data) != pinned['source']:continue
+            try:
+                saved = self.account_record(pinned['token'])
+                if saved is None:continue
+                key, entry = saved; value = entry['value']
+                if value.get('state') != 'attempted' or value.get('launch_claimed') or value.get('native_exit_observation'):
+                    continue
+                native = (data.get('data') or {}).get('agent') or {}
+                observed = {name:copy.deepcopy(data[name]) for name in
+                    ('id','kind','provider','instance','incarnation','host','principal','available','state','exit','cwd') if name in data}
+                observed['data'] = {'agent':{name:copy.deepcopy(native[name]) for name in
+                    ('v','state','lifecycle','epoch','session','tool_principal','account','queue','caps') if name in native}}
+                witness = {'origin':'live_resource_event','core_epoch':self.ext.epoch,'source':copy.deepcopy(value['source']),
+                           'resource':observed}
+                self.write(key,entry['version'],dict(value,native_exit_observation=witness),
+                           'pi: retain authenticated final native exit for existing account attempt')
+            except VqroError:
+                # No listener retry can substitute a snapshot or repeat an
+                # uncertain observation write. Read only what actually committed.
+                return
+
+    def account_exit(self, token, claim):
+        saved = self.account_record(token)
+        if saved is None:return None
+        value = saved[1]['value']; witness = value.get('native_exit_observation') or {}
+        row = witness.get('resource') or {}
+        from agent_restart_watch import identity
+        if (value.get('state') != 'attempted' or witness.get('origin') != 'live_resource_event'
+                or witness.get('core_epoch') != self.ext.epoch or witness.get('source') != value['source']
+                or identity(row) != value['source'] or not self.successful_exit(row)
+                or row.get('id') != claim.get('resource') or row.get('incarnation') != claim.get('source_incarnation')
+                or (row.get('data') or {}).get('agent',{}).get('epoch') != claim.get('source_epoch')):
+            return None
+        return copy.deepcopy(row)
 
     def consume_account_launch(self, source, token, *, bindings=None):
         """Keep the existing positive-exit/unused account-slot recovery, never stop again."""

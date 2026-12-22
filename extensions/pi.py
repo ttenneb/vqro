@@ -40,7 +40,7 @@ class Pi:
         from agent_launch_wait import install
         install(ext)
         self.ext = ext
-        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.exit", self.resume_exit, "Read the existing account attempt's observed native exit; never infer or replay"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None)(self.guarded(fn))
         def initialize():
@@ -142,8 +142,11 @@ class Pi:
         if not isinstance(claim,dict) or claim.get('state')!=('unknown' if recovery else 'claimed') or claim.get('runtime')!='pi':
             raise VqroError('acknowledged Pi restart claim required','forbidden')
         rows=self.ext.vqro.call('resource.list',{'id':claim['resource']}).get('resources',[])
-        if len(rows)!=1: raise VqroError('old Pi process evidence unavailable','indeterminate')
-        source=rows[0];native=policy.facts(source);session=native.get('session') or {};exited=source.get('exit') or {}
+        source = rows[0] if len(rows)==1 else None
+        if not rows and require_exit:
+            source = self.restarts.physical.account_exit(args['_claim'],claim)
+        if source is None: raise VqroError('old Pi process evidence unavailable; no recorded live exit','indeterminate')
+        native=policy.facts(source);session=native.get('session') or {};exited=source.get('exit') or {}
         expected={'host':source.get('host'),'source_incarnation':source.get('incarnation'),
                   'source_epoch':native.get('epoch'),'source_account':policy.configured_id(source),'session':session.get('id'),
                   'source_history':history_file(native),'source_principal':native.get('tool_principal')}
@@ -190,7 +193,7 @@ class Pi:
             raise VqroError('protected Pi resume admission is unconfirmed','unavailable')
         if physical_metadata is not None:
             from agent_restart_watch import identity
-            physical_metadata.update(source=identity(source), claim=claim, core_epoch=self.ext.epoch,
+            physical_metadata.update(source=identity(source), source_observation=copy.deepcopy(source), claim=claim, core_epoch=self.ext.epoch,
                                      runtime_entry=copy.deepcopy(entry),
                                      owner_entry=copy.deepcopy(self.ext.vqro.call('workspace.get', {'key':'doc/principals/owner'})))
         if restore_metadata is not None:
@@ -201,6 +204,21 @@ class Pi:
                 'ref':{key:target[key] for key in ('native_provider','login_ref','secret_ref','host') if key in target},
                 'revision':revision})
         return params
+
+    def resume_exit(self,args):
+        args=command_payload(args)
+        if (not isinstance(args,dict) or set(args)!={'_claim'} or not isinstance(args['_claim'],str)
+                or (self.ext.caller() or {}).get('actor')!='extension:accounts'):
+            raise VqroError('Only the managed account attempt may inspect its native exit.','forbidden')
+        saved=self.restarts.physical.account_record(args['_claim'])
+        caller=self.ext.caller() or {}
+        if saved is not None and saved[1]['value'].get('dispatch_caller') != {key:caller.get(key) for key in ('actor','principal','initiator')}:
+            raise VqroError('Account exit observation belongs to another dispatch caller.','forbidden')
+        claim=self.ext.invoke('accounts.claim.read',{'claim':args['_claim']})
+        row=self.restarts.physical.account_exit(args['_claim'],claim)
+        if row is None:return {'observed':False}
+        from agent_restart_watch import identity
+        return {'observed':True,'source':identity(row),'exit':copy.deepcopy(row['exit'])}
 
     def prepare_resume(self,args):
         self._resume_parameters(args,require_exit=False)

@@ -502,7 +502,7 @@ class Accounts:
 
 
 def main():
-    ext=Extension('accounts',event_types=['entries','resource','resource.removed'])
+    ext=Extension('accounts',event_types=['entries','resource','resource.removed','provider'])
     accounts=Accounts(ext)
     threading.Thread(target=accounts.worker,daemon=True,name='accounts-capacity').start()
     accounts.changed('missed',{})

@@ -47,6 +47,37 @@ class PiPrepare(unittest.TestCase):
         self.assertEqual(plan['affected'][0]['account'],'b')
         self.assertNotIn('availability',self.row['data']['agent'])
         self.no_effects()
+    def test_source_admission_refreshes_runtime_provider_connected_after_startup(self):
+        published=copy.deepcopy(self.core.providers)
+        self.core.providers.pop('pi-runtime')
+        def refresh():self.core.providers=copy.deepcopy(published)
+        with patch.object(self.core,'fresh',side_effect=refresh) as snapshot:
+            plan=self.callback.prepare(self.args())
+        self.assertTrue(plan['automatic_allowed']);snapshot.assert_called_once()
+        self.no_effects()
+
+    def test_fresh_unauthenticated_host_still_refuses_despite_old_valid_cache(self):
+        original=copy.deepcopy(self.core.providers)
+        for change in ({'role':'backend'},{'host':'foreign-host'},{'capabilities':{}}):
+            with self.subTest(change=change):
+                self.core.providers=copy.deepcopy(original)
+                published=copy.deepcopy(original);published['pi-runtime'].update(change)
+                with patch.object(self.core,'fresh',side_effect=lambda:self.core.providers.update(copy.deepcopy(published))):
+                    with self.assertRaises(VqroError):self.callback.prepare(self.args())
+                self.no_effects()
+
+    def test_accounts_subscribes_provider_cache_updates_without_dispatch_on_them(self):
+        import accounts
+        with patch('accounts.Extension') as factory,patch('accounts.Accounts') as app,patch('accounts.threading.Thread'):
+            accounts.main()
+        self.assertIn('provider',factory.call_args.kwargs['event_types'])
+        # Cache events alone are not new native work or retry authority.
+        from accounts import Accounts
+        controller=Accounts(self.core);pending=set(controller.pending)
+        controller.changed('provider',{'name':'pi-runtime','state':self.core.providers['pi-runtime']})
+        self.assertEqual(controller.pending,pending)
+        self.no_effects()
+
     def test_ephemeral_or_unknown_work_scope_never_stops_a(self):
         native=self.row['data']['agent']
         original=copy.deepcopy(native)

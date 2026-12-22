@@ -63,6 +63,15 @@ The live owner claims before notice authorization; a worker must separately rece
 acknowledgement. Lost claim/dispatch replies send nothing and remain fenced across launcher loss, not released by
 a timeout or a fresh click. The existing error guard/policy remains independent. Its explicit post-stop recovery
 still requires positive old exit and an unused protected launch slot; it never repeats the stop.
+Pi endpoints and their owned native child have an opaque, nonempty identity per native launch, stable across
+reconnect/session changes and independent of a configured provider label. Empty legacy pins are not migrated.
+An error-account endpoint can retire before exit polling sees it. The authenticated live final-resource event may
+append its exact source/core epoch and successful native exit to that **same** attempted physical journal. The
+managed `pi.resume.exit` callback reads only this committed observation; absence, a snapshot-only row, a different
+source/incarnation, an unauthenticated/late event or missing proof never implies exit. Resume uses the same admitted
+observation without fabricating a resource, restoring dispatch-ACK authority or minting another launch slot.
+Pi source admission refreshes its public provider snapshot before the unchanged host/capability checks; provider
+cache events alone do not authorize dispatch or retry.
 Healthy manual account choice and error-driven `accounts.continuation` / `pi.resume` both use the all-pane
 binding transaction above. Account resume pins the old incarnation's panes at its physical claim, rechecks before
 dispatch and launch, and creates no fresh canonical pane. Account authorization and the native once guards remain

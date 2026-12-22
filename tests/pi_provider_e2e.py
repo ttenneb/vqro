@@ -1057,13 +1057,16 @@ class E2E:
 
 def main():
     if sys.platform != "linux":
-        print("SKIP pi_provider_e2e: requires Linux /proc and namespace/process probes")
-        raise SystemExit(77)
+        required = '--account-auto-cutover' in sys.argv
+        print(('FAIL required AUTO cutover' if required else 'SKIP pi_provider_e2e')+
+              ': requires Linux /proc and namespace/process probes')
+        raise SystemExit(1 if required else 77)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', action='store_true')
     parser.add_argument('--vqro', type=Path, default=Path(os.environ.get('CARGO_TARGET_DIR') or REPO / 'target') / 'debug/vqro')
     parser.add_argument('--hc', type=Path, default=Path(shutil.which('herdr-core') or 'herdr-core').resolve())
     parser.add_argument('--real-pi-metadata', action='store_true')
+    parser.add_argument('--account-auto-cutover', action='store_true', help='full-only real bridge/core AUTO account continuation, no model or owner restart click')
     parser.add_argument('--rust-bridge', action='store_true', help='test the actual default Rust launcher/v0 profile, not the explicit legacy Python profile')
     parser.add_argument('--agents-extension', action='store_true', help='drive agents extension commands with fake Pi')
     parser.add_argument('--agents-ui', action='store_true', help='also drive a real TUI in private tmux with fake Pi')
@@ -1075,6 +1078,13 @@ def main():
     parser.add_argument('--isolated-root', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--parent-net', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.account_auto_cutover:
+        if args.real_pi_metadata or args.agents_ui or args.with_coordination or args.bridge_program:
+            parser.error('--account-auto-cutover uses its own model-free native fixture and real Rust bridge')
+        args.rust_bridge = args.agents_extension = True
+        for program in (args.vqro,args.hc,args.vqro.parent/'vqro-bridge-pi'):
+            if not program.is_file() or not os.access(program,os.X_OK):
+                parser.error('required AUTO cutover prerequisite is absent/not executable: '+str(program))
     if args.agents_ui:
         args.agents_extension = True
     if args.with_coordination and not (args.agents_ui and args.rust_bridge):
@@ -1093,6 +1103,8 @@ def main():
                    '--parent-net', os.readlink('/proc/self/ns/net')]
         if args.real_pi_metadata:
             command.append('--real-pi-metadata')
+        if args.account_auto_cutover:
+            command.append('--account-auto-cutover')
         if args.rust_bridge:
             command.append('--rust-bridge')
         if args.probe_terminal_invoke:
@@ -1115,7 +1127,12 @@ def main():
     assert (args.isolated_root/'.private-e2e').is_file()
     assert args.parent_net != os.readlink('/proc/self/ns/net')
     assert not any(k.startswith('HERDR_') for k in os.environ)
-    test, failed = E2E(args), False
+    if args.account_auto_cutover:
+        from pi_account_cutover_e2e import AccountAuto
+        test = AccountAuto(args)
+    else:
+        test = E2E(args)
+    failed = False
     try:
         test.run()
     except BaseException:
