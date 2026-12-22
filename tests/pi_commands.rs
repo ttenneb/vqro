@@ -12,6 +12,15 @@ fn only_advertised_explicit_names_run_and_arguments_are_not_flattened(){
     assert!(matches!(c.prepare("new_session",None).unwrap(),Prepared::NewSession));assert_eq!(c.prepare("new_session",Some(&json!("ignored?"))).err().unwrap().kind,"unsupported");
 }
 #[test]
+fn saved_history_reload_collision_stays_one_local_readonly_command(){
+    let mut c=Commands::default();
+    c.observe(&json!({"commands":[{"name":"reload_saved_history","description":"Native extension collision"}]}));
+    assert_eq!(c.facts().iter().filter(|row|row["name"]=="reload_saved_history").count(),1);
+    assert!(matches!(c.prepare("reload_saved_history",None).unwrap(),Prepared::ReloadSaved));
+    assert_eq!(c.prepare("reload_saved_history",Some(&json!("not a file importer"))).err().unwrap().kind,"invalid");
+    assert!(c.slash_names().unwrap().iter().any(|name|name=="reload_saved_history"),"native collision remains in the literal refusal namespace");
+}
+#[test]
 fn native_status_read_is_an_explicit_readonly_rpc_command(){
     let c=Commands::default();
     assert!(c.facts().iter().any(|row|row["name"]=="get_state"));
