@@ -39,12 +39,19 @@ class PiTerminalGuidance(unittest.TestCase):
     def notice(self):
         return next(row for row in self.agents.panel(self.resource)['items'] if row.get('id') == 'compose-refusal')
 
-    def test_qualified_public_registry_and_all_builtin_refusals_never_send_to_pi(self):
+    def test_qualified_public_registry_and_all_local_or_refused_builtins_never_send_to_pi(self):
         self.assertEqual(set(agents.PI_TERMINAL_COMMANDS), BUILTINS)
         for version in ('0.87.0', '1.5.2'):
             self.metadata(version)
             for name in sorted(BUILTINS):
                 with self.subTest(version=version, command=name):
+                    if name == 'session':
+                        before = set(self.agents.send_queue.records)
+                        reply = self.submit('/session')
+                        self.assertEqual(reply['client']['popup']['view'], 'agents-session-r2')
+                        self.assertEqual(set(self.agents.send_queue.records), before)
+                        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+                        continue
                     with self.assertRaises(pane.VqroError) as rejected:
                         self.submit('/' + name)
                     self.assertEqual(rejected.exception.kind, 'unsupported')

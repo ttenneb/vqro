@@ -1434,6 +1434,8 @@ class Agents:
         items.append({"type": "header", "text": "Agent", "style": "heading"})
         if self.has_settings(r) and r.get("available"):
             items.append({"text": "Agent settings…", "command": "agents.config", "args": {"resource": rid}})
+        elif agent_session.reported(r):
+            items.append(agent_session.settings_row(r))
         items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
         modes = self.modes(r)
         queue = agent_facts(r).get("queue")
@@ -3501,7 +3503,7 @@ class Agents:
             # Every popup this agent can open is declared with the agent, not on click. A popup reply names a view the
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
-            for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"),
+            for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"), ("session", "Session"),
                                  ("send", "Send to agent"), ("retry", "Send again?"), ("send-queue", "Message queue"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
