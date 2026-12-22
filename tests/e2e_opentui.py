@@ -2,8 +2,11 @@
 """End to end: the OpenTUI trial client (`vqro ui opentui`, D29) against a private core, with a real shell in a
 private herdr-core through vqro-herdr. Drives it in an outer tmux harness like tests/e2e_tui_providers.py.
 
-Usage: tests/e2e_opentui.py TARGET_DIR   (debug binaries in TARGET_DIR/debug)
-Skips (exit 77) when Bun or the client's node_modules are absent: the trial client is optional.
+Usage: tests/e2e_opentui.py TARGET_DIR [--modules NODE_MODULES] [--require-opentui]
+(debug binaries in TARGET_DIR/debug). Dependencies come from --modules, else VQRO_UPGRADE_OPENTUI_MODULES, else
+the checkout's extensions/clients/opentui/node_modules (read-only, never installed). Skips (exit 77) when Bun or
+the dependencies are absent: the trial client is optional; the full gate passes --require-opentui, which FAILS
+(exit 1) instead.
 Private /tmp root; stops only what it started.
 """
 
@@ -14,16 +17,24 @@ if sys.platform != "linux":
 
 import json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
 
-TARGET = sys.argv[1]
+import argparse
+_args = argparse.ArgumentParser()
+_args.add_argument("target")
+_args.add_argument("--modules")
+_args.add_argument("--require-opentui", action="store_true")
+ARGS = _args.parse_args()
+TARGET = ARGS.target
 VQRO, PHERDR = (os.path.join(TARGET, "debug", b) for b in ("vqro", "vqro-herdr"))
 HC = os.path.expanduser("~/.local/bin/herdr-core")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLIENT = os.path.join(REPO, "extensions", "clients", "opentui")
-from opentui_runtime import find_bun
+from opentui_runtime import find_bun, find_modules
 BUN = find_bun()
-if not BUN or not os.path.isdir(os.path.join(CLIENT, "node_modules", "@opentui")):
-    print("SKIP OpenTUI trial client: Bun or extensions/clients/opentui/node_modules missing (bun install)")
-    sys.exit(77)
+MODULES, PROBLEM = find_modules(CLIENT, ARGS.modules)
+if not BUN or PROBLEM:
+    why = "Bun missing" if not BUN else PROBLEM
+    print(("FAIL" if ARGS.require_opentui else "SKIP") + f" OpenTUI trial client: {why}; nothing installed")
+    sys.exit(1 if ARGS.require_opentui else 77)
 from python_interpreter import python
 R = tempfile.mkdtemp(prefix="pott", dir="/tmp")
 for d in ("home", "st", "run", "bin"):
@@ -36,7 +47,7 @@ shutil.copytree(CLIENT, os.path.join(R, 'ext', 'clients', 'opentui'),
                 ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
 shutil.copyfile(os.path.join(REPO, 'extensions', 'clients', 'opentui.json'),
                 os.path.join(R, 'ext', 'clients', 'opentui.json'))
-os.symlink(os.path.join(CLIENT, "node_modules"), os.path.join(R, "ext", "clients", "opentui", "node_modules"))  # 85 MB: share, don't copy
+os.symlink(str(MODULES), os.path.join(R, "ext", "clients", "opentui", "node_modules"))  # 85 MB: share, don't copy
 for name, target in (("python3", python()), ("bun", BUN)):
     os.symlink(target, os.path.join(R, "bin", name))
 with open(f"{R}/mouse.py", "w") as f:  # asks for SGR mouse reports, prints the first one it gets

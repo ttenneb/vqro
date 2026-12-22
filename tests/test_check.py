@@ -1200,6 +1200,24 @@ update(False)
         self.assertIn("SKIP OpenTUI", result.stdout)
         self.assertFalse((self.root / "no-binaries").exists())
 
+    def test_opentui_required_by_the_full_gate_fails_instead_of_skipping(self):
+        staged = self.root / "req/tests/e2e_opentui.py"
+        staged.parent.mkdir(parents=True)
+        staged.write_text((ROOT / "tests/e2e_opentui.py").read_text())
+        (staged.parent / "opentui_runtime.py").write_text((ROOT / "tests/opentui_runtime.py").read_text())
+        result = subprocess.run([sys.executable, str(staged), str(self.root / "no-binaries"), "--require-opentui",
+                                 "--modules", str(self.root / "absent-modules")],
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("FAIL OpenTUI", result.stdout)
+        self.assertFalse((self.root / "no-binaries").exists())
+
+    def test_full_gate_passes_the_modules_and_requires_opentui(self):
+        script = (ROOT / "scripts/check.sh").read_text()
+        line = next(l for l in script.splitlines() if "tests/e2e_opentui.py" in l)
+        self.assertIn("--require-opentui", line)
+        self.assertIn("VQRO_UPGRADE_OPENTUI_MODULES", script.split("tests/e2e_opentui.py", 1)[1].splitlines()[1])
+
 
 if __name__ == "__main__":
     unittest.main()

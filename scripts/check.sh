@@ -512,7 +512,8 @@ if [ "$MODE" = full ]; then
   step e2e-herdr-drift "${CLEAN[@]}" python3 tests/e2e_herdr_drift.py "$TARGET" --receipt "$LOGS/herdr-drift-receipt.json"
   step e2e-scale-herdr scale_probe
   step e2e-text-client "${CLEAN[@]}" python3 tests/e2e_text_client.py "$TARGET"
-  step e2e-opentui "${CLEAN[@]}" python3 tests/e2e_opentui.py "$TARGET"
+  step e2e-opentui "${CLEAN[@]}" python3 tests/e2e_opentui.py "$TARGET" --require-opentui \
+    --modules "${VQRO_UPGRADE_OPENTUI_MODULES:-extensions/clients/opentui/node_modules}"
   step e2e-close-confirm-tui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client tui
   step e2e-close-confirm-opentui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client opentui --require-opentui \
     --modules "${VQRO_UPGRADE_OPENTUI_MODULES:-extensions/clients/opentui/node_modules}"
