@@ -23,6 +23,9 @@ class Core(FakeCore):
         params = params or {}
         if params.get('domain') == 'pi-restart':
             with self.cache_lock:
+                if method == 'operational.list':
+                    return {'entries':[{'key':key,'entry':copy.deepcopy(entry)}
+                                     for key,entry in self.physical_entries.items()], 'next':None}
                 if method == 'operational.get':
                     return {'epoch':self.epoch, 'entry':copy.deepcopy(self.physical_entries.get(params['key']))}
                 if method == 'operational.apply':

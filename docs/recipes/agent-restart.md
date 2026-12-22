@@ -63,9 +63,12 @@ The live owner claims before notice authorization; a worker must separately rece
 acknowledgement. Lost claim/dispatch replies send nothing and remain fenced across launcher loss, not released by
 a timeout or a fresh click. The existing error guard/policy remains independent. Its explicit post-stop recovery
 still requires positive old exit and an unused protected launch slot; it never repeats the stop.
-Healthy manual account choice uses the all-pane restart binding above. Error-driven `accounts.continuation` /
-`pi.resume` is a separate known gap: it currently opens a fresh canonical pane and does not rebind the old panes.
-Sharing the physical-source fence does not make those presentation paths equivalent.
+Healthy manual account choice and error-driven `accounts.continuation` / `pi.resume` both use the all-pane
+binding transaction above. Account resume pins the old incarnation's panes at its physical claim, rechecks before
+dispatch and launch, and creates no fresh canonical pane. Account authorization and the native once guards remain
+separate from presentation. A lost presentation acknowledgement keeps its fence; account-origin **Details** only
+reads back the protected whole-set proofs, never repeats a pane write, stop, spawn or continuation. Its stale-pane
+status uses the same wording and tracks current old-resource bindings, including after launcher loss.
 
 ## If restart is not finished
 

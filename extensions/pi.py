@@ -57,10 +57,13 @@ class Pi:
             "view/accounts-choice-pi-new": {"kind":"panel","title":"Pi account","items":[]},
             "view/pi-runtimes": {"kind": "panel", "title": "Pi runtimes", "items": []},
             "view/pi-settings": {"kind": "panel", "title": "Pi runtime settings", "items": []},
+            "view/pi-resume-presentation-details": {"kind":"panel", "title":"Account resume details", "items":[]},
         })
         from pi_restart import PiRestarts
         self.restarts = PiRestarts(self)
         self.resume_claims = {}
+        from pi_resume_bindings import ResumePresentations
+        self.resume_presentations = ResumePresentations(self)
 
     def guarded(self, fn):
         def command(args):
@@ -214,7 +217,7 @@ class Pi:
         claim = context['claim']
         acknowledged = self.restarts.physical.claim({'source':context['source'], 'purpose':'error_account',
             'ticket':'account:'+token, 'account_claim':token, 'target_account':claim['account'],
-            'account_revision':claim['_account_revision'],
+            'account_revision':claim['_account_revision'], 'bindings':self.resume_presentations.pin(context['source']),
             'dispatch_caller':{key:(self.ext.caller() or {}).get(key) for key in ('actor','principal','initiator')}})
         with self.restarts.lock:
             self.resume_claims[token] = acknowledged
@@ -242,6 +245,7 @@ class Pi:
         self._resume_parameters(args, require_exit=False, physical_metadata=context)
         if context['source'] != preparing['value']['source']:
             raise VqroError('Physical account source changed during dispatch preparation.','conflict')
+        self.resume_presentations.plan(context['source'], preparing['value']['bindings'])
         self.restarts.physical.dispatch(preparing)
         return {'dispatched':True}
 
@@ -304,18 +308,27 @@ class Pi:
         physical_metadata={}
         params=self._resume_parameters(args,require_exit=True,recovery=recovery,restore_metadata=restore_metadata,
                                        physical_metadata=physical_metadata)
-        self.restarts.physical.consume_account_launch(physical_metadata['source'], args['_claim'])
+        self.restarts.physical.consume_account_launch(physical_metadata['source'], args['_claim'],
+            bindings=self.resume_presentations.pin(physical_metadata['source']))
+        binding_key, binding_plan = self.resume_presentations.prepare(physical_metadata, args['_claim'])
+        binding_result = {}
+        presenter = self.resume_presentations.presenter(physical_metadata, restore_metadata, args['_claim'],
+                                                      binding_key, binding_plan, binding_result)
         consumed=self.ext.invoke('accounts.claim.resume.consume',{'claim':args['_claim'],**({'recovery':True} if recovery else {})})
         if not isinstance(consumed,dict) or consumed.get('consumed') is not True:
             raise VqroError('Pi resume launch consumption unconfirmed; do not launch','indeterminate')
         def guard():
-            try:self.resume_spawn_guard(args,physical_metadata,restore_metadata,recovery=recovery)
+            try:
+                self.resume_spawn_guard(args,physical_metadata,restore_metadata,recovery=recovery)
+                from pi_restart_bindings import validate
+                validate(self.ext, binding_plan)
             except VqroError as error:
                 raise VqroError(str(error),error.kind,data=dict(error.data or {},replacement_not_launched=True)) from error
         try:
             guard()  # close consumed launch bookkeeping even on known refusal here
             result=launch(self.ext,params,brand='Pi resume',initialize_route=self.initialize_request_route,
-                          show_terminal=self.terminal,expected_agents=1,restore=restore_metadata,before_spawn=guard)
+                          show_terminal=self.terminal,expected_agents=1,restore=restore_metadata,before_spawn=guard,
+                          show_agent=presenter, setup_fields=lambda:copy.deepcopy(binding_result))
         except Exception:
             self.ext.invoke('accounts.claim.resume.result',{'claim':args['_claim'],'observed':False})
             raise

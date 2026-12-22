@@ -77,7 +77,7 @@ class PhysicalRestarts:
         return self.write(key, entry['version'], dict(entry['value'], state='rejected'),
                           'pi: managed account producer confirms refusal before any native stop')
 
-    def consume_account_launch(self, source, token):
+    def consume_account_launch(self, source, token, *, bindings=None):
         """Keep the existing positive-exit/unused account-slot recovery, never stop again."""
         key, entry = self.read(source)
         if entry is None or entry['value'].get('state') == 'rejected':
@@ -92,5 +92,6 @@ class PhysicalRestarts:
                 or value.get('ticket') != 'account:' + token or value.get('state') != 'attempted'
                 or value.get('source') != source or value.get('launch_claimed')):
             raise VqroError('Physical source belongs to another or uncertain restart; no account launch.', 'conflict')
-        return self.write(key, entry['version'], dict(value, launch_claimed=True),
+        pinned = value.get('bindings', bindings)
+        return self.write(key, entry['version'], dict(value, launch_claimed=True, bindings=pinned),
                           'pi: consume one account replacement launch after positive old exit')

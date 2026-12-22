@@ -753,16 +753,26 @@ class AgentRestarts:
         match = next(((job_id, source, views) for job_id, source in candidates
                       if (views := remaining(self.ext, {'id': source}, fresh=False))), None)
         if match is None:
-            return []
-        job_id, source, views = match
+            with self.ext.cache_lock:
+                accounts = copy.deepcopy((self.ext.live.get('agent-resume-bindings') or {}).get('attempts', []))
+            account = next(((row, views) for row in reversed(accounts) if row.get('agent') == rid
+                            and (views := remaining(self.ext, {'id':row['source']}, fresh=False))), None)
+            if account is None:
+                return []
+            row, views = account
+            source = row['source']
+            details = {'text':'Details', 'command':'pi.resume.presentation.finish',
+                       'args':{'attempt':row['attempt']}}
+        else:
+            job_id, source, views = match
+            details = {'text':'Details', 'command':'agents.restart.report', 'args':{'job':job_id,'details':True}}
         count = len(views)
         short_count = str(count) if count < 10000 else 'Many'
         notice = str(count) + (' other pane still shows' if count == 1 else ' other panes still show') + ' the old agent. Check Details.'
         return [{'id': 'agents:' + source + ':restart', 'type': 'text', 'focusable': True,
                  'display_hint': 'status', 'style': 'warn', 'text': notice,
                  'short': short_count + (' stale pane' if count == 1 else ' stale panes'),
-                 'expanded': False, 'children': [{'text': 'Details', 'command': 'agents.restart.report',
-                                                'args': {'job': job_id, 'details': True}}]}]
+                 'expanded': False, 'children': [details]}]
 
     def pending_panel(self, rid):
         with self.lock:

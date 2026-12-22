@@ -269,29 +269,37 @@ class PiCutover:
         return self.confirm_resume(args,source,plan,launched)
 
     def confirm_resume(self,args,source,plan,launched):
-        native=policy.facts(source);model=native['session']['model']
-        rid=launched.get('agent') if isinstance(launched,dict) else None
-        if not bounded(rid) or launched.get('outcome')!='observed':
-            raise VqroError('Pi replacement start unconfirmed; do not retry','indeterminate')
-        rows=self.ext.vqro.call('resource.list',{'id':rid}).get('resources',[])
-        registry,revision=snapshot(self.ext)
-        target=next((row for row in registry if row['id']==args['account']),None)
-        if revision!=args['_account_revision'] or target is None:
-            raise VqroError('Pi account registry changed during restart; no continuation','indeterminate')
-        if len(rows)!=1:
-            raise VqroError('resumed Pi endpoint unavailable; no continuation','indeterminate')
-        resumed=rows[0];state=policy.facts(resumed);session=state.get('session') or {}
-        next_model=session.get('model') or {}
-        provider=self.ext.providers.get(resumed.get('provider')) or {}
-        if resumed.get('available') is not True or state.get('lifecycle')!='live' \
-                or state.get('epoch')==native['epoch'] or not bounded(state.get('epoch')) \
-                or state.get('tool_principal')!=native['tool_principal'] \
-                or ((state.get('caps') or {}).get('agent') or {}).get('tool_principal')!='env' \
-                or session.get('id')!=native['session']['id'] or policy.configured_id(resumed)!=target['id'] \
-                or not same_model(model,next_model,target) or history_file(state)!=history_file(native) or provider.get('role')!='runtime' \
-                or provider.get('host')!=resumed.get('host') or resumed.get('host')!=launched.get('host'):
-            raise VqroError('Pi native same-session/account/model readback unconfirmed; no continuation','indeterminate')
-        affected={'resource':rid,'host':resumed['host'],'session':session['id'],'requested_session':native['session']['id'],
-                  'epoch':state['epoch'],'account':target['id'],'process_started':True,'session_confirmed':True,'resumed':True}
-        return {'outcome':'observed','account':target['id'],'setup_id':plan['setup_id'],'affected':[affected],
-                'notice':plan['inference']['label'] if plan['inference'] else 'Pi resumed after a human-judged native error'}
+        result=confirm_resume(self.ext,args,source,plan,launched)
+        for key in ('bound','bindings_committed','remaining_views','binding_notice','binding_attempt'):
+            if key in launched:result[key]=launched[key]
+        return result
+
+
+def confirm_resume(ext,args,source,plan,launched):
+    """Shared native successor checks for account presentation and continuation."""
+    native=policy.facts(source);model=native['session']['model']
+    rid=launched.get('agent') if isinstance(launched,dict) else None
+    if not bounded(rid) or launched.get('outcome')!='observed':
+        raise VqroError('Pi replacement start unconfirmed; do not retry','indeterminate')
+    rows=ext.vqro.call('resource.list',{'id':rid}).get('resources',[])
+    registry,revision=snapshot(ext)
+    target=next((row for row in registry if row['id']==args['account']),None)
+    if revision!=args['_account_revision'] or target is None:
+        raise VqroError('Pi account registry changed during restart; no continuation','indeterminate')
+    if len(rows)!=1:
+        raise VqroError('resumed Pi endpoint unavailable; no continuation','indeterminate')
+    resumed=rows[0];state=policy.facts(resumed);session=state.get('session') or {}
+    next_model=session.get('model') or {}
+    provider=ext.providers.get(resumed.get('provider')) or {}
+    if resumed.get('available') is not True or state.get('lifecycle')!='live' \
+            or state.get('epoch')==native['epoch'] or not bounded(state.get('epoch')) \
+            or state.get('tool_principal')!=native['tool_principal'] \
+            or ((state.get('caps') or {}).get('agent') or {}).get('tool_principal')!='env' \
+            or session.get('id')!=native['session']['id'] or policy.configured_id(resumed)!=target['id'] \
+            or not same_model(model,next_model,target) or history_file(state)!=history_file(native) or provider.get('role')!='runtime' \
+            or provider.get('host')!=resumed.get('host') or resumed.get('host')!=launched.get('host'):
+        raise VqroError('Pi native same-session/account/model readback unconfirmed; no continuation','indeterminate')
+    affected={'resource':rid,'host':resumed['host'],'session':session['id'],'requested_session':native['session']['id'],
+              'epoch':state['epoch'],'account':target['id'],'process_started':True,'session_confirmed':True,'resumed':True}
+    return {'outcome':'observed','account':target['id'],'setup_id':plan['setup_id'],'affected':[affected],
+            'notice':plan['inference']['label'] if plan['inference'] else 'Pi resumed after a human-judged native error'}

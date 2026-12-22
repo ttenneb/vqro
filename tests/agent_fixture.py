@@ -156,6 +156,12 @@ class FakeCore:
             records = budget * 1024 // (2 * 1024 * 1024)
             self.operational_stores.setdefault(domain, MemoryStore(domain=domain, byte_limit=budget, record_limit=records))
             return {}
+        if method == 'operational.list':
+            domain = params['domain']
+            prefix = 'operational/' + domain + '/'
+            store = self.operational_stores.get(domain)
+            return {'entries':[{'key':prefix+key,'entry':row}
+                               for key,row in (store.snapshot() if store else {}).items()], 'next':None}
         if method in ('operational.snapshot', 'operational.apply'):
             domain = params['domain']
             store = self.operational_stores[domain]

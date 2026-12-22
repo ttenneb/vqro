@@ -3804,6 +3804,8 @@ class Agents:
                 else:
                     self.publish("agents-requests-"+rid, {"items": [{"type": "text", "text": "Agent is gone; nothing sent."}]})
                     self.open_requests.discard(rid)
+        elif kind == 'view.content' and event.get('view') == 'agent-resume-bindings':
+            self.publish_panels()
         elif kind == 'view.content' and event.get('view') == 'agent-notices':
             self.refresh()  # only availability changes declarations; status stays live
             self.publish_panels()
