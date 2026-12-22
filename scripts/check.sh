@@ -19,8 +19,10 @@ fi
 # The existing no-leftover step still reports survivors and kills only scoped ones.
 #
 #   scripts/check.sh quick   licence policy/notices + cargo build (zero warnings) + cargo test + Python unittests
-#   scripts/check.sh full    quick + every opt-in private suite (tmux, providers, herdr-core), the e2e
-#                            scripts, TUI smoke/scale probe, the default scale profile, and a leftover check
+#   scripts/check.sh full    quick + release e2e/opt-in suites, all Pi checks, upgrade and one OpenTUI smoke
+#   scripts/check.sh nightly quick + testing-extension suites, scale/perf budgets, core_storm,
+#                            fd_lifecycle and OpenTUI close-confirm (D31); its own non-release receipt kind
+#                            All modes retain the scoped leftover check; full + nightly omit no old full step.
 #   scripts/check.sh timing  only TUI scale, scale harness and bridge memory; strict budget grading,
 #                            using prebuilt release vqro and an explicit VQRO_SCALE_TEST_EXE
 #
@@ -33,7 +35,7 @@ fi
 # FAIL (1) or SKIP (77). Request accounting is not proof of hardware residency; clocks remain independent evidence.
 # Full also requires VQRO_UPGRADE_BASE=<previous installed commit> and matching existing OpenTUI
 # dependencies (VQRO_UPGRADE_OPENTUI_MODULES can name their node_modules). No live install is read.
-# Needs: cargo, python3, Bash 4.4+; Linux full harnesses pin /usr/bin/tmux 3.7b
+# Needs: cargo, python3, Bash 4.4+; Linux full/nightly harnesses pin /usr/bin/tmux 3.7b
 # and ~/.local/bin/herdr-core. Non-Linux skips are recorded, never PASS.
 set -u
 if ! CHECK_SYSTEM=$(uname -s) || [ -z "$CHECK_SYSTEM" ]; then
@@ -49,7 +51,7 @@ if [ -r "/proc/$CHECK_OWNER_PID/stat" ] && IFS= read -r CHECK_OWNER_STAT < "/pro
 fi
 SKIP_EXIT=77
 MODE=${1:-quick}
-case "$MODE" in quick|full|timing) ;; *) echo "usage: $0 quick|full|timing" >&2; exit 2 ;; esac
+case "$MODE" in quick|full|nightly|timing) ;; *) echo "usage: $0 quick|full|nightly|timing" >&2; exit 2 ;; esac
 if [ "$MODE" = timing ] && [ "$CHECK_SYSTEM" != Linux ]; then
   echo 'check: timing mode requires Linux (/proc, pidfds)' >&2
   exit 2
@@ -378,7 +380,7 @@ scale_harness() {
     executable=$(timing_python "$helper" validate --manifest "$REPO/Cargo.toml" --target-dir "$TARGET" \
       --executable "$VQRO_SCALE_TEST_EXE" --record "$record") || return 1
   else
-    # Full gates already permit builds. Keep the package/target selection evidence,
+    # Nightly includes builds. Keep the package/target selection evidence,
     # rather than guessing among stale hashed executables in a long-lived target.
     local messages="$LOGS/scale-prebuild.jsonl"
     "${CARGO[@]}" cargo test --release --test scale --no-run --message-format=json > "$messages" \
@@ -483,15 +485,10 @@ opentui_model() {  # the OpenTUI trial client's model against the shared fixture
 step opentui-model opentui_model
 fi
 if [ "$MODE" = full ]; then
-  for suite in tmux tmux_timeout tmux_provider herdr_provider provider_wire provider_errors undo_attribution core_storm fd_lifecycle accept_limits operational_crash; do
+  for suite in tmux tmux_timeout tmux_provider herdr_provider provider_wire provider_errors undo_attribution accept_limits operational_crash; do
     step "opt-in:$suite" opt_in "$suite"
   done
-  step history-budget history_budget
   step libghostty-release-safe libghostty_release_safe
-  step e2e-testing-unit "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_unit.py
-  step e2e-testing-integration "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_integration.py
-  step e2e-testing-perf "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_perf.py
-  step e2e-testing-finish-gate "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_finish_gate.py
   # Real base/candidate release builds share this target; drain sibling suites first.
   step e2e-upgrade "${CARGO[@]}" VQRO_UPGRADE_BASE="${VQRO_UPGRADE_BASE:-}" \
     VQRO_UPGRADE_OPENTUI_MODULES="${VQRO_UPGRADE_OPENTUI_MODULES:-}" \
@@ -510,13 +507,10 @@ if [ "$MODE" = full ]; then
   step e2e-workspace-tabs "${CLEAN[@]}" python3 tests/e2e_workspace_tabs.py "$TARGET"
   step e2e-tui-workspaces "${CLEAN[@]}" python3 tests/e2e_tui_workspaces.py "$TARGET"
   step e2e-herdr-drift "${CLEAN[@]}" python3 tests/e2e_herdr_drift.py "$TARGET" --receipt "$LOGS/herdr-drift-receipt.json"
-  step e2e-scale-herdr scale_probe
   step e2e-text-client "${CLEAN[@]}" python3 tests/e2e_text_client.py "$TARGET"
   step e2e-opentui "${CLEAN[@]}" python3 tests/e2e_opentui.py "$TARGET" --require-opentui \
     --modules "${VQRO_UPGRADE_OPENTUI_MODULES:-extensions/clients/opentui/node_modules}"
   step e2e-close-confirm-tui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client tui
-  step e2e-close-confirm-opentui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client opentui --require-opentui \
-    --modules "${VQRO_UPGRADE_OPENTUI_MODULES:-extensions/clients/opentui/node_modules}"
   step e2e-tui-smoke "${CLEAN[@]}" bash tests/e2e_tui_smoke.sh "$TARGET/debug/vqro"
   step e2e-pi-provider "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --large-workspace --probe-terminal-invoke --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"
   step e2e-pi-rust-default "${CLEAN[@]}" python3 tests/pi_provider_e2e.py --run --rust-bridge --agents-extension --large-workspace --probe-terminal-invoke --vqro "$TARGET/debug/vqro" --hc "$HOME/.local/bin/herdr-core"
@@ -534,8 +528,21 @@ if [ "$MODE" = full ] || [ "$MODE" = timing ]; then
   if [ "$MODE" = full ]; then
     step e2e-sidebar-scale "${CLEAN[@]}" python3 tests/e2e_sidebar_scale.py "$TARGET/debug/vqro" --receipt "$LOGS/sidebar-scale-receipt.json"
   fi
-  step e2e-tui-scale-budgets tui_scale_probe
   if [ "$MODE" = full ]; then step e2e-item-streams item_streams; fi
+fi
+if [ "$MODE" = nightly ]; then
+  for suite in core_storm fd_lifecycle; do step "opt-in:$suite" opt_in "$suite"; done
+  step history-budget history_budget
+  step e2e-testing-unit "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_unit.py
+  step e2e-testing-integration "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_integration.py
+  step e2e-testing-perf "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_perf.py
+  step e2e-testing-finish-gate "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_finish_gate.py
+  step e2e-scale-herdr scale_probe
+  step e2e-close-confirm-opentui "${CLEAN[@]}" python3 tests/e2e_close_confirm.py "$TARGET" --client opentui --require-opentui \
+    --modules "${VQRO_UPGRADE_OPENTUI_MODULES:-extensions/clients/opentui/node_modules}"
+fi
+if [ "$MODE" = nightly ] || [ "$MODE" = timing ]; then
+  step e2e-tui-scale-budgets tui_scale_probe
   step scale-harness scale_harness
 fi
 run_steps
@@ -738,7 +745,8 @@ skipped = [s["name"] for s in steps if s["result"] == "skip"]
 invalid = [s["name"] for s in steps if s["result"] == "INVALID"]
 failed = [s["name"] for s in steps if s["result"] not in ("PASS", "UNSCOPED", "skip", "INVALID")]
 is_invalid = bool(invalid or gate_suspend.get("invalid"))
-r = {"kind": "vqro.check-receipt", "version": 1, "mode": mode, "commit": commit, "finished_unix": int(time.time()),
+r = {"kind": "vqro.nightly-check-receipt" if mode == "nightly" else "vqro.check-receipt",
+     "version": 1, "mode": mode, "commit": commit, "finished_unix": int(time.time()),
      "result": "invalid" if is_invalid else "fail" if failed else "pass", "failed": failed, "invalid": invalid,
      "suspend": gate_suspend, "skipped": skipped, "steps": steps, "leftover_pids": left.split(), "leftover_scope": scope, "logs": logs}
 # This identifies what the caller graded, not which revision produced a binary.

@@ -53,14 +53,14 @@ listed); state-schema rollback; late crash 30 s after load (crash budget); 5 s s
 
 `scripts/check.sh quick` builds every target with zero warnings and runs `cargo test` and the Python unittests
 (`unittest discover -s tests`). `scripts/check.sh full` adds:
-- every opt-in suite, including ignored tests: `tmux`, `tmux_timeout`, `tmux_provider`, `herdr_provider`,
-  `provider_wire`, `provider_errors`;
+- release opt-in suites, including ignored tests: `tmux`, `tmux_timeout`, `tmux_provider`, `herdr_provider`,
+  `provider_wire`, `provider_errors`, `undo_attribution`, `accept_limits`, `operational_crash`;
 - the end-to-end scripts: `e2e_providers.py`, `e2e_tui_providers.py`, `e2e_tui_paste_dropdown.py` (drop-downs over
   their popup, bracketed multi-line paste, a 200 KB paste on herdr and tmux), `e2e_tui_keys.py` (keys with
   modifiers like xterm; Shift-Enter for kitty-protocol and modifyOtherKeys programs), `e2e_same_setup.py` (the same workspace with herdr or tmux as the default backend: layout, views, resources, agent, sidebar, commands and the text client's outline compared as structure; known tmux reporting bugs listed by finding), `e2e_tui_pane_basics.py` (tab
   move by key and by dragging a chip, program titles on tabs, rename key, last pane, swap, resize, layout preset,
   break out, Ctrl-click on a URL and on `path:line`, the right-click link menu, binding `repeat`, and the tmux
-  profile's pane keys), `e2e_scale_herdr.py`, and the TUI smoke
+  profile's pane keys), and the TUI smoke
   `e2e_tui_smoke.sh` (private herdr-core and vqro core; 30 MB flood, core restart reattach, quit while the core
   cannot start);
 - `e2e-upgrade`: the real installer first installs `VQRO_UPGRADE_BASE` into a private HOME, then upgrades
@@ -70,7 +70,8 @@ listed); state-schema rollback; late crash 30 s after load (crash budget); 5 s s
   because base/candidate release builds share the gate target. It requires existing matching OpenTUI dependencies
   (`VQRO_UPGRADE_OPENTUI_MODULES` may name their `node_modules`) and never reads the live install to infer a base.
   See `research/upgrade-gate.md` for direct historical RED/GREEN runs and isolation boundaries;
-- the default scale profile;
+- all Pi release steps (`e2e-pi-provider`, `e2e-pi-rust-default`, `e2e-pi-account-auto`, `pi-bridge-memory`,
+  `e2e-agents-ui`), the one `e2e-opentui` smoke, and every other non-moved release step;
 - a leftover-process check scoped to this run: `check.sh` re-runs itself in an owned transient systemd user
   service (`check_lifetime.py`, native main-process lifetime and `KillMode=control-group`). Every process stays
   in that cgroup even after reparenting/renaming, and concurrent runs are not counted. Leftovers are recorded
@@ -84,11 +85,24 @@ listed); state-schema rollback; late crash 30 s after load (crash budget); 5 s s
   `VQRO_CHECK_INJECT_LEAK=1` leaks one detached process to prove the check fails. Native lifecycle regression
   tests stage the real bootstrap around owned fixtures; see `docs/research/gate-lifetime.md`.
 
+Under D31, `scripts/check.sh nightly` is self-contained: the unchanged quick/build prerequisite prefix plus
+exactly these 11 moved steps (and the usual scoped leftover check):
+- `e2e-testing-unit`, `e2e-testing-integration`, `e2e-testing-perf`, `e2e-testing-finish-gate`;
+- `scale-harness`, `e2e-tui-scale-budgets`, `e2e-scale-herdr`, `history-budget`;
+- `opt-in:core_storm`, `opt-in:fd_lifecycle`, `e2e-close-confirm-opentui`.
+
+Full drops only those 11. Full and nightly together preserve the previous full step set, counting their shared
+quick/build prerequisites and cleanup once; `tests/test_check.py` freezes and checks the exact sets. Nightly uses receipt kind
+`vqro.nightly-check-receipt` (mode `nightly`), not a release acceptance receipt. It uses the same build-first scheduler,
+external gate-slot admission/target lock and isolated sensitive phase; no admission policy changes. It needs existing
+matching OpenTUI dependencies for close-confirm. Quick and the prebuilt-only `timing` mode are unchanged.
+See `research/timing-gates.md` for timing admission and grading.
+
 Every step runs under `env -i` with private paths and never touches a live vqro, hc or tmux. It prints a PASS/FAIL
 table and writes a JSON receipt to `$CHECK_RECEIPT` (default `<target>/check-receipt.json`), with step logs under
 `<target>/check-logs/`. `full` needs `/usr/bin/tmux` 3.7b and `~/.local/bin/herdr-core`.
 
-## Scale harness (run after every foundation slice)
+## Scale harness (nightly under D31)
 
 `tests/scale.rs`, ignored by default. It starts a real core in its own process (fake backend, two adapter
 instances standing in for two hosts), loads it over the socket and writes a JSON receipt:

@@ -35,7 +35,7 @@ Read `README.md`, then `docs/decisions.md` (D14 is the center; D15–D19 shape e
 - **Never write into the `herdr-app` document**; keep Unix socket paths under 103 bytes (macOS).
 
 ## How we work
-- **Run `scripts/check.sh full` before installing** (`quick` while iterating): one gate for every suite, private and receipted.
+- **Run `scripts/check.sh full` before installing** (`quick` while iterating). Under D31, `nightly` runs the shared quick/build prefix plus the moved testing-extension, scale/perf, core-storm/fd-lifecycle and OpenTUI close-confirm checks; no check is dropped. Each mode is private and receipted; nightly is not a release receipt.
 - **Small, clean commits** with a why in the message; zero warnings; `cargo test` passing; tests for new core or
   store behaviour. Stdlib-only Python for extensions, using `extensions/vqro_ext.py`.
 - **Parallel streams** run on git worktrees (`git worktree add -b <stream> ../vqro-<stream>`), one branch each,

@@ -89,11 +89,11 @@ class CheckTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def receipt(self, statuses, stamp="20261120-000000-1", latest=None, provenance=()):
+    def receipt(self, statuses, stamp="20261120-000000-1", latest=None, provenance=(), mode="quick"):
         self.steps.write_text("".join(f"step-{i}\t{status}\t0\t{self.root}/step-{i}.log\n"
                                       for i, status in enumerate(statuses)))
         return subprocess.run([sys.executable, "-", str(self.steps), str(latest or self.latest),
-                               "quick", "fixture", str(self.root), "", "private fixture", stamp, *map(str, provenance)],
+                               mode, "fixture", str(self.root), "", "private fixture", stamp, *map(str, provenance)],
                               input=RECEIPT_PROGRAM, text=True, capture_output=True, env=self.env, umask=0o077)
 
     def gate(self, commands, mode="full", jobs=2, cleanup="", clocks=None, system="Linux"):
@@ -772,17 +772,80 @@ else:
             self.assertEqual(row['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
             self.assertEqual(row['mtime_unix_ns'], path.stat().st_mtime_ns)
 
-    def test_full_registers_all_testing_contracts_with_selected_target(self):
+    def registered_steps(self, mode):
+        registration = SOURCE[SOURCE.index('BEFORE=$(snapshot'):SOURCE.index('\nrun_steps\nsleep 2')]
+        cleanup = SOURCE[SOURCE.index('LEFT=${LEFT% }'):SOURCE.index('\nrm -rf "$RUN"')]
+        steps = self.root / (mode + '-cleanup.tsv')
+        steps.write_text('')
+        body = '\n'.join(['set -u', f'MODE={mode}', 'RUN=fixture', 'TARGET=fixture', 'LOGS=fixture',
+                          'CARGO=()', 'CLEAN=()', 'snapshot() { :; }',
+                          'step() { printf "STEP:%s\\n" "$1"; }', registration,
+                          'LEFT=; CGROUP=fixture', 'STEPS=' + shlex.quote(str(steps)),
+                          'suspend_finish() { printf "0\\n"; }', cleanup])
+        result = subprocess.run([BASH, '-c', body], env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [line.removeprefix('STEP:') for line in result.stdout.splitlines() if line.startswith('STEP:')]
+        self.assertEqual(len(names), len(set(names)), 'no duplicate gate registrations')
+        return set(names) | {row.split('\t')[0] for row in steps.read_text().splitlines()}
+
+    def test_exact_full_nightly_and_quick_sets_preserve_every_pre_d31_full_step(self):
+        # Frozen from b1401364 registration, not derived from the new partition: deleting
+        # a step from BOTH modes must fail. Also execute the actual final cleanup classification.
+        before = set('''licenses vendor-libghostty manifest-deps build-zero-warnings cargo-test
+            python-unittest windows-check opentui-model opt-in:tmux opt-in:tmux_timeout
+            opt-in:tmux_provider opt-in:herdr_provider opt-in:provider_wire opt-in:provider_errors
+            opt-in:undo_attribution opt-in:core_storm opt-in:fd_lifecycle opt-in:accept_limits
+            opt-in:operational_crash history-budget libghostty-release-safe e2e-testing-unit
+            e2e-testing-integration e2e-testing-perf e2e-testing-finish-gate e2e-upgrade e2e-providers
+            e2e-rex e2e-coordination-review e2e-tui-providers e2e-tui-paste-dropdown e2e-tui-sidebar-tree
+            e2e-tui-pick-search e2e-tui-keys e2e-tui-pane-basics e2e-same-setup e2e-workspace-tabs
+            e2e-tui-workspaces e2e-herdr-drift e2e-scale-herdr e2e-text-client e2e-opentui
+            e2e-close-confirm-tui e2e-close-confirm-opentui e2e-tui-smoke e2e-pi-provider
+            e2e-pi-rust-default e2e-pi-account-auto e2e-agents-ui e2e-codex-launcher e2e-claude-launcher
+            e2e-claude-restart e2e-agent-stop e2e-agent-origin e2e-claude-hook pi-bridge-memory
+            e2e-sidebar-scale e2e-tui-scale-budgets e2e-item-streams scale-harness no-leftover-processes'''.split())
+        quick = set('''licenses vendor-libghostty manifest-deps build-zero-warnings cargo-test
+            python-unittest windows-check opentui-model no-leftover-processes'''.split())
+        moved = set('''e2e-testing-unit e2e-testing-integration e2e-testing-perf e2e-testing-finish-gate
+            scale-harness e2e-tui-scale-budgets e2e-scale-herdr history-budget
+            opt-in:core_storm opt-in:fd_lifecycle e2e-close-confirm-opentui'''.split())
+        full, nightly = self.registered_steps('full'), self.registered_steps('nightly')
+        self.assertEqual(self.registered_steps('quick'), quick)
+        self.assertEqual(full, before - moved)
+        self.assertEqual(nightly, quick | moved)
+        self.assertEqual(full | nightly, before)
+        self.assertEqual(full & nightly, quick)
+
+    def test_nightly_cli_is_accepted_without_changing_invalid_mode_rejection(self):
+        validation = SOURCE[SOURCE.index('MODE=${1:-quick}'):SOURCE.index('# Full gates share')]
+        for mode, expected in [('nightly', 0), ('not-a-mode', 2)]:
+            with self.subTest(mode=mode):
+                result = subprocess.run([BASH, '-c', validation, 'check-fixture', mode],
+                                        env=self.env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_nightly_receipt_has_its_own_kind_not_release_acceptance(self):
+        for mode in ('quick', 'full', 'nightly', 'timing'):
+            with self.subTest(mode=mode):
+                result = self.receipt(['PASS'], stamp='kind-' + mode, mode=mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                receipt = json.loads(self.latest.read_text())
+                expected = 'vqro.nightly-check-receipt' if mode == 'nightly' else 'vqro.check-receipt'
+                self.assertEqual(receipt['kind'], expected)
+                self.assertEqual(receipt['mode'], mode)
+                self.assertEqual(receipt['result'], 'pass')
+
+    def test_nightly_registers_all_testing_contracts_with_selected_target(self):
         registration = SOURCE[SOURCE.index('BEFORE=$(snapshot'):SOURCE.index('\nrun_steps\nsleep 2')]
         expected = ['e2e-testing-unit', 'e2e-testing-integration', 'e2e-testing-perf', 'e2e-testing-finish-gate']
-        for mode in ('quick', 'full', 'timing'):
+        for mode in ('quick', 'full', 'nightly', 'timing'):
             body = '\n'.join(['set -u', f'MODE={mode}', 'RUN=fixture', 'TARGET="target with spaces"', 'LOGS=fixture',
                               'CARGO=()', 'CLEAN=()', 'snapshot() { :; }',
                               'step() { printf "%s\\t" "$@"; printf "\\n"; }', registration])
             result = subprocess.run([BASH, '-c', body], env=self.env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = [line.rstrip('\t').split('\t') for line in result.stdout.splitlines() if line.startswith('e2e-testing-')]
-            self.assertEqual([row[0] for row in rows], expected if mode == 'full' else [])
+            self.assertEqual([row[0] for row in rows], expected if mode == 'nightly' else [])
             for row in rows:
                 self.assertEqual(row[1:3], ['CARGO_TARGET_DIR=target with spaces', 'python3'])
                 self.assertEqual(row[3], 'tests/' + row[0].replace('-', '_') + '.py')
@@ -908,7 +971,7 @@ sys.exit(78 if time.monotonic()-start > .001 else 0)
             self.assertNotEqual(step['result'], 'PASS')
 
     def test_failed_build_with_no_binary_does_not_start_dependents(self):
-        for mode in ('quick', 'full'):
+        for mode in ('quick', 'full', 'nightly'):
             with self.subTest(mode=mode):
                 result, receipt, logs = self.gate('''
 step licenses true
@@ -935,7 +998,7 @@ step cargo-test touch "$LOGS/sensitive-ran"
              ['licenses', 'renamed-build', 'dependent']),
             ('', ['build-zero-warnings']),
         ]
-        for mode in ('quick', 'full'):
+        for mode in ('quick', 'full', 'nightly'):
             for commands, expected in cases:
                 with self.subTest(mode=mode, registered=expected):
                     result, receipt, logs = self.gate(commands, mode=mode)
@@ -1105,7 +1168,7 @@ update(False)
         # concurrent or serial, sees the built binaries, whatever position the build has.
         for names in (["licenses", "manifest-deps", "build-zero-warnings", "e2e-a", "e2e-b", "cargo-test"],
                       ["licenses", "vendor-libghostty", "manifest-deps", "new-check", "build-zero-warnings", "e2e-a", "cargo-test"]):
-            for mode in ("full", "quick"):
+            for mode in ("full", "quick", "nightly"):
                 rc, out = self.scheduled(names, mode)
                 self.assertEqual(rc, 0, out)
                 after = names[names.index("build-zero-warnings") + 1:]

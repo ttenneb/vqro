@@ -1,6 +1,8 @@
 # Contention-aware timing grading
 
-`check.sh full` still runs its independent pool before the serial sensitive phase.
+`check.sh full` and the self-contained `check.sh nightly` run their independent pool before the serial sensitive phase.
+Under D31, `e2e-tui-scale-budgets` and `scale-harness` move to nightly; `pi-bridge-memory` stays in full.
+The standalone three-probe `timing` mode and all external admission/target-lock rules are unchanged.
 Serial within a gate is not isolation from other gates. The sampler records facts
 for each of these steps, not a machine-wide load average from before/after the run:
 
@@ -15,7 +17,7 @@ and has no performance budget. No new budget or purported pass is invented for i
 TUI key latency and the scale harness's RPC/echo latency are the latency gates.
 History CPU-work tests, sidebar wire/publication bounds, item-stream integrity,
 scale-herdr completeness and the remaining opt-in correctness suites retain their
-existing grading and registration. No budget, retry policy or production timer changes.
+existing grading; their full/nightly placement is listed in `../test-plan.md`. No budget, retry policy or production timer changes.
 
 ## Exit and receipt contract
 
