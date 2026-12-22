@@ -18,6 +18,8 @@ class ResumeBindings(unittest.TestCase):
         for view in ('selected','alias'):
             core.entries['view/'+view]={'version':1,'value':{'owner':'agents','kind':'panel','resource':'r1','title':view}}
             core.entries['doc/agent-restore/views/'+view]={'version':1,'value':{'runtime':'pi','resource':'r1','host':'terminal-1','title':view}}
+        core.entries['layout/main']={'version':1,'value':{'tabs':[
+            {'title':view,'node':{'view':view}} for view in ('selected','alias')]}}
         if dispatch:
             frontend.claim_resume({'_claim':token});frontend.dispatch_resume({'_claim':token})
         source.update(available=False,exit={'code':0,'success':True});source['data']['agent']['lifecycle']='ended'
@@ -104,6 +106,7 @@ class ResumeBindings(unittest.TestCase):
             result=apply(ops,note,**kw)
             if any(op['key']=='view/selected' and op['value'].get('resource')=='new' for op in ops):
                 core.entries['view/late']={'version':1,'value':{'owner':'agents','kind':'panel','resource':'r1'}}
+                core.entries['layout/late']={'version':1,'value':{'view':'late'}}
             return result
         core.apply=late
         answer=self.run_resume(core,frontend,token)
@@ -234,6 +237,29 @@ class ResumeBindings(unittest.TestCase):
         self.run_resume(core,frontend,token)
         self.assertTrue(core.value('view/alias')['publication_paused'])
         self.assertNotIn('doc/agent-restore/views/alias',core.entries)
+
+    def test_hidden_canonical_pruned_after_spawn_is_not_a_binding_or_metadata_source(self):
+        core,journal,frontend,token=self.fixture(dispatch=False)
+        core.entries['view/agents-r1']=copy.deepcopy(core.entries['view/selected'])
+        hidden=copy.deepcopy(core.entries['doc/agent-restore/views/selected'])
+        hidden['value'].update(configuration='unverified-hidden',testing_enabled=True)
+        core.entries['doc/agent-restore/views/agents-r1']=hidden
+        source=core.resources['r1'];source.update(available=True);source.pop('exit');source['data']['agent']['lifecycle']='live'
+        frontend.claim_resume({'_claim':token});frontend.dispatch_resume({'_claim':token})
+        self.assertEqual(set(next(iter(core.physical_entries.values()))['value']['bindings']),{'selected','alias'})
+        source.update(available=False,exit={'code':0,'success':True});source['data']['agent']['lifecycle']='ended'
+        native=self.native
+        def pruned(core,source):
+            result=native(core,source);core.entries.pop('view/agents-r1')
+            return result
+        with patch.object(self,'native',side_effect=pruned):answer=self.run_resume(core,frontend,token)
+        self.assertTrue(answer['bound'],answer)
+        for view in ('selected','alias'):
+            saved=core.value('doc/agent-restore/views/'+view)
+            self.assertNotEqual(saved['configuration'],'unverified-hidden')
+            self.assertNotIn('testing_enabled',saved)
+        self.assertEqual(core.value('doc/agent-restore/views/agents-r1'),hidden['value'])
+        self.assertNotIn('view/agents-r1',core.entries)
 
     def test_manual_choice_parity_control(self):
         import test_pi_restart_manual_account as manual

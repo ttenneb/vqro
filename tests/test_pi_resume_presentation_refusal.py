@@ -71,6 +71,20 @@ class PresentationRefusal(unittest.TestCase):
         self.assertTrue(value['binding_observed']);self.assertFalse(value.get('binding_attempted',False))
         self.assert_disclosed(core,result)
 
+    def test_post_spawn_configuration_edit_is_not_copied_or_rebound(self):
+        core,_journal,frontend,token=fixtures.ResumeBindings().fixture()
+        def edit():
+            source=core.entries['doc/agent-restore/views/selected']
+            source['version']+=1
+            source['value'].update(configuration='human-edited-unverified',testing_enabled=True)
+        result=self.launch(core,frontend,token,after_spawn=edit)
+        self.assert_disclosed(core,result)
+        value=next(iter(core.physical_entries.values()))['value']
+        self.assertTrue(value['binding_observed']);self.assertFalse(value.get('binding_attempted',False))
+        self.assertNotIn('doc/agent-restore/views/agents-new',core.entries)
+        self.assertNotIn('configuration',core.value('doc/agent-restore/views/alias'))
+        self.assertEqual(core.value('doc/agent-restore/views/selected')['configuration'],'human-edited-unverified')
+
     def test_unknown_observation_reply_cannot_dispatch_and_remains_disclosed(self):
         core,_journal,frontend,token=fixtures.ResumeBindings().fixture()
         result=self.launch(core,frontend,token,journal_failure=True)
@@ -92,6 +106,7 @@ class PresentationRefusal(unittest.TestCase):
             result=apply(ops,note,**kwargs)
             if any(op['key']=='view/selected' and op['value'].get('resource')=='new' for op in ops):
                 core.entries['view/late']={'version':1,'value':{'owner':'agents','kind':'panel','resource':'r1'}}
+                core.entries['layout/late']={'version':1,'value':{'view':'late'}}
             return result
         core.apply=late
         result=self.launch(core,frontend,token)
