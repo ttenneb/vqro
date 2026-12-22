@@ -566,12 +566,13 @@ ext.contribute({
     "menu/panes.split-right": {"where": "pane", "label": "Split right (new shell)", "command": "panes.split", "args": {"dir": "right"}, "order": 20},
     "menu/panes.split-down": {"where": "pane", "label": "Split down (new shell)", "command": "panes.split", "args": {"dir": "down"}, "order": 21},
     "menu/panes.make-group": {"where": "pane", "label": "Make tab group here", "command": "panes.make_group", "order": 29},
-    "menu/panes.break": {"where": "pane", "label": "Move to a new tab", "command": "panes.break", "order": 30},
-    "menu/panes.move": {"where": "pane", "label": "Move to tab…", "command": "panes.move", "order": 31},
+    # Whole Stack children use their labelled membership actions, not ordinary pane moves.
+    "menu/panes.break": {"where": "pane", "label": "Move to a new tab", "command": "panes.break", "when": {"stack_entry_id": None}, "order": 30},
+    "menu/panes.move": {"where": "pane", "label": "Move to tab…", "command": "panes.move", "when": {"stack_entry_id": None}, "order": 31},
     "menu/panes.show": {"where": "pane", "label": "Show another resource", "command": "panes.show", "pick": "resource", "when": {"kind": "terminal"}, "order": 35},
     # Close ends what it closes (human feedback batch 6): one item, asking first while something runs. Keeping a
     # program running is the popup's choice; panes.kill stays a command.
-    "menu/panes.close": {"where": "pane", "label": "Close", "command": "panes.close", "order": 40},
+    "menu/panes.close": {"where": "pane", "label": "Close", "command": "panes.close", "when": {"stack_entry_id": None}, "order": 40},
     "binding/panes.menu": {"key": "m", "command": "client.menu", "args": {"where": "pane"}, "label": "pane menu"},
     # h/v follow the layout's split names: "h" puts panes side by side, "v" stacks them.
     "binding/panes.split-h": {"key": "h", "command": "panes.split", "args": {"dir": "right"}, "label": "split side by side"},

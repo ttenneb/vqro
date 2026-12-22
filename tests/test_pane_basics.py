@@ -121,6 +121,19 @@ class PaneBasics(unittest.TestCase):
         self.assertEqual(order, ["Close tab", "Move tab left", "Move tab right", "Move tab to workspace…",
                                  "Move tab to group…", "New tab in this group", "Convert this group to Stack", "Close ended tabs"])
 
+    def test_stack_child_menu_omits_only_commands_that_refuse_membership(self):
+        for action in ('break', 'move', 'close'):
+            with self.subTest(action=action):
+                item = self.core.value('menu/panes.' + action)
+                self.assertIn('stack_entry_id', item.get('when', {}), 'ordinary panes and child titles are different scopes')
+                self.assertIsNone(item['when']['stack_entry_id'], 'missing/null matches ordinary panes; child id does not')
+        for action in ('split-right', 'split-down', 'make-group'):
+            with self.subTest(action=action):
+                item = self.core.value('menu/panes.' + action)
+                self.assertNotIn('stack_entry_id', item.get('when', {}), 'these operations work within the selected child')
+        # This is contribution eligibility only: bindings/commands retain their existing guarded behaviour.
+        self.assertEqual(self.core.value('binding/panes.close')['command'], 'panes.close')
+
     def test_moving_a_whole_tab_pane_removes_that_tab(self):
         self.run_("panes.move", {"to": 1}, path=[1, 1], view="d", tab=1)
         tabs = self.tabs()
