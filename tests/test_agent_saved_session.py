@@ -6,7 +6,7 @@ from vqro_ext import VqroError
 def resource(state='stale', queued=None):
     return {'id':'r1','data':{'agent':{'native':{'saved_session':{
         'v':1,'source':'native.input_guard','state':state,'reason':'saved_records_not_loaded',
-        'queued_before_change':queued}}}}}
+        'queued_before_change':0,'pending_at_observation':queued}}}}}
 
 
 class SavedSessionPane(unittest.TestCase):
@@ -33,9 +33,12 @@ class SavedSessionPane(unittest.TestCase):
         self.assertIn('agents.reload_saved_history',text)
         self.assertIn('Quit',text)
 
-    def test_zero_is_known_but_nonzero_count_is_not_invented(self):
-        self.assertIn('0 messages were already queued in Pi',str(saved.rows(resource(queued=0))))
-        self.assertIn('unknown',str(saved.rows(resource(queued=4))))
+    def test_current_pending_boolean_is_not_a_historical_count(self):
+        text = str(saved.rows(resource(queued=False)))
+        self.assertNotIn('0 messages were already queued',text)
+        self.assertIn('unknown',text)
+        self.assertIn('no queued messages at observation',text)
+        self.assertIn('queued messages at observation',str(saved.rows(resource(queued=True))))
         self.assertEqual(saved.rows(resource('current')),[])
 
 

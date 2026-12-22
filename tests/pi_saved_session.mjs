@@ -1,6 +1,9 @@
 // Synthetic metadata only: no native process, model, credentials or session writes.
 import assert from 'node:assert/strict';
-const {inspectSavedSession, createSavedSessionWatch} = await import('../extensions/pi_accounts/session.mjs');
+const {inspectSavedSession, createSavedSessionWatch, readSaved} = await import('../extensions/pi_accounts/session.mjs');
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 const id='00000000-0000-4000-8000-000000000112';
 const path='/synthetic/saved.jsonl';
 const rows=Array.from({length:12},(_,i)=>({id:'r'+i,parentId:i?'r'+(i-1):null,type:'message'}));
@@ -12,7 +15,7 @@ function fixture({known=rows, membership=true, idle=true, pending=false}={}){
     ui:{setStatus:(key,text)=>status.push([key,JSON.parse(text)]),notify:()=>{}}};
   return {ctx,status,get lookups(){return lookups}};
 }
-const snapshot=(generation='one',entries=rows)=>({generation,identity:'file-one',size:100,session:id,entries});
+const snapshot=(generation='one',entries=rows)=>({generation,identity:'file-one',size:generation==='one'?100:120,session:id,entries});
 const source=(value)=>({read:async()=>value,stamp:async()=>value.generation});
 const own=fixture();
 let result=await inspectSavedSession(own.ctx,{...source(snapshot()),previous:null});
@@ -40,7 +43,8 @@ const watch=createSavedSessionWatch({...source(observed),read:async()=>observed,
 assert.equal(await watch.check(watchFixture.ctx),true);
 observed=snapshot('changed',[...rows,{id:'external',parentId:'r11',type:'message'}]);
 assert.equal(await watch.check(watchFixture.ctx),false);
-assert.equal(watch.status().state,'stale');assert.equal(watch.status().queued_before_change,0);
+assert.equal(watch.status().state,'stale');assert.equal(watch.status().queued_before_change,null);
+assert.equal(watch.status().pending_at_observation,false,'current zero never proves historical queue count');
 observed=snapshot('known-again');
 assert.equal(await watch.check(watchFixture.ctx),false,'a view Reload or later known tail never clears the native fence');
 assert.equal(watch.status().state,'stale');
@@ -55,4 +59,22 @@ staleFixture.ctx.sessionManager.getSessionId=()=>currentId;
 const staleWatch=createSavedSessionWatch({read:()=>new Promise(resolve=>{resolveRead=resolve}),stamp:async()=>'one',interval:0});
 const waiting=staleWatch.check(staleFixture.ctx);currentId='new-session';resolveRead(snapshot());
 assert.equal(await waiting,false);assert.notEqual(staleWatch.status()?.state,'stale','old binding callback cannot fence the replacement');staleWatch.close();
+// Real filesystem controls use only this owned synthetic root. The reader must
+// leave bytes identical, discard bodies, reject duplicate ids and partial rows.
+const root=await mkdtemp(join(tmpdir(),'vqro-saved-read-'));
+try {
+  const file=join(root,'saved.jsonl');
+  const header={type:'session',version:3,id};
+  const data=JSON.stringify(header)+'\n'+rows.map(row=>JSON.stringify({...row,message:{role:'user',content:'private synthetic body'}})).join('\n')+'\n';
+  await writeFile(file,data);
+  const observed=await readSaved(file,null);
+  assert.equal(observed.session,id);assert.equal(observed.entries.length,12);
+  assert.ok(observed.entries.every(row=>Object.keys(row).sort().join(',')==='id,parentId,type'));
+  assert.equal(await readFile(file,'utf8'),data);
+  assert.equal((await readSaved(file,observed)).unchanged,true);
+  await writeFile(file,data+JSON.stringify(rows[0])+'\n');
+  await assert.rejects(readSaved(file,null));
+  await writeFile(file,data+'{"type":"message"');
+  assert.equal((await readSaved(file,null)).racing,true);
+}finally {await rm(root,{recursive:true,force:true});}
 console.log('PASS bounded native saved-session membership, truthful uncertainty, latched admission, queued ownership and binding controls');
