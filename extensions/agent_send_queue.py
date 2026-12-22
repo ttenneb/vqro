@@ -368,7 +368,7 @@ class SendQueue:
                 headline = f'{count} send' + ('s' if count != 1 else '') + ' ' + words
                 if stage == 'rejected' and count == 1 and matching[0].get('error_kind') == 'starting':
                     headline = matching[0]['error']
-                    short = 'Not sent: Pi was still starting'
+                    short = 'Not sent'
                 rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
                              'text': headline,
                              'short': short, 'style': style, 'command': action['command'], 'args': action['args'],

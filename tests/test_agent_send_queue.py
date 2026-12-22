@@ -300,7 +300,10 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'rejected')
         self.assertEqual(record.get('error'), message)
         self.assertEqual(record.get('error_kind'), 'starting')
-        self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], message)
+        status = self.agents.send_queue.status_rows('r2')[0]
+        self.assertEqual(status['text'], message)
+        self.assertEqual(status['short'], 'Not sent')
+        self.assertLessEqual(len(status['short']), 16)
         self.assertTrue(self.agents.send_queue.retryable(record))
         self.assertEqual(len(self.agents.send_queue.records), 1, 'only an explicit retry may create another delivery')
 
