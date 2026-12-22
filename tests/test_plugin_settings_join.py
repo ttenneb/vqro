@@ -38,7 +38,8 @@ class OperationalJoin(unittest.TestCase):
         self.assertTrue(current['enabled'])
         snapshot = self.app.assets.installed(current, self.app.store)
         self.assertTrue(snapshot['bytes_verified']); self.assertEqual(snapshot['kind'], 'installed-package')
-        self.assertEqual(len(snapshot['assets']), 9)  # exact8 immutable modules +native index
+        self.assertEqual(len(snapshot['assets']), 10)  # exact9 immutable modules +native index
+        self.assertIn('session.mjs', {Path(asset['path']).name for asset in snapshot['assets']})
         self.app.features({'id': 'p', 'feature': 'state', 'enabled': False})
         self.app.install({'preview': self.token()})
         updated = self.app.selected('p')[0]
