@@ -1,5 +1,6 @@
 """Generic SDK RPC-error evidence; no real socket, core, agent or model."""
 import io
+import json
 from pathlib import Path
 import sys
 import threading
