@@ -156,6 +156,29 @@ def agent_beside_collection_layout(spec, agents):
                    'node': {'view': 'agents-' + agents[index]}} for index in spec['children']]}]}
 
 
+def ordinary_agent_context(snapshot, view):
+    """Identify the fixture's ordinary occurrence, not a resource-only Stack picker."""
+    def paths(node, path):
+        if not isinstance(node, dict):
+            return
+        if node.get('view') == view:
+            yield path
+        for index, child in enumerate(node.get('children', [])):
+            yield from paths(child, path + [index])
+        for index, tab in enumerate(node.get('tabs', [])):
+            yield from paths(tab.get('node'), path + [index])
+    found = []
+    for spec in FIXTURE['layouts']:
+        entry = snapshot.get('entries', {}).get('layout/' + spec['name'])
+        if not entry:
+            continue
+        for path in paths(entry['value'], []):
+            found.append({'layout': spec['name'], 'layout_version': entry['version'],
+                          'path': path, 'view': view})
+    assert len(found) == 1, f'expected one explicit legacy ordinary occurrence for {view}: {found}'
+    return found[0]
+
+
 class Upgrade:
     def __init__(self, args, root, evidence, tools):
         self.args, self.root, self.evidence, self.tools = args, root, evidence, tools
@@ -547,7 +570,8 @@ class Upgrade:
                        and tools and items.index(tools[0]) < reply,
                        {'pagers': len(pagers), 'reply_index': reply})
             # Ordinary menu retains all historical values, including Thinking Summary and Tools Hide.
-            self.call('command.invoke', {'name': 'agents.pane', 'args': {'resource': rid}})
+            context = ordinary_agent_context(snap, 'agents-' + rid)
+            self.call('command.invoke', {'name': 'agents.pane', 'args': {'resource': rid, 'context': context}})
             menu = self.snapshot().get('live', {}).get('agents-pane-' + rid, {}).get('items', [])
             for axis in ('thinking', 'tools', 'system'):
                 row = next((row for row in menu if row.get('args', {}).get('set') == axis), {})

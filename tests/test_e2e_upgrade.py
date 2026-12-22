@@ -73,6 +73,45 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual([child['node']['view'] for child in collection['tabs']],
                          ['agents-' + agents[index] for index in spec['children']])
 
+    def test_ordinary_menu_proof_targets_its_occurrence_when_agent_is_also_in_stack(self):
+        name = upgrade.FIXTURE['layouts'][0]['name']
+        snapshot = {'entries': {
+            'layout/' + name: {'version': 7, 'value': {'view': 'agents-r0'}},
+            'layout/' + upgrade.FIXTURE['agent_beside_collection']['name']: {
+                'version': 8, 'value': {'presentation': 'stack', 'tabs': [
+                    {'id': 'child', 'node': {'view': 'agents-r0'}}]}}},
+            'live': {'agents-r0': {'items': [
+                {'id': 'thinking:m'}, {'id': 'g:0', 'children': [{'id': 'pager:0'}]},
+                {'text': 'UPGRADE FINAL REPLY'}]},
+                'agents-pane-r0': {'items': [{'args': {'set': axis}, 'options': [
+                    {'value': value} for value in ('show', 'summary', 'hide')]}
+                    for axis in ('thinking', 'tools', 'system')]}}}
+        calls = []
+        fake = SimpleNamespace(agents=['r0'], snapshot=lambda: snapshot,
+            capture_public_history=lambda phase: None,
+            call=lambda method, params: calls.append((method, params)),
+            check=lambda *args: None)
+        upgrade.Upgrade.view_modes(fake, 'test')
+        self.assertEqual(calls[-1][0], 'command.invoke')
+        self.assertEqual(calls[-1][1]['args'].get('context'), {
+            'layout': name, 'layout_version': 7, 'path': [], 'view': 'agents-r0'})
+
+    def test_ordinary_menu_contexts_cover_all_agents_without_selecting_the_new_stack(self):
+        agents = [f'r{i}' for i in range(upgrade.FIXTURE['agents'])]
+        snapshot = {'entries': {'layout/' + spec['name']: {'version': 4,
+            'value': upgrade.workspace_layout(spec, agents, ['term-a', 'term-b', 'term-c'])}
+            for spec in upgrade.FIXTURE['layouts']}}
+        beside = upgrade.FIXTURE['agent_beside_collection']
+        snapshot['entries']['layout/' + beside['name']] = {'version': 5,
+            'value': upgrade.agent_beside_collection_layout(beside, agents)}
+        for rid in agents:
+            context = upgrade.ordinary_agent_context(snapshot, 'agents-' + rid)
+            self.assertNotEqual(context['layout'], beside['name'])
+            self.assertEqual(context['layout_version'], 4)
+        self.assertEqual(upgrade.ordinary_agent_context(snapshot, 'agents-r0')['path'], [1, 1, 0])
+        self.assertEqual(upgrade.ordinary_agent_context(snapshot, 'agents-r3')['path'], [1, 1, 1, 2])
+        self.assertEqual(upgrade.ordinary_agent_context(snapshot, 'agents-r14')['path'], [1, 1, 1])
+
     def test_health_fails_crashes_stops_and_manifest_errors_but_not_intentional_off(self):
         class Fake:
             def call(self, method):
