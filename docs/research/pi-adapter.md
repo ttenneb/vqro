@@ -13,14 +13,17 @@ Fake/public-wire evidence and the final installed-Pi1 regression/smoke remain se
 - Input is array-only text_then_media: at most one leading text block, then images. No concat/reorder/fallback.
   Pi loads its skills, extensions and prompt templates (human choice, customization slice 1); explicit -e /
   --extension / --prompt-template / -p argv is still refused. A send whose text Pi would expand or run (a leading
-  /skill:, or /<name> of an advertised template or extension command; any leading /name while that inventory is
+  /<name> of an advertised skill, template or extension command; any leading /name while that inventory is
   unknown) is refused as non-literal: run it with agent.command. With extensions loaded, agent.send.literal is
   "none", input_transform is "may" (Pi names only command-bearing extensions) and every receipt carries
   may_transform "unknown". The launch argv never proves "none" (only Pi's own parsing, possibly behind a wrapper,
-  decides whether --no-extensions took effect, and Pi does not report it). With extensions loaded the slash namespace is
-  unknown (an extension may register a command at any time; Pi reports no change), so every literal send whose text
-  Pi would read as a leading /name (JavaScript \s, ' ', or Rust whitespace) is refused, with a reason that names no
-  command: start the text with another character to send it as text, or use agent.command.
+  decides whether --no-extensions took effect, and Pi does not report it). Leading slash text is checked against
+  the current observed command inventory even with extensions loaded: `/srv/private/file.zip please look` and an
+  undeclared `/word` pass unchanged. Missing/incomplete inventory refuses with input-local loading guidance.
+  This is best effort, not a frozen native namespace: an extension can register a command after the snapshot,
+  without an event, and Pi may then expand/handle the input just as if typed in Pi. `literal:none` and each receipt's
+  `may_transform:unknown` retain that boundary; no prefix or escaping is injected. Real Pi1.5.2 direct-RPC and
+  bridge evidence is recorded in `relay-125-slash-path.md`.
   Extensions carry their path as name (Pi names none).
 - Snapshots are tail coverage, not complete native history. Shared ItemJournal owns the sole retained entity
   document; native events become puts/appends, with explicit oversized-content omissions.

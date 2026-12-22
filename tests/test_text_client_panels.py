@@ -104,7 +104,8 @@ class TextPanels(unittest.TestCase):
                 self.assertTrue(detail['has_children'], 'every queue row retains collapsed Details')
                 self.assertFalse(detail['expanded'])
                 lines = '\n'.join(c.handle(f'expand {number}'))
-                self.assertIn('original send is unchanged', lines)
+                self.assertIn('Edit opens this locally held message.' if stage == 'choosing' else
+                              'sending again may duplicate an earlier attempt.', lines)
                 for label in labels:
                     self.assertIn(label, lines)
                 chips = [(i, row) for i, row in enumerate(c.listed, 1) if row['item'].get('type') == 'chips'

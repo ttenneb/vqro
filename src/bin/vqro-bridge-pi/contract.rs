@@ -9,7 +9,8 @@ pub struct Context<'a> {
     /// True only when recorded caller identity matches the configured workspace owner, not personhood.
     pub owner_proven:bool,pub sender_name:Option<&'a str>,pub images:bool,pub literal:bool,
     /// The native slash names Pi would expand or run (prompt templates, extension commands, skills), from its
-    /// get_commands; None while that inventory is unknown or incomplete (then any leading /name is refused).
+    /// Current get_commands snapshot; None while unknown/incomplete (then any leading /name is refused).
+    /// Later native registrations remain possible and are disclosed by literal:none / may_transform:unknown.
     pub slash_names:Option<&'a [String]>,
 }
 #[derive(Debug,Clone)]
@@ -177,13 +178,6 @@ pub fn send(args:&Value,context:&Context<'_>)->Result<Send,Refusal> {
         if quoted.is_some(){header.push_str("\nForwarded attribution is unverified.");}
         format!("{header}\n\n{body}")
     } else {body.to_string()};
-    // Literal input (agent-v0 3.2): Pi expands input that starts with /skill:<name> into that skill's file before it
-    // starts or queues it (agent-session.js _preparePrompt / _queueUserInput -> _expandSkillCommand). Such text would not
-    // reach the model as written, so it is refused here; a skill is invoked explicitly with agent.command. Only the
-    // owner's plain input can start that way (everyone else's is framed with a sender header first).
-    if message.starts_with("/skill:") {
-        return Err(reject("unsupported","text starting with /skill: may be expanded by a Pi skill, so it cannot be proven to stay literal; to send it as text, start with a space or another character; to run a skill use agent.command"));
-    }
     // Pi's own rule for templates and extension commands (prompt-templates.js expandPromptTemplate: ^/(\S+)(\s+.*)?$
     // against the loaded names; agent-session.js _tryExecuteExtensionCommand): a leading /name it knows is expanded or
     // run, not delivered. Unknown inventory: no leading /name can be proven literal.
@@ -193,8 +187,8 @@ pub fn send(args:&Value,context:&Context<'_>)->Result<Send,Refusal> {
         let candidates=[rest.split(js_space).next().unwrap_or(""),rest.split(' ').next().unwrap_or(""),rest.split(char::is_whitespace).next().unwrap_or("")];
         for name in candidates.into_iter().filter(|name|!name.is_empty()) {
             match context.slash_names {
-                // Unknown namespace (extensions can register commands at any time): never claim a known command.
-                None=>return Err(reject("unsupported",format!("text starting with /{name} may run as a Pi command or template; to send it as text, start with a space or another character; to run a command use agent.command").as_str())),
+                // Missing/incomplete inventory: never claim a known command.
+                None=>return Err(reject("unsupported","Not sent: commands are still loading — next: start with a word, e.g. File: /home/…")),
                 Some(names) if names.iter().any(|known|known==name)=>
                     return Err(reject("unsupported",format!("/{name} would be expanded or run by the native runtime (template or command), not delivered literally; run it with agent.command").as_str())),
                 Some(_)=>{},

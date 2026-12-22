@@ -88,16 +88,23 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
         self.assertEqual(header['detail'].strip(), 'Action')
         self.assertEqual(len(rows), 5, 'the previous two-row pin cap must not hide messages')
-        for row in rows:
-            self.assertIn('Edit', [action['text'] for action in row['actions']])
+        for stage, row in zip(('recorded', 'choosing', 'admitted', 'unknown', 'rejected'), rows):
+            self.assertEqual('Edit' in [action['text'] for action in row['actions']],
+                             stage in ('choosing', 'unknown', 'rejected'), 'never offer Edit after handoff')
             self.assertFalse(row['expanded'])
             self.assertNotIn('private', row['columns'][0])
             self.assertRegex(row['columns'][2], r'^\d{2}:\d{2}$')
         self.assertEqual(rows[1]['columns'][0], 'Waiting')
         self.assertIn('Send again…', [action['text'] for action in rows[-1]['actions']])
         for row in rows:
-            edited = self.agents.send_edit(row['actions'][0]['args'])
-            self.assertEqual(edited['client']['composer']['action'], 'edit')
+            action = next((action for action in row['actions'] if action['text'] == 'Edit'), None)
+            if action is None:
+                continue
+            edited = self.agents.send_edit(action['args'])
+            self.assertEqual(edited['client']['composer']['action'], 'focus')
+            popup = self.core.live[edited['client']['popup']['view']]
+            editor = next(item for item in popup['items'] if item.get('type') == 'composer')
+            self.assertEqual(editor['prefill'], row['columns'][1])
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_queue_pages_use_existing_pager_with_view_fences_and_no_hidden_rows(self):

@@ -140,7 +140,46 @@ class SendQueueTests(unittest.TestCase):
         self.assertNotIn('unknown', after['text'])
         self.assertFalse(any('fixture lost reply' in text for text, _ in self.core.notices))
 
-    def test_rejected_retry_is_new_delivery_edit_does_not_send(self):
+    def test_path_starting_send_rejection_is_failed_not_unconfirmed(self):
+        original = self.core.call
+        text = '/srv/example/project/file.py needs review'
+        reason = 'text starting with /srv/example/project/file.py may run as a Pi command or template'
+        attempts = []
+
+        def refused(method, args):
+            if method == 'resource.invoke':
+                attempts.append(args)
+                # Core provider rejections prove no effect with outcome alone; sent is absent.
+                raise VqroError(reason, 'unsupported', data={'outcome': 'rejected'})
+            return original(method, args)
+
+        with mock.patch.object(self.core, 'call', side_effect=refused):
+            with self.assertRaises(VqroError) as caught:
+                self.agents.compose(self.args(text))
+        record = self.agents.send_queue.get('r2', caught.exception.data['queue_entry'])
+        self.assertEqual(record['stage'], 'rejected')
+        self.assertEqual(self.agents.send_queue.status(record)['outcome'], 'rejected')
+        self.assertEqual(len(attempts), 1, 'a refusal must not trigger replay')
+        self.assertEqual(attempts[0]['args']['content'][0]['text'], text)
+        row = self.queue()[0]
+        self.assertIn('Failed', row['text'])
+        self.assertNotIn('Not confirmed', str(row))
+        self.assertIn(reason, str(row))
+
+    def test_error_kind_or_sent_flag_without_rejection_is_still_unconfirmed(self):
+        original = self.core.call
+        for data in ({}, {'sent': False}, {'outcome': 'indeterminate', 'sent': True}):
+            with self.subTest(data=data):
+                def uncertain(method, args):
+                    if method == 'resource.invoke':
+                        raise VqroError('unsupported after uncertain dispatch', 'unsupported', data=data)
+                    return original(method, args)
+                with mock.patch.object(self.core, 'call', side_effect=uncertain):
+                    reply = self.agents.compose(self.args('/srv/example/project'))
+                record = self.agents.send_queue.get('r2', reply['delivery'])
+                self.assertEqual(record['stage'], 'unknown')
+
+    def test_rejected_retry_is_fresh_delivery_in_same_row_and_edit_does_not_send(self):
         original = self.core.call
         with mock.patch.object(self.core, 'call', side_effect=lambda m, a: {'outcome': 'rejected',
                 'error': {'kind': 'busy', 'message': 'fixture busy'}} if m == 'resource.invoke' else original(m, a)):
@@ -150,15 +189,121 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual([a['text'] for a in row['actions']], ['Send again…', 'Edit'])
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
-        self.assertEqual(edited['client']['composer']['text'], 'private queue fixture')
-        composer = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
-        self.assertEqual(edited['client']['composer']['row'], composer['id'])
+        popup = self.core.live[edited['client']['popup']['view']]
+        composer = next(row for row in popup['items'] if row.get('type') == 'composer')
+        self.assertEqual(composer['prefill'], 'private queue fixture')
+        self.assertEqual(composer['args']['replace_delivery'], first['delivery'])
+        self.assertTrue(composer.get('autofocus'), 'edit opens in the text box')
+        self.assertIn('Failed', popup['title'])
         self.assertEqual(len([1 for m, _ in self.core.calls if m == 'resource.invoke']), before)
         confirmation = self.core.handlers['agents.send_retry']({'resource': 'r2', 'delivery': first['delivery']})
         self.assertIn('popup', confirmation['client'])
         self.assertEqual(len([1 for m, _ in self.core.calls if m == 'resource.invoke']), before)
         second = self.core.handlers['agents.send_retry']({'resource': 'r2', 'delivery': first['delivery'], 'value': True})
         self.assertNotEqual(first['delivery'], second['delivery'])
+        self.assertEqual(len(self.queue()), 1)
+        self.assertEqual(self.queue()[0]['id'], row['id'])
+        self.assertNotIn(first['delivery'], self.agents.send_queue.records)
+
+    def test_edit_submission_replaces_one_row_without_reusing_native_delivery(self):
+        with mock.patch.object(self.core, 'call', wraps=self.core.call) as call:
+            first = self.agents.compose(self.args())
+            old = self.agents.send_queue.get('r2', first['delivery'])
+            self.agents.send_queue.update(old, 'unknown')
+            old['native_outcome'] = 'indeterminate'
+            row_id = self.queue()[0]['id']
+            popup = self.agents.send_edit({'resource': 'r2', 'delivery': first['delivery']})
+            editor = next(row for row in self.core.live[popup['client']['popup']['view']]['items'] if row.get('type') == 'composer')
+            second = self.agents.compose(dict(editor['args'], text='revised queue fixture'))
+            self.assertNotEqual(first['delivery'], second['delivery'])
+            self.assertEqual(len(self.queue()), 1)
+            self.assertEqual(self.queue()[0]['id'], row_id)
+            self.assertIn('revised queue fixture', self.queue()[0]['text'])
+            sent = [args[1] for args, _ in call.call_args_list if args[0] == 'resource.invoke']
+            self.assertEqual(len(sent), 2)
+            self.assertNotEqual(sent[0]['args']['delivery'], sent[1]['args']['delivery'])
+            with self.assertRaises(VqroError):
+                self.agents.compose(dict(editor['args'], text='stale edit'))
+            self.assertEqual(len([args for args, _ in call.call_args_list if args[0] == 'resource.invoke']), 2)
+
+    def test_replaced_submission_cannot_recreate_itself_before_native_dispatch(self):
+        entered, release = threading.Event(), threading.Event()
+        original = self.agents._compose
+        failures = []
+        def held(args, timing):
+            if args.get('text') == 'old draft':
+                entered.set()
+                self.assertTrue(release.wait(2))
+            return original(args, timing)
+        def submit():
+            try:
+                self.agents.compose(self.args('old draft'))
+            except VqroError as error:
+                failures.append(error)
+        with mock.patch.object(self.agents, '_compose', side_effect=held):
+            thread = threading.Thread(target=submit)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                old = next(iter(self.agents.send_queue.records))
+                self.agents.send_queue.update(self.agents.send_queue.records[old], 'unknown')
+                reply = self.agents.compose(self.args('replacement', replace_delivery=old))
+            finally:
+                release.set()
+                thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(list(self.agents.send_queue.records), [reply['delivery']])
+        native = [args for method, args in self.core.calls if method == 'resource.invoke']
+        self.assertEqual(len(native), 1)
+        self.assertEqual(native[0]['args']['content'][0]['text'], 'replacement')
+
+    def test_locally_waiting_edit_saves_without_native_send_and_cancel_changes_nothing(self):
+        self.resource['data']['agent']['state'] = 'running'
+        first = self.agents.compose(self.args())
+        row_id = self.queue()[0]['id']
+        popup = self.agents.send_edit({'resource': 'r2', 'delivery': first['delivery']})
+        content = self.core.live[popup['client']['popup']['view']]
+        editor = next(row for row in content['items'] if row.get('type') == 'composer')
+        self.assertIn('Waiting', content['title'])
+        self.assertTrue(editor['autofocus'])
+        self.assertEqual(editor['controls'][0]['text'], 'Save')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        self.agents.send_edit_cancel({})
+        self.assertEqual(self.agents.send_queue.records, before)
+        reply = self.agents.send_edit_save(dict(editor['args'], text='saved draft'))
+        self.assertEqual(reply['stage'], 'choosing')
+        self.assertEqual(len(self.queue()), 1)
+        self.assertEqual(self.queue()[0]['id'], row_id)
+        self.assertIn('saved draft', self.queue()[0]['text'])
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
+    def test_handed_off_rows_have_no_edit_and_late_delivery_refuses_without_replacement(self):
+        first = self.agents.compose(self.args())
+        self.assertNotIn('Edit', [action['text'] for action in self.queue()[0]['actions']])
+        with self.assertRaisesRegex(VqroError, '— next:'):
+            self.agents.send_edit({'resource': 'r2', 'delivery': first['delivery']})
+        record = self.agents.send_queue.records[first['delivery']]
+        record.update(stage='unknown', native_outcome='indeterminate')
+        popup = self.agents.send_edit({'resource': 'r2', 'delivery': first['delivery']})
+        editor = next(row for row in self.core.live[popup['client']['popup']['view']]['items'] if row.get('type') == 'composer')
+        self.assertEqual(editor['controls'][0]['text'], 'Send again')
+        self.assertNotIn('clear_on_submit', editor, 'failed submission retains edited draft in popup')
+        self.agents.send_queue.update(record, 'inserted')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'delivered — next:'):
+            self.agents.compose(dict(editor['args'], text='must stay in popup'))
+        self.assertEqual(self.agents.send_queue.records, before)
+
+    def test_invalid_edit_preserves_original_and_does_not_send(self):
+        first = self.agents.compose(self.args())
+        original = copy.deepcopy(self.agents.send_queue.records)
+        args = self.args(text='x' * 65537, replace_delivery=first['delivery'])
+        before = len([1 for method, _ in self.core.calls if method == 'resource.invoke'])
+        with self.assertRaises(VqroError):
+            self.agents.compose(args)
+        self.assertEqual(self.agents.send_queue.records, original)
+        self.assertEqual(len([1 for method, _ in self.core.calls if method == 'resource.invoke']), before)
 
     def test_edit_cannot_target_a_retired_stream_composer(self):
         self.resource['data']['agent']['state'] = 'running'
@@ -265,7 +410,7 @@ class SendQueueTests(unittest.TestCase):
         # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
         # Send again… is declared FIRST on those rows: narrow clients inline only the first action (relay-105 c).
         for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit']), ('rejected', 'rejected', ['Send again…', 'Edit']),
-                                        ('unknown', 'accepted', ['Edit'])):
+                                        ('unknown', 'accepted', [])):
             with self.subTest(stage=stage, native=native):
                 self.setUp()
                 reply = self.agents.compose(self.args())

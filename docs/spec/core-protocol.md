@@ -2231,6 +2231,17 @@ New row types, components and view kinds are progressive enhancements: every cli
   No durable deduplication is promised across extension restart or ledger pruning. A deliberate new delivery
   uses a new id; `agents.send_retry` creates one only for rejected/unknown entries (unknown requires explicit
   duplicate-risk confirmation), and returns status without resending an already admitted entry.
+  Retry keeps the visible queue-row identity while retiring the prior retained attempt and minting a new native
+  delivery id. `agents.send_edit` opens a prefilled popup composer (text focused, cursor at the end).
+  Only locally held Waiting-for-mode entries offer **Save**, which replaces the local row without a native send.
+  Failed/unconfirmed entries offer **Send again**, replacing the same row using `replace_delivery` with current
+  principal/resource/session/inventory fences. Already handed-off/accepted/native-queued rows offer no Edit;
+  a changed/delivered target refuses with a next step and leaves the edited draft in the popup. A resend's earlier
+  attempt may still arrive: replacement is not cancellation or evidence of non-delivery. Retired/stale replacement ids
+  refuse rather than becoming fresh submissions. Cancel sends nothing and leaves the main draft untouched.
+  Local command/loading refusals happen before ledger admission and show one input-local line, not a queue row
+  or failure chip. Explicit core/provider `outcome:"rejected"` is no-effect evidence even without an SDK `sent:false`
+  flag; an error kind alone still is not.
   Losing current placement evidence does not erase the retained native ACK: status can report
   `outcome:"accepted",stage:"unknown"`, and that entry remains ineligible for Retry. Positive admission
   from asynchronous receipt/echo observation is retained just like a synchronous ACK; a weaker reply,

@@ -198,7 +198,7 @@ impl Agent {
         }
         if let Some(account)=&self.account{facts["data"]["agent"]["account"]=account.clone();}
         if let Some(plugin)=&self.testing_plugin{facts["data"]["agent"]["testing_plugin"]=plugin.fact();}
-        if self.commands.incomplete{facts["data"]["agent"]["incomplete"].as_array_mut().unwrap().push(json!("commands"));}
+        if self.commands.slash_names().is_none(){facts["data"]["agent"]["incomplete"].as_array_mut().unwrap().push(json!("commands"));}
         if self.configuration.incomplete {facts["data"]["agent"]["incomplete"].as_array_mut().unwrap().push(json!("config.models_or_levels"));}
         // Budget the complete publication, retaining the model's exact omission disclosure.
         super::configuration::fit_facts(&mut facts["data"],self.model_provider_binding());

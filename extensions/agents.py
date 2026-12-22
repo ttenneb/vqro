@@ -27,7 +27,7 @@ import agent_work
 import agent_context
 import agent_model_settings
 import agent_session
-from agent_send_queue import SendQueue, RETENTION_NOTE
+from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS
 from coordination_store import OperationalStore
 import vqro_send_timing
 
@@ -327,14 +327,12 @@ PI_TERMINAL_COMMANDS = frozenset(("settings", "model", "tree", "thinking", "scop
 
 
 def pi_terminal_message(name):
-    prefix = f"/{name} is a Pi terminal command. "
+    prefix = f"Not sent: /{name} is a Pi terminal command — next: "
     if name == "login":
-        return prefix + "To sign in, use Accounts → Sign in… Nothing was sent."
-    if name == "logout":
-        return prefix + "Use Pi's full-screen terminal to sign out. To sign in to another account, use Accounts → Sign in… Nothing was sent."
+        return prefix + "use Accounts → Sign in…"
     if name in ("model", "thinking", "scoped-models", "settings"):
-        return prefix + "Use Agent settings for supported choices, or Pi's full-screen terminal. For sign-in, use Accounts → Sign in… Nothing was sent."
-    return prefix + "It is available in Pi's full-screen terminal, not this agent pane. For sign-in, use Accounts → Sign in… Nothing was sent."
+        return prefix + "use Agent settings or Pi's terminal."
+    return prefix + "use Pi's terminal."
 
 def parent_notice(ext, resource):
     """Shared live policy projection, never a fabricated native runtime setting."""
@@ -381,7 +379,7 @@ def view_axes(view):
     return {axis: view[axis] for axis in VIEW_AXES if view.get(axis) in VIEW_AXES[axis]}
 
 
-OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-session-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
+OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-session-", "view/agents-stop-", "view/agents-send-edit-", "view/agents-send-", "view/agents-pane-",
                   "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
 
 
@@ -778,7 +776,6 @@ class Agents:
         self.open_requests = set()
         self.open_send_queues = set()
         self.queue_pages = {}  # (resource, view) -> existing TablePager, independent of transcript epochs
-        self.compose_refusals = {}  # rid -> bounded command name + inventory/caps fence, never draft/arguments
         self.open_children = {}  # parent resource -> selected native child scope (read-only popup)
         self.open_settings = set()
         self.settings_inventory = {}
@@ -819,7 +816,9 @@ class Agents:
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
                                 ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
-                                ("send_edit", self.send_edit, "Copy retained submission into the input without sending"),
+                                ("send_edit", self.send_edit, "Edit a retained queue row without sending"),
+                                ("send_edit_cancel", self.send_edit_cancel, "Cancel editing without sending"),
+                                ("send_edit_save", self.send_edit_save, "Save a locally held message without sending"),
                                 ("send_choose", self.send_choose, "Choose a retained submission's native delivery mode"),
                                 ("send_cancel", self.send_cancel, "Cancel a submission awaiting a mode choice"),
                                 ("view", self.set_view, "Show, summarise or hide parts of an agent pane (args: set, value)"),
@@ -2537,9 +2536,9 @@ class Agents:
 
     def send_failure(self, record, error):
         data = error.data or {}
-        # A timeout kind alone says nothing about admission. Only explicit local no-write proof rejects.
-        self.send_queue.update(record, 'rejected' if data.get('sent') is False and
-                               data.get('outcome') == 'rejected' else 'unknown', str(error))
+        # Core/provider outcome=rejected is explicit no-effect evidence; it need not carry
+        # the SDK's local sent=False flag. Error kinds (including timeout) alone prove nothing.
+        self.send_queue.update(record, 'rejected' if data.get('outcome') == 'rejected' else 'unknown', str(error))
         error.data = {**data, 'delivery': record['delivery'], 'queue_entry': record['delivery']}
 
     def _send_mode(self, r, mode, text, timing):
@@ -2548,6 +2547,9 @@ class Agents:
         with timing.held(self.lock):
             queued = self.send_queue.records.get(timing.delivery)
             notify = queued is None
+            if queued is None and timing.delivery is not None:
+                raise VqroError('this submission was replaced; nothing sent', 'stale',
+                                data={'outcome': 'rejected', 'sent': False})
             if queued is None:
                 queued = self.send_queue.admit(r, text, 'auto', principal=self.submitting_principal())
                 timing.delivery = queued['delivery']
@@ -2636,13 +2638,6 @@ class Agents:
         stamp = hashlib.sha256(json.dumps([epoch, resource_epoch, ready, rev, commands], sort_keys=True).encode()).hexdigest()
         return stamp, commands, startup if isinstance(startup, dict) else {}, epoch, ready
 
-    def refuse_pi_terminal(self, r, name, stamp, _timing=None):
-        """Use the normal error path (keeps the draft), with a derived, inert-until-clicked Accounts action."""
-        with (_timing.held(self.lock) if _timing is not None else self.lock):
-            self.compose_refusals[r["id"]] = {"command": name, "inventory": stamp, "caps_rev": caps(r).get("rev")}
-            self.publish_panel(r)
-        raise VqroError(pi_terminal_message(name), "unsupported")
-
     def compose(self, args):
         """Publish admission before invoking; the bridge, not a detached extension thread, owns native waiting."""
         if 'delivery' in args:
@@ -2651,13 +2646,22 @@ class Agents:
         if local is not None:
             return local
         with self.send_timing.trace(args) as timing:
+            # Capture the displayed recipient and admit its identity fences before any refresh.
+            # A refresh may rebind this view to another agent with identical native pins.
             with timing.stage('inventory'):
-                r = self.agent(args, inspect=True)
+                r = self.agent(args, 'send')
+            # Local syntax/capability refusals belong at the input, before queue admission.
+            self.compose_preflight(args, r, timing)
             with timing.held(self.lock):
                 target = args.get('_input_panel') or context_fields(args).get('view') or view(r['id'])
                 composer = self.composer_row_id(r, self.invocation_inventory(r)[3])
+                replacing = None
+                if 'replace_delivery' in args:
+                    _, replacing = self.queued_submission(dict(args, delivery=args['replace_delivery']))
+                    self.require_editable(replacing, resend=True)
+                    target, composer = replacing['panel'], replacing['composer']
                 record = self.send_queue.admit(r, args.get('text'), args.get('mode'), panel=target, composer=composer,
-                                              principal=self.submitting_principal())
+                                              principal=self.submitting_principal(), replace=replacing)
                 for rid in self.send_queue.pruned_resources:
                     if rid != r['id'] and rid in self.ext.resources:
                         self.publish_panel(self.ext.resources[rid])
@@ -2694,6 +2698,11 @@ class Agents:
                             self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
             except VqroError as error:
                 with self.lock:
+                    if ((error.data or {}).get('composer_refusal') is True
+                            and (error.data or {}).get('outcome') == 'rejected'):
+                        self.send_queue.records.pop(record['delivery'], None)
+                        self.publish_panel(r)
+                        raise
                     if (error.data or {}).get('delivery') != record['delivery']:
                         self.send_queue.update(record, 'unknown' if error.kind in
                                                ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension')
@@ -2799,19 +2808,62 @@ class Agents:
         stamp, _, _, epoch, _ = self.invocation_inventory(r)
         return self.compose({'resource': r['id'], 'text': text, 'mode': mode, 'caps_rev': caps(r).get('rev'),
                              'inventory_rev': stamp, 'inventory_epoch': epoch, '_choose': changed,
-                             '_input_panel': record['panel']})
+                             '_input_panel': record['panel'], 'replace_delivery': record['delivery']})
+
+    def require_editable(self, record, resend=False):
+        if record.get('echoed') or record['stage'] in ('inserted', 'read', 'completed'):
+            raise VqroError('Not changed: this message was delivered — next: copy your edit into a new message.', 'stale')
+        if not (self.send_queue.retryable(record) if resend else self.send_queue.editable(record)):
+            raise VqroError('Not changed: this message is already being sent; Pi cannot replace it — next: wait for it to settle.', 'stale')
 
     def send_edit(self, args):
         r, record = self.queued_submission(args)
-        if record.get('echoed') or record['stage'] in ('inserted', 'read', 'completed'):
-            raise VqroError('this message was delivered; the queue entry changed', 'stale')
+        self.require_editable(record)
         if record['composer'] != self.composer_row_id(r, self.invocation_inventory(r)[3]):
             raise VqroError('the original input target changed; retained text is copy-only', 'stale')
         target = record['panel']
         binding = (self.ext.vqro.call('workspace.get', {'key': 'view/' + target}) or {}).get('value') or {}
         if binding.get('resource') != record['resource'] or binding.get('publication_paused') is True:
             raise VqroError('the original input is no longer available; nothing sent', 'unavailable')
-        return {'client': {'composer': {'panel': target, 'row': record['composer'], 'action': 'edit', 'text': record['text']}}}
+        stamp, _, _, epoch, _ = self.invocation_inventory(r)
+        editor = 'agents-send-edit-' + r['id']
+        held = record['stage'] == 'choosing'
+        action = 'Save' if held else 'Send again'
+        submit = {'resource': r['id'], 'mode': record['mode'], 'caps_rev': caps(r).get('rev'),
+                  'inventory_rev': stamp, 'inventory_epoch': epoch,
+                  ('delivery' if held else 'replace_delivery'): record['delivery']}
+        self.publish(editor, selected_panel({'title': 'Edit queued message · ' + CAPTIONS.get(record['stage'], 'Waiting'), 'requires': ['composer'], 'items': [
+            {'text': 'Cancel', 'command': 'agents.send_edit_cancel', 'args': {}},
+            {'type': 'text', 'style': 'dim', 'wrap': True, 'text': 'Save changes this locally held message; nothing is sent.' if held else
+                'Send again replaces this queue row. The earlier attempt may still arrive.'},
+            {'type': 'composer', 'id': 'edit-' + record['delivery'], 'text': 'Message', 'prefill': record['text'],
+             'command': 'agents.send_edit_save' if held else 'agents.compose', 'args': submit,
+             'rows': COMPOSER_ROWS, 'max_bytes': 65536, 'autofocus': True, 'send_button': False,
+             'controls': [{'type': 'button', 'text': action, 'command': 'client.composer', 'args': {'action': 'send'}}]}]}))
+        return {'client': {'popup': {'view': editor, 'reveal': 'edit-' + record['delivery']},
+                           'composer': {'panel': editor, 'row': 'edit-' + record['delivery'], 'action': 'focus'}}}
+
+    def send_edit_cancel(self, args):
+        return {'client': {'close': True}}
+
+    def send_edit_save(self, args):
+        self.ext.fresh()
+        self.agent(args, 'send')
+        with self.lock:
+            r, old = self.queued_submission(args)
+            self.require_editable(old)
+            if old['stage'] != 'choosing':
+                raise VqroError('Not saved: this message is no longer held locally — next: review its current state.', 'stale')
+            stamp, _, _, epoch, _ = self.invocation_inventory(r)
+            if (args.get('inventory_rev') != stamp or args.get('inventory_epoch') != epoch
+                    or args.get('caps_rev') != caps(r).get('rev')):
+                raise VqroError('Not saved: the input changed — next: reopen Edit from the current queue row.', 'stale')
+            record = self.send_queue.admit(r, args.get('text'), old['mode'], panel=old['panel'], composer=old['composer'],
+                                          principal=self.submitting_principal(), replace=old)
+            self.send_queue.update(record, 'choosing')
+            self.queue_mode_picker(r, record)
+            self.publish_panel(r)
+            return {**self.send_queue.status(record), 'client': {'close': True}}
 
     def send_cancel(self, args):
         r, record = self.queued_submission(args)
@@ -2830,14 +2882,44 @@ class Agents:
             record = self.send_queue.records.get(timing.delivery)
             if record is not None and not self.send_queue.matches(record, r):
                 raise VqroError('not sent: the agent changed', 'stale')
+        try:
+            native = self.compose_preflight(args, r, timing)
+        except VqroError as error:
+            # Revalidation can race initial admission, but no native operation has run here.
+            error.data = {**(error.data or {}), 'outcome': 'rejected', 'composer_refusal': True}
+            raise
+        if native is not None:
+            try:
+                with timing.stage("invoke"):
+                    result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
+            except VqroError as error:
+                if (error.data or {}).get('outcome') != 'rejected':
+                    raise
+                raise VqroError('Not sent: /' + native['name'] + ' was refused — next: review the available commands.',
+                                error.kind, data={'outcome': 'rejected', 'composer_refusal': True}) from error
+            if result.get('outcome') == 'rejected':
+                raise VqroError('Not sent: /' + native['name'] + ' was refused — next: review the available commands.',
+                                (result.get('error') or {}).get('kind', 'unsupported'),
+                                data={'outcome': 'rejected', 'composer_refusal': True})
+            with timing.stage("notify"):
+                if timing.delivery not in self.send_queue.records:
+                    self.optional_notice(label("/" + native['name'] + ": " + str(result.get("outcome", "unknown"))), "dim")
+            return {**result, "client": {"close": True}}
+        return self.send(args, _timing=timing)
+
+    def compose_preflight(self, args, r, timing):
+        with timing.stage('inventory'):
             stamp, commands, startup, epoch, ready = self.invocation_inventory(r)
-            if args.get("caps_rev") != caps(r).get("rev") or args.get("inventory_rev") != stamp or args.get("inventory_epoch") != epoch:
-                raise VqroError("agent capabilities or customization inventory changed; review the message box again. Nothing sent.", "stale")
-        with timing.held(self.lock):
-            if self.compose_refusals.pop(r["id"], None) is not None:
-                self.publish_panel(r)
+        if args.get('caps_rev') != caps(r).get('rev') or args.get('inventory_rev') != stamp or args.get('inventory_epoch') != epoch:
+            raise VqroError('agent capabilities or customization inventory changed; review the message box again. Nothing sent.', 'stale')
         text, mode = args.get("text"), args.get("mode")
         if isinstance(text, str) and text.startswith("/"):
+            incomplete = agent_facts(r).get('incomplete', [])
+            startup_incomplete = startup.get('incomplete', [])
+            if (not ready or not isinstance(incomplete, list) or 'commands' in incomplete
+                    or not isinstance(startup_incomplete, list)
+                    or any(field in startup_incomplete for field in ('commands', 'prompts'))):
+                raise VqroError('Not sent: commands are still loading — next: start with a word, e.g. File: /home/…', 'unsupported')
             # vqro composer grammar, deliberately not an emulation of any runtime's parser.
             name, separator, arguments = text[1:].partition(" ")
             names = {entry["name"] for entry in commands}
@@ -2850,8 +2932,6 @@ class Agents:
                         names.add(entry["name"])
             # Skills are display inventory, never invocation keys; use only positively advertised commands.
             if name and name in names:
-                if not ready:
-                    raise VqroError("customization inventory is not current (loading, stale, disconnected or epoch mismatch); nothing sent", "stale")
                 if mode not in ("auto", "start") or busy(r) or "start" not in self.modes(r):
                     raise VqroError("explicit invocation requires idle start/auto; the selected delivery mode cannot run agent.command. Nothing sent.", "unsupported")
                 if not self.supported(r, "command"):
@@ -2862,18 +2942,13 @@ class Agents:
                 with timing.stage("inventory"):
                     if self.invocation_inventory(r)[0] != stamp or args.get("caps_rev") != caps(r).get("rev"):
                         raise VqroError("customization inventory or capabilities changed; review the message box again. Nothing sent.", "stale")
-                with timing.stage("invoke"):
-                    result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
-                with timing.stage("notify"):
-                    if timing.delivery not in self.send_queue.records:
-                        self.optional_notice(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
-                return {**result, "client": {"close": True}}
+                return native
             runtime = startup.get("runtime")
             if (ready and isinstance(runtime, dict) and runtime.get("name") == "Pi"
                     and isinstance(runtime.get("version"), str) and runtime["version"] in PI_TERMINAL_COMMAND_VERSIONS
                     and name in PI_TERMINAL_COMMANDS):
-                self.refuse_pi_terminal(r, name, stamp, _timing=timing)
-        return self.send(args, _timing=timing)
+                raise VqroError(pi_terminal_message(name), 'unsupported')
+        return None
 
     def send(self, args, _timing=None):
         """Literal data only; an explicit composer invocation never changes this public command's semantics."""
@@ -3387,12 +3462,6 @@ class Agents:
             content["items"].insert(0, {"type": "text", "style": "warn", "text": "Agent ended; no operation will be sent. Close this tab or use Close ended tabs."})
         elif not r.get("available"):
             content["items"].insert(0, {"type": "text", "style": "warn", "text": self.disconnected(r)})
-        refusal = getattr(self, "compose_refusals", {}).get(r["id"])
-        if refusal and refusal["inventory"] == self.invocation_inventory(r)[0] and refusal["caps_rev"] == caps(r).get("rev"):
-            content["items"].insert(0, {"id": "compose-refusal", "type": "text", "style": "warn", "wrap": True,
-                "focusable": True, "text": pi_terminal_message(refusal["command"]), "command": "accounts.show",
-                "actions": [{"text": "Open Accounts", "command": "accounts.show"}],
-                "menu": [{"label": "Open Accounts…", "command": "accounts.show"}]})
         content.update(self.frame(r))
         content["menu_context"] = self.pane_menu_flags(r)
         if conversation is not None:
@@ -3524,7 +3593,7 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"), ("session", "Session"),
-                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-queue", "Message queue"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
+                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [
@@ -3715,7 +3784,6 @@ class Agents:
             if isinstance(key, tuple) and key[0] == rid:
                 self.table_pages.pop(key, None)
         self.thinking_scopes.pop(rid, None)
-        self.compose_refusals.pop(rid, None)
         self.published.pop(rid, None)
         with self.log_lock:  # the agent is gone: so are its logged errors
             for key in [k for k in self.logged if k[0] == rid]:

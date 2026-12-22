@@ -24,18 +24,19 @@ compact, resume, reload, quit. Private/unlisted interactive shortcuts are delibe
 - 1.5.2 `dist/modes/interactive/interactive-mode.js:2653–2783` handles the public commands in its interactive editor,
   including model selection (2663), login (2741) and logout (2747). Public names come from the canonical registry,
   not a guessed list of all private handlers.
-- Existing vqro Pi send preflight is in `src/bin/vqro-bridge-pi/main.rs` (`send`): with extensions loaded, a leading
-  slash namespace is unknown and the literal-send contract refuses before the native RPC. This is not native login.
-- Existing composer failure keeps the draft: `src/tui/mod.rs`, `send_composer`/`invoke_then`; only a successful reply
-  produces `Msg::ComposerSent`. Guidance therefore raises the ordinary unsupported error, not a success/popup ACK.
+- relay-125 updates Pi send preflight in `src/bin/vqro-bridge-pi/main.rs`: the current complete observed inventory
+  governs leading slash text even with extensions loaded. Missing/incomplete inventory refuses; unknown path/word
+  names otherwise pass unchanged, with the documented late-registration/input-transform boundary.
+- Guidance raises the ordinary unsupported input-local error, not a success/popup ACK. Local classification happens
+  before queue admission. Queue-first clients retain their local submitted-text recovery copy; no shared failed row
+  or failure status chip is created.
 
 ## Boundary
 
 Only the composer UI intercepts an unadvertised public name when CURRENT retained startup facts report `Pi` and
 an exact inspected version above. Positively advertised extension/template commands keep existing dispatch precedence.
 Unknown names, unqualified versions/runtimes and the public literal `agents.send` API retain existing behavior.
-No input is sent to Pi for the new refusal. A derived, bounded notice exposes the existing `accounts.show` action;
-it never selects credentials, invokes `accounts.sign_in`, opens a terminal, or replays the refused command.
-Only the bounded public command name and current inventory/capability fence are retained, never draft arguments.
-A changed inventory/capability or a new attempt invalidates the notice. Accounts is optional; its failure never
-turns the refusal into a native send.
+No input is sent to Pi for the refusal. relay-125 uses one short line, `Not sent: … — next: …`, at the input
+rather than an additional persistent panel notice/Accounts action. Login guidance names Accounts → Sign in…;
+other built-ins name Pi's terminal or Agent settings. It never selects credentials, invokes sign-in, opens a
+terminal or replays the refused command. See `relay-125-slash-path.md` for real Pi1.5.2 evidence.

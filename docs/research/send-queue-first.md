@@ -37,9 +37,13 @@ recovery or replay is promised. Mutable record growth and pruning metadata are i
 Retry explicitly creates a fresh delivery of the retained text under current fences. Retrying unknown input
 first warns that it may run twice and requires a separate confirmation click. Busy auto keeps one unsent
 entry with explicit declared-mode choices; a choice consumes that entry once, cancellation sends nothing.
-Edit uses the generic client.composer reply hint to put text in an empty input only. A newer draft is never
-overwritten. Text, TUI and OpenTUI implement the same editing mechanism, resolving explicit target panels'
-own declared inputs and limits. Each pending/unconfirmed client submission has its own bounded recovery
+Retry keeps the same visible row while retiring its prior retained delivery lookup; the native delivery id is
+always fresh. Edit opens a dedicated prefilled popup composer, leaving the main draft untouched. The text
+starts focused with the cursor at its end; Cancel sends nothing. Save is only for locally held Waiting-for-mode
+entries and sends nothing. Send again is only for failed/unconfirmed entries; it replaces that row under the
+original principal/resource/session fences and warns that an earlier attempt may still arrive. Already handed-off
+entries offer no Edit; a state/delivery race refuses while leaving the edited draft in the popup. A stale edit/retry id never creates another send. No new client
+API or shared next-submit state is used. Each pending/unconfirmed client submission has its own bounded recovery
 identity (16 copies / 256 KiB per composer). Replies settle only their own identities, in either order; full
 recovery buffers refuse new submission without clearing its draft. Recover/forget are explicit local actions,
 not queue retries or cancellation. Removing a declared input retires its drafts/recoveries before same-id reuse.

@@ -928,11 +928,10 @@ fn launch_argv_never_proves_no_input_transforms(){
     }
 }
 
-/// lead-secondary on 0cba2157: a command a Pi extension registers after start-up (never in get_commands) cannot slip
-/// through: with extensions loaded the slash namespace is unknown, so a send of "/late" is refused before any native
-/// write, also after an epoch change; agent.command stays the explicit route.
+/// relay-125: current inventory, not the presence of extensions, decides whether leading slash text is sent.
+/// A later registration can transform native input; caps and receipts continue to disclose that boundary.
 #[tokio::test]
-async fn a_late_registered_command_name_is_refused_while_extensions_are_loaded(){
+async fn current_inventory_allows_unknown_slash_text_but_loading_inventory_refuses(){
     let root=tempfile::tempdir().unwrap();
     let fake=format!("{}/tests/fixtures/fake_pi.py",env!("CARGO_MANIFEST_DIR"));
     let (shared,provider,mut core)=fixture_native(root.path(),&["/usr/bin/python3".into(),fake]).await;
@@ -950,10 +949,13 @@ async fn a_late_registered_command_name_is_refused_while_extensions_are_loaded()
         let (outcome,())=tokio::join!(invoke(shared,provider,&effect),owner);let outcome=outcome.unwrap();
         effect.respond(Ok(outcome.clone()));let reply=core.recv().await;assert_eq!(reply["id"],id);outcome
     }
-    let refused=|outcome:&Outcome|matches!(outcome,Outcome::Rejected{kind,message} if kind=="unsupported" && message.contains("may run as a Pi command"));
-    let outcome=owner_send(&shared,&provider,&mut core,1,"start","/late").await;assert!(refused(&outcome),"{outcome:?}");
-    shared.agent.lock().unwrap().new_session_epoch();
-    let outcome=owner_send(&shared,&provider,&mut core,2,"settle","/late again").await;assert!(refused(&outcome),"{outcome:?}");
-    assert!(shared.agent.lock().unwrap().receipts.is_empty(),"nothing reached Pi");
+    let outcome=owner_send(&shared,&provider,&mut core,1,"settle","/srv/private/x.zip please look").await;
+    assert!(!matches!(outcome,Outcome::Rejected{..}),"{outcome:?}");
+    assert_eq!(shared.agent.lock().unwrap().caps()["agent.send"]["literal"],"none");
+    assert_eq!(shared.agent.lock().unwrap().receipts["o1"]["may_transform"],"unknown");
+    shared.agent.lock().unwrap().commands=Default::default();
+    let outcome=owner_send(&shared,&provider,&mut core,2,"settle","/late again").await;
+    assert!(matches!(outcome,Outcome::Rejected{kind,message} if kind=="unsupported" && message.contains("commands are still loading")));
+    assert!(!shared.agent.lock().unwrap().receipts.contains_key("o2"),"loading refusal never reached Pi");
     dispose(&shared,&provider).await;
 }

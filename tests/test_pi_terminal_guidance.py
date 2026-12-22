@@ -56,11 +56,12 @@ class PiTerminalGuidance(unittest.TestCase):
                         self.submit('/' + name)
                     self.assertEqual(rejected.exception.kind, 'unsupported')
                     self.assertIn('/' + name + ' is a Pi terminal command', str(rejected.exception))
-                    self.assertIn('Nothing was sent', str(rejected.exception))
+                    self.assertIn('Not sent:', str(rejected.exception))
+                    self.assertIn('— next:', str(rejected.exception))
                     self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
-                    row = self.notice()
-                    action = next(action for action in row['actions'] if action['command'] == 'accounts.show')
-                    self.assertNotIn('args', action, 'do not choose an account or start a sign-in automatically')
+                    self.assertEqual(self.agents.send_queue.records, {}, 'local refusal never enters the queue')
+                    self.assertFalse(any(row.get('id') == 'compose-refusal' for row in self.agents.panel(self.resource)['items']), 'one input-local error only')
+                    self.assertEqual(self.agents.send_queue.status_rows('r2'), [])
 
     def test_login_explains_accounts_sign_in_and_does_not_retain_login_arguments(self):
         with self.assertRaises(pane.VqroError) as rejected:
@@ -68,9 +69,18 @@ class PiTerminalGuidance(unittest.TestCase):
         self.assertIn('Accounts', str(rejected.exception))
         self.assertIn('Sign in', str(rejected.exception))
         self.assertNotIn('PRIVATE-ARGUMENT', str(rejected.exception))
-        self.assertNotIn('PRIVATE-ARGUMENT', json.dumps(self.notice()))
-        self.assertNotIn('PRIVATE-ARGUMENT', json.dumps(self.agents.compose_refusals))
+        self.assertNotIn('PRIVATE-ARGUMENT', json.dumps(self.agents.panel(self.resource)))
+        self.assertFalse(self.agents.send_queue.records)
         self.assertFalse(any(method in ('resource.invoke', 'workspace.apply', 'workspace.transact') for method, _ in self.core.calls))
+
+    def test_loading_slash_inventory_refuses_at_input_without_queue_or_send(self):
+        self.resource['data']['agent']['incomplete'] = ['commands']
+        with self.assertRaises(pane.VqroError) as caught:
+            self.submit('/srv/private/file.zip please look')
+        self.assertIn('commands are still loading', str(caught.exception))
+        self.assertIn('— next:', str(caught.exception))
+        self.assertFalse(self.agents.send_queue.records)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_advertised_custom_command_with_builtin_name_keeps_existing_dispatch(self):
         self.metadata('1.5.2', commands=[{'name': 'login', 'kind': 'extension'}])
@@ -93,6 +103,22 @@ class PiTerminalGuidance(unittest.TestCase):
                 self.assertEqual(sent[-1]['op'], 'agent.send')
                 self.assertEqual(sent[-1]['args']['content'][0]['text'], text)
 
+    def test_native_command_no_effect_refusal_stays_at_input(self):
+        from unittest.mock import patch
+        self.metadata('1.5.2', commands=[{'name': 'review', 'kind': 'extension'}])
+        original = self.core.call
+        def refused(method, args):
+            if method == 'resource.invoke':
+                raise pane.VqroError('command is no longer advertised', 'unsupported', data={'outcome': 'rejected'})
+            return original(method, args)
+        with patch.object(self.core, 'call', side_effect=refused):
+            with self.assertRaises(pane.VqroError) as caught:
+                self.submit('/review')
+        self.assertIn('Not sent:', str(caught.exception))
+        self.assertIn('— next:', str(caught.exception))
+        self.assertFalse(self.agents.send_queue.records)
+        self.assertEqual(self.agents.send_queue.status_rows('r2'), [])
+
     def test_public_send_api_is_still_literal_even_for_a_known_terminal_command(self):
         self.core.calls.clear()
         self.agents.send({'resource': 'r2', 'mode': 'start', 'text': '/login'})
@@ -103,7 +129,7 @@ class PiTerminalGuidance(unittest.TestCase):
     def test_refusal_notice_clears_on_next_valid_attempt_or_inventory_change(self):
         with self.assertRaises(pane.VqroError):
             self.submit('/login')
-        self.assertIn('Pi terminal command', self.notice()['text'])
+        self.assertFalse(any(row.get('id') == 'compose-refusal' for row in self.agents.panel(self.resource)['items']))
         self.metadata('1.5.2', commands=[{'name': 'login'}], seq=1)
         self.assertFalse(any(row.get('id') == 'compose-refusal' for row in self.agents.panel(self.resource)['items']))
         with self.assertRaises(pane.VqroError):
@@ -119,7 +145,7 @@ class PiTerminalGuidance(unittest.TestCase):
         with self.assertRaises(pane.VqroError):
             self.submit('/logout')
         self.agents.publish_gone('r2')
-        self.assertNotIn('r2', self.agents.compose_refusals)
+        self.assertFalse(self.agents.send_queue.records)
 
     def test_stale_composer_still_fails_before_guidance_or_effects(self):
         row = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')

@@ -691,6 +691,10 @@ concatenated.
   naming `agent.command`). `agent.command` runs it explicitly; the user message the runtime then emits carries
   `invoked {kind: skill | template | command, name}` when the adapter can tie it to that command, so viewers show
   "ran skill X" rather than the expanded text as typed input.
+  Pi checks the current complete observed inventory, including when extensions are loaded: an undeclared
+  leading `/word` or `/home/…` is sent unchanged. Unknown/incomplete inventory refuses before native dispatch.
+  This is best effort: commands registered after that snapshot can still be handled/expanded by Pi itself.
+  `literal:none` and receipt `may_transform:"unknown"` remain; no automatic prefix/escape is added.
 - **Input that may be transformed.** While the agent's `input_transform.state` is `may` (§7, customization), each
   receipt carries `may_transform`: an array of the transforming items' names only when the runtime gives complete native
   evidence for that delivery (`input_transform.names_complete` is `true` and `names` is non-empty), otherwise
@@ -754,7 +758,10 @@ the requests the runtime stops waiting on. Interrupting an idle endpoint is a no
   current workspace owner; a different/unknown principal receives the same unknown error as a missing id.
   Retained positive admission includes asynchronously observed native receipts, not just invocation replies.
   Repeating `agents.send`/`agents.compose` with that `delivery` is a status lookup, not a resend; unknown or
-  expired ids never admit input. This is not an adapter-wide exactly-once guarantee or new persistence.
+  expired ids never admit input. Explicit Retry or an Edit-popup submission replaces the visible queue row
+  but always mints a fresh native delivery id; the previous retained attempt is retired, not claimed cancelled.
+  An earlier attempt may still arrive. A stale replacement id never becomes a fresh send.
+  This is not an adapter-wide exactly-once guarantee or new persistence.
   Post-send UI notification/publication failures are separate reporting failures, never grounds to report
   an acknowledged native send as “not sent” (see core protocol, Composer).
 

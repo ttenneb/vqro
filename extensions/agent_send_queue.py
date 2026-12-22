@@ -62,13 +62,13 @@ class SendQueue:
     def storage_bytes(self):
         return size({'records': self.records, 'pruned': self.pruned, 'history_gap': self.history_gap})
 
-    def admission_bytes(self, record):
-        records = [*self.records.values(), record]
+    def admission_bytes(self, record, replace=None):
+        records = [*(value for value in self.records.values() if value is not replace), record]
         # Reserve worst-case mutable growth, not only the currently short stage/error. Include dictionary keys.
         return sum(size({k: v for k, v in value.items() if k not in MUTABLE})
                    + len(value['delivery'].encode()) + 4 + MUTABLE_RESERVE for value in records) + size(self.pruned) + 128
 
-    def admit(self, resource, text, mode, panel=None, composer='compose', principal=None):
+    def admit(self, resource, text, mode, panel=None, composer='compose', principal=None, replace=None):
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 65536:
             raise VqroError('message must be nonempty and at most 64 KiB; nothing queued', 'invalid')
         if mode is not None and (not isinstance(mode, str) or mode not in ('auto', 'start', 'boundary', 'settle', 'admit')):
@@ -81,8 +81,12 @@ class SendQueue:
                   'caps_rev': revision if type(revision) is int and 0 <= revision < 2 ** 64 else None,
                   'panel': panel or 'agents-' + resource['id'], 'composer': composer, 'stage': 'recorded',
                   'created_ms': time.time_ns() // 1_000_000}
-        while len(self.records) >= MAX_ENTRIES or self.admission_bytes(record) > MAX_BYTES:
-            old = next((key for key, value in self.records.items() if value['stage'] in SETTLED), None)
+        if replace is not None:
+            if self.records.get(replace['delivery']) is not replace:
+                raise VqroError('this entry changed; nothing sent', 'stale')
+            record['row_id'] = replace.get('row_id', replace['delivery'])
+        while len(self.records) - (replace is not None) >= MAX_ENTRIES or self.admission_bytes(record, replace) > MAX_BYTES:
+            old = next((key for key, value in self.records.items() if value is not replace and value['stage'] in SETTLED), None)
             if old is None:
                 raise VqroError('message queue is full; nothing queued or sent', 'overloaded')
             rid = self.records.pop(old)['resource']
@@ -90,6 +94,9 @@ class SendQueue:
             self.pruned[rid] = min(2 ** 53, self.pruned.get(rid, 0) + 1)
             while len(self.pruned) > MAX_ENTRIES or size(self.pruned) > MAX_PRUNED_BYTES:
                 del self.pruned[next(iter(self.pruned))]
+        # Explicit replacement retires the earlier lookup, never asserts it was cancelled or not delivered.
+        if replace is not None:
+            del self.records[replace['delivery']]
         self.records[record['delivery']] = record
         return record
 
@@ -117,6 +124,10 @@ class SendQueue:
     @staticmethod
     def retryable(record):
         return record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
+
+    @classmethod
+    def editable(cls, record):
+        return record['stage'] == 'choosing' or cls.retryable(record)
 
     @staticmethod
     def retry_action(record):
@@ -244,7 +255,7 @@ class SendQueue:
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
             args = {'resource': rid, 'delivery': delivery}
             delivered = stage in ('inserted', 'read', 'completed')
-            actions = [] if delivered else [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}]
+            actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}] if self.editable(record) else []
             if self.retryable(record):
                 # Most important action first (relay-105 follow-up c): narrow clients show only the
                 # first declared action inline, and for an unconfirmed or failed send that is Send again….
@@ -260,7 +271,9 @@ class SendQueue:
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
                       {'type': 'text', 'style': 'dim', 'wrap': True,
                        'text': 'Delivered; waiting for the conversation to show it.' if delivered else
-                               'Edit loads a copy into the input; the original send is unchanged.'}]
+                               'Edit opens this locally held message.' if stage == 'choosing' else
+                               'Edit opens this row; sending again may duplicate an earlier attempt.' if self.editable(record) else
+                               'Already being sent; waiting for delivery evidence.'}]
             if stage in ('admitted', 'accepted'):
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'Accepted by agent; not yet seen in conversation.'})
             if stage == 'unknown':
@@ -274,7 +287,7 @@ class SendQueue:
             if actions:
                 detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
-            rows.append({'type': 'text', 'id': 'send:' + delivery, 'wrap': False, 'focusable': True,
+            rows.append({'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],
                          'column_styles': [style, None, 'dim'],
