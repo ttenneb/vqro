@@ -538,9 +538,9 @@ test("shipped Problems prefix binding dispatches on the focused panel and leaves
     a.onKey({name:"b",sequence:"B",shift:true} as any);
     expect(a.overlay?.kind??null).toBe(count===0?null:count===1?"prefix":"popup");
     a.overlay={kind:"prefix",sel:a.prefixRows().findIndex(r=>r.label==="Problems")};a.onKey({name:"return",sequence:"\r"} as any);
-    expect(a.overlay?.kind??null).toBe(count===0?null:count===1?"prefix":"popup");
+    expect((a.overlay as {kind:string}|null)?.kind??null).toBe(count===0?null:count===1?"prefix":"popup");
     expect(st.composers.get("draft")!.editor.string()).toBe("retained draft");
-    a.overlay=null;st.editing=null;st.sel=0;a.onKey({name:"return",sequence:"\r"} as any);expect(a.overlay?.kind).toBe("palette");
+    a.overlay=null;st.editing=null;st.sel=0;a.onKey({name:"return",sequence:"\r"} as any);expect((a.overlay as {kind:string}|null)?.kind).toBe("palette");
   }
   const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
   a.ws.entries.set("view/t",{kind:"terminal"});a.leaves=[{view:"t",rect:{x:0,y:0,w:80,h:18},inner:{x:1,y:1,w:78,h:16},path:[]}];
