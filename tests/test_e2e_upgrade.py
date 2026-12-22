@@ -286,6 +286,27 @@ class UpgradeTests(unittest.TestCase):
         self.assertLess(source.index("['cargo', 'clean'"), source.index("str(checkout / 'scripts/dev-install.sh')"))
         self.assertIn('release package compiled from the requested checkout', source)
 
+    def test_checkouts_never_run_git_against_the_shared_repository(self):
+        # A killed `git worktree add/remove` on the shared repository left its index.lock behind
+        # three times (10:57, 11:46, 16:56 on 22 Dec) and blocked merges. Base/candidate checkouts
+        # are private shared-object clones; nothing writes to REPO's index, worktree list or refs.
+        with tempfile.TemporaryDirectory(prefix='upgrade-checkout-') as temporary:
+            test = upgrade.Upgrade.__new__(upgrade.Upgrade)
+            test.root, test.checkouts = Path(temporary), []
+            with patch.object(upgrade.subprocess, 'run',
+                              return_value=subprocess.CompletedProcess([], 0)) as commands:
+                path = test.checkout('0123abcd', 'base')
+            self.assertEqual(path, Path(temporary) / 'base')
+            self.assertEqual(test.checkouts, [path])
+            argvs = [call.args[0] for call in commands.call_args_list]
+            self.assertTrue(argvs and all(argv[0] == 'git' for argv in argvs), argvs)
+            self.assertFalse(any('worktree' in argv for argv in argvs), argvs)
+            self.assertFalse(any(argv[1:3] == ['-C', str(upgrade.REPO)] for argv in argvs), argvs)
+            self.assertEqual(argvs[0][:4], ['git', 'clone', '--shared', '--no-checkout'])
+            self.assertEqual(argvs[0][-2:], [str(upgrade.REPO), str(path)])
+            self.assertEqual(argvs[-1][:3], ['git', '-C', str(path)])
+            self.assertIn('0123abcd', argvs[-1])
+
     def test_native_stop_and_reap_timeouts_do_not_skip_forced_cleanup_or_worktrees(self):
         for fault in ('tmux', 'backend', 'interruption', 'worktree'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='upgrade-cleanup-') as temporary:
@@ -320,9 +341,12 @@ class UpgradeTests(unittest.TestCase):
                 def run(argv, **kwargs):
                     if argv[0] == 'fake-hc' and fault == 'backend':
                         raise subprocess.TimeoutExpired(argv, 15)
-                    if argv[0] == 'git' and argv[-1] == str(checkouts[-1]) and fault == 'worktree':
-                        raise subprocess.TimeoutExpired(argv, 30)
                     return subprocess.CompletedProcess(argv, 0)
+                removals = []
+                def remove(path):
+                    removals.append(str(path))
+                    if fault == 'worktree' and str(path) == str(checkouts[-1]):
+                        raise OSError('checkout removal failed')
                 ticks = iter(range(0, 10000, 10))
                 with patch.object(upgrade, 'owned_processes', side_effect=observed) as scan, \
                      patch.object(upgrade, 'identity', side_effect=lambda pid: 'birth' if alive[0] else None), \
@@ -330,6 +354,7 @@ class UpgradeTests(unittest.TestCase):
                      patch.object(upgrade.os, 'killpg', side_effect=signaled) as killpg, \
                      patch.object(upgrade.os, 'getpgid', return_value=child.pid), \
                      patch.object(upgrade.time, 'monotonic', side_effect=lambda: next(ticks)), \
+                     patch.object(upgrade.shutil, 'rmtree', side_effect=remove), \
                      patch.object(upgrade.subprocess, 'run', side_effect=run) as commands:
                     test.cleanup()
                 self.assertGreaterEqual(scan.call_count, 4)
@@ -337,15 +362,15 @@ class UpgradeTests(unittest.TestCase):
                 killpg.assert_any_call(child.pid, upgrade.signal.SIGKILL)
                 child.kill.assert_called_once()
                 self.assertEqual(child.wait.call_count, 2)
-                removed = [call.args[0][-1] for call in commands.call_args_list if call.args[0][0] == 'git']
-                self.assertEqual(removed, list(map(str, reversed(checkouts))))
+                self.assertFalse([call for call in commands.call_args_list if call.args[0][0] == 'git'])
+                self.assertEqual(removals, list(map(str, reversed(checkouts))))
                 self.assertTrue(all(path.stat().st_mode & 0o700 == 0o700 for path in checkouts))
                 receipt = json.loads(test.args.receipt.read_text())
                 errors = next(row for row in receipt['checks'] if row['name'].endswith('without errors'))
                 self.assertEqual(errors['status'], 'FAIL')
                 self.assertIn('child reap', errors['detail'])
                 self.assertIn({'tmux': 'tmux stop', 'backend': 'backend stop', 'interruption': 'KeyboardInterrupt',
-                               'worktree': 'worktree removal'}[fault], errors['detail'])
+                               'worktree': 'checkout removal'}[fault], errors['detail'])
                 self.assertEqual(next(row['status'] for row in receipt['checks']
                                       if row['name'] == 'cleanup: no owned processes survive'), 'PASS')
 
