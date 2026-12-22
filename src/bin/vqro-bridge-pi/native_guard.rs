@@ -10,9 +10,9 @@ enum Sample{Missing,Bytes{size:u64,digest:String}}
 #[derive(Clone)]
 struct Report{binding:Binding,state:String,sample:Option<Sample>}
 #[derive(Default)]
-struct State{binding:Option<Binding>,report:Option<Report>,sample:Option<Sample>,seen:bool,latched:bool,adapter_reason:Option<&'static str>,revision:u64,tokens:Vec<WriteToken>}
+struct State{binding:Option<Binding>,report:Option<Report>,sample:Option<Sample>,seen:bool,ready:bool,latched:bool,adapter_reason:Option<&'static str>,revision:u64,tokens:Vec<WriteToken>}
 type Sampler=Arc<dyn Fn(&Binding)->Option<Sample>+Send+Sync>;
-pub(super) struct Guard{required:bool,state:Mutex<State>,sampler:Sampler,flights:Arc<tokio::sync::Semaphore>}
+pub(super) struct Guard{required:bool,state:Mutex<State>,sampler:Sampler,flights:Arc<tokio::sync::Semaphore>,changed:tokio::sync::Notify}
 fn error(kind:&'static str,message:&str)->Error{Error{kind,message:message.into(),may_have_acted:false}}
 fn text(value:&Value,limit:usize)->Option<String>{value.as_str().filter(|s|!s.is_empty() && s.len()<=limit).map(str::to_owned)}
 fn safe(command:&str,args:&Value)->bool{
@@ -28,7 +28,7 @@ fn revoke(state:&mut State){
     state.tokens.retain(WriteToken::pending);
 }
 impl Guard{
-    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default()),sampler:Arc::new(sample_file),flights:Arc::new(tokio::sync::Semaphore::new(1))})}
+    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default()),sampler:Arc::new(sample_file),flights:Arc::new(tokio::sync::Semaphore::new(1)),changed:tokio::sync::Notify::new()})}
     pub fn fact(&self)->Option<Value>{
         let state=self.state.lock().unwrap();let reason=state.adapter_reason?;let binding=state.binding.as_ref()?;
         Some(serde_json::json!({"v":1,"source":"adapter.saved_session_guard","session":binding.id,"file":binding.file,
@@ -48,7 +48,7 @@ impl Guard{
                 let file=if record["data"]["sessionFile"].is_null(){None}else{Some(text(&record["data"]["sessionFile"],4096)?)};
                 Some(Binding{id,file})
             });
-            if binding!=state.binding{revoke(&mut state);state.binding=binding;state.sample=None;state.revision=state.revision.wrapping_add(1);}
+            if binding!=state.binding{revoke(&mut state);state.binding=binding;state.sample=None;state.ready=false;state.revision=state.revision.wrapping_add(1);}
         }else if record["type"]=="extension_ui_request" && record["method"]=="setStatus" && record["statusKey"]=="vqro.saved-session.v1"{
             let Some(raw)=record["statusText"].as_str().filter(|raw|raw.len()<=8192)else{return;};
             let Ok(value)=serde_json::from_str::<Value>(raw)else{return;};
@@ -61,13 +61,15 @@ impl Guard{
                     .map(|(size,digest)|Sample::Bytes{size,digest:digest.to_owned()})};
             state.report=Some(Report{binding,state:value["state"].as_str().unwrap_or("unconfirmed").into(),sample});
         }
-        let Some(report)=state.report.clone().filter(|r|Some(&r.binding)==state.binding.as_ref())else{return;};
+        let Some(report)=state.report.clone().filter(|r|Some(&r.binding)==state.binding.as_ref())else{self.changed.notify_waiters();return;};
         state.seen=true;
         if report.state!="current" && report.state!="pending"{
             revoke(&mut state);state.latched=true;state.revision=state.revision.wrapping_add(1);
-        }else if !state.latched && report.state=="current" && state.sample!=report.sample{
-            state.sample=report.sample;state.revision=state.revision.wrapping_add(1);
+        }else if !state.latched && report.state=="current"{
+            state.ready=true; // Pending/metadata cannot establish initial readiness.
+            if state.sample!=report.sample{state.sample=report.sample;state.revision=state.revision.wrapping_add(1);}
         }
+        self.changed.notify_waiters();
     }
     pub fn prepare(self:&Arc<Self>,command:&str,args:&Value)->Result<Option<WriteGuard>,Error>{
         if safe(command,args){return Ok(None);}
@@ -84,10 +86,29 @@ impl Guard{
             let guard=guard.clone();let binding=binding.clone();Box::pin(async move{guard.check(binding,!input).await})
         })}))
     }
+    async fn wait_ready(&self,expected:&Option<Binding>)->Result<(),Error>{
+        // Session_start launches observation asynchronously. Wait only for its
+        // positive status: no RPC/IO/replay here. Original token/deadline govern.
+        let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(1);
+        loop{
+            let changed=self.changed.notified();tokio::pin!(changed);changed.as_mut().enable();
+            {
+                let state=self.state.lock().unwrap();
+                if state.latched{return Err(error("conflict","Saved session guard latched before native write"));}
+                if !self.required && !state.seen{return Ok(());}
+                if expected!=&state.binding{return Err(error("conflict","native binding changed before write"));}
+                if state.ready{return Ok(());}
+            }
+            if tokio::time::timeout_at(deadline,changed).await.is_err(){
+                return Err(error("starting","Not sent: Pi was still starting. Send again."));
+            }
+        }
+    }
     async fn check(&self,expected:Option<Binding>,fresh:bool)->Result<(),Error>{
         // The next writer request includes ordinary inputs: their native hook
         // does not authorize bypassing an adapter read left behind by a deadline.
         if self.flights.available_permits()==0{return Err(self.unconfirmed("saved_read_in_flight"));}
+        self.wait_ready(&expected).await?;
         let (binding,sample,revision)={
             let state=self.state.lock().unwrap();
             if state.latched{return Err(error("conflict","Saved session guard latched before native write"));}
@@ -189,6 +210,20 @@ fn sample_file(binding:&Binding)->Option<Sample>{
         status(&guard,&binding,"current",Value::Null);
         assert!((check).await.is_ok());assert!(request.token.pending(),"validation cannot start native writing");
     }
+    #[tokio::test]async fn binding_or_unconfirmed_notice_during_startup_cannot_admit_or_reset_the_fence(){
+        for change in ["binding","unconfirmed"]{
+            let guard=Guard::new(true);let binding=Binding{id:"starting-session".into(),file:None};
+            guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":binding.id}})));
+            let request=guard.prepare("prompt",&json!({"message":"one original input"})).unwrap().unwrap();let mut check=(request.check)();
+            assert!(std::future::poll_fn(|cx|std::task::Poll::Ready(check.as_mut().poll(cx))).await.is_pending());
+            if change=="binding"{guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":"different-session"}})));}
+            else{status(&guard,&binding,"unconfirmed",Value::Null);}
+            assert_eq!(tokio::time::timeout(std::time::Duration::from_millis(200),check).await.unwrap().unwrap_err().kind,"conflict");
+            assert!(!request.token.pending(),"the queued write was revoked, not started");
+            status(&guard,&binding,"current",Value::Null);
+            if change=="unconfirmed"{assert!(guard.state.lock().unwrap().latched,"late readiness cannot clear a real fence");}
+        }
+    }
     #[tokio::test]async fn unavailable_initial_status_has_bounded_plain_retryable_no_write_reason(){
         let guard=Guard::new(true);let binding=Binding{id:"unsupported-session".into(),file:None};
         guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":binding.id}})));
@@ -202,7 +237,7 @@ fn sample_file(binding:&Binding)->Option<Sample>{
         let guard=Guard::new(true);
         guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":"memory-session"}})));
         let request=guard.prepare("set_model",&json!({})).unwrap().unwrap();
-        assert_eq!((request.check)().await.unwrap_err().kind,"unavailable");
+        assert_eq!((request.check)().await.unwrap_err().kind,"starting");
         let binding=Binding{id:"memory-session".into(),file:None};
         status(&guard,&binding,"current",Value::Null);
         assert!((request.check)().await.is_ok(),"positive native no-saved-file observation, not argv inference");

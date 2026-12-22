@@ -43,7 +43,7 @@ def queue_columns(rows):
     return columns
 
 
-MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
+MUTABLE = frozenset(('stage', 'mode', 'error', 'error_kind', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
                      'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired', 'command_cleared'))
 
 
@@ -249,8 +249,8 @@ class SendQueue:
             self.touch(record)
         return True
 
-    def update(self, record, stage, error=None):
-        before = (record['stage'], record.get('error'), record.get('native_outcome'))
+    def update(self, record, stage, error=None, *, error_kind=None):
+        before = (record['stage'], record.get('error'), record.get('error_kind'), record.get('native_outcome'))
         if stage in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             self.note_outcome(record, 'observed')
         elif stage in ('admitted', 'accepted', 'queued', 'running'):
@@ -263,18 +263,22 @@ class SendQueue:
             return
         record['stage'] = stage if stage in CAPTIONS or stage == 'queued' else 'unknown'
         record.pop('error', None)
+        record.pop('error_kind', None)
         if error:
             detail = plain(str(error))
             record['error'] = detail if len(detail) <= 300 else detail[:280] + '… (detail clipped)'
+            if isinstance(error_kind, str) and len(error_kind) <= 64:
+                record['error_kind'] = error_kind
         if self.command_ok(record):
             record.setdefault('settled_mono', time.monotonic_ns())
         # The admission reservation covers every mutable field. Keep a defensive byte check at the mutation seam.
         if self.storage_bytes() > MAX_BYTES:
             record.pop('error', None)
+            record.pop('error_kind', None)
             record.pop('operation', None)
             record['stage'] = 'unknown'
             record['error'] = 'delivery detail clipped to the queue limit'
-        if before != (record['stage'], record.get('error'), record.get('native_outcome')):
+        if before != (record['stage'], record.get('error'), record.get('error_kind'), record.get('native_outcome')):
             self.touch(record)
         assert self.storage_bytes() <= MAX_BYTES
 
@@ -329,7 +333,11 @@ class SendQueue:
                 continue
             receipt = entities.get(('receipt', record['delivery']), (None, None))[1]
             if isinstance(receipt, dict) and receipt.get('delivery', record['delivery']) == record['delivery']:
-                self.update(record, receipt.get('stage'))
+                error = receipt.get('error')
+                if receipt.get('stage') == 'rejected' and isinstance(error, dict) and isinstance(error.get('message'), str):
+                    self.update(record, 'rejected', error['message'], error_kind=error.get('kind'))
+                else:
+                    self.update(record, receipt.get('stage'))
             # Keep a witnessed match even when the bounded native history later drops that message.
             echoed = record.get('echoed', False) or any(
                 kind == 'message' and isinstance(value, dict) and value.get('role') == 'user'
@@ -353,11 +361,16 @@ class SendQueue:
         for stage, words, short, style in (
                 ('unknown', 'not confirmed', 'Send unconfirmed', 'warn'),
                 ('rejected', 'failed', '⚠ Send failed', 'error')):
-            count = sum(record['resource'] == rid and not record.get('echoed') and not record.get('command') and record['stage'] == stage
-                        for record in self.records.values())
+            matching = [record for record in self.records.values()
+                        if record['resource'] == rid and not record.get('echoed') and not record.get('command') and record['stage'] == stage]
+            count = len(matching)
             if count:
+                headline = f'{count} send' + ('s' if count != 1 else '') + ' ' + words
+                if stage == 'rejected' and count == 1 and matching[0].get('error_kind') == 'starting':
+                    headline = matching[0]['error']
+                    short = 'Not sent: Pi was still starting'
                 rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
-                             'text': f'{count} send' + ('s' if count != 1 else '') + ' ' + words,
+                             'text': headline,
                              'short': short, 'style': style, 'command': action['command'], 'args': action['args'],
                              'actions': [dict(action)], 'expanded': False,
                              'children': [{'text': 'Details', 'expanded': False, 'children': [

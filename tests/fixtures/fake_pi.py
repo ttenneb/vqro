@@ -17,6 +17,12 @@ MODELS = [{"id": "fake-small", "name": "Fake Small", "provider": "fixture", "rea
 config = {"model": MODELS[0], "thinkingLevel": "off", "steeringMode": "one-at-a-time",
           "followUpMode": "one-at-a-time", "autoCompactionEnabled": True}
 session = 1
+# Managed launch explicitly loads this native integration. Model its positive
+# no-file observation; an unmanaged fixture must not fabricate the feature.
+managed_saved_status = any(sys.argv[i] in ('-e', '--extension') and
+                           sys.argv[i + 1].replace('\\', '/').endswith('/pi_accounts/index.mjs')
+                           for i in range(len(sys.argv) - 1))
+reported_saved_session = None
 # Opt in to distinct native identities across fixture processes; retain old defaults.
 session_prefix = sys.argv[sys.argv.index('--session-id-prefix') + 1] if '--session-id-prefix' in sys.argv else 'fixture'
 # --metadata FILE: answer Pi's metadata requests with responses recorded from a real Pi
@@ -153,6 +159,11 @@ for line in sys.stdin.buffer:
     trace(command)
     kind = command["type"]
     if kind == "get_state":
+        if managed_saved_status and reported_saved_session != session:
+            reported_saved_session = session
+            emit({'type': 'extension_ui_request', 'method': 'setStatus', 'statusKey': 'vqro.saved-session.v1',
+                  'statusText': json.dumps({'v': 1, 'session': f'{session_prefix}-{session}', 'file': None,
+                      'state': 'current', 'reason': 'not_saved', 'saved_sample': None})})
         reply(command, {"isStreaming": active, "isCompacting": False, **config, "sessionId": f"{session_prefix}-{session}",
                         "messageCount": len(accepted), "pendingMessageCount": len(steering) + len(follow)})
         # New Pi sessions do not fetch unbounded get_messages. Publish synthetic retained

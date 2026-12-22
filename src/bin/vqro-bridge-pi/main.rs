@@ -430,6 +430,16 @@ fn native_message(reply:&native::Reply)->String {reply.error.as_str().unwrap_or(
 /// both stay `admitted` (placement unknown), as does an ACK without a disposition.
 fn ack_stage(reply:&native::Reply)->&'static str {if reply.data["disposition"]=="queued" {"queued"} else {"admitted"}}
 fn record_receipt(shared:&Shared,delivery:&str,value:Value){shared.agent.lock().unwrap().receipt(delivery,value);shared.wake();}
+fn send_receipt(base:&Value,id:&str,result:&Result<native::Reply,native::Error>)->Value{
+    let mut value=base.clone();value["native"]=json!({"request":id});
+    value["stage"]=json!(match result{Ok(reply) if reply.success=>ack_stage(reply),Err(error) if !error.may_have_acted=>"rejected",_=>"unknown"});
+    // This class is adapter-generated before writing, never native free text.
+    // Unknown/started errors cannot promise "not sent" or authorize a retry.
+    if let Err(error)=result{if !error.may_have_acted && error.kind=="starting"{
+        value["error"]=json!({"kind":error.kind,"message":error.message,"source":"adapter"});
+    }}
+    value
+}
 async fn send_with_sender(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool,sender_name:Option<&str>,timing:&mut vqro::send_timing::Trace)->Result<Outcome,ProviderError> {
     let prepared={
         let agent=shared.agent.lock().unwrap();let current=agent.signals.current();
@@ -455,8 +465,7 @@ async fn send_with_sender(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner
     let base={let mut base=base;if shared.agent.lock().unwrap().expanders_on{base["may_transform"]=json!("unknown");}base};
     let weak=Arc::downgrade(shared);let d=delivery.clone();let metadata=base.clone();
     let receipt:admission::Receipt=Arc::new(move|id,result|{
-        if let Some(shared)=weak.upgrade(){let mut value=metadata.clone();value["native"]=json!({"request":id});
-            value["stage"]=json!(match &result {Ok(reply) if reply.success=>ack_stage(reply),Err(error) if !error.may_have_acted=>"rejected",_=>"unknown"});
+        if let Some(shared)=weak.upgrade(){let value=send_receipt(&metadata,&id,&result);
             if matches!(&result,Err(error) if !error.may_have_acted){shared.agent.lock().unwrap().origins.disarm(&d);}
             record_receipt(&shared,&d,value);
         }

@@ -737,7 +737,12 @@ concatenated.
   before writing. This is not a stale-caller bypass or a retry.
   Subsequent evidence arrives asynchronously through receipt items/lookup: `rejected` if the input expired or
   was refused before its write began; `unknown` for a started uncertain write; `admitted`/`queued` only from
-  runtime acknowledgement and `inserted` only from insertion evidence. Guard serialization lasts until its
+  runtime acknowledgement and `inserted` only from insertion evidence. A `rejected` receipt may carry
+  `error: {kind, message, source: "adapter"}` for a bounded adapter-generated pre-write diagnostic (never
+  native stderr). Unknown kinds degrade to the message/ordinary failed presentation. Pi's `starting` means
+  its initial positive session check did not arrive within one second at the writer; no input was written.
+  The composer retains this reason and offers only an explicit user retry, never automatic replay. `unknown`
+  or already-started work must not be described as "not sent". Guard serialization lasts until its
   existing evidenced release, not until the early provider reply. Nothing fabricates `accepted`, waits for slow
   runtime work in the compose callback, or writes the input again. Explicit command operations likewise may
   return their operation ID at local admission and publish their later native control result. A pre-write
@@ -1024,7 +1029,7 @@ reasoning the runtime exposes for display):
 - `terminal` (display terminal): `output` (a bytes field: base64 in a `put`, decoded-byte `append` with `bytes`),
   `exit? {code?, reason?}`,
   `cols?`, `rows?`.
-- `receipt` (id = its `delivery`): `delivery`, `stage`, `native?`, `run?`, `cause?`; one entity per delivery, whose
+- `receipt` (id = its `delivery`): `delivery`, `stage`, `native?`, `run?`, `cause?`, `error?`; one entity per delivery, whose
   later stages are revisions of it.
 - `compaction`, `request` (§5), `session` (id `current`), `association` (§6.5).
 - **Children, tasks and plans** (beyond the main conversation; native evidence only; every field optional unless

@@ -26,6 +26,12 @@ Read-only observations and existing explicit interrupt/guarded-Restart controls
 remain available. Other unwritten mutations, including queue clearing, stay fenced;
 the detector never invokes those effects automatically. A managed launch waits
 for positively reported native guard metadata rather than assuming it loaded.
+RPC metadata can arrive before that detached startup check. At the writer, an initial
+send waits at most one second for a positive check (a pending notice is not enough),
+without writing input or making another RPC. Otherwise it is refused with **“Not sent:
+Pi was still starting. Send again.”** This reason reaches the composer; only an explicit
+new send can retry. No saved-file path, failed/unsupported integration or late callback
+can bypass positive readiness. Read-only metadata/abort remain available.
 Previously acknowledged, unknown or started native work remains owned by Pi:
 **nothing stops, clears, releases or replays it.** The public hook reports only
 current pending state, not the queue count before a past file change; that count
