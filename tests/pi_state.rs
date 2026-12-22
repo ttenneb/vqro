@@ -52,6 +52,24 @@ fn command_reporting_deadline_retains_the_original_operation_and_cannot_erase_it
 }
 
 #[test]
+fn saved_history_view_replaces_its_excerpt_without_native_context_or_fence_changes() {
+    let mut a=make();
+    event(&mut a,json!({"type":"response","command":"get_state","success":true,
+        "data":{"sessionId":"s1","sessionFile":"/synthetic-saved","isStreaming":false,"isCompacting":false}}));
+    event(&mut a,json!({"type":"extension_ui_request","method":"setStatus","statusKey":state::saved_facts::KEY,
+        "statusText":json!({"v":1,"session":"s1","file":"/synthetic-saved","state":"stale","reason":"saved_records_not_loaded"}).to_string()}));
+    message(&mut a,"live-native-message-stays","stop");
+    let epoch=a.epoch().to_string();let metadata=(*a.signals.current().metadata).clone();let fence=a.saved_session.clone();
+    a.saved_history_snapshot(&json!({"messages":[{"role":"user","content":"OLD-SAVED-EXCERPT"}]}),Some(0));
+    a.saved_history_snapshot(&json!({"messages":[{"role":"user","content":"NEW-SAVED-EXCERPT"}]}),None);
+    assert_eq!(a.epoch(),epoch);assert_eq!(*a.signals.current().metadata,metadata);assert_eq!(a.saved_session,fence);
+    let views:Vec<_>=entities(&a,"notice").into_iter().filter(|row|row["value"]["native"]["view_only"]==true).collect();
+    assert_eq!(views.len(),1);let text=views[0]["value"]["text"].as_str().unwrap();
+    assert!(text.contains("NEW-SAVED-EXCERPT") && text.contains("omitted") && text.contains("view only"));
+    assert!(!text.contains("OLD-SAVED-EXCERPT"));assert!(a.transcript().to_string().contains("live-native-message-stays"));
+}
+
+#[test]
 fn settled_seam_is_once_per_observed_run_and_never_reconstructed() {
     let mut a=make();
     assert_eq!(a.facts("private","/private")["data"]["agent"]["caps"]["agent.settled"]["v"],0);
