@@ -170,7 +170,7 @@ fn saved_session_fence_survives_get_state_and_view_reload(){
     relay114_observe(&mut agent,metadata.clone());
     for state in ["stale","current"]{
         let status=json!({"v":1,"session":"s","file":"/saved","state":state,"reason":"saved_records_not_loaded","queued_before_change":0});
-        relay114_observe(&mut agent,json!({"type":"extension_ui_request","method":"setStatus","statusKey":saved_session::KEY,"statusText":status.to_string()}));
+        relay114_observe(&mut agent,json!({"type":"extension_ui_request","method":"setStatus","statusKey":state::saved_facts::KEY,"statusText":status.to_string()}));
         relay114_observe(&mut agent,metadata.clone());
         assert!(saved_session::fenced(agent.saved_session.as_ref()));
     }
@@ -189,7 +189,7 @@ fn saved_session_old_binding_status_has_no_authority(){
     let mut agent=Agent::new("saved-fixture".into(),admission::Signals::new());
     relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":"new","sessionFile":"/new"}}));
     let status=json!({"v":1,"session":"old","file":"/old","state":"stale","reason":"saved_records_not_loaded"});
-    relay114_observe(&mut agent,json!({"type":"extension_ui_request","method":"setStatus","statusKey":saved_session::KEY,"statusText":status.to_string()}));
+    relay114_observe(&mut agent,json!({"type":"extension_ui_request","method":"setStatus","statusKey":state::saved_facts::KEY,"statusText":status.to_string()}));
     assert!(agent.saved_session.is_none());
 }
 #[test]

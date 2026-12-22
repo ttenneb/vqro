@@ -9,6 +9,7 @@ use super::native::{Event,Exit};
 #[path="content.rs"] mod content;
 #[path="draft.rs"] mod draft;
 #[path="custom_status.rs"] mod custom_status;
+#[path="saved_session_facts.rs"] pub(super) mod saved_facts;
 
 /// One serialized RPC command; native start/end witnesses do not complete its request ticket.
 pub struct Pending {pub name:String,pub operation:String,pub epoch:String,pub phase:&'static str,pub settled:bool,pub reporting_expired:bool}
@@ -246,8 +247,8 @@ impl Agent {
     pub fn refresh(&mut self) {
         // A later get_state, view reload, epoch or a forged clear cannot release
         // the native process-lifetime fence. Old binding callbacks are not authority.
-        if !super::saved_session::fenced(self.saved_session.as_ref()) {
-            if let Some(fact)=self.saved_report.as_ref().filter(|fact|super::saved_session::matches(fact,&self.signals.current().metadata)){
+        if !saved_facts::fenced(self.saved_session.as_ref()) {
+            if let Some(fact)=self.saved_report.as_ref().filter(|fact|saved_facts::matches(fact,&self.signals.current().metadata)){
                 self.saved_session=Some(fact.clone());
             }
         }
@@ -823,8 +824,8 @@ impl Agent {
               if !(record["type"]=="message_start" && record["message"]["role"]=="user") {self.origins.other_record();}
               match record["type"].as_str() {
                 Some("native_record_omitted")=>self.omitted_record(record),
-                Some("extension_ui_request") if record["method"]=="setStatus" && record["statusKey"]==super::saved_session::KEY=>{
-                    if let Some(fact)=super::saved_session::parse(record){self.saved_report=Some(fact);}
+                Some("extension_ui_request") if record["method"]=="setStatus" && record["statusKey"]==saved_facts::KEY=>{
+                    if let Some(fact)=saved_facts::parse(record){self.saved_report=Some(fact);}
                 },
                 Some("extension_ui_request")=>self.ui(record),
                 Some("auto_retry_start"|"auto_retry_end"|"compaction_start"|"compaction_end"|"auto_compaction_start"|"auto_compaction_end")=>{
