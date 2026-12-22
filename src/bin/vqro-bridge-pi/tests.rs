@@ -147,7 +147,7 @@ fn relay129_oversized_assistant_has_exactly_one_short_cut_marker(){
     let notes:Vec<_>=content.iter().filter(|part|part["_display_note"]==true).collect();
     assert_eq!(notes.len(),1);
     assert_eq!(notes[0]["text"],"Reply continues in Pi");
-    assert!(!content.to_string().contains("record bytes"));
+    assert!(!message["value"]["content"].to_string().contains("record bytes"));
 }
 #[test]
 fn relay114_unknown_activity_has_no_coarse_working_status(){

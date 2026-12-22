@@ -108,6 +108,14 @@ class RecordPlacement(unittest.TestCase):
         self.assertEqual(reply['children'][-1]['text'], 'Reply continues in Pi')
         self.assertNotIn('Reply continues in Pi', [row.get('text') for row in rendered])
 
+    def test_legacy_aggregate_notice_is_not_a_conversation_or_status_note(self):
+        notice = {'position': 1, 'display_hint': 'status', 'severity': 'warn', 'text': 'Old aggregate notice',
+                  'native': {'kind': 'oversized_record', 'count': 1, 'bytes': 1203630,
+                             'limit': 1048576, 'record_type': 'agent_end'}}
+        rendered = self.render({('notice', 'native-record-size'): (1, notice)})
+        self.assertFalse(any(row.get('display_hint') == 'status' for row in rendered))
+        self.assertNotIn('Old aggregate notice', str(rendered))
+
     def test_status_chip_counts_records_not_unique_items(self):
         notice = {'position': 1, 'display_hint': 'status', 'severity': 'warn',
                   'native': {'kind': 'oversized_record', 'count': 2, 'bytes': 1153433,
