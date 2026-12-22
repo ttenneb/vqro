@@ -20,7 +20,9 @@ credential restrictions and the unverified-source refusal above remain. No error
 Missing-guard confirmations keep the concurrent-input risk in their headline, including mixed bulk selections.
 
 Pi resumes the same native conversation/history, configured account context, observed model and thinking level in
-all its existing agent panes, including aliases and repeated occurrences in other tabs/workspaces. The replacement
+its selected agent pane and all other shown panes, including aliases and repeated occurrences in other
+tabs/workspaces. An automatically declared, unplaced canonical view is not a shown alias; pruning it after native
+exit cannot block the restart. An explicitly selected unplaced pane stays in scope. The replacement
 bindings, saved records and affected ended/gone tab hints commit together with version checks: if any pinned pane
 or record changed, none are rebound. Explicit publication holds stay held. A brief ended hint while the old process
 has exited and the replacement is registering remains honest; failed/aborted restarts keep the usual ended/gone hints.

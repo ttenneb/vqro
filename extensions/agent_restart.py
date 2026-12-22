@@ -141,10 +141,7 @@ class AgentRestarts:
             choice = 'Agent '+rid+' is not placed in any pane; restart will open it in a new pane using normal launch placement.'
         if len(placed) > 1:
             choice += '; all ' + str(len(placed)) + ' placed panes follow the restarted agent.'
-        prefix = 'doc/agent-restore/views/'
-        aliases = sorted(key[len(prefix):] for key,entry in self.ext.entries.items()
-                         if key.startswith(prefix) and key != prefix+view and isinstance(entry.get('value'),dict)
-                         and entry['value'].get('resource') == rid)
+        aliases = sorted(alias for alias in placed if alias != view)
         if aliases:
             choice += ' All its panes follow the restarted agent, including '+', '.join(aliases)+'.'
         return view, choice
@@ -186,16 +183,19 @@ class AgentRestarts:
                 row.pop('account_choices', None)
                 row.pop('account_revision', None)
             rows.append(row)
+        from pi_restart_bindings import shown
         with self.ext.cache_lock:
-            shown_sources = {entry['value'].get('resource') for key, entry in self.ext.entries.items()
-                             if key.startswith('view/') and isinstance(entry.get('value'), dict)
-                             and isinstance(entry['value'].get('resource'), str)}
+            view_sources = {key[5:]:entry['value'].get('resource') for key, entry in self.ext.entries.items()
+                            if key.startswith('view/') and isinstance(entry.get('value'), dict)
+                            and isinstance(entry['value'].get('resource'), str)}
+            shown_sources = {view_sources[view] for view in shown(self.ext.entries) if view in view_sources}
         with self.lock:
             # Retain unresolved stale-pane reports as well as live jobs/tickets.
             if len(self.jobs) >= 8:
                 done = next((key for key, job in self.jobs.items() if all(row['state'] not in ('waiting', 'restarting')
                     and self.reservations.get(row['resource']) != row['reservation']
-                    and not (row.get('bindings_committed') and row['resource'] in shown_sources)
+                    and not (row.get('bindings_committed') and (row['resource'] in shown_sources
+                             or view_sources.get(row.get('view')) == row['resource']))
                     for row in job['agents'])), None)
                 if done: del self.jobs[done]
                 else:
@@ -748,11 +748,11 @@ class AgentRestarts:
     def pane_warning(self, rid):
         """Live restart status, not another binding transaction or transcript block."""
         with self.lock:
-            candidates = [(job_id, row['resource']) for job_id, job in reversed(list(self.jobs.items()))
+            candidates = [(job_id, row['resource'], row.get('view')) for job_id, job in reversed(list(self.jobs.items()))
                           for row in job['agents'] if row.get('agent') == rid and row.get('bindings_committed')]
         from pi_restart_bindings import remaining
-        match = next(((job_id, source, views) for job_id, source in candidates
-                      if (views := remaining(self.ext, {'id': source}, fresh=False))), None)
+        match = next(((job_id, source, views) for job_id, source, selected in candidates
+                      if (views := remaining(self.ext, {'id': source}, fresh=False, selected=selected))), None)
         if match is None:
             return []
         job_id, source, views = match

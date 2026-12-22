@@ -21,19 +21,22 @@ class RestartAliases(unittest.TestCase):
             {'title': 'Again', 'node': {'view': 'alias'}}], 'active': 1}
         return case
 
-    def test_all_views_records_and_repeated_occurrences_follow_atomically(self):
+    def test_shown_views_records_and_repeated_occurrences_follow_atomically(self):
         case = self.case()
         before = copy.deepcopy(case.ext.value('layout/main'))
         ticket = case.prepare()['ticket']
         result = case.execute(ticket)
         self.assertTrue(result['bound'])
-        for view in ('pane', 'alias', 'unplaced'):
+        for view in ('pane', 'alias'):
             self.assertEqual(case.ext.value('view/' + view)['resource'], 'new')
             self.assertEqual(case.ext.value('doc/agent-restore/views/' + view)['resource'], 'new')
+        self.assertEqual(case.ext.value('view/unplaced')['resource'], 'old')
+        self.assertEqual(case.ext.value('doc/agent-restore/views/unplaced')['resource'], 'old')
         self.assertEqual(case.ext.value('doc/agent-restore/views/alias')['title'], 'alias')
         self.assertEqual(case.ext.value('layout/main'), before)
         operations = case.ext.transactions[-1]
-        self.assertTrue({'view/pane', 'view/alias', 'view/unplaced'} <= {op['key'] for op in operations})
+        self.assertTrue({'view/pane', 'view/alias'} <= {op['key'] for op in operations})
+        self.assertNotIn('view/unplaced', {op['key'] for op in operations})
         self.assertTrue(all('expect' in op for op in operations))
 
     def test_transient_hints_clear_in_same_transaction_but_unrelated_end_stays(self):
@@ -68,6 +71,7 @@ class RestartAliases(unittest.TestCase):
     def test_added_alias_after_prepare_refuses_before_stop(self):
         case = self.case(); ticket = case.prepare()['ticket']
         case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/alias'])
+        case.ext.entries['layout/late'] = {'version':1,'value':{'view':'late'}}
         with self.assertRaises(VqroError): case.execute(ticket)
         self.assertFalse(any(method == 'resource.invoke' for method, _ in case.ext.calls))
 
@@ -77,7 +81,9 @@ class RestartAliases(unittest.TestCase):
                 case = self.case(); ticket = case.prepare()['ticket']; launch = case.launch
                 def concurrent(*args, **kwargs):
                     answer = launch(*args, **kwargs)
-                    if change == 'added': case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/alias'])
+                    if change == 'added':
+                        case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/alias'])
+                        case.ext.entries['layout/late'] = {'version':1,'value':{'view':'late'}}
                     else: case.ext.entries['view/alias' if change == 'view' else 'doc/agent-restore/views/alias']['version'] += 1
                     return answer
                 with patch('pi_restart.launch', side_effect=concurrent):
@@ -90,18 +96,19 @@ class RestartAliases(unittest.TestCase):
     def test_held_alias_keeps_explicit_hold_and_missing_record_stays_missing(self):
         case = self.case()
         case.ext.entries['view/alias']['value']['publication_paused'] = True
-        del case.ext.entries['doc/agent-restore/views/unplaced']
+        del case.ext.entries['doc/agent-restore/views/alias']
         ticket = case.prepare()['ticket']; result = case.execute(ticket)
         self.assertTrue(result['bound'])
         self.assertEqual(case.ext.value('view/alias')['resource'], 'new')
         self.assertTrue(case.ext.value('view/alias')['publication_paused'])
-        self.assertEqual(case.ext.value('view/unplaced')['resource'], 'new')
-        self.assertNotIn('doc/agent-restore/views/unplaced', case.ext.entries)
+        self.assertEqual(case.ext.value('view/unplaced')['resource'], 'old')
+        self.assertNotIn('doc/agent-restore/views/alias', case.ext.entries)
 
     def test_same_session_on_a_different_resource_is_not_an_alias(self):
         case = self.case()
         case.ext.entries['view/elsewhere'] = copy.deepcopy(case.ext.entries['view/alias'])
         case.ext.entries['view/elsewhere']['value']['resource'] = 'another'
+        case.ext.entries['layout/elsewhere'] = {'version':1,'value':{'view':'elsewhere'}}
         # No second runtime writer: this is only an unrelated saved presentation.
         result = case.execute(case.prepare()['ticket'])
         self.assertTrue(result['bound'])
@@ -139,6 +146,7 @@ class RestartAliases(unittest.TestCase):
         case.setUp(); self.addCleanup(case.doCleanups)
         case.ext.entries['view/alias'] = copy.deepcopy(case.ext.entries['view/pane'])
         case.ext.entries['doc/agent-restore/views/alias'] = copy.deepcopy(case.ext.entries['doc/agent-restore/views/pane'])
+        case.ext.entries['layout/alias'] = {'version':1,'value':{'view':'alias'}}
         original = case.ext.apply
         attempts = []
         def lost(ops, note, **kwargs):
@@ -164,6 +172,7 @@ class RestartAliases(unittest.TestCase):
         def concurrent(ops, note, **kwargs):
             if note.startswith('pi: exact-session restart'):
                 case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/alias'])
+                case.ext.entries['layout/late'] = {'version':1,'value':{'view':'late'}}
             return original(ops, note, **kwargs)
         case.ext.apply = concurrent
         result = case.execute(case.prepare()['ticket'])
@@ -197,6 +206,8 @@ class RestartAliases(unittest.TestCase):
                 del case.ext.entries[key]
             for index in range(count - 1):
                 case.ext.entries['view/label-test-' + str(index)] = {'version': 1, 'value': {'resource': 'old'}}
+            case.ext.entries['layout/label-test'] = {'version':1,'value':{'tabs':[
+                {'node':{'view':'label-test-'+str(index)}} for index in range(count-1)]}}
             short = driver.pane_warning('new')[0]['short']
             self.assertLessEqual(len(short), 16)
             self.assertIn('stale panes', short)
@@ -210,6 +221,7 @@ class RestartAliases(unittest.TestCase):
         def concurrent(ops, note, **kwargs):
             if note.startswith('pi: exact-session restart'):
                 case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/pane'])
+                case.ext.entries['layout/late'] = {'version':1,'value':{'view':'late'}}
             return original(ops, note, **kwargs)
         case.ext.apply = concurrent
         first = case.execute(case.prepare()['ticket'])
@@ -229,6 +241,7 @@ class RestartAliases(unittest.TestCase):
         def concurrent(ops, note, **kwargs):
             if note.startswith('pi: exact-session restart'):
                 case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/pane'])
+                case.ext.entries['layout/late'] = {'version':1,'value':{'view':'late'}}
             return original(ops, note, **kwargs)
         case.ext.apply = concurrent
         result = case.execute(case.prepare()['ticket'])

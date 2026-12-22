@@ -7,7 +7,19 @@ from vqro_ext import VqroError, is_stack, views_in
 PREFIX = 'doc/agent-restore/views/'
 
 
-def capture(ext, source):
+def shown(entries, selected=None):
+    """Placement, not a generated declaration, makes a pane an alias.
+
+    The explicit selected pane also remains in scope when it is unplaced.
+    """
+    views = {view for key, row in entries.items() if key.startswith('layout/')
+             for view in views_in(row.get('value') or {})}
+    if selected is not None:
+        views.add(selected)
+    return views
+
+
+def capture(ext, source, *, selected=None):
     """Resource ids are incarnation-qualified by the producer's pinned identity.
 
     Missing records are pinned absent, not manufactured from another pane.
@@ -20,6 +32,7 @@ def capture(ext, source):
     if current is not None and any(current.get(key) != source.get(key)
                                    for key in ('provider', 'instance', 'incarnation', 'host')):
         raise VqroError('Original agent incarnation changed; restart panes left unchanged.', 'stale')
+    visible = shown(entries, selected)
     bindings = {}
     for key, row in entries.items():
         value = row.get('value')
@@ -28,6 +41,8 @@ def capture(ext, source):
                 or value.get('resource') != source['id']):
             continue
         view = key[5:]
+        if view not in visible:
+            continue
         saved = entries.get(PREFIX + view)
         record = (saved or {}).get('value') or {}
         if saved and (record.get('resource') != source['id']
@@ -69,7 +84,7 @@ def validate(ext, plan):
     pinned = plan.get('bindings')
     if pinned is None:  # protected pre-upgrade attempts retain their original one-pane scope
         return
-    if capture(ext, plan['source']) != pinned:
+    if capture(ext, plan['source'], selected=plan.get('view')) != pinned:
         raise VqroError('Agent panes or saved bindings changed; no panes reconnected. Reopen restart.', 'stale')
 
 
@@ -140,10 +155,11 @@ def readback(ext, plan):
                for fence in plan.get('binding_preconditions', []))
 
 
-def remaining(ext, source, *, fresh=True):
+def remaining(ext, source, *, fresh=True, selected=None):
     """Disclose post-cut additions; observation is not a binding-set lock."""
     if fresh:
         ext.fresh()
     with ext.cache_lock:
-        return sorted(key[5:] for key, row in ext.entries.items() if key.startswith('view/')
+        visible = shown(ext.entries, selected)
+        return sorted(key[5:] for key, row in ext.entries.items() if key.startswith('view/') and key[5:] in visible
                       and isinstance(row.get('value'), dict) and row['value'].get('resource') == source['id'])

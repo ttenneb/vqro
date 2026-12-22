@@ -56,6 +56,7 @@ class ConciseRestart(unittest.TestCase):
     def test_confirmation_discloses_all_alias_panes_follow(self):
         self.f.ext.entries['view/alias'] = {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r1'}}
         self.f.ext.entries['doc/agent-restore/views/alias'] = {'version': 1, 'value': {'runtime': 'pi', 'resource': 'r1'}}
+        self.f.ext.entries['layout/alias'] = {'version':1,'value':{'view':'alias'}}
         self.f.flow.prepare({'resource': 'r1'})
         panel = self.f.ext.live['agents-restart-confirm']
         self.compact(panel)

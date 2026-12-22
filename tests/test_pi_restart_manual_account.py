@@ -68,6 +68,7 @@ class ManualAccount(unittest.TestCase):
         case=self.fixture()
         case.ext.entries['view/alias'] = copy.deepcopy(case.ext.entries['view/pane'])
         case.ext.entries['doc/agent-restore/views/alias'] = copy.deepcopy(case.ext.entries['doc/agent-restore/views/pane'])
+        case.ext.entries['layout/alias'] = {'version':1,'value':{'view':'alias'}}
         prepared=self.prepare(case)
         original=case.launch
         def launch(ext,params,**kwargs):

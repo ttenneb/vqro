@@ -125,7 +125,7 @@ class Bulk(unittest.TestCase):
         self.assertIn('new pane',text)
         self.assertFalse(any(name=='tabs.show' for name,_ in self.calls))
 
-    def test_exact_r201_same_resource_alias_prefers_canonical_and_discloses_without_rewrite(self):
+    def test_exact_r201_prefers_canonical_without_promising_hidden_record_aliases(self):
         rid='r201'; view='agents-r201'
         self.ext.resources={rid:dict(self.ext.resources['r1'],id=rid,host='r200')}; self.states[rid]='ready'
         self.ext.entries['view/'+view]={'version':1,'value':{'kind':'panel','owner':'agents','resource':rid}}
@@ -139,8 +139,8 @@ class Bulk(unittest.TestCase):
         self.assertEqual(row['view'],view)
         self.assertEqual(next(args['view'] for name,args in self.calls if name=='pi.restart.prepare'),view)
         text=str(self.ext.live['agents-restart-confirm'])
-        self.assertIn('agents-r165',text)
-        self.assertIn('All its panes follow the restarted agent',text)
+        self.assertNotIn('agents-r165',text)
+        self.assertNotIn('All its panes follow the restarted agent',text)
         self.assertNotIn('left unchanged',text)
         self.assertIn('not placed in any pane',text)
         self.assertEqual({old:self.ext.entries[old],canonical:self.ext.entries[canonical]},before)

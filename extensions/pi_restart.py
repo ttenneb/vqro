@@ -89,7 +89,7 @@ class PiRestarts:
         if not isinstance(view, str) or not view or '/' in view:
             raise VqroError('Restart requires the original agent pane.', 'invalid')
         from pi_restart_bindings import capture
-        bindings = capture(self.ext, identity(source))
+        bindings = capture(self.ext, identity(source), selected=view)
         keys = ['view/' + view, PREFIX + view, 'doc/settings/pi', 'doc/settings/accounts']
         entries = {key: self.ext.vqro.call('workspace.get', {'key': key}) for key in keys}
         binding = (entries['view/' + view] or {}).get('value') or {}
@@ -484,7 +484,7 @@ class PiRestarts:
         """Whole-set observation is separate from the recorded dispatch readback."""
         from pi_restart_bindings import remaining
         result['bound'] = False  # a failed rescan never inherits a positive label
-        result['remaining_views'] = remaining(self.ext, plan['source'])
+        result['remaining_views'] = remaining(self.ext, plan['source'], selected=plan.get('view'))
         if result['remaining_views']:
             count = len(result['remaining_views'])
             result['binding_notice'] = (str(count) + (' other pane still shows' if count == 1 else ' other panes still show')
