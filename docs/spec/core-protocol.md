@@ -1686,6 +1686,17 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
   refuse before effects. Interactive default closes disclose every intended stop (including idle shells)
   and last-tab replacement before confirmation. The same observed layout version fences the confirmation
   and script alternative; a moved/replaced selection refuses instead of closing a different tab.
+- `workspaces.add` reuses the current Git-worktree membership check before mkdir/list mutation. Its
+  structured duplicate refusal points to qualified `workspaces.open`, explicitly disclosing focus change
+  and a shell if tabs are missing. A failed list write after an observed mkdir is indeterminate, with the
+  created-directory evidence retained, never a clean pre-effect rejection or an automatic filesystem undo.
+- `workspaces.remove` reuses the existing owned-layout plan: remaining listed owners keep their layouts.
+  Generic interaction replaces rendering-profile inference. Broader worktree removal supplies the same
+  impact/guard in script refusal and UI confirmation; Cancel is explicitly revealed. The ordinary next
+  action is `only_this:true`: unregister this listing while retaining every layout/view/program and focus.
+  Existing `confirm:true` remains an explicit broader action, but scripts must also supply the exact
+  observed `_remove_guard`; a bare confirmation cannot bypass fresh scope checks. Simple owned-layout
+  removal semantics are otherwise unchanged; no second ownership planner is introduced.
 - `agents.restart` reports the observed selected scope as a **request** for guarded stop/resume, not a promise
   every selected agent will qualify. Script refusal precedes restart reservations/jobs; interactive Cancel
   remains visible beside the existing action, with current model/account and safety details preserved.

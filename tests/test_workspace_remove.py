@@ -51,13 +51,15 @@ class WorkspaceRemove(unittest.TestCase):
         self.assertEqual(result["client"]["popup"]["view"], self.ws["REMOVE_CONFIRM"])
         self.assertEqual(self.core.entries, before)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertEqual(popup["items"][0]["text"], "Would also remove the tabs of 2 worktrees (3 tabs); programs keep running — next: Remove, or Cancel")
+        self.assertEqual(popup["items"][0]["text"], "would also remove the tabs of 2 worktrees (3 tabs total); programs keep running")
         self.assertNotIn("layouts", popup["items"][0]["text"])
         self.assertEqual(popup["items"][-1]["text"], "Remove")
         self.assertIn("programs keep running", popup["items"][0]["text"])
-        self.assertEqual(popup["items"][0]["text"].count("next:"), 1)
+        self.assertEqual(popup["items"][0]["text"].count("next:"), 0)
         self.assertNotIn("\n", popup["items"][0]["text"])
-        cancel, confirm = popup["items"][1:]
+        cancel, unregister, confirm = [row for row in popup['items'] if row.get('command')]
+        self.assertEqual(unregister['text'], 'Unregister only')
+        self.assertEqual(result['client']['popup']['reveal'], cancel['id'])
         self.assertEqual(cancel["text"], "Cancel")
         self.core.handlers[cancel["command"]](cancel["args"])
         self.assertEqual(self.core.entries, before)
@@ -71,7 +73,7 @@ class WorkspaceRemove(unittest.TestCase):
         self.layouts(self.repo, self.node, self.models)
         self.remove(self.node)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertIn("2 worktrees (3 tabs)", popup["items"][0]["text"])
+        self.assertIn("2 worktrees (3 tabs total)", popup["items"][0]["text"])
         for path in (self.repo, self.node, self.models):
             self.assertIsNotNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
         self.core.handlers["workspaces.remove"](popup["items"][-1]["args"])
@@ -82,23 +84,27 @@ class WorkspaceRemove(unittest.TestCase):
         self.scan(self.repo)
         self.layouts(self.repo, self.node, self.models)
         self.core.caller.return_value = {"author": "client:epoch:18"}
+        self.core._command_context.interaction = 'script'
         before = copy.deepcopy(self.core.entries)
         with self.assertRaises(VqroError) as error:
             self.remove(self.repo, context={"layout": "main"})
         refusal = error.exception
         self.assertEqual(refusal.kind, "conflict")
-        self.assertEqual(set(refusal.data), {"impact", "next", "confirm_args"})
-        self.assertEqual(str(refusal).count("next:"), 1)
+        self.assertEqual(set(refusal.data), {"impact", "next", "confirm_args", "kind", "outcome"})
+        self.assertEqual(refusal.data['outcome'], 'rejected')
+        self.assertEqual(str(refusal).count("next:"), 0)
         self.assertNotIn("\n", str(refusal))
         self.assertIn("programs keep running", refusal.data["impact"])
-        self.assertEqual(refusal.data["next"], "confirm:true to remove them, or cancel")
-        self.assertTrue(str(refusal).endswith("next: confirm:true to remove them, or cancel"))
+        self.assertIn('unregister only', refusal.data['next']['text'])
+        self.assertEqual(refusal.data['next']['argv'][:3], ['vqro','run','workspaces.remove'])
+        self.assertTrue(str(refusal).endswith('nothing removed.'))
         self.assertNotIn(self.ws["REMOVE_CONFIRM"], self.core.live)
         self.assertEqual(self.core.entries, before)
         self.core.handlers["workspaces.remove"](refusal.data["confirm_args"])
         self.assertEqual(self.core.value(self.ws["LIST"]), {"items": []})
 
-    def test_unknown_or_nonrendering_client_is_not_interactive(self):
+    def test_script_control_is_independent_of_unknown_or_nonrendering_client(self):
+        self.core._command_context.interaction = 'script'
         for caller, reply in ((None, {}), ({"author": "client:epoch:17"}, {"clients": [
                 {"actual_author": "client:epoch:17", "profiles": None}]})):
             with self.subTest(caller=caller):
@@ -114,7 +120,10 @@ class WorkspaceRemove(unittest.TestCase):
     def test_primary_repo_script_confirmation(self):
         self.scan(self.repo)
         self.layouts(self.repo, self.node, self.models)
-        self.remove(self.repo, confirm=True)
+        self.core._command_context.interaction = 'script'
+        with self.assertRaises(VqroError) as error:
+            self.remove(self.repo)
+        self.core.handlers['workspaces.remove'](error.exception.data['confirm_args'])
         self.assertEqual(self.core.value(self.ws["LIST"]), {"items": []})
         self.assertFalse(any(k.startswith("layout/") for k in self.core.entries))
         self.assertFalse(any(k.startswith("doc/layout/") for k in self.core.entries))

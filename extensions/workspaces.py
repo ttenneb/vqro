@@ -20,10 +20,13 @@ layout's settings (`doc/layout/<name>` = {cwd, title}) say which folder it start
 Pi launcher read that, never this extension. Terminals not in any workspace stay in the `main` layout.
 Removing a workspace removes only layouts no remaining entry owns, never its terminals: they keep
 running and stay reachable from the sidebar and the resource chooser. Removing multiple owned layouts
-asks first; scripts can explicitly confirm with confirm:true.
+asks first; script confirmation must carry the observed scope guard. only_this:true unregisters
+just the listing, retaining all layouts/views/programs. Explicit interaction controls choose script refusals
+or interactive confirmations; neither layout context nor a rendering-client label changes that choice.
 """
 import copy
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -473,18 +476,22 @@ def set_project_dir(args):
     return result
 
 
+def refuse_add(path, impact):
+    ext.refuse(impact, 'open the existing folder (switches focus; creates a shell if its tabs are missing)',
+               argv=['vqro', 'run', 'workspaces.open', json.dumps({'path': path})],
+               kind='conflict', impact=impact, confirm_args=None)
+
+
 def refuse_listed_worktree(path, items):
     for item in items:
         if layout_name(path) in owned_layouts(item["path"]) and os.path.realpath(item["path"]) != os.path.realpath(path):
             name = folder_title(item["path"])
             impact = f"already listed as a worktree of {name} — nothing added"
-            next_ = f"open it from {name}"
-            raise VqroError(f"{impact}; next: {next_}", "conflict",
-                            data={"impact": impact, "next": next_, "confirm_args": None})
+            refuse_add(path, impact)
 
 
 @ext.command("workspaces.add", 'Add a workspace folder, creating one level if missing; refuses paths already listed as a repo worktree: open them from there (args: text or path). Example: {"path":"./project"}',
-             input="Folder path, or a new folder name")
+             input="Folder path, or a new folder name", execution={'script': True})
 def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
     if not raw:
@@ -496,7 +503,7 @@ def add(args):
     path = norm(os.path.join(project_dir(), raw) if bare else raw)
     listed, _ = membership_snapshot()
     if any(os.path.realpath(item["path"]) == os.path.realpath(path) for item in listed):
-        raise VqroError("already added", "conflict")
+        refuse_add(path, 'already added')
     refuse_listed_worktree(path, listed)
     created = False
     if not os.path.isdir(path):
@@ -516,9 +523,19 @@ def add(args):
         items.append({"path": path})
         save(items, "workspaces: add", expect=version)
         return True
-    if not ext.retrying(attempt):
-        raise VqroError("already added", "conflict")
-    ext.notify(f"created {path}" if created else f"added {os.path.basename(path)}", "ok")
+    try:
+        if not ext.retrying(attempt):
+            refuse_add(path, 'already added')
+    except VqroError as error:
+        if created:
+            # mkdir already happened before the list write; a later refusal is not clean rejection.
+            data = dict(error.data or {}, outcome='indeterminate', created_directory=path,
+                        next={'text': 'inspect the original delivery; do not resend.'})
+            raise VqroError(f'workspace listing was not confirmed ({error}); directory creation was observed at {path}',
+                            error.kind, data=data) from error
+        raise
+    if not ext.script_mode():
+        ext.notify(f"created {path}" if created else f"added {os.path.basename(path)}", "ok")
 
 
 def owned_layouts(path):
@@ -533,31 +550,17 @@ def owned_layouts(path):
 REMOVE_CONFIRM = "workspaces.remove-confirm"
 
 
-def interactive_caller():
-    """UI hint, not authority: match the core caller's actual connection to a rendering client.
-
-    SDK caller() is core-supplied, unlike args.context which scripts can also provide. client.list
-    reports actual_author and declared profiles; base is the interactive rendering profile. Unknown
-    facts conservatively refuse in structured form. Explicit confirm:true works for every caller.
-    """
-    caller = ext.caller() or {}
-    author = caller.get("author")
-    if not author:
-        return False
-    try:
-        clients = ext.vqro.call("client.list", {}).get("clients", [])
-    except VqroError:
-        return False
-    return any(c.get("actual_author") == author and "base" in (c.get("profiles") or []) for c in clients)
-
-
-@ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, confirm:true to approve worktree layout removal; files and running programs untouched)")
+@ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, only_this:true to unregister only; scope-fenced confirm:true for worktree layout removal; files and running programs untouched)",
+             execution={'script': True},
+             description='only_this removes just the listing, retaining all layouts, views and programs. Ordinary removal uses the existing owned-layout plan and discloses broader scope before confirmation.')
 def remove(args):
     if args.get("cancel"):
         return {"client": {"close": True}}
     path = norm(required_string(args, "path"))
     if "confirm" in args and not isinstance(args["confirm"], bool):
         raise VqroError("confirm must be true or false", "invalid")
+    if 'only_this' in args and not isinstance(args['only_this'], bool):
+        raise VqroError('only_this must be true or false', 'invalid')
 
     def attempt():
         ext.fresh()
@@ -583,22 +586,27 @@ def remove(args):
                             data={"impact": impact, "next": "try again", "confirm_args": None})
         if observed is not None and observed != guard:
             raise VqroError("workspace layouts changed; reopen removal confirmation", "conflict")
-        if any(n != layout_name(path) for n in doomed) and not args.get("confirm"):
+        confirmed = args.get('confirm') and (not ext.script_mode() or args.get('_remove_guard') is not None)
+        if not args.get('only_this') and any(n != layout_name(path) for n in doomed) and not confirmed:
             tabs = sum(len(node.get("tabs", [])) for n in doomed for node in walk(ext.value(f"layout/{n}")))
             count = sum(n != layout_name(path) for n in doomed)
             impact = f"would also remove the tabs of {count} worktrees ({tabs} tabs total); programs keep running"
-            next_ = "confirm:true to remove them, or cancel"
-            message = f"{impact} — next: {next_}"
             common = {"path": path, "_remove_guard": guard}
             confirm_args = dict(common, confirm=True)
-            if not interactive_caller():
-                raise VqroError(message, "conflict", data={"impact": impact, "next": next_, "confirm_args": confirm_args})
-            popup_message = f"Would also remove the tabs of {count} worktrees ({tabs} tabs); programs keep running — next: Remove, or Cancel"
+            alternative = dict(common, only_this=True)
+            if ext.script_mode():
+                ext.refuse(impact + '; nothing removed.', 'unregister only this listing; retain all layouts, views and programs',
+                           argv=['vqro','run','workspaces.remove',json.dumps(alternative)], kind='conflict',
+                           impact=impact, confirm_args=confirm_args)
             ext.publish(REMOVE_CONFIRM, {"title": f"Remove {folder_title(path)}?", "items": [
-                {"type": "text", "text": popup_message, "style": "warn"},
-                {"text": "Cancel", "command": "workspaces.remove", "args": dict(common, cancel=True)},
+                {"type": "text", "text": impact, "style": "warn"},
+                {"type": "text", "text": "Cancel changes nothing; Unregister only keeps all tabs and programs."},
+                {"id": "workspace-remove-cancel", "text": "Cancel", "command": "workspaces.remove", "args": dict(common, cancel=True)},
+                {"text": "Unregister only", "command": "workspaces.remove", "args": alternative},
                 {"text": "Remove", "style": "error", "command": "workspaces.remove", "args": confirm_args}]})
-            return {"client": {"popup": {"view": REMOVE_CONFIRM, "width": 64}}}
+            return {"client": {"popup": {"view": REMOVE_CONFIRM, "width": 64, "reveal": "workspace-remove-cancel"}}}
+        if args.get('only_this'):
+            doomed, extra = [], []  # Reuse the owned-target observation/guard; never delete a layout or switch focus.
         # Their terminal views go too unless another layout shows them; the programs keep running.
         kept = set()
         for key, entry in list(ext.entries.items()):
@@ -617,7 +625,7 @@ def remove(args):
     return ext.retrying(attempt)
 
 
-@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}')
+@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}', execution={'script': True})
 def open_workspace(args):
     path = norm(required_string(args, "path"))
     if not os.path.isdir(path):

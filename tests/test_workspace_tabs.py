@@ -24,6 +24,7 @@ class Core:
         self.entries, self.live, self.resources, self.handlers = {}, {}, {}, {}
         self.inputs, self.titles = {}, {}
         self.cache_lock = threading.RLock()
+        self._command_context = threading.local()
         self.calls, self.notes, self.next_id = [], [], 1
         self.vqro, self.name = self, "fake"
 
