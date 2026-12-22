@@ -56,10 +56,20 @@ class Contract:
                         self.declarations.extend((key[5:], scope) for key in self.strings(fields['key'], scope) if key.startswith('view/'))
                     if 'client' in fields:
                         self.client_popups(fields['client'], scope, node.lineno)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'dict':
-                    for keyword in node.keywords:
-                        if keyword.arg == 'client':
-                            self.client_popups(keyword.value, scope, node.lineno)
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) and target.slice.value == 'client':
+                            self.client_popups(node.value, scope, node.lineno)
+                if isinstance(node, ast.Call):
+                    if ((isinstance(node.func, ast.Name) and node.func.id == 'dict')
+                            or (isinstance(node.func, ast.Attribute) and node.func.attr == 'update')):
+                        for keyword in node.keywords:
+                            if keyword.arg == 'client':
+                                self.client_popups(keyword.value, scope, node.lineno)
+                    if (isinstance(node.func, ast.Attribute) and node.func.attr == 'setdefault' and len(node.args) > 1
+                            and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'client'):
+                        self.client_popups(node.args[1], scope, node.lineno)
                 if isinstance(node, ast.Call) and ((isinstance(node.func, ast.Name) and node.func.id == 'confirm_popup')
                         or isinstance(node.func, ast.Attribute) and node.func.attr == 'confirm_popup') and len(node.args) > 1:
                     self.popups.extend((name, scope, node.lineno) for name in self.strings(node.args[1], scope))
@@ -357,6 +367,24 @@ class PopupContractTests(unittest.TestCase):
         ):
             with self.subTest(code=aliased):
                 self.assertIn('undeclared popup undeclared-client-popup', '\n'.join(Contract({'new.py': aliased}).failures()))
+
+    def test_client_subscript_assignment_cannot_hide_a_popup(self):
+        code = ("def show():\n result = {}\n popup = {'view': 'assigned-client-popup'}\n"
+                " hint = {'popup': popup}\n result['client'] = hint\n return result\n")
+        self.assertIn('undeclared popup assigned-client-popup', '\n'.join(Contract({'new.py': code}).failures()))
+        declaration = "ext.contribute({'view/assigned-client-popup': {'kind': 'panel'}})\n"
+        self.assertEqual(Contract({'new.py': declaration + code}).failures(), [])
+        unresolved = "def show(popup):\n result = {}\n result['client'] = {'popup': popup}\n return result\n"
+        self.assertIn('unresolved popup', '\n'.join(Contract({'new.py': unresolved}).failures()))
+
+    def test_client_setdefault_and_update_cannot_hide_a_popup(self):
+        for setter in ("result.setdefault('client', hint)", "result.update(client=hint)"):
+            code = ("def show():\n result = {}\n popup = {'view': 'mutated-client-popup'}\n"
+                    " hint = {'popup': popup}\n " + setter + "\n return result\n")
+            with self.subTest(setter=setter):
+                self.assertIn('undeclared popup mutated-client-popup', '\n'.join(Contract({'new.py': code}).failures()))
+                declaration = "ext.contribute({'view/mutated-client-popup': {'kind': 'panel'}})\n"
+                self.assertEqual(Contract({'new.py': declaration + code}).failures(), [])
 
     def test_opaque_client_forwarding_introduces_no_popup_field(self):
         code = "def forward(result):\n return {'client': dict(result['client'], close=True)}\n"
