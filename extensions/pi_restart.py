@@ -462,7 +462,8 @@ class PiRestarts:
             details['binding_attempted'] = result.get('binding_attempted') is True
             result.update(state='restarted', reconnection_unconfirmed=True,
                           running_agent=result['agent'],
-                          final_message='The restarted agent is running. Reconnecting this pane was not confirmed.')
+                          final_message=result.get('binding_notice') or
+                          'The restarted agent is running. Reconnecting this pane was not confirmed.')
             result.pop('finish_host', None)
             result.pop('finish_reservation', None)
         return result
@@ -557,7 +558,16 @@ class PiRestarts:
                 if not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
                     raise
                 result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
-        result.update(state='restarted', bound=True)
+        result.update(state='restarted', bindings_committed=True, bound=False)
+        from pi_restart_bindings import remaining
+        result['remaining_views'] = remaining(self.ext, plan['source'])
+        if result['remaining_views']:
+            count = len(result['remaining_views'])
+            result['binding_notice'] = (str(count) + (' other pane still shows' if count == 1 else ' other panes still show')
+                                        + ' the old agent. Check Details.')
+        else:
+            result['bound'] = True
+            result.pop('binding_notice', None)
         result.pop('finish_host', None)
         result.pop('finish_reservation', None)
         if plan.get('open_pane') and not result.get('pane_placement'):

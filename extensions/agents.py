@@ -856,7 +856,8 @@ class Agents:
         ext.contribute(declarations)  # reconciles removed/moved launcher entries
         self.migrate_view_profiles()
         from agent_restart import AgentRestarts
-        self.restarts = AgentRestarts(ext)
+        self.restarts = AgentRestarts(ext, publish_resource=lambda rid:
+            self.publish_panel(self.ext.resources[rid]) if rid in self.ext.resources else None)
         self.sessions = agent_session.AgentSessions(self)
         ext.on_event(self.event)
         self.publish_panels()
@@ -3605,11 +3606,12 @@ class Agents:
         return self.display.publish(target, content, ordinary=ordinary)
 
     @staticmethod
-    def binding_content(content, entry):
+    def binding_content(content, entry, restarts=None):
         notices = entry.get('agent_notice') or []
         if not isinstance(notices, list) or len(notices) > 4 or any(not isinstance(item, dict) for item in notices):
             return content
-        return dict(content, items=[*content.get('items', []), *notices]) if notices else content
+        warnings = restarts.pane_warning(entry.get('resource')) if restarts is not None else []
+        return dict(content, items=[*content.get('items', []), *notices, *warnings]) if notices or warnings else content
 
     def publish_panel(self, resource):
         rid = resource["id"]
@@ -3633,7 +3635,7 @@ class Agents:
                     raise
                 self.log_failure(rid, "pane", error)
                 content = broken_panel(resource, error)
-            canonical_content = self.binding_content(content, target)
+            canonical_content = self.binding_content(content, target, self.restarts)
             if canonical and self.published.get(rid) != canonical_content:
                 self.published[rid] = self.publish(view(rid), canonical_content, ordinary=True)
             # Alias bindings are normal agent panels backed by the same bounded
@@ -3644,7 +3646,7 @@ class Agents:
                     alias = key[5:]
                     if alias == view(rid):
                         continue
-                    alias_content = self.binding_content(self.panel(resource, target=alias), value)
+                    alias_content = self.binding_content(self.panel(resource, target=alias), value, self.restarts)
                     if self.published_aliases.get(alias) != alias_content:
                         self.published_aliases[alias] = self.publish(alias, alias_content, ordinary=True)
             if rid in self.open_send_queues:

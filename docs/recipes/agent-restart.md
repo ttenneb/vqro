@@ -26,7 +26,9 @@ or record changed, none are rebound. Explicit publication holds stay held. A bri
 has exited and the replacement is registering remains honest; failed/aborted restarts keep the usual ended/gone hints.
 Alias membership is rescanned before stop and before binding; observed additions/removals refuse cleanly. These are
 per-key checks, not an atomic binding-set lock: a new alias created concurrently after the final scan can still miss
-the cut. No session-name matching or automatic repair/replay is used to hide that limitation.
+the cut. A post-write scan reports any panes still pointing at the old agent as incomplete binding, with a count
+in the result and a compact pane status; their view names are in Details. This observation is not a lock against
+still later edits. No session-name matching or automatic repair/replay is used to hide that limitation.
 
 Idle agents start independently, up to eight replacements at once. Busy/queued/unknown agents
 wait until fresh idle evidence is available; cancel waiting work in the report. Cancellation cannot recall an

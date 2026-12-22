@@ -133,7 +133,9 @@ def compact_panel(job, items, *, confirmation=False):
                 style = 'warn'
     elif single:
         rid, state = single['resource'], single.get('state', 'unknown')
-        if single.get('reconnection_unconfirmed'):
+        if single.get('remaining_views'):
+            headline, style = single['binding_notice'], 'warn'
+        elif single.get('reconnection_unconfirmed'):
             headline, style = rid + ' restarted and running; pane reconnection unconfirmed.', 'warn'
         elif single.get('startup_terminal'):
             headline, style = rid + ' restart needs attention.', 'warn'

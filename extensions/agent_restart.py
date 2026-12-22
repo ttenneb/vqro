@@ -20,8 +20,9 @@ LIMIT = 128
 
 
 class AgentRestarts:
-    def __init__(self, ext, *, asynchronous=True, executor=None):
+    def __init__(self, ext, *, asynchronous=True, executor=None, publish_resource=None):
         self.ext, self.asynchronous = ext, asynchronous
+        self.publish_resource = publish_resource
         self.executor = executor or self.restart_one
         self.jobs, self.blocked = {}, set()
         self.reservations, self.block_owners = {}, {}
@@ -738,6 +739,21 @@ class AgentRestarts:
             self.cancel_unstarted(row)
         return self.report({'job': job['job']})
 
+    def pane_warning(self, rid):
+        """Live restart status, not another binding transaction or transcript block."""
+        with self.lock:
+            match = next(((job_id, copy.deepcopy(row)) for job_id, job in reversed(list(self.jobs.items()))
+                          for row in job['agents'] if row.get('agent') == rid and row.get('remaining_views')), None)
+        if match is None:
+            return []
+        job_id, row = match
+        count = len(row['remaining_views'])
+        return [{'id': 'agents:' + row['resource'] + ':restart', 'type': 'text', 'focusable': True,
+                 'display_hint': 'status', 'style': 'warn', 'text': row['binding_notice'],
+                 'short': str(count) + (' pane' if count == 1 else ' panes') + ' on old agent',
+                 'expanded': False, 'children': [{'text': 'Details', 'command': 'agents.restart.report',
+                                                'args': {'job': job_id, 'details': True}}]}]
+
     def pending_panel(self, rid):
         with self.lock:
             match = next(((job_id, copy.deepcopy(row)) for job_id, job in reversed(list(self.jobs.items()))
@@ -819,6 +835,13 @@ class AgentRestarts:
                                   'args': {'job': job_id, 'resource': row['resource']}})
         items.append({'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}})
         self.ext.publish('agents-restart-report', compact_panel(job, items))
+        if self.publish_resource:
+            for row in job['agents']:
+                if row.get('remaining_views') and row.get('agent'):
+                    try:
+                        self.publish_resource(row['agent'])
+                    except Exception as error:
+                        self.ext.log('Restart pane status publication unconfirmed:', str(error))
         return job
 
     def publish_details(self, job_id):
@@ -833,6 +856,8 @@ class AgentRestarts:
                           + (' — ' + row['reason'] if row.get('reason') else '')})
             if row.get('pane_choice'):
                 items.append({'type':'text','text':row['pane_choice']})
+            if row.get('remaining_views'):
+                items.append({'type': 'text', 'text': 'Panes still showing the old agent: ' + ', '.join(row['remaining_views'])})
             if 'stop_requested' in row or row.get('stopped'):
                 items.append({'type': 'text', 'text': 'Stop reply: ' + row.get('stop_reply', 'not observed')
                     + '; old native exit: ' + ('observed ' + str(row.get('old_exit', {})) if row.get('stopped') else 'not confirmed')

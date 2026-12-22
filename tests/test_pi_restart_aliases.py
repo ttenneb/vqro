@@ -159,6 +159,52 @@ class RestartAliases(unittest.TestCase):
         self.assertEqual(len(attempts), 1)
         self.assertEqual(sum(method == 'fake.launch' for method, _ in case.ext.calls), 1)
 
+    def test_alias_added_after_final_scan_is_disclosed_without_whole_set_success(self):
+        case = self.case(); original = case.ext.apply
+        def concurrent(ops, note, **kwargs):
+            if note.startswith('pi: exact-session restart'):
+                case.ext.entries['view/late'] = copy.deepcopy(case.ext.entries['view/alias'])
+            return original(ops, note, **kwargs)
+        case.ext.apply = concurrent
+        result = case.execute(case.prepare()['ticket'])
+        self.assertTrue(result['resumed'])
+        self.assertFalse(result['bound'])
+        self.assertTrue(result['bindings_committed'])
+        self.assertEqual(result['remaining_views'], ['late'])
+        self.assertIn('1 other pane still shows the old agent', result['final_message'])
+        self.assertEqual(case.ext.value('view/pane')['resource'], 'new')
+        self.assertEqual(case.ext.value('view/late')['resource'], 'old')
+        from agent_restart import AgentRestarts
+        from agents import Agents
+        refreshed = []
+        driver = AgentRestarts(case.ext, asynchronous=False, publish_resource=refreshed.append)
+        driver.jobs['race'] = {'job': 'race', 'state': 'confirmed', 'agents': [dict(result, label='Original')]}
+        driver.publish('race')
+        self.assertEqual(refreshed, ['new'])
+        panel = Agents.binding_content({'items': [{'text': 'Original reply'}]}, {'resource': 'new'}, driver)
+        self.assertEqual(panel['items'][0]['text'], 'Original reply')
+        status = panel['items'][-1]
+        self.assertEqual(status['display_hint'], 'status')
+        self.assertEqual(status['short'], '1 pane on old agent')
+        self.assertFalse(status['expanded'])
+        self.assertNotIn('late', status['text'])
+        self.assertEqual(status['children'][0]['text'], 'Details')
+        driver.publish_details('race')
+        self.assertIn('Panes still showing the old agent: late', str(case.ext.live['agents-restart-details']))
+
+    def test_clean_affected_layout_is_fenced_against_a_late_ended_hint(self):
+        case = self.case(); original = case.ext.apply
+        def concurrent(ops, note, **kwargs):
+            if note.startswith('pi: exact-session restart'):
+                case.ext.entries['layout/main']['value']['tabs'][1]['state'] = 'ended'
+                case.ext.entries['layout/main']['version'] += 1
+            return original(ops, note, **kwargs)
+        case.ext.apply = concurrent
+        result = case.execute(case.prepare()['ticket'])
+        self.assertFalse(result['bound'])
+        self.assertEqual(case.ext.value('view/pane')['resource'], 'old')
+        self.assertEqual(case.ext.value('view/alias')['resource'], 'old')
+
     def test_lost_apply_reply_reads_back_whole_set_without_replaying(self):
         case = self.case(); original = case.ext.apply
         def lost(ops, note, **kwargs):

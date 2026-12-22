@@ -122,6 +122,8 @@ def operations(ext, plan, record, presentation):
             clear(root)
             if root != row['value']:
                 ops.append({'op': 'set', 'key': key, 'expect': row['version'], 'value': root})
+            elif targets.intersection(views_in(root)):
+                preconditions.append({'key': key, 'expect': row['version']})
     return ops, preconditions
 
 
@@ -134,5 +136,13 @@ def readback(ext, plan):
         current = ext.vqro.call('workspace.get', {'key': proof['key']})
         if current is None or digest(current.get('value')) != proof['digest']:
             return False
-    return all(ext.vqro.call('workspace.get', {'key': fence['key']}) is None
+    return all(((ext.vqro.call('workspace.get', {'key': fence['key']}) or {}).get('version', 0) == fence['expect'])
                for fence in plan.get('binding_preconditions', []))
+
+
+def remaining(ext, source):
+    """Disclose post-cut additions; observation is not a binding-set lock."""
+    ext.fresh()
+    with ext.cache_lock:
+        return sorted(key[5:] for key, row in ext.entries.items() if key.startswith('view/')
+                      and isinstance(row.get('value'), dict) and row['value'].get('resource') == source['id'])
