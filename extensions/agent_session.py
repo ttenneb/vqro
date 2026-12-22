@@ -3,7 +3,7 @@ import re
 
 from vqro_display import label, plain
 from vqro_ext import VqroError
-from vqro_views import ended
+from vqro_command_args import context_fields
 
 # Keep exact values (including the copy payload) within a bounded derived panel.
 FIELD_BYTES = 64 * 1024
@@ -56,8 +56,49 @@ class AgentSessions:
     def is_pi(self, resource):
         if mapping(resource.get('status')).get('app') == 'pi':
             return True
+        provider = mapping(self.ext.providers.get(resource.get('provider')))
+        if mapping(provider.get('software')).get('name') == 'vqro-bridge-pi':
+            return True
         startup = self.agents.invocation_inventory(resource)[2]
         return mapping(startup.get('runtime')).get('name') == 'Pi'
+
+    def saved_resource(self, rid):
+        records = [mapping(row.get('value')) for key, row in sorted(self.ext.entries.items())
+                   if key.startswith('doc/agent-restore/views/') and mapping(row.get('value')).get('resource') == rid]
+        if not records:
+            return None
+        sessions = [facts({'data': {'agent': {'session': record.get('session')}}}) for record in records]
+        if not any(sessions[0].values()) or any((s['id'], s['file']) != (sessions[0]['id'], sessions[0]['file']) for s in sessions):
+            return None
+        record = records[0]
+        # Display-only saved facts: no lifecycle inference, launch or execution authority.
+        return {'id': rid, 'kind': 'agent', 'state': 'unknown', 'available': False, '_saved_session': True,
+                'name': record.get('title'), 'status': {'app': 'pi'} if record.get('runtime') == 'pi' else {},
+                'data': {'agent': {'session': record.get('session')}}}
+
+    def resource(self, args):
+        try:
+            return self.agents.agent(args, inspect=True)
+        except VqroError as error:
+            if error.kind not in ('conflict', 'unavailable'):
+                raise
+            context = context_fields(args)
+            rid = args.get('resource') or context.get('resource')
+            target = context.get('view')
+            if isinstance(target, str):
+                current = mapping(self.ext.vqro.call('workspace.get', {'key': 'view/' + target})).get('value')
+                if isinstance(current, dict) and current.get('owner') == 'agents' and current.get('resource') and current.get('publication_paused') is not True:
+                    rid = current['resource']
+                elif context.get('resource_kind') == 'agent' or target.startswith('agents-r'):
+                    raise error
+            saved = self.saved_resource(rid)
+            if saved is None:
+                raise error
+            return saved
+
+    def gone_rows(self, rid):
+        saved = self.saved_resource(rid)
+        return [settings_row(saved)] if saved else []
 
     def panel(self, resource):
         session = facts(resource)
@@ -65,10 +106,12 @@ class AgentSessions:
         if mismatch(session):
             items.append({'type': 'text', 'style': 'dim',
                           'text': "File name doesn't match the session id (forked or continued session)"})
-        if self.is_pi(resource) and not ended(resource):
+        if self.is_pi(resource):
             items.append({'type': 'text', 'style': 'dim',
-                          'text': 'Open in Pi after stopping this agent (one writer per session)'})
-        if not resource.get('available'):
+                          'text': 'Open in Pi is not offered: safe single-writer opening is not available yet.'})
+        if resource.get('_saved_session'):
+            items.append({'type': 'text', 'style': 'dim', 'text': 'Saved reported details; the live endpoint is gone.'})
+        elif not resource.get('available'):
             items.append({'type': 'text', 'style': 'dim', 'text': 'Agent unavailable; reported details may be stale.'})
         details = [{'type': 'text', 'wrap': True, 'text': 'Session id: ' + plain(session['id'] or 'not reported')},
                    {'type': 'text', 'wrap': True, 'text': 'File: ' + plain(session['file'] or 'not reported')}]
@@ -81,7 +124,7 @@ class AgentSessions:
 
     def show(self, args):
         self.ext.fresh()
-        resource = self.agents.agent(args, inspect=True)
+        resource = self.resource(args)
         self.opened.add(resource['id'])
         target = 'agents-session-' + resource['id']
         self.agents.publish(target, self.panel(resource))
@@ -92,7 +135,7 @@ class AgentSessions:
         if not isinstance(value, str) or not (value == '/session' or value.startswith('/session ')):
             return None
         self.ext.fresh()
-        resource = self.agents.agent(args, inspect=True)
+        resource = self.resource(args)
         if not self.is_pi(resource):
             return None
         if value[len('/session'):].strip():
@@ -100,13 +143,13 @@ class AgentSessions:
         return self.show(args)
 
     def event(self, kind, event):
-        if kind not in ('resource', 'resource.removed', 'provider', 'missed'):
+        if kind not in ('entries', 'resource', 'resource.removed', 'provider', 'missed'):
             return
         changed = event.get('id') if kind in ('resource', 'resource.removed') else None
         for rid in tuple(self.opened):
             if changed and rid != changed:
                 continue
-            resource = self.ext.resources.get(rid)
+            resource = self.ext.resources.get(rid) or self.saved_resource(rid)
             content = self.panel(resource) if resource else {'items': [{'type': 'text', 'text': 'Agent is gone; session no longer reported.'}]}
             self.agents.publish('agents-session-' + rid, content)
             if resource is None:

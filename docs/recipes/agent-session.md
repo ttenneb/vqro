@@ -17,5 +17,12 @@ The Pi bridge reports `data.agent.session.native.file`. Codex currently reports 
 but no native file; Claude reports its native session id without this file field. The generic panel shows
 **File: not reported** and omits Copy path in those cases. No runtime filename convention is invented.
 
+Saved reported Session details and Copy path remain accessible after the endpoint disappears, and after an
+extension/core restart. They are historical metadata, not evidence that a runtime has ended or a file is unowned.
+
+**Open in Pi is omitted:** safe single-writer opening is not available yet. The independent interactive/restore
+launch paths need shared dispatch protection; session inspection does not add a launch action, native END cache,
+claim or lifecycle inference. The panel says so explicitly. Do not infer that copying a path grants ownership.
+
 Export is omitted: installed Pi0.87's native CLI export can rewrite an empty input session while returning
 success. It is not a universally read-only operation. Session inspection itself never opens native files.

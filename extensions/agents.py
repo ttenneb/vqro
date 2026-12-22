@@ -3493,6 +3493,14 @@ class Agents:
                    if key.startswith('view/') and isinstance(entry.get('value'), dict)
                    and entry['value'].get('owner') == 'agents'
                    and (entry['value'].get('agent_binding') is True or entry['value'].get('publication_paused') is True)}
+        for key, row in self.ext.entries.items():
+            saved = row.get('value')
+            if not key.startswith('doc/agent-restore/views/') or not isinstance(saved, dict):
+                continue
+            rid = saved.get('resource')
+            if isinstance(rid, str) and 0 < len(rid) <= 128 and rid.isprintable() and agent_session.reported({'data': {'agent': {'session': saved.get('session')}}}):
+                entries['view/agents-session-' + rid] = {'kind': 'panel', 'title': 'Session ' + label(rid, 128),
+                    'items': [{'type': 'text', 'text': 'Saved session details are loading.'}]}
         for r in list(self.ext.resources.values()) if resources is None else resources:
             if r.get("kind") != "agent":
                 continue
@@ -3545,7 +3553,8 @@ class Agents:
                         rid = next((key[len(prefix):] for prefix in OWNED_PREFIXES if key.startswith(prefix)), "")
                         orphan = rid.startswith("r") and rid[1:].isascii() and rid[1:].isdigit() and rid not in self.ext.resources
                         if ((key.startswith("menu/agents.r") and key not in entries)
-                                or (orphan and key[5:] not in shown)):
+                                or (orphan and key[5:] not in shown
+                                    and not (key.startswith('view/agents-session-') and key in entries))):
                             stale.append(key)
                     ops = [{"op": "delete", "key": key, "expect": self.ext.version(key)} for key in stale]
                 if stale:
@@ -3722,7 +3731,7 @@ class Agents:
             restarts = getattr(self, 'restarts', None)
             pending = restarts.pending_panel(rid) if restarts is not None else None
             self.publish(view(rid), pending or {"items": [{"type": "text", "style": "warn",
-                "text": "This agent is no longer connected. You can close this tab."}]})
+                "text": "This agent is no longer connected. You can close this tab."}, *self.sessions.gone_rows(rid)]})
 
     def publish_panels(self, resources=None):
         if resources is None:
