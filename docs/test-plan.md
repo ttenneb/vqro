@@ -65,8 +65,9 @@ listed); state-schema rollback; late crash 30 s after load (crash budget); 5 s s
   cannot start);
 - `e2e-upgrade`: the real installer first installs `VQRO_UPGRADE_BASE` into a private HOME, then upgrades
   a synthetic persisted workspace with 15 fake Pi agents, shells, ordinary nested tabs, two workspaces and an
-  old paused panel. Both real clients must keep every composer visible/editable at 160×45 and 120×35; declared
-  extension health, defaults, user Off, saved choices and a second restart are checked. This step runs alone
+  old paused panel. Rust retains its full composer matrix; OpenTUI uses one input/typing smoke case by default.
+  The full OpenTUI composer matrix at 160×45 and 120×35 runs in nightly instead. Declared extension health,
+  defaults, user Off, saved choices and a second restart are checked. This step runs alone
   because base/candidate release builds share the gate target. It requires existing matching OpenTUI dependencies
   (`VQRO_UPGRADE_OPENTUI_MODULES` may name their `node_modules`) and never reads the live install to infer a base.
   See `research/upgrade-gate.md` for direct historical RED/GREEN runs and isolation boundaries;
@@ -91,11 +92,18 @@ exactly these 11 moved steps (and the usual scoped leftover check):
 - `scale-harness`, `e2e-tui-scale-budgets`, `e2e-scale-herdr`, `history-budget`;
 - `opt-in:core_storm`, `opt-in:fd_lifecycle`, `e2e-close-confirm-opentui`.
 
-Full drops only those 11. Full and nightly together preserve the previous full step set, counting their shared
-quick/build prerequisites and cleanup once; `tests/test_check.py` freezes and checks the exact sets. Nightly uses receipt kind
+Nightly additionally runs `e2e-upgrade-opentui-matrix`: the same isolated upgrade harness with explicit
+`--opentui-matrix full`, selected target and a distinct `upgrade-opentui-matrix-receipt.json`. Like full's
+`e2e-upgrade` smoke, it runs in the serial sensitive phase because base/candidate release builds share the target.
+It requires explicit `VQRO_UPGRADE_BASE` and existing matching OpenTUI dependencies
+(`VQRO_UPGRADE_OPENTUI_MODULES` may name their `node_modules`); optional `VQRO_UPGRADE_SCRATCH` keeps the same meaning. No live installation is consulted or dependency installed.
+
+Full drops only those 11. Full and nightly together preserve the previous full step set plus this new matrix step,
+counting their shared quick/build prerequisites and cleanup once; `tests/test_check.py` freezes the exact sets.
+The matrix step is excluded from full, quick and timing. Nightly uses receipt kind
 `vqro.nightly-check-receipt` (mode `nightly`), not a release acceptance receipt. It uses the same build-first scheduler,
 external gate-slot admission/target lock and isolated sensitive phase; no admission policy changes. It needs existing
-matching OpenTUI dependencies for close-confirm. Quick and the prebuilt-only `timing` mode are unchanged.
+matching OpenTUI dependencies for close-confirm and the upgrade matrix. Quick and the prebuilt-only `timing` mode are unchanged.
 See `research/timing-gates.md` for timing admission and grading.
 
 Every step runs under `env -i` with private paths and never touches a live vqro, hc or tmux. It prints a PASS/FAIL

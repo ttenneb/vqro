@@ -513,7 +513,10 @@ class UpgradeTests(unittest.TestCase):
         source = (upgrade.REPO / 'scripts/check.sh').read_text()
         registration = source.index('  step e2e-upgrade ')
         self.assertLess(source.index('if [ "$MODE" = full ]; then', source.index('step opentui-model')), registration)
-        self.assertIn('e2e-agents-ui|e2e-upgrade) return 0', source)
+        sensitive = source[source.index('sensitive() {'):source.index('\nBUILD_STEP=')]
+        for name in ('e2e-upgrade', 'e2e-upgrade-opentui-matrix'):
+            self.assertTrue(any(name in line.split(')')[0].strip().split('|')
+                                for line in sensitive.splitlines() if ') return 0' in line), name)
         self.assertIn('VQRO_UPGRADE_BASE="${VQRO_UPGRADE_BASE:-}"', source)
         self.assertIn('"VQRO_UPGRADE_BASE"', (upgrade.REPO / 'scripts/check_lifetime.py').read_text())
 

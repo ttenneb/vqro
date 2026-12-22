@@ -21,7 +21,7 @@ fi
 #   scripts/check.sh quick   licence policy/notices + cargo build (zero warnings) + cargo test + Python unittests
 #   scripts/check.sh full    quick + release e2e/opt-in suites, all Pi checks, upgrade and one OpenTUI smoke
 #   scripts/check.sh nightly quick + testing-extension suites, scale/perf budgets, core_storm,
-#                            fd_lifecycle and OpenTUI close-confirm (D31); its own non-release receipt kind
+#                            fd_lifecycle, OpenTUI close-confirm and the full upgrade matrix; non-release receipt kind
 #                            All modes retain the scoped leftover check; full + nightly omit no old full step.
 #   scripts/check.sh timing  only TUI scale, scale harness and bridge memory; strict budget grading,
 #                            using prebuilt release vqro and an explicit VQRO_SCALE_TEST_EXE
@@ -33,7 +33,7 @@ fi
 # never PASS; skips are non-failing and listed explicitly in the table, summary and receipt.
 # Recorded kernel suspend requests or uncertain evidence invalidate observations (79), separately from product
 # FAIL (1) or SKIP (77). Request accounting is not proof of hardware residency; clocks remain independent evidence.
-# Full also requires VQRO_UPGRADE_BASE=<previous installed commit> and matching existing OpenTUI
+# Full and nightly require VQRO_UPGRADE_BASE=<previous installed commit> and matching existing OpenTUI
 # dependencies (VQRO_UPGRADE_OPENTUI_MODULES can name their node_modules). No live install is read.
 # Needs: cargo, python3, Bash 4.4+; Linux full/nightly harnesses pin /usr/bin/tmux 3.7b
 # and ~/.local/bin/herdr-core. Non-Linux skips are recorded, never PASS.
@@ -199,7 +199,7 @@ platform_skip_reason() {
     systemd-supervision) echo 'systemd supervision requires Linux' ;;
     opt-in:tmux|opt-in:tmux_provider|opt-in:undo_attribution|opt-in:provider_wire)
       echo 'pinned /usr/bin/tmux harness requires Linux' ;;
-    opt-in:herdr_provider|opt-in:fd_lifecycle|opt-in:accept_limits|e2e-providers|e2e-rex|e2e-tui-providers|e2e-tui-paste-dropdown|e2e-tui-sidebar-tree|e2e-tui-pick-search|e2e-tui-keys|e2e-tui-pane-basics|e2e-same-setup|e2e-tui-workspaces|e2e-scale-herdr|e2e-text-client|e2e-opentui|e2e-tui-smoke|e2e-item-streams|e2e-upgrade)
+    opt-in:herdr_provider|opt-in:fd_lifecycle|opt-in:accept_limits|e2e-providers|e2e-rex|e2e-tui-providers|e2e-tui-paste-dropdown|e2e-tui-sidebar-tree|e2e-tui-pick-search|e2e-tui-keys|e2e-tui-pane-basics|e2e-same-setup|e2e-tui-workspaces|e2e-scale-herdr|e2e-text-client|e2e-opentui|e2e-tui-smoke|e2e-item-streams|e2e-upgrade|e2e-upgrade-opentui-matrix)
       echo 'harness requires Linux /proc and/or pinned /usr/bin/tmux' ;;
     e2e-pi-provider|e2e-pi-rust-default|e2e-agents-ui|e2e-codex-launcher|e2e-claude-launcher|e2e-claude-restart|e2e-agent-stop)
       echo 'private Linux namespaces and /proc are required' ;;
@@ -266,7 +266,7 @@ sensitive() {
     # agents-ui keeps 1.3 MB of padding in the workspace rewritten with history on each layout/config commit.
     # Ordinary providers/stop and two-root same-setup lack those repeated cohorts or large-state amplification.
     # Upgrade also replaces this target's release-package artifacts; never overlap sibling build/test steps.
-    e2e-coordination-review|e2e-testing-unit|e2e-testing-integration|e2e-testing-finish-gate|e2e-agents-ui|e2e-upgrade) return 0 ;;
+    e2e-coordination-review|e2e-testing-unit|e2e-testing-integration|e2e-testing-finish-gate|e2e-agents-ui|e2e-upgrade|e2e-upgrade-opentui-matrix) return 0 ;;
     # The default Rust suite includes the inventory core-lock hold-time assertion too.
     cargo-test|history-budget|scale-harness|e2e-testing-perf|e2e-tui-scale-budgets|e2e-sidebar-scale|e2e-item-streams|pi-bridge-memory|opt-in:core_storm|opt-in:accept_limits|opt-in:fd_lifecycle|e2e-scale-herdr) return 0 ;;
     *) return 1 ;;
@@ -531,6 +531,11 @@ if [ "$MODE" = full ] || [ "$MODE" = timing ]; then
   if [ "$MODE" = full ]; then step e2e-item-streams item_streams; fi
 fi
 if [ "$MODE" = nightly ]; then
+  # Same isolated base/candidate builds as the release smoke, with the full OpenTUI matrix.
+  step e2e-upgrade-opentui-matrix "${CARGO[@]}" VQRO_UPGRADE_BASE="${VQRO_UPGRADE_BASE:-}" \
+    VQRO_UPGRADE_OPENTUI_MODULES="${VQRO_UPGRADE_OPENTUI_MODULES:-}" \
+    VQRO_UPGRADE_SCRATCH="${VQRO_UPGRADE_SCRATCH:-}" \
+    python3 tests/e2e_upgrade.py --target "$TARGET" --receipt "$LOGS/upgrade-opentui-matrix-receipt.json" --opentui-matrix full
   for suite in core_storm fd_lifecycle; do step "opt-in:$suite" opt_in "$suite"; done
   step history-budget history_budget
   step e2e-testing-unit "${CLEAN[@]}" CARGO_TARGET_DIR="$TARGET" python3 tests/e2e_testing_unit.py

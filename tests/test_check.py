@@ -24,7 +24,7 @@ SCHEDULER = SOURCE[SOURCE.index("# Registration order"):SOURCE.index("sensitive(
 MODEL = SOURCE[SOURCE.index("opentui_model() {"):SOURCE.index("\nstep opentui-model")]
 RUNNER = SOURCE[SOURCE.index("# Registration order"):SOURCE.index("\nno_warnings()")]
 DURABILITY_SUITES = ('e2e-coordination-review', 'e2e-testing-unit', 'e2e-testing-integration',
-                     'e2e-testing-finish-gate', 'e2e-agents-ui', 'e2e-upgrade')
+                     'e2e-testing-finish-gate', 'e2e-agents-ui', 'e2e-upgrade', 'e2e-upgrade-opentui-matrix')
 
 
 def select_bash(path=None, initial='/bin/bash'):
@@ -812,9 +812,46 @@ else:
         full, nightly = self.registered_steps('full'), self.registered_steps('nightly')
         self.assertEqual(self.registered_steps('quick'), quick)
         self.assertEqual(full, before - moved)
-        self.assertEqual(nightly, quick | moved)
-        self.assertEqual(full | nightly, before)
+        added = {'e2e-upgrade-opentui-matrix'}
+        self.assertEqual(nightly, quick | moved | added)
+        self.assertEqual(full | nightly, before | added)
         self.assertEqual(full & nightly, quick)
+
+    def test_upgrade_full_matrix_is_nightly_only_with_private_build_environment_and_distinct_receipt(self):
+        registration = SOURCE[SOURCE.index('BEFORE=$(snapshot'):SOURCE.index('\nrun_steps\nsleep 2')]
+        for mode in ('quick', 'full', 'nightly', 'timing'):
+            with self.subTest(mode=mode):
+                body = '\n'.join(['set -u', f'MODE={mode}', 'RUN=fixture',
+                    'TARGET="target with spaces"; LOGS="logs with spaces"',
+                    'VQRO_UPGRADE_BASE="base pin"; VQRO_UPGRADE_OPENTUI_MODULES="modules with spaces"',
+                    'VQRO_UPGRADE_SCRATCH="scratch with spaces"',
+                    'CARGO=(env -i HOME=fixture PATH=/fixture "CARGO_TARGET_DIR=$TARGET")',
+                    'CLEAN=()', 'snapshot() { :; }',
+                    'step() { printf "%s\\t" "$@"; printf "\\n"; }', registration])
+                result = subprocess.run([BASH, '-c', body], env=self.env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows = [line.rstrip('\t').split('\t') for line in result.stdout.splitlines()
+                        if line.startswith('e2e-upgrade\t') or line.startswith('e2e-upgrade-opentui-matrix\t')]
+                if mode in ('quick', 'timing'):
+                    self.assertEqual(rows, [])
+                    continue
+                name = 'e2e-upgrade-opentui-matrix' if mode == 'nightly' else 'e2e-upgrade'
+                receipt = 'upgrade-opentui-matrix-receipt.json' if mode == 'nightly' else 'upgrade-receipt.json'
+                expected = [name, 'env', '-i', 'HOME=fixture', 'PATH=/fixture',
+                    'CARGO_TARGET_DIR=target with spaces', 'VQRO_UPGRADE_BASE=base pin',
+                    'VQRO_UPGRADE_OPENTUI_MODULES=modules with spaces',
+                    'VQRO_UPGRADE_SCRATCH=scratch with spaces', 'python3', 'tests/e2e_upgrade.py',
+                    '--target', 'target with spaces', '--receipt', 'logs with spaces/' + receipt]
+                if mode == 'nightly':
+                    expected.extend(['--opentui-matrix', 'full'])
+                self.assertEqual(rows, [expected])
+
+    def test_upgrade_full_matrix_uses_existing_linux_skip_classification(self):
+        body = 'CHECK_SYSTEM=Darwin\n' + shell_function('platform_skip_reason') + '\n' + \
+               'platform_skip_reason e2e-upgrade-opentui-matrix'
+        result = subprocess.run([BASH, '-c', body], env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'harness requires Linux /proc and/or pinned /usr/bin/tmux')
 
     def test_nightly_cli_is_accepted_without_changing_invalid_mode_rejection(self):
         validation = SOURCE[SOURCE.index('MODE=${1:-quick}'):SOURCE.index('# Full gates share')]
