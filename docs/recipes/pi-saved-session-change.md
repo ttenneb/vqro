@@ -9,6 +9,18 @@ normal own appends and tree navigation do not imply another writer.
 
 New ordinary prompt, steer and follow-up admissions are fenced by the native
 input hook. The bridge and Agents extension also refuse known-fenced unsent work.
+Adapter-owned requests carry revocable tokens through the real native writer:
+the latch revokes only still-QUEUED writes, using the same atomic boundary as the
+writer. Setters, session controls, compaction and extension slash commands bypass
+Pi's input hook, so their final writer check also freshly compares bounded saved
+bytes with the last positive native validation. A changed/unavailable sample
+rejects the unwritten request; it does not retry it or infer fresh native context.
+The private sample fingerprint is not resource/owner/writer authority or published
+in workspace facts. No native RPC is issued inside the writer's validation cut.
+Read-only observations and existing explicit interrupt/guarded-Restart controls
+remain available. Other unwritten mutations, including queue clearing, stay fenced;
+the detector never invokes those effects automatically. A managed launch waits
+for positively reported native guard metadata rather than assuming it loaded.
 Previously acknowledged, unknown or started native work remains owned by Pi:
 **nothing stops, clears, releases or replays it.** The public hook reports only
 current pending state, not the queue count before a past file change; that count

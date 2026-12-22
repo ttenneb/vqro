@@ -1,0 +1,176 @@
+//! Pi policy for adapter-owned UNSENT requests. Native/WRITING work is never revoked.
+use std::{fs::{File,OpenOptions},io::{Read,Seek,SeekFrom},sync::{Arc,Mutex}};
+use serde_json::Value;
+use sha2::{Digest,Sha256};
+use vqro::native_process::{Error,Event,WriteGuard,WriteToken};
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Binding{id:String,file:Option<String>}
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum Sample{Missing,Bytes{size:u64,digest:String}}
+#[derive(Clone)]
+struct Report{binding:Binding,state:String,sample:Option<Sample>}
+#[derive(Default)]
+struct State{binding:Option<Binding>,report:Option<Report>,sample:Option<Sample>,seen:bool,latched:bool,revision:u64,tokens:Vec<WriteToken>}
+pub(super) struct Guard{required:bool,state:Mutex<State>}
+fn error(kind:&'static str,message:&str)->Error{Error{kind,message:message.into(),may_have_acted:false}}
+fn text(value:&Value,limit:usize)->Option<String>{value.as_str().filter(|s|!s.is_empty() && s.len()<=limit).map(str::to_owned)}
+fn safe(command:&str,args:&Value)->bool{
+    matches!(command,"get_state"|"get_commands"|"get_available_models"|"get_available_thinking_levels"|"get_session_stats"|"abort")
+        || command=="prompt" && args["message"].as_str().is_some_and(|message|
+            message.starts_with("/vqro-restart-quiesce ") || message.starts_with("/vqro-account-quiesce ")
+            || message=="/vqro-saved-session-check-v1")
+}
+fn revoke(state:&mut State){
+    // Revoke each token before exposing the latch/binding change. The writer's
+    // same QUEUED->WRITING CAS decides which side won; writing work stays unknown.
+    for token in &state.tokens{token.cancel_before_write();}
+    state.tokens.retain(WriteToken::pending);
+}
+impl Guard{
+    pub fn new(required:bool)->Arc<Self>{Arc::new(Self{required,state:Mutex::new(State::default())})}
+    pub fn observe(&self,event:&Event){
+        let Event::Record(record)=event else{return;};
+        let mut state=self.state.lock().unwrap();
+        if record["type"]=="response" && record["command"]=="get_state" && record["success"]==true{
+            let binding=text(&record["data"]["sessionId"],256).and_then(|id|{
+                let file=if record["data"]["sessionFile"].is_null(){None}else{Some(text(&record["data"]["sessionFile"],4096)?)};
+                Some(Binding{id,file})
+            });
+            if binding!=state.binding{revoke(&mut state);state.binding=binding;state.sample=None;state.revision=state.revision.wrapping_add(1);}
+        }else if record["type"]=="extension_ui_request" && record["method"]=="setStatus" && record["statusKey"]=="vqro.saved-session.v1"{
+            let Some(raw)=record["statusText"].as_str().filter(|raw|raw.len()<=8192)else{return;};
+            let Ok(value)=serde_json::from_str::<Value>(raw)else{return;};
+            if value["v"]!=1{return;}
+            let Some(id)=text(&value["session"],256)else{return;};
+            let binding=Binding{id,file:text(&value["file"],4096)};
+            let sample=if value["saved_sample"]["missing"]==true{Some(Sample::Missing)}else{
+                value["saved_sample"]["bytes"].as_u64().zip(value["saved_sample"]["digest"].as_str()
+                    .filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())))
+                    .map(|(size,digest)|Sample::Bytes{size,digest:digest.to_owned()})};
+            state.report=Some(Report{binding,state:value["state"].as_str().unwrap_or("unconfirmed").into(),sample});
+        }
+        let Some(report)=state.report.clone().filter(|r|Some(&r.binding)==state.binding.as_ref())else{return;};
+        state.seen=true;
+        if report.state!="current" && report.state!="pending"{
+            revoke(&mut state);state.latched=true;state.revision=state.revision.wrapping_add(1);
+        }else if !state.latched && report.state=="current" && state.sample!=report.sample{
+            state.sample=report.sample;state.revision=state.revision.wrapping_add(1);
+        }
+    }
+    pub fn prepare(self:&Arc<Self>,command:&str,args:&Value)->Result<Option<WriteGuard>,Error>{
+        if safe(command,args){return Ok(None);}
+        let mut state=self.state.lock().unwrap();
+        if state.latched{return Err(error("conflict","Saved session guard is latched; nothing written. Use guarded Restart."));}
+        state.tokens.retain(WriteToken::pending);
+        if state.tokens.len()>=32{return Err(error("overloaded","saved-session request guard bound; nothing written"));}
+        let token=WriteToken::new();state.tokens.push(token.clone());
+        let binding=state.binding.clone();let guard=self.clone();
+        // Ordinary native inputs have their own final public input hook. Slash
+        // commands/setters/session/compact bypass it and need the fresh file cut.
+        let input=matches!(command,"steer"|"follow_up") || command=="prompt" && args["message"].as_str().is_some_and(|text|!text.starts_with('/'));
+        Ok(Some(WriteGuard{token,check:Arc::new(move||{
+            let guard=guard.clone();let binding=binding.clone();Box::pin(async move{guard.check(binding,!input).await})
+        })}))
+    }
+    async fn check(&self,expected:Option<Binding>,fresh:bool)->Result<(),Error>{
+        let (binding,sample,revision)={
+            let state=self.state.lock().unwrap();
+            if state.latched{return Err(error("conflict","Saved session guard latched before native write"));}
+            if !self.required && !state.seen{return Ok(());} // No feature claimed for an old/unmanaged integration.
+            if expected!=state.binding{return Err(error("conflict","native binding changed before write"));}
+            let binding=state.binding.clone().ok_or_else(||error("unavailable","native session identity not yet observed"))?;
+            if self.required && !state.seen{return Err(error("unavailable","managed native saved-session guard is not yet observed; nothing written"));}
+            if binding.file.is_none(){return Ok(());}
+            if !fresh && state.seen{return Ok(());}
+            let sample=state.sample.clone().ok_or_else(||error("unavailable","native saved-session validation is not ready; nothing written"))?;
+            (binding,sample,state.revision)
+        };
+        let selected=binding.clone();
+        let observed=tokio::time::timeout(std::time::Duration::from_millis(750),tokio::task::spawn_blocking(move||sample_file(&selected)))
+            .await.ok().and_then(Result::ok).flatten().ok_or_else(||error("unavailable","fresh bounded saved-session check failed; nothing written"))?;
+        let state=self.state.lock().unwrap();
+        if state.latched{return Err(error("conflict","Saved session guard latched during validation; nothing written"));}
+        if state.revision!=revision || state.binding.as_ref()!=Some(&binding) || observed!=sample{
+            return Err(error("busy","saved file changed since native validation; nothing written"));
+        }
+        Ok(())
+    }
+}
+fn sample_file(binding:&Binding)->Option<Sample>{
+    let path=binding.file.as_ref()?;
+    let info=match std::fs::metadata(path){Ok(info)=>info,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Some(Sample::Missing),_=>return None};
+    if !info.is_file(){return None;}
+    let mut options=OpenOptions::new();options.read(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.custom_flags(libc::O_NONBLOCK);}
+    let mut file:File=options.open(path).ok()?;let before=file.metadata().ok()?;
+    if !before.is_file() || before.len()!=info.len() || before.modified().ok()!=info.modified().ok(){return None;}
+    let size=before.len();let mut header=Vec::new();(&mut file).take(4096).read_to_end(&mut header).ok()?;
+    let meta:Value=serde_json::from_slice(header.split(|b|*b==b'\n').next()?).ok()?;
+    if meta["type"]!="session" || meta["version"]!=3 || meta["id"]!=binding.id{return None;}
+    let start=size.saturating_sub(512*1024);file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail=Vec::new();(&mut file).take(size-start).read_to_end(&mut tail).ok()?;
+    if tail.len() as u64!=size-start{return None;}
+    let after=file.metadata().ok()?;let current=std::fs::metadata(path).ok()?;
+    if after.len()!=size || current.len()!=size || after.modified().ok()!=before.modified().ok() || current.modified().ok()!=before.modified().ok(){return None;}
+    let mut hash=Sha256::new();hash.update(format!("{size}\n"));hash.update(header);hash.update(tail);
+    Some(Sample::Bytes{size,digest:format!("{:x}",hash.finalize())})
+}
+
+#[cfg(test)]mod tests{
+    use super::*;use serde_json::json;
+    fn fixture()->(tempfile::TempDir,Arc<Guard>,Binding){
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("saved.jsonl");
+        let id="00000000-0000-4000-8000-000000000112";
+        std::fs::write(&path,format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\"}}\n")).unwrap();
+        let binding=Binding{id:id.into(),file:Some(path.to_string_lossy().into_owned())};
+        let guard=Guard::new(true);
+        guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,
+            "data":{"sessionId":id,"sessionFile":binding.file}})));
+        current(&guard,&binding);(root,guard,binding)
+    }
+    fn current(guard:&Guard,binding:&Binding){
+        let Sample::Bytes{size,digest}=sample_file(binding).unwrap()else{panic!("synthetic file missing")};
+        status(guard,binding,"current",json!({"bytes":size,"digest":digest}));
+    }
+    fn status(guard:&Guard,binding:&Binding,state:&str,sample:Value){
+        guard.observe(&Event::Record(json!({"type":"extension_ui_request","method":"setStatus","statusKey":"vqro.saved-session.v1",
+            "statusText":json!({"v":1,"session":binding.id,"file":binding.file,"state":state,"saved_sample":sample}).to_string()})));
+    }
+    #[tokio::test]async fn delayed_noninput_mutations_and_slash_commands_recheck_the_latch(){
+        for (command,args) in [("set_model",json!({})),("set_thinking_level",json!({})),("new_session",json!({})),
+            ("compact",json!({})),("prompt",json!({"message":"/extension-command"}))]{
+            let (_root,guard,binding)=fixture();let pending=guard.prepare(command,&args).unwrap().unwrap();
+            assert!((pending.check)().await.is_ok());
+            status(&guard,&binding,"stale",Value::Null);
+            assert!(!pending.token.pending());
+            let error=(pending.check)().await.unwrap_err();assert!(!error.may_have_acted);assert_eq!(error.kind,"conflict");
+        }
+    }
+    #[tokio::test]async fn changed_file_is_rejected_even_before_periodic_native_notice(){
+        use std::io::Write;
+        let (_root,guard,binding)=fixture();let request=guard.prepare("compact",&json!({})).unwrap().unwrap();
+        let mut file=OpenOptions::new().append(true).open(binding.file.as_ref().unwrap()).unwrap();
+        file.write_all(b"{\"type\":\"custom_message\",\"id\":\"foreign\",\"parentId\":null}\n").unwrap();
+        let before=std::fs::read(binding.file.as_ref().unwrap()).unwrap();
+        let error=(request.check)().await.unwrap_err();assert_eq!(error.kind,"busy");assert!(!error.may_have_acted);
+        assert_eq!(std::fs::read(binding.file.as_ref().unwrap()).unwrap(),before);
+        current(&guard,&binding); // Native validation, not this adapter's read, supplies a new baseline.
+        assert!((request.check)().await.is_ok());
+    }
+    #[tokio::test]async fn managed_mutation_requires_positive_native_guard_even_without_a_saved_path(){
+        let guard=Guard::new(true);
+        guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":"memory-session"}})));
+        let request=guard.prepare("set_model",&json!({})).unwrap().unwrap();
+        assert_eq!((request.check)().await.unwrap_err().kind,"unavailable");
+        let binding=Binding{id:"memory-session".into(),file:None};
+        status(&guard,&binding,"current",Value::Null);
+        assert!((request.check)().await.is_ok(),"positive native no-saved-file observation, not argv inference");
+    }
+    #[test]fn read_controls_and_guarded_shutdown_remain_available_while_latched(){
+        let (_root,guard,binding)=fixture();status(&guard,&binding,"unconfirmed",Value::Null);
+        for command in ["get_state","get_session_stats","abort"]{assert!(guard.prepare(command,&json!({})).unwrap().is_none());}
+        assert!(guard.prepare("prompt",&json!({"message":"/vqro-restart-quiesce {}"})).unwrap().is_none());
+        assert!(guard.prepare("compact",&json!({})).is_err());
+        assert!(guard.prepare("clear_queue",&json!({})).is_err());
+    }
+}

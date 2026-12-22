@@ -65,6 +65,17 @@ async fn request_guard_revocation_wins_while_fresh_validation_is_waiting() {
     stop(&process,running).await;let mut bytes=Vec::new();reader.read_to_end(&mut bytes).await.unwrap();assert!(bytes.is_empty());
 }
 #[tokio::test]
+async fn request_guard_never_revokes_a_write_that_already_began() {
+    let (process,receiver)=fixture();let token=WriteToken::new();
+    let guard=WriteGuard{token:token.clone(),check:Arc::new(||Box::pin(async{Ok(())}))};
+    let mut request=process.submit_guarded("compact",json!({"text":"x".repeat(256)}),Instant::now()+Duration::from_secs(5),guard,false).unwrap();
+    let (writer,mut reader)=tokio::io::duplex(1);
+    let running=tokio::spawn(write_native(writer,receiver,process.inner.clone()));
+    let mut byte=[0];reader.read_exact(&mut byte).await.unwrap();
+    assert!(token.write_begun());assert!(!token.cancel_before_write(),"WRITING is already potentially acted");
+    drop(reader);assert!(request.reply().await.unwrap_err().may_have_acted);running.await.unwrap();
+}
+#[tokio::test]
 async fn notify_admission_returns_without_a_writer_and_completion_waits_for_flush() {
     let (process, receiver) = fixture();
     let first = process.enqueue_notify("user", json!({"text":"first"}), Instant::now()+Duration::from_secs(5)).unwrap();

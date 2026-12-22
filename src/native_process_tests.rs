@@ -67,6 +67,7 @@ async fn queued_revoked_record_never_reaches_actual_writer_and_committed_record_
                 _permit: permit,
                 timing: None,
                 completion: None,
+                check: None,
             })
             .unwrap_or_else(|_| panic!("fixture queue full"));
         // It is already QUEUED, but the real writer has not committed it. Withdrawal wins atomically.

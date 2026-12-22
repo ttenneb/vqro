@@ -105,7 +105,8 @@ mod relay114_tests {
 }
 
 #[derive(Clone)]
-pub struct Native(Process);
+pub struct Native(Process,Arc<final_guard::Guard>);
+#[path="native_guard.rs"] mod final_guard;
 /// Pi alone admits the two dedicated selectors; the shared/Codex default remains unchanged.
 pub fn native_env(command:&mut tokio::process::Command,env:&HashMap<String,String>) {
     vqro::native_process::native_env(command,env);
@@ -114,8 +115,30 @@ pub fn native_env(command:&mut tokio::process::Command,env:&HashMap<String,Strin
     }
 }
 impl Native {
+    #[allow(dead_code)] // Public compatibility entry for independent native transport/admission fixtures.
     pub async fn spawn(argv: &[String], cwd: &std::path::Path, env: &HashMap<String,String>, observe: Observe) -> Result<Self, Error> {
-        Process::spawn_with_env(argv, cwd, env, Arc::new(PiCodec), observe, native_env).await.map(Self)
+        Self::spawn_guarded(argv,cwd,env,observe,false).await
+    }
+    pub async fn spawn_guarded(argv:&[String],cwd:&std::path::Path,env:&HashMap<String,String>,observe:Observe,required:bool)->Result<Self,Error>{
+        let guard=final_guard::Guard::new(required);let watched=guard.clone();
+        let observer=Arc::new(move|event|{watched.observe(&event);observe(event);});
+        Process::spawn_with_env(argv,cwd,env,Arc::new(PiCodec),observer,native_env).await.map(|process|Self(process,guard))
+    }
+    fn submit_checked(&self,command:&str,args:Value,deadline:tokio::time::Instant,timed:bool)->Result<Ticket,Error>{
+        let Some(guard)=self.1.prepare(command,&args)? else{return if timed{self.0.submit_timed(command,args,deadline)}else{self.0.submit(command,args,deadline)};};
+        let token=guard.token.clone();
+        let result=self.0.submit_guarded(command,args,deadline,guard,timed);
+        if result.is_err(){token.cancel_before_write();}result
+    }
+    pub fn submit(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,false)}
+    pub fn submit_timed(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,true)}
+    pub async fn call(&self,command:&str,args:Value,timeout:std::time::Duration)->Result<Reply,Error>{
+        let mut ticket=self.submit(command,args,tokio::time::Instant::now()+timeout)?;
+        match tokio::time::timeout(timeout,ticket.reply()).await{
+            Ok(reply)=>reply,
+            Err(_) if ticket.cancel_before_write() || !ticket.write_begun()=>Err(Error{kind:"timeout",message:"native deadline before dispatch".into(),may_have_acted:false}),
+            Err(_)=>Err(Error{kind:"timeout",message:"native response deadline; outcome unknown after a write, never resent".into(),may_have_acted:true}),
+        }
     }
 }
 impl Deref for Native {

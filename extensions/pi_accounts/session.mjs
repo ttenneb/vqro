@@ -2,6 +2,7 @@
 // context reload, history merge, input replay or authority over already-native work.
 import {open, stat} from 'node:fs/promises';
 import {constants} from 'node:fs';
+import {createHash} from 'node:crypto';
 export const STATUS_KEY = 'vqro.saved-session.v1';
 export const TAIL_BYTES = 512 * 1024;
 const HEADER_BYTES = 4096;
@@ -51,6 +52,7 @@ export async function readSaved(file,previous) {
     if(meta.type!=='session' || meta.version!==3 || !validText(meta.id,256) || !UUID.test(meta.id)) throw Error('unsupported saved header');
     const start=Math.max(0,size-TAIL_BYTES);
     let tail=await readBytes(handle,size-start,start);
+    const digest=createHash('sha256').update(String(size)+'\n').update(header).update(tail).digest('hex');
     if(start) {const newline=tail.indexOf(10);if(newline<0)throw Error('tail record exceeds bound');tail=tail.subarray(newline+1);}
     if(tail.length && tail.at(-1)!==10) return {racing:true};
     const entries=[];const ids=new Set();let headerSeen=start>0;
@@ -67,7 +69,7 @@ export async function readSaved(file,previous) {
     }
     if(start && !entries.length) throw Error('no complete bounded records');
     if(generation(await handle.stat({bigint:true}))!==observed || await stamp(file)!==observed) return {racing:true};
-    return {generation:observed,identity:identity(first),size,session:meta.id,entries};
+    return {generation:observed,identity:identity(first),size,session:meta.id,entries,sample:{bytes:size,digest}};
   } finally {await handle.close();}
 }
 
@@ -162,7 +164,12 @@ export function createSavedSessionWatch({read=readSaved,stamp:readStamp=stamp,in
         const pending=ctx.hasPendingMessages();
         fact.pending_at_observation=typeof pending==='boolean'?pending:null;
         latched=fact; // Process lifetime latch: even a different native session cannot silently release it.
-      } else if(value.state==='current')previous=value.snapshot??null;
+      } else if(value.state==='current'){
+        previous=value.snapshot??null;
+        // Private native-to-bridge validation data, not a writer/owner proof.
+        // The bridge does not republish this content fingerprint in resource facts.
+        fact.saved_sample=previous?.missing?{missing:true}:previous?.sample??null;
+      }
       publish(ctx,fact);
     })().catch(()=>{
       if(closed)return;

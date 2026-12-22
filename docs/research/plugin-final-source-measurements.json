@@ -22,8 +22,8 @@
       "path": "extensions/pi_accounts/session.mjs",
       "staged_source_mode": 420,
       "native_asset_mode": 384,
-      "sha256": "e35787e0391142de53e370dd85dec49184f186ab55a25cfc3ad5c57c1dabca5c",
-      "size": 10744
+      "sha256": "755489fcf39399680c0fe4f82305da629212c6e3d4e2483dac93946d67cb9ddf",
+      "size": 11183
     },
     {
       "path": "extensions/vqro-session.ts",

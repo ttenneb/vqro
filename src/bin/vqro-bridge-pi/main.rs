@@ -143,7 +143,8 @@ async fn run()->Result<std::process::ExitCode> {
     shared.agent.lock().unwrap().expanders_on=expanders_on;
     let weak=Arc::downgrade(&shared);
     let native_failures=termination::Failures::default();let observed_failures=native_failures.clone();
-    let native=match Native::spawn(&argv,&cwd,&std::env::vars().collect::<HashMap<_,_>>(),Arc::new(move|event|{
+    let require_saved_guard=args.account_extension.is_some();
+    let native=match Native::spawn_guarded(&argv,&cwd,&std::env::vars().collect::<HashMap<_,_>>(),Arc::new(move|event|{
         observed_failures.observe(&event);
         if let Some(shared)=weak.upgrade(){
             if let native::Event::ProtocolError(_)=&event {eprintln!("Pi native transport failed; see exit classification");}
@@ -160,7 +161,7 @@ async fn run()->Result<std::process::ExitCode> {
                     || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true){shared.metadata_refresh.notify_one();}
             }
         }
-    })).await {
+    }),require_saved_guard).await {
         Ok(native)=>native,
         Err(_)=>{eprintln!("Pi bridge exit: classification=native_spawn_failed native_exit=unavailable phase=spawn");return Ok(std::process::ExitCode::FAILURE);}
     };

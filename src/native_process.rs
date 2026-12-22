@@ -72,7 +72,13 @@ impl WriteToken {
     pub fn new() -> Self { Self { phase:Arc::new(AtomicU8::new(QUEUED)),enqueued:Arc::new(AtomicBool::new(false)) } }
     pub fn cancel_before_write(&self) -> bool { self.phase.compare_exchange(QUEUED,CANCELLED,Ordering::SeqCst,Ordering::SeqCst).is_ok() }
     pub fn write_begun(&self) -> bool { matches!(self.phase.load(Ordering::SeqCst),WRITING|WRITTEN|REPLIED) }
+    pub fn pending(&self) -> bool { self.phase.load(Ordering::SeqCst)==QUEUED }
 }
+
+/// Optional adapter-owned, read-only validation at the final writer cut. Policy
+/// stays with the adapter; the default path has no check and unchanged semantics.
+pub type WriteCheck = Arc<dyn Fn()->std::pin::Pin<Box<dyn std::future::Future<Output=Result<(),Error>>+Send>>+Send+Sync>;
+pub struct WriteGuard {pub token:WriteToken,pub check:WriteCheck}
 
 /// Adapter-owned loss observation; a missing/ambiguous reply envelope retires retained
 /// requests as unknown rather than leaving detached Tickets and admission guards waiting forever.
@@ -132,6 +138,7 @@ struct Write {
     _permit: OwnedSemaphorePermit,
     timing: Option<Arc<NativeTiming>>,
     completion: Option<oneshot::Sender<Result<(), Error>>>,
+    check: Option<WriteCheck>,
 }
 struct Inner {
     pending: Mutex<HashMap<String, Pending>>,
@@ -327,14 +334,21 @@ impl Process {
         }
     }
     pub fn submit(&self, command: &str, args: Value, deadline: Instant) -> Result<Ticket, Error> {
-        self.submit_inner(command,args,deadline,None)
+        self.submit_inner(command,args,deadline,None,None)
     }
     /// Opt-in diagnostics only; queueing, deadlines and irreversible writer admission are identical to submit.
     pub fn submit_timed(&self, command: &str, args: Value, deadline: Instant) -> Result<Ticket, Error> {
         let timing = Arc::new(NativeTiming::at(std::time::Instant::now()));
-        self.submit_inner(command,args,deadline,Some(timing))
+        self.submit_inner(command,args,deadline,Some(timing),None)
     }
-    fn submit_inner(&self, command: &str, args: Value, deadline: Instant, timing: Option<Arc<NativeTiming>>) -> Result<Ticket, Error> {
+    /// Revocable requests use the SAME phase CAS as ordinary requests/notifications.
+    pub fn submit_guarded(&self,command:&str,args:Value,deadline:Instant,guard:WriteGuard,timed:bool)->Result<Ticket,Error>{
+        if guard.token.enqueued.swap(true,Ordering::SeqCst){return Err(Error::new("invalid","native write token already submitted"));}
+        if !guard.token.pending(){return Err(Error::new("stale","native request withdrawn before dispatch"));}
+        let timing=timed.then(||Arc::new(NativeTiming::at(std::time::Instant::now())));
+        self.submit_inner(command,args,deadline,timing,Some(guard))
+    }
+    fn submit_inner(&self, command: &str, args: Value, deadline: Instant, timing: Option<Arc<NativeTiming>>, guard:Option<WriteGuard>) -> Result<Ticket, Error> {
         if !self.alive() { return Err(Error::new("unavailable", format!("native {} is not available", self.inner.codec.name()))); }
         if deadline <= Instant::now() { return Err(Error::new("timeout", "deadline before native dispatch")); }
         if !args.is_object() { return Err(Error::new("invalid", "native arguments must be an object")); }
@@ -345,13 +359,13 @@ impl Process {
         if line.len() > MAX_RECORD { return Err(Error::new("too_large", "native record exceeds byte limit; not sent")); }
         let permit = self.inner.budget.clone().try_acquire_many_owned(line.len().max(64) as u32).map_err(|_|Error::new("overloaded","native output budget full; not sent"))?;
         let (tx,rx) = oneshot::channel();
-        let phase = Arc::new(AtomicU8::new(QUEUED));
+        let (phase,check)=match guard{Some(guard)=>(guard.token.phase,Some(guard.check)),None=>(Arc::new(AtomicU8::new(QUEUED)),None)};
         {
             let mut pending = self.inner.pending.lock().unwrap();
             if pending.len() >= 32 { return Err(Error::new("overloaded","native pending limit; not sent")); }
             pending.insert(id.clone(),Pending { command:command.into(),result:tx,phase:phase.clone() });
         }
-        let write = Write { id:Some(id.clone()),line,deadline,phase:phase.clone(),_permit:permit,timing:timing.clone(),completion:None };
+        let write = Write { id:Some(id.clone()),line,deadline,phase:phase.clone(),_permit:permit,timing:timing.clone(),completion:None,check };
         if self.inner.writes.try_send(write).is_err() {
             self.inner.pending.lock().unwrap().remove(&id);
             return Err(Error::new("overloaded","native write queue full; not sent"));
@@ -398,7 +412,7 @@ impl Process {
         if line.len() > MAX_RECORD { return Err(Error::new("too_large","native record exceeds byte limit; not sent")); }
         let permit = self.inner.budget.clone().try_acquire_many_owned(line.len().max(64) as u32).map_err(|_|Error::new("overloaded","native output budget full; not sent"))?;
         let (done,result)=oneshot::channel();
-        self.inner.writes.try_send(Write { id:None,line,deadline,phase:token.phase.clone(),_permit:permit,timing:None,completion:Some(done) })
+        self.inner.writes.try_send(Write { id:None,line,deadline,phase:token.phase.clone(),_permit:permit,timing:None,completion:Some(done),check:None })
             .map_err(|_|Error::new("overloaded","native write queue full; not sent"))?;
         Ok(Notification {result:Some(result),token})
     }
@@ -409,12 +423,28 @@ async fn write_native(mut stdin: impl AsyncWrite + Unpin, mut writes: mpsc::Rece
     loop {
         let write = tokio::select! { value = writes.recv() => value, _ = exit.wait_for(|value|value.is_some()) => None };
         let Some(write) = write else { break; };
-        if Instant::now() >= write.deadline || write.phase.compare_exchange(QUEUED,WRITING,Ordering::SeqCst,Ordering::SeqCst).is_err() {
-            write.phase.store(CANCELLED,Ordering::SeqCst);
-            if let Some(id) = write.id {
-                if let Some(pending) = state.pending.lock().unwrap().remove(&id) { let _ = pending.result.send(Err(Error::new("timeout","deadline before native dispatch"))); }
+        // Validation can wait on bounded host IO, but never on native RPC through
+        // this same writer. Revocation still wins QUEUED -> CANCELLED while it waits.
+        if Instant::now()<write.deadline && write.phase.load(Ordering::SeqCst)==QUEUED {
+            if let Some(check)=&write.check {
+                let checked=tokio::time::timeout_at(write.deadline,check()).await
+                    .unwrap_or_else(|_|Err(Error::new("timeout","validation deadline before native dispatch")));
+                if let Err(mut error)=checked {
+                    error.may_have_acted=false;revoke_unwritten(&write.phase);
+                    if let Some(id)=write.id{if let Some(pending)=state.pending.lock().unwrap().remove(&id){let _=pending.result.send(Err(error.clone()));}}
+                    if let Some(done)=write.completion{let _=done.send(Err(error));}
+                    continue;
+                }
             }
-            if let Some(done)=write.completion {let _=done.send(Err(Error::new("timeout","deadline before native dispatch")));}
+        }
+        let expired=Instant::now()>=write.deadline;
+        if expired || write.phase.compare_exchange(QUEUED,WRITING,Ordering::SeqCst,Ordering::SeqCst).is_err() {
+            write.phase.store(CANCELLED,Ordering::SeqCst);
+            let error=if expired{Error::new("timeout","deadline before native dispatch")}else{Error::new("stale","native write withdrawn before dispatch")};
+            if let Some(id) = write.id {
+                if let Some(pending) = state.pending.lock().unwrap().remove(&id) { let _ = pending.result.send(Err(error.clone())); }
+            }
+            if let Some(done)=write.completion {let _=done.send(Err(error));}
             continue;
         }
         if let Some(timing) = &write.timing { timing.stamp(&timing.write_started); }
