@@ -26,7 +26,7 @@ COMMANDS = (
     "inbox.reconcile", "inbox.peek", "inbox.resolve", "inbox.list", "inbox.get", "inbox.op",
     "inbox.archive", "handover", "scope", "control", "names", "grants", "membership.set", "request_route", "status",
     "notice.launch", "notice.list", "notice.parent", "notice.arm", "notice.settled",
-    "notice.restart.prepare", "notice.restart.reserve", "notice.restart.stop_admitted",
+    "notice.restart.check", "notice.restart.prepare", "notice.restart.reserve", "notice.restart.stop_admitted",
     "notice.restart.spawn_observed", "notice.restart.attest", "notice.restart.cancel", "notice.restart.get",
 )
 
@@ -405,6 +405,9 @@ class CoordinationService:
                     else:
                         self._notice_boot_overflow = True
         if event_type == "missed":
+            if self.engine is not None:
+                with self.engine.lock:
+                    self.engine.restart_continuity.authority.discontinuity()
             self.items.gap()
         if event_type in ("resource", "resource.removed", "entries", "provider", "missed"):
             if self.engine is not None:

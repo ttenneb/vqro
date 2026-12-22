@@ -36,8 +36,8 @@ class PiRestarts:
         from pi_restart_continuity import PiRestartContinuity
         self.continuity = PiRestartContinuity(self)
         self.ext.on_event(self.event)
-        for name, fn, title in [('prepare', self.prepare, 'Prepare an owner-confirmed exact-session restart'),
-                                ('authorize', self.continuity.authorize, 'Confirm protected notice continuity under the live owner'),
+        for name, fn, title in [('prepare', self.prepare, 'Prepare an exact-session restart as owner or evidenced direct launching principal'),
+                                ('authorize', self.continuity.authorize, 'Authorize one exact restart attempt using protected launch relations'),
                                 ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
                                 ('arm', self.arm, 'Arm the next qualifying bridge publication; never reuse a snapshot'),
                                 ('confirm_idle', self.confirm_idle, 'Confirm personally that this one agent is idle'),
@@ -57,6 +57,11 @@ class PiRestarts:
         if not (direct or worker):
             raise VqroError('Only the authenticated workspace owner can confirm agent restarts.', 'forbidden')
         return entry
+
+    def requester(self, plan=None, *, waiting=False, owner_override=False):
+        from agent_restart_caller import requester
+        expected = (plan.get('requester', plan['owner']['value']) if plan is not None else None)
+        return requester(self.ext, expected, waiting=waiting, owner_override=owner_override)
 
     def resource(self, rid):
         rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
@@ -82,9 +87,16 @@ class PiRestarts:
         return source
 
     def prepare(self, args):
-        owner = self.owner()
+        owner, principal = self.requester()
+        if principal != owner['value'] and args.get('target_account') is not None:
+            raise VqroError('Account changes remain owner-only; launcher restart keeps its exact account.', 'forbidden')
         self.ext.fresh()
         source = self.resource(args.get('resource'))
+        requester_authority = None
+        if principal != owner['value']:
+            requester_authority = self.ext.invoke('coordination.notice.restart.check', {'source': source['id']})
+            if requester_authority.get('kind') != 'launching_principal' or requester_authority.get('principal') != principal:
+                raise VqroError('Protected direct-launch authority is unavailable; nothing stopped.', 'forbidden')
         native = facts(source)
         view = args.get('view')
         if not isinstance(view, str) or not view or '/' in view:
@@ -162,7 +174,9 @@ class PiRestarts:
                 raise VqroError('Restart confirmation capacity reached; cancel older confirmations.', 'overloaded')
             ticket = uuid.uuid4().hex
             self.sources[source['id']] = ticket
-            self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
+            self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner,
+                                    'requester': principal, 'requester_authority': copy.deepcopy(requester_authority),
+                                    'entries': copy.deepcopy(entries),
                                     'view': view, 'bindings': bindings, 'open_pane':open_pane, 'unplaced_source':open_pane,
                                     'canonical_restore':open_pane,
                                     'canonical_source':({'key':PREFIX+view,
@@ -192,11 +206,11 @@ class PiRestarts:
         return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) and not legacy else 'waiting',
                 'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
                 'current_model': copy.deepcopy(model), 'current_account': (source_effective.get('account') or {}).get('account'),
-                'account_choices': choices, 'account_revision': revision,
+                'account_choices': choices if principal == owner['value'] else [], 'account_revision': revision,
                 **({'restart_account': manual['manual_account']} if manual else {}),
                 'values_changed': list(dict.fromkeys([key for key in ('model', 'account') if record.get(key) != source_effective.get(key)]
                                                      + (['account'] if manual else []))),
-                **({'legacy_notice':LEGACY_NOTICE,'human_available':idle(source)} if legacy else {}),
+                **({'legacy_notice':LEGACY_NOTICE,'human_available':principal == owner['value'] and idle(source)} if legacy else {}),
                 **({'risk': EXTERNAL_RISK} if external else {}),
                 **({'launcher_notice': CUSTOM_GUARD_NOTE} if external and custom else {})}
 
@@ -210,20 +224,26 @@ class PiRestarts:
         return params
 
     def current(self, ticket):
-        self.owner(waiting=True)
         with self.lock:
             plan = self.tickets.get(ticket)
             if plan is None or plan['state'] != 'prepared':
                 raise VqroError('Restart ticket is absent, cancelled or already attempted; never replay.', 'conflict')
             plan = copy.deepcopy(plan)
+        self.requester(plan, waiting=True)
         return plan, self.revalidate(plan)
 
     def validate_context(self, plan):
-        owner = self.owner(waiting=True)
+        owner, _ = self.requester(plan, waiting=True, owner_override=plan.get('owner_recovery') is True)
         if plan['core_epoch'] != self.ext.epoch:
             raise VqroError('Restart belongs to another core epoch; nothing dispatched.', 'conflict')
         if owner != plan['owner']:
             raise VqroError('Workspace owner changed; restart cancelled.', 'conflict')
+        if plan.get('requester_authority'):
+            query = ({'intent': plan['continuity_intent']} if plan.get('continuity_intent')
+                     else {'source': plan['source']['id']})
+            authority = self.ext.invoke('coordination.notice.restart.check', query)
+            if authority != plan['requester_authority']:
+                raise VqroError('Launch authority changed before admission; prepare again.', 'conflict')
         from pi_restart_bindings import validate
         validate(self.ext, plan)
         for key, expected in plan['entries'].items():
@@ -248,8 +268,11 @@ class PiRestarts:
     def arm(self,args, *, human=False, publication=None, after_event_seq=None,
             observation_generation=None, observation_instance=None, clicked_at_ns=None):
         if set(args)!={'ticket'}: raise VqroError('Arming accepts only its prepared ticket.','invalid')
-        self.owner()
         plan,source=self.current(args.get('ticket'))
+        if human:
+            self.owner()  # personal idle confirmation is NEVER launcher authority
+        else:
+            self.requester(plan)
         if plan['path']!=LEGACY_PATH and not human: return {'state':'not needed'}
         if not plan.get('continuity_intent'):
             self.continuity.authorize({'ticket': args['ticket']})
@@ -353,17 +376,23 @@ class PiRestarts:
         plan, source = self.current(ticket)
         source = self.refresh_unknown_queue(ticket, plan, source)
         human = plan.get('authorization', {}).get('kind') == 'human_confirmation'
+        owner_scope = plan.get('requester', plan['owner']['value']) == plan['owner']['value']
         if plan['path']==LEGACY_PATH or human:
             authority=self.legacy_authorization(plan)
             return {'resource':source['id'],'state':'ready' if authority and (human or idle(source)) else 'waiting',
-                    'human_available':human_available(source),'legacy_notice':LEGACY_NOTICE if plan['path']==LEGACY_PATH else None,
+                    'human_available':owner_scope and human_available(source),'legacy_notice':LEGACY_NOTICE if plan['path']==LEGACY_PATH else None,
                     'waiting_reason':(plan.get('legacy_status') or {}).get('reason')}
         return {'resource': source['id'], 'state': 'ready' if idle(source) else 'waiting',
-                'human_available':human_available(source) and not idle(source)}
+                'human_available':owner_scope and human_available(source) and not idle(source)}
 
     def cancel(self, args):
-        self.owner(waiting=True)
         ticket = args.get('ticket')
+        with self.lock:
+            saved = copy.deepcopy(self.tickets.get(ticket))
+        if saved is None:
+            self.owner(waiting=True)
+        else:
+            self.requester(saved, waiting=True, owner_override=True)
         with self.lock:
             saved = self.tickets.get(ticket)
             if saved is None or saved['state'] != 'prepared':
@@ -424,7 +453,7 @@ class PiRestarts:
 
     def claim(self, plan):
         from pi_restart_bindings import guards
-        # The live owner claims BEFORE cross-extension notice authorization.
+        # The live requester claims BEFORE cross-extension notice authorization.
         # Unknown replies remain occupied, even if the launcher disappears.
         source = plan['source']
         binding = plan['record'].get('account')
@@ -434,6 +463,8 @@ class PiRestarts:
                     for name in ('native_provider', 'login_ref', 'secret_ref', 'host') if name in binding['ref']}}
         value = {'state': 'claimed', 'purpose': 'manual_account' if plan.get('manual_account') else 'ordinary',
                  'owner': copy.deepcopy(plan['owner']), 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
+                 **({'requester':plan['requester'], 'requester_authority':copy.deepcopy(plan['requester_authority'])}
+                    if plan.get('requester_authority') else {}),
                  **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH or plan.get('authorization',{}).get('kind')=='human_confirmation' else {}),
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
                  'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
@@ -667,12 +698,13 @@ class PiRestarts:
     def finish(self, args):
         if 'reservation' in args:
             return self.continuity.recover(args)
-        owner = self.owner()
         host = args.get('host')
         with self.lock:
             saved = self.pending.get(host)
             if saved is None: raise VqroError('No delayed restart in this launcher lifetime; inspect the host, never respawn.', 'not_found')
             plan, source, result = copy.deepcopy(saved)
+        owner, principal = self.requester(plan, owner_override=True)
+        plan['owner_recovery'] = principal == owner['value'] and plan.get('requester', principal) != principal
         if owner != plan['owner']: raise VqroError('Workspace owner changed; inspect the restart explicitly.', 'conflict')
         answer = self.ext._agent_launches.finish({'host': host})
         result['finish_observation'] = self.startup_observation(answer)
@@ -717,7 +749,7 @@ class PiRestarts:
         # Revalidate account/runtime/backend before the irreversible one-shot fence.
         resume_parameters(self.ext, plan['record'], observed_model=plan['record']['model'])
         if not plan.get('continuity_intent'):
-            self.continuity.authorize({'ticket': ticket})  # direct live owner only
+            self.continuity.authorize({'ticket': ticket})  # live scoped requester only
             authorization = copy.deepcopy(plan.get('authorization'))
             plan, source = self.current(ticket)
             if authorization:

@@ -665,22 +665,33 @@ preserves first-valid-answer-wins. Raw core Control remains available with coord
 
 ### Protected launch-notice restart continuity (Pi first)
 
-This is extension policy over existing protected coordination storage, resource observations and authenticated
-command calls, not a core lifetime guarantee or a general successor/transfer capability. `coord.notice.restart.*`
+This is extension policy over existing protected coordination storage, resource observations and AS6-attributed
+command calls, not process authentication, a core lifetime guarantee or a general successor/transfer capability. `coord.notice.restart.*`
 and `coordination.notice.restart.*` name the same commands. Mutations carry the existing operation-window `op`;
 repeated operations observe the protected result, never replay native input. Live actor authority is checked before
 operation-cache lookup. Record/intent ids are references, not grants.
 
-- `prepare {op,source,attempt,launcher:"pi",guard?}` requires the live owner, directly or forwarded by verified
-  managed Pi with the owner still the core-stamped principal/initiator. It stores intent for that exact source
-  descriptor, native pin, owner revision and attempt. `guard` optionally pins the owner's observed host/provider/
-  instance/incarnation/principal/epoch/session; mismatch refuses. No owner proof is saved for a worker.
+- `check {source}` previews owner or protected direct-launch relationship permission without creating an intent
+  or dispatch grant. `check {intent}` is managed-Pi-only exact-scope validation, not admission or a reusable token.
+- `prepare {op,source,attempt,launcher:"pi",guard?,authority?}` requires the live owner OR the configured principal
+  named by the exact protected direct-launch receipt, directly or through verified managed Pi forwarding.
+  It stores that source descriptor, native pin, owner revision and attempt. `guard` optionally pins observed
+  host/provider/instance/incarnation/principal/epoch/session; `authority` optionally freezes the preview scope;
+  a mismatch refuses. No caller/owner proof is saved for a worker. Old v1 intents remain owner-only; v2 launcher
+  intents retain `authority_policy:"B"`, requester, receipt/version, exact parent/child preparation pins,
+  protected lineage-head versions and observer instance/generation. This is scoped attempt evidence, not a grant.
 - `reserve {op,intent}` requires the verified Pi actor and current Pi runtime inventory. Immediately before stop it
   freezes exactly the source's then-current incident original receipt/role slots, including incoming launcher and
   outgoing child roles. It funds bounded future witness/lineage/outcome and fixed-notice growth under ordinary
   domain quotas. Overlapping sources, changed source/owner, in-flight input, capacity or prospective traversal
   exhaustion refuse before stop. The exact slot set cannot grow later.
-- `stop_admitted {op,reservation}` marks the native-stop boundary. `spawn_observed {op,reservation,spawn,effect}`
+- `stop_admitted {op,reservation}` performs the LAST launcher predicate check inside the protected reserved ->
+  stopping transition. Committing it admits ONE exact attempt under **policy B**. Later blocking child revalidation
+  and the physical native write are outside that authority transaction: the parent can depart/restart/be held/change
+  lineage afterwards without tripping the child's guards. B accepts that window intentionally. Child/native,
+  owner/core, session/account/settings, local admission and physical-source guards remain independent; no retarget,
+  second admission/stop/spawn, implicit owner upgrade or replay is allowed. An unconfirmed admission reply does not
+  permit a reconstructed dispatch/retry. `spawn_observed {op,reservation,spawn,effect}`
   accepts only the managed launcher's attestation of its own function-local immediate observed spawn reply; the
   shared launch hook supplies this, not a caller argument or a delayed lookup. This is the same cooperative
   managed-launcher trust boundary as original receipt registration, not an independent core effect-history query.
@@ -697,14 +708,33 @@ operation-cache lookup. Record/intent ids are references, not grants.
   listing; it never prevents coordinator bootstrap, ordinary inbox use or unrelated new reservations. Its
   dependent arms cannot reactivate. Immutable originals remain readable until ordinary positive-retirement cleanup.
 
-Both legacy restart routes use these same exact owner/reservation/witness/readback boundaries, without upgrading
-their weaker idle evidence. Live-owner protected intent precedes arming; native stop actor stays agents while Pi
-writes only metadata/witnesses. A disarmed or aborted legacy restart carries nothing. Recovery of compact
+Original receipts provide endpoint descriptors and registration core epoch, NOT launch-time native pins. For an
+original relationship without lineage, require current-core exact descriptors, nonempty agent/host incarnations,
+unique observed parent-principal association and healthy synchronized inventory, then pin BOTH CURRENT native
+identities at preparation (`relationship_evidence:"launch_descriptor"`, `native_pin_origin:"restart_prepare"`).
+In-place session/epoch/generation evolution before a fresh request may qualify; it is not historical continuity.
+Before stop admission, changed pins/relationship or an observed missed/degraded-recovery event/coordinator observer
+restart invalidates that scope. Ordinary fresh inventory reads do not invent a historical pin. Notice Off/no arm
+is supported; arm pins are not required or borrowed. Existing protected successor links must still match recorded
+before_pin/after_pin and exact receipt/role slots, never a backfilled current sample. Empty/old-core original
+identity evidence refuses launcher permission. Parent-only changes after admission do not revoke B's recorded
+attempt, including worker/attestation/read-only finish paths. New requests must establish current authority anew.
+
+AS6 principals are configured cooperative attribution. Unique observed endpoint association rejects ambiguity;
+it cannot distinguish another ordinary client configured with the same principal. Protected forwarding verifies
+the extension connection, not the original agent process. No stronger authentication guarantee is implied.
+
+Both legacy restart routes use the same exact requester/reservation/witness/readback boundaries, without upgrading
+their weaker idle evidence. Protected intent precedes publication arming; native stop actor stays agents while Pi
+writes only metadata/witnesses. Personal unknown-state idle confirmation and forced-stop continuation remain
+OWNER-ONLY, as do inbox/configuration continuation, name/route/membership changes and reopening gates. A live
+launcher callback is not owner continuation authority; cancel its waiting job and make a fresh owner request for
+personal idle recovery, never upgrade its prepared scope. A disarmed or aborted legacy restart carries nothing. Recovery of compact
 cancelled audit only reports the protected final outcome. Uncertain unplaced-pane attempts never repeat during
 finish; fresh-launcher recovery reports prior placement as unconfirmed/not replayed rather than guessing it.
 
 Effective receipt queries resolve each endpoint only through hops whitelisting that exact original receipt/role.
-The physical source association also lets a genuinely authenticated original agent launcher register a **new**
+The physical source association also lets the AS6-attributed original agent launcher register a **new**
 launch against its current attested endpoint; ordinary restore documents cannot supply the association or initiator.
 Original receipt values/versions stay unchanged. Each hop records before/after descriptors and native pins.
 Traversal is bounded at128 steps (prospective exhaustion refuses pre-stop); an incident set is at most128 slots.

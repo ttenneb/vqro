@@ -31,9 +31,9 @@ class PiRestartContinuity:
     def authorize(self, args):
         if set(args) != {'ticket'}:
             raise VqroError('Restart authorization accepts only its prepared ticket.', 'invalid')
-        self.flow.owner()  # never a waiting worker / copied callback identity
         ticket = args['ticket']
         plan, _ = self.flow.current(ticket)
+        self.flow.requester(plan)  # never a waiting worker / copied callback identity
         with self.flow.lock:
             saved = self.flow.tickets.get(ticket)
             if saved is None or saved['state'] != 'prepared':
@@ -63,7 +63,9 @@ class PiRestartContinuity:
             raise VqroError('Restart cancelled before authorization; nothing dispatched.', 'conflict')
         guard = self.guard(plan)
         answer = self.operation('prepare', {'source': plan['source']['id'], 'attempt': ticket,
-                                          'launcher': 'pi', 'guard': guard})
+                                          'launcher': 'pi', 'guard': guard,
+                                          **({'authority': copy.deepcopy(plan['requester_authority'])}
+                                             if plan.get('requester_authority') else {})})
         if (answer.get('state') != 'prepared' or not isinstance(answer.get('intent'), str)
                 or answer.get('source') != plan['source']['id'] or answer.get('attempt') != ticket
                 or answer.get('guard') != guard):
@@ -124,9 +126,18 @@ class PiRestartContinuity:
     def recover(self, args):
         if set(args) != {'reservation'}:
             raise VqroError('Recovery accepts only the protected observed restart reservation.', 'invalid')
-        owner = self.flow.owner()
         reservation = args['reservation']
         record = self.get(reservation=reservation)
+        from agent_restart_caller import requester
+        authority = record.get('authority') or {}
+        if authority.get('kind') == 'launching_principal':
+            expected_requester = authority.get('principal')
+            if not isinstance(expected_requester, str) or not expected_requester:
+                raise VqroError('Protected launcher recovery principal is unavailable.', 'forbidden')
+            owner, principal = requester(self.ext, expected_requester, owner_override=True)
+        else:
+            owner = self.flow.owner()  # v1/compact audits retain their owner-only recovery
+            principal = expected_requester = owner['value']
         if record.get('state') == 'cancelled':
             # Compact final audit has no executable source pin. Its protected
             # cancelled state is inspection-only, not a new native action.
@@ -139,6 +150,10 @@ class PiRestartContinuity:
         if saved.get('epoch') != self.ext.epoch:
             raise VqroError('Protected Pi readback expectations belong to another core epoch.', 'conflict')
         journal = ((saved.get('entry') or {}).get('value') or {})
+        if authority.get('kind') == 'launching_principal' and (
+                journal.get('requester') != expected_requester or journal.get('requester_authority') != authority
+                or journal.get('owner') != owner):
+            raise VqroError('Protected launcher recovery scope or owner changed; nothing replayed.', 'conflict')
         expected = journal.get('source') or {}
         if (journal.get('state') not in ('attempted', 'rejected') or journal.get('continuity_reservation') != reservation
                 or journal.get('continuity_intent') != record['intent'] or journal.get('ticket') != record['attempt']
@@ -173,6 +188,9 @@ class PiRestartContinuity:
         # Presentation is not notice authority. If a human changed it, retain the
         # original CAS expectations so complete() cannot overwrite that change.
         plan = {'source':expected,'view':view,'owner':owner,'ticket':journal['ticket'],
+                'requester':expected_requester,
+                'requester_authority':copy.deepcopy(authority) if authority.get('kind') == 'launching_principal' else None,
+                'owner_recovery':principal == owner['value'] and principal != expected_requester,
                 'unplaced_source':journal.get('unplaced_source', False),
                 'canonical_restore':journal.get('canonical_restore', False),
                 'canonical_source':copy.deepcopy(journal.get('canonical_source')),

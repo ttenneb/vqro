@@ -37,12 +37,12 @@ class AgentRestarts:
         self.admission_instance = uuid.uuid4().hex
         self.admission_revision = 0
         self.admission_dirty = False
-        ext.command('agents.restart', 'Restart agent…', execution={'script': True},
-                    description='Request guarded restart of a selected agent in its existing panes.',
+        ext.command('agents.restart', 'Restart agent as owner or its evidenced launching principal…', execution={'script': True},
+                    description='Request guarded restart of a selected agent in its existing panes as owner or its evidenced direct launcher.',
                     args_schema={'type':'object','properties':{'resource':{'type':'string'},'context':{'type':'object'}}},
                     examples=[{'args':{'resource':'r2'},'description':'Illustrative: use an observed resource.'}],
-                    careful='Requires protected human confirmation; earlier input is never replayed. Scripts refuse before reservations.')(self.single)
-        ext.command('agents.restart_all', 'Restart all agents…', execution={'script': True},
+                    careful='Requires protected confirmation; earlier input is never replayed. Scripts refuse before reservations.')(self.single)
+        ext.command('agents.restart_all', 'Restart eligible agents; permission is checked per target…', execution={'script': True},
                     careful='Selects all reported agents; protected checks may skip targets. Scripts refuse before reservations.')(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
         ext.command('agents.restart.account', 'Preview this idle Pi restart with a registered subscription alias')(self.select_account)
@@ -104,6 +104,18 @@ class AgentRestarts:
             raise VqroError('Only the authenticated workspace owner can confirm agent restarts.', 'forbidden')
         return entry
 
+    def requester(self, job=None, *, owner_override=False):
+        from agent_restart_caller import requester
+        expected = job.get('requester', job['owner']['value']) if job is not None else None
+        return requester(self.ext, expected, owner_override=owner_override)
+
+    def job_caller(self, job_id, *, owner_override=False):
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise VqroError('Restart job is no longer available.', 'not_found')
+        return self.requester(job, owner_override=owner_override)
+
     def single(self, args):
         self.ext.fresh()
         context = args.get('context') or {}
@@ -152,7 +164,9 @@ class AgentRestarts:
         return view, choice
 
     def prepare(self, args):
-        owner = self.owner()
+        owner, principal = self.requester()
+        if principal != owner['value'] and args.get('target_account') is not None:
+            raise VqroError('Account changes remain owner-only; launcher restart keeps its exact account.', 'forbidden')
         if args.get('target_account') is not None and not args.get('resource'):
             raise VqroError('Account choice is available for one idle Pi only, never bulk.', 'unsupported')
         self.ext.fresh()
@@ -168,7 +182,8 @@ class AgentRestarts:
         rows = []
         for resource in sorted(resources, key=lambda row: row['id']):
             rid = resource['id']
-            row = {'resource': rid, 'label': label(resource.get('name') or rid), 'state': 'skipped', 'reservation': uuid.uuid4().hex}
+            row = {'resource': rid, 'requester': principal, 'label': label(resource.get('name') or rid),
+                   'state': 'skipped', 'reservation': uuid.uuid4().hex}
             try:
                 self.reserve(rid, row['reservation'])
                 requested = args.get('view') if args.get('resource') else None
@@ -213,7 +228,7 @@ class AgentRestarts:
                         if row.get('ticket'): self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
                     raise VqroError('Restart report capacity reached; resolve stale panes or cancel waiting jobs first.', 'overloaded')
             job_id = uuid.uuid4().hex
-            self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id, 'impact': impact}
+            self.jobs[job_id] = {'owner': owner, 'requester': principal, 'agents': rows, 'state': 'confirm', 'job': job_id, 'impact': impact}
         items = [{'type': 'text', 'text': 'Restart the listed agents in their existing panes. No earlier input is replayed.'},
                  {'type': 'text', 'style': 'warn', 'text': NOTICE},
                  {'type':'text','style':'warn','text':'sends made directly through resource.invoke are not held'},
@@ -246,7 +261,8 @@ class AgentRestarts:
         owner = self.owner()
         with self.lock:
             job = self.jobs.get(args.get('job'))
-            if job is None or job['owner'] != owner or job['state'] != 'confirm' or len(job['agents']) != 1:
+            if (job is None or job['owner'] != owner or job.get('requester', owner['value']) != owner['value']
+                    or job['state'] != 'confirm' or len(job['agents']) != 1):
                 raise VqroError('This account preview is stale or not a single-agent confirmation.', 'conflict')
             row = job['agents'][0]
             options = {option['value'] for option in row.get('account_choices') or []}
@@ -266,7 +282,7 @@ class AgentRestarts:
         return self.prepare({'resource':row['resource'], 'view':row['view'], **target})
 
     def confirm(self, args):
-        owner = self.owner()
+        owner, _ = self.job_caller(args.get('job'))
         with self.lock:
             job = self.jobs.get(args.get('job'))
             if job is None or job['state'] != 'confirm' or job['owner'] != owner:
@@ -287,7 +303,7 @@ class AgentRestarts:
                 except Exception as error:
                     row.update(state='skipped', reason=str(error))
                     self.cancel_unstarted(row)
-        # Record exact protected intent in the live owner callback before either
+        # Record exact protected intent in the live requester callback before either
         # legacy watch arming or a worker can approach the native stop boundary.
         for row in job['agents']:
             if row['state'] != 'waiting':
@@ -311,8 +327,8 @@ class AgentRestarts:
         with self.lock:
             if job['state'] == 'authorizing':
                 job['state'] = 'confirmed'
-        # Idle work starts in the still-live callback while its owner authority is
-        # valid. Remaining work is event-driven and never borrows that authority.
+        # Idle work starts in the scoped callback. Remaining work is event-driven
+        # and consumes only its exact protected intent, never callback authority.
         if self.asynchronous:
             with self.lock:
                 if not self.worker_started:
@@ -333,7 +349,8 @@ class AgentRestarts:
         with self.lock:
             job=self.jobs.get(args.get('job'))
             row=next((row for row in (job or {}).get('agents',[]) if row['resource']==args.get('resource')),None)
-            if (not job or job['owner']!=owner or job['state']!='confirmed' or not row
+            if (not job or job['owner']!=owner or job.get('requester', owner['value']) != owner['value']
+                    or job['state']!='confirmed' or not row
                     or row['state']!='waiting' or not row.get('human_available')):
                 raise VqroError('This per-agent idle confirmation is stale; nothing repeated.','conflict')
         answer=self.ext.invoke('pi.restart.confirm_idle',{'ticket':row['ticket'], 'publication':publication,
@@ -429,6 +446,10 @@ class AgentRestarts:
             self.wake.set()
 
     def harvest(self, job_id):
+        with self.lock:
+            job = self.jobs[job_id]
+            if job.get('requester', job['owner']['value']) != job['owner']['value']:
+                return  # a live launcher callback is NOT owner continuation authority
         # Native workers never borrow the owner's proof. While this real callback
         # is alive, it can finish their exact inbox moves using its own authority.
         deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else time.monotonic() + 30
@@ -655,7 +676,14 @@ class AgentRestarts:
             self.pane_notice(row, result)
             return result
         result['inbox'] = binding
+        owner_continuation = False
         if row.get('in_callback'):
+            try:
+                owner = self.owner()
+                owner_continuation = row.get('requester', owner['value']) == owner['value']
+            except VqroError:
+                pass  # report pending metadata; only an explicit owner can continue
+        if owner_continuation:
             try:
                 result['inbox_result'] = finish(self.ext, binding)
                 self.pane_notice(row, result)
@@ -694,7 +722,7 @@ class AgentRestarts:
             result['pane_notice_error'] = str(error)
 
     def finish(self, args):
-        self.owner()
+        self.job_caller(args.get('job'), owner_override=True)
         with self.lock:
             job = self.jobs.get(args.get('job'))
             row = next((row for row in (job or {}).get('agents', []) if row['resource'] == args.get('resource')), None)
@@ -774,7 +802,7 @@ class AgentRestarts:
                            reason='Native cancellation is unconfirmed; admission stays closed. Inspect the restart; nothing is retried.')
 
     def cancel(self, args):
-        self.owner()
+        self.job_caller(args.get('job'), owner_override=True)
         with self.lock:
             job = self.jobs.get(args.get('job'))
             if job is None: raise VqroError('Restart job is no longer available.', 'not_found')
@@ -997,11 +1025,14 @@ class AgentRestarts:
         return job
 
     def report(self, args):
-        self.owner()
+        owner, principal = self.requester()
         job_id = args.get('job')
         if job_id is None:
-            with self.lock: job_id = next(reversed(self.jobs), None)
+            with self.lock:
+                job_id = next((key for key, job in reversed(list(self.jobs.items()))
+                               if principal == owner['value'] or job.get('requester', job['owner']['value']) == principal), None)
         if job_id not in self.jobs: raise VqroError('No restart report in this extension lifetime.', 'not_found')
+        self.job_caller(job_id, owner_override=True)
         details = args.get('details') is True
         job = self.publish_details(job_id) if details else self.publish(job_id)
         # Tickets are launcher-local references, not a public report field.

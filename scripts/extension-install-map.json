@@ -154,6 +154,10 @@
       "destination": "agent_restart.py"
     },
     {
+      "source": "extensions/agent_restart_caller.py",
+      "destination": "agent_restart_caller.py"
+    },
+    {
       "source": "extensions/agent_restart_inbox.py",
       "destination": "agent_restart_inbox.py"
     },
@@ -256,6 +260,10 @@
     {
       "source": "extensions/coordination_requests.py",
       "destination": "coordination_requests.py"
+    },
+    {
+      "source": "extensions/coordination_restart_authority.py",
+      "destination": "coordination_restart_authority.py"
     },
     {
       "source": "extensions/coordination_restart_continuity.py",

@@ -1,8 +1,24 @@
 # Restart agents without replaying a turn
 
 Use **Restart agent…** in an agent pane menu or the command palette. Use **Restart all agents…** in the palette or
-**Settings → Agents** for the current core's observed agents across workspaces. Only the authenticated workspace
-owner can confirm. The confirmation freezes the list; newly launched agents are not silently added.
+**Settings → Agents** for the current core's observed agents across workspaces. The workspace owner can confirm;
+an agent's configured launching principal can also request restart of its **directly launched Pi child**, using
+its protected launch receipt (not editable `reports_to` or restore metadata). Bulk checks every target independently;
+unauthorized targets are skipped without native effects. The confirmation freezes the list; newly launched agents
+are not silently added.
+
+Launcher permission is checked last at **stop admission**. That one exact attempt stays authorized if its parent
+then departs, restarts, becomes held or changes lineage—even before the physical stop write. Normal child/native,
+session/account/settings, admission, once-only and exit guards still apply. This accepted window is not a promise
+of current parent authority through dispatch. A new attempt needs current launch evidence again. Notice Off does
+not remove a valid relationship; absent/ambiguous/old-core evidence cannot be backfilled from mutable records.
+Principals are **AS6 cooperative attribution, not process authentication**: multiple observed endpoint associations
+refuse, but a second client configured with the same principal cannot be distinguished by this feature.
+
+**Owner-only:** unknown-state personal idle confirmation, forced-stop recovery, account/configuration changes,
+inbox handover, names/routes/membership and reopening gates. A launcher-created waiting unknown job must be
+cancelled and replaced by a fresh owner request for personal idle confirmation; it is never upgraded in place.
+A launcher callback finishing a restart does not implicitly move inbox messages or continue configuration.
 
 The confirmation and report are popups with one short status headline, one visible primary action at most, and
 **Details** collapsed by default. Current model/thinking choices are named before confirmation. Raw evidence,

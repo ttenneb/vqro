@@ -161,10 +161,31 @@ restart completed outside that owner's callback. This path does not use account-
 account policy's optional NEW continuation turn. Attempt fences use Pi's protected `pi-restart` operational
 domain (bounded by the ordinary domain quotas); unavailable/full storage refuses before stop.
 
+### Direct-launcher restart permission (policy B)
+
+The workspace owner or the configured principal in a current protected direct-launch receipt may prepare and
+confirm an exact-session Pi restart. Coordination owns this predicate; ordinary restore/membership hints do not
+grant permission. Original receipt descriptors establish the relationship; current native pins begin at preparation,
+not retroactively at launch. Both parent and child need nonempty endpoint/host incarnations and current observations;
+protected successor links must retain their recorded native pins. Notice Off/no arm does not remove a valid relation.
+
+Launcher authority is checked LAST in protected `stop_admitted`. That ONE attempt is not revocable afterwards:
+the parent may depart/restart/be held/change lineage before the later physical child stop write. B accepts this
+window intentionally; no parent-liveness guarantee is claimed by the child's independent native/session/account/
+settings/admission/exit guards. Before admission, changed parent evidence refuses. New attempts require new current
+authority. Actor/principal/initiator are AS6 cooperative attribution, not process authentication; another configured
+client sharing a principal is outside the uniqueness guarantee.
+
+Unknown-state personal idle confirmation/forced-stop recovery, account choices, inbox/configuration continuation,
+names/routes/membership and reopening gates remain owner-only. A launcher callback cannot implicitly perform them.
+For human recovery, cancel its waiting job and prepare a fresh owner request; never upgrade a launcher ticket.
+Protected read-only finish may observe an already-witnessed successor under its original admitted scope; it never
+reconstructs native dispatch or requires the departed parent to grant a new attempt.
+
 ### Capability-routed legacy authorization
 
 With `allow_legacy:true`, a bridge missing both guarded restart and fresh native read prepares a waiting ticket,
-not a cached-idle stop. `pi.restart.arm {ticket}` requires the live owner and baselines the managed agents
+not a cached-idle stop. `pi.restart.arm {ticket}` requires the scoped live owner/launching requester and baselines the managed agents
 admission watch using the current-core source observation plus its cache high-water mark. Only ONE later live
 bridge resource publication with consecutive `settled.seq`, idle/not starting and empty queue/requests, with no
 owned in-flight send, can become `bridge_publication` authority. It means **the agent's bridge reported its turn

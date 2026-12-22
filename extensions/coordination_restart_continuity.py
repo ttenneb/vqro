@@ -1,6 +1,6 @@
 """Protected, source-scoped notice continuity. No native effects or generic grants.
 
-Only a live owner creates intent. A verified managed Pi may reserve its exact
+An owner or evidenced direct launching principal creates intent (AS6 attribution). A verified managed Pi may reserve its exact
 then-current incident set and attest one locally witnessed replacement. Original
 receipts remain immutable; a source hop applies only to its reserved slots.
 """
@@ -17,7 +17,7 @@ SOURCES = 'restart-sources/'
 HEADS = 'restart-heads/'
 LINEAGE = 'launch-lineage/'
 HOLDING = frozenset(('reserved', 'stopping', 'witnessed', 'unknown', 'failed'))
-COMMANDS = ('prepare', 'reserve', 'stop_admitted', 'spawn_observed', 'attest', 'cancel', 'get')
+COMMANDS = ('check', 'prepare', 'reserve', 'stop_admitted', 'spawn_observed', 'attest', 'cancel', 'get')
 MAX_HOPS = 128
 MAX_CANCELLED_RECORDS = 64
 
@@ -39,6 +39,8 @@ def source_key(descriptor):
 class RestartContinuity:
     def __init__(self, engine):
         self.engine = engine
+        from coordination_restart_authority import RestartAuthority
+        self.authority = RestartAuthority(self)
 
     @staticmethod
     def launcher(context, expected='pi'):
@@ -72,10 +74,16 @@ class RestartContinuity:
     def get(self, key, prefix=RESERVATIONS, work=None):
         text(key, 'protected restart record')
         row = work.get(prefix + key) if work else (self.engine.store.get(prefix + key) or {}).get('value')
-        if not isinstance(row, dict) or row.get('v') != 1:
+        if not isinstance(row, dict) or row.get('v') not in (1, 2):
             fail('not_found', 'no protected restart record')
         if row.get('core_epoch') != self.engine.core_epoch:
             fail('conflict', 'restart belongs to another core epoch; inspect without replay')
+        authority = row.get('authority')
+        if row.get('v') == 2 and row.get('state') != 'cancelled' and (
+                row.get('authority_policy') != 'B' or not isinstance(authority, dict)
+                or authority.get('kind') != 'launching_principal'
+                or not isinstance(authority.get('principal'), str) or not authority['principal']):
+            fail('unsupported', 'unknown protected launcher restart authority policy')
         return copy.deepcopy(row)
 
     def _rows(self, work=None):
@@ -333,6 +341,8 @@ class RestartContinuity:
     def handle(self, action, args, context):
         if action not in COMMANDS:
             fail('invalid', 'unknown restart continuity command')
+        if action == 'check':
+            return self.check(args, context)
         if action == 'get':
             if set(args) == {'intent'}:
                 return self.get(args['intent'], INTENTS)
@@ -341,20 +351,40 @@ class RestartContinuity:
         # Check live authority before operation-cache lookup as well as in the
         # atomic writer: cached success is not a substitute for a verified actor.
         if action == 'prepare':
-            self.owner(context, self.engine.policy())
+            resources, providers = self.inventory()
+            self.authority.evaluate(binding(resources, args.get('source')), context, self.engine.policy(), resources, providers)
         else:
             self.launcher(context)
         return getattr(self, action)(args, context)
 
+    def check(self, args, context):
+        """Informational preview or managed exact-scope revalidation, never admission."""
+        with self.engine.lock:
+            if set(args) == {'source'}:
+                resources, providers = self.inventory()
+                return self.authority.evaluate(binding(resources, args['source']), context,
+                                               self.engine.policy(), resources, providers)
+            self._exact(args, ('intent',))
+            self.launcher(context)
+            record = self.get(args['intent'], INTENTS)
+            if record['state'] == 'consumed':
+                record = self.get(record['reservation'])
+            if record['state'] in ('prepared', 'reserved'):
+                resources, providers = self.inventory()
+                self.authority.validate(record, resources, providers)
+            return copy.deepcopy(record.get('authority') or {'kind': 'owner', 'principal': record['owner']})
+
     def prepare(self, args, context):
-        self._exact(args, ('op', 'source', 'attempt', 'launcher'), ('guard',))
+        self._exact(args, ('op', 'source', 'attempt', 'launcher'), ('guard', 'authority'))
         if args['launcher'] != 'pi':
             fail('unsupported', 'notice restart continuity supports Pi first')
         text(args['attempt'], 'restart attempt')
         def write(work, policy):
-            self.owner(context, policy)
             resources, providers = self.inventory()
             source = binding(resources, args['source'])
+            authority = self.authority.evaluate(source, context, policy, resources, providers, work)
+            if 'authority' in args and authority != args['authority']:
+                fail('conflict', 'launch authority changed since preparation; prepare a new request')
             self.runtime(source, providers)
             if not source.get('principal'):
                 fail('unavailable', 'source principal is not evidenced')
@@ -369,6 +399,8 @@ class RestartContinuity:
                      'pin': observed_pin, 'launcher': 'pi',
                      'attempt': args['attempt'], 'owner': policy.owner, 'owner_revision': owner,
                      'authorizer': context['author'], 'core_epoch': self.engine.core_epoch}
+            if authority['kind'] == 'launching_principal':
+                value.update(v=2, authority=authority, authority_policy='B')
             work.put(INTENTS + intent, value)
             return {'state': 'prepared', 'intent': intent, 'source': source['id'], 'guard': guard, 'attempt': args['attempt']}
         return self.engine._mutate('coord.notice.restart.prepare', args, context, write)
@@ -384,6 +416,7 @@ class RestartContinuity:
             if intent['owner'] != policy.owner or owner != intent['owner_revision']:
                 fail('conflict', 'confirmed owner changed before restart reservation')
             resources, providers = self.inventory()
+            self.authority.validate(intent, resources, providers, work)
             source = intent['source']
             self.runtime(source, providers)
             if pin(resources, source, self.engine.core_epoch) != intent['pin']:
@@ -431,6 +464,9 @@ class RestartContinuity:
             if row['state'] != 'reserved':
                 fail('conflict', 'native stop was already admitted or is uncertain')
             resources, providers = self.inventory()
+            # Policy B: LAST parent/relation check. This committed transition
+            # admits one exact attempt; parent changes afterwards do not revoke it.
+            self.authority.validate(row, resources, providers, work)
             self.runtime(row['source'], providers)
             if pin(resources, row['source'], self.engine.core_epoch) != row['pin']:
                 fail('conflict', 'source changed before native stop admission')
