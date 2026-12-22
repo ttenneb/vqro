@@ -164,7 +164,7 @@ def capacities(rows, candidates, *, credential_identities=None):
     return {ident:result[canonical(ident)] for ident in ids}
 
 
-def pick_new(ext, candidates, runtime, *, credential_identities=None):
+def pick_new(ext, candidates, runtime, *, credential_identities=None, before_select=None):
     configured=settings(ext);mode=configured['new_agents']
     if mode=='ask': return None
     try: observed=resources(ext)
@@ -186,13 +186,16 @@ def pick_new(ext, candidates, runtime, *, credential_identities=None):
     if mode=='most_remaining_capacity':
         scores=capacities(observed,eligible,credential_identities=identities)
         eligible=[row for row in eligible if scores.get(row['id']) is not None and scores[row['id']]>0]
-        return max(eligible,key=lambda row:scores[row['id']]) if eligible else None
+        selected=max(eligible,key=lambda row:scores[row['id']]) if eligible else None
+        if selected is not None and before_select: before_select(selected)
+        return selected
     if not eligible: return None
     key=CURSORS+runtime
     entry=ext.vqro.call('workspace.get',{'key':key});value=entry['value'] if entry else {}
     last=value.get('last') if isinstance(value,dict) else None
     ids=[row['id'] for row in eligible]
     selected=eligible[(ids.index(last)+1)%len(ids)] if last in ids else eligible[0]
+    if before_select: before_select(selected)  # read-only launcher admission, before the cursor write
     # A failed/unknown spawn consumes this attempted choice; never retry an effect to fix the cursor.
     ext.apply([{'op':'set','key':key,'expect':entry['version'] if entry else 0,'value':{'last':selected['id']}}],
               'accounts: next new-agent account')

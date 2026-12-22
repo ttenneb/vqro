@@ -92,6 +92,28 @@ class Probe(E2E):
             assert len(error.strip().splitlines()) == 1 and error.count('next:') == 1, error
             assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':second['name'],'model':model}, error
         assert not self.boots(), 'provider conflict spawned native Pi'
+        self.set('doc/settings/accounts', {'accounts':[{'id':'private-a','label':'Private A','runtime':'pi',
+            'kind':'subscription','provider':first_provider,'native_provider':'vqro-account-private-a'}]})
+        self.set('doc/settings/accounts-policy', {'new_agents':'ask'})
+        before_picker = self.snapshot()['live'].get('accounts-choice-pi-new')
+        error = self.invoke({'runtime':first['name']}, error='account required')
+        assert len(error.strip().splitlines()) == 1 and error.count('next:') == 1, error
+        assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':first['name'],'account':'normal'}
+        assert self.snapshot()['live'].get('accounts-choice-pi-new') == before_picker
+        interactive = self.call('command.invoke', {'name':'pi.new','args':{'runtime':first['name'],'context':{'layout':'main'}}})
+        assert interactive['client']['popup']['view'] == 'accounts-choice-pi-new', interactive
+        self.set('doc/settings/accounts-policy', {'new_agents':'round_robin'})
+        cursor = 'doc/accounts/round-robin/pi'
+        assert self.call('workspace.get', {'key':cursor}) is None
+        self.invoke({'runtime':first['name'],'model':second_provider+'/'+second_model}, error='is configured for runtime')
+        neutral = dict(runtimes[0], name='Private provider-neutral')
+        argv = list(neutral['argv']); at = argv.index('--provider'); del argv[at:at+2]; neutral['argv'] = argv
+        self.set('doc/settings/pi', {'runtimes':[*runtimes, neutral]})
+        self.invoke({'runtime':neutral['name'],'model':second_provider+'/'+second_model}, error='is configured for runtime')
+        assert self.call('workspace.get', {'key':cursor}) is None, 'refusal advanced account rotation'
+        assert not self.boots(), 'account admission refusal spawned native Pi'
+        self.log.append({'account_script_error':'PASS','interactive_account_picker':'PASS',
+            'runtime_and_account_provider_refusals_no_rotation_write':'PASS','credential_access':False})
         for row in selected:
             model = row['argv'][row['argv'].index('--model')+1]
             provider = row['argv'][row['argv'].index('--provider')+1]

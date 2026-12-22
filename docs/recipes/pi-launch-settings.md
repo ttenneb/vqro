@@ -17,6 +17,12 @@ alternative selecting the first configured runtime. Error `data.runtimes` lists
 all configured names/providers/models (omitted selectors mean native defaults).
 Bundled UIs supply this layout context and keep the chooser. It is a UI convention,
 not authentication: scripts supplying layout context should still name a runtime.
+If account policy requires a chooser, the same convention gives scripts an
+`account required — next:` alternative with the selected runtime and `account:"normal"`;
+selectable accounts are in error `data.accounts`, never a script popup. UI callers
+keep the account chooser. Known provider conflicts and account-bound argv admission
+happen before a round-robin cursor is committed; refused selections consume no turn
+in that rotation. Later launch failures retain the existing consumed-choice behaviour.
 
 `pi.new` never changes a pinned `--provider` for a model override. An explicitly
 qualified different provider is a `conflict`; so is an unqualified model exactly

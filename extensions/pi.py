@@ -84,7 +84,7 @@ class Pi:
         for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.exit", self.resume_exit, "Read the existing account attempt's observed native exit; never infer or replay"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None,
-                description=('Without context.layout, multiple runtimes require an explicit runtime; errors list configured models/providers. '
+                description=('Without context.layout, runtime/account choices require explicit args; errors carry choices and configured models/providers in data. '
                     'Model overrides never change a pinned provider. To wait for the agent you launch, end your turn: its settled notice wakes you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
         def initialize():
@@ -139,11 +139,19 @@ class Pi:
         if runtime is None:
             raise VqroError("configured runtime not found", "invalid")
         if args.get('fresh') is True: require_fresh('pi', runtime['argv'])
-        account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new')
+        # Configuration-proven conflicts precede account policy reads/selection entirely.
+        check_model_provider(runtime['argv'], requested, options, runtime)
+        native_argv = None
+        def admit_account(account):
+            nonlocal native_argv
+            bound_argv = provider_argv(runtime['argv'], account)
+            check_model_provider(bound_argv, requested, options, runtime)
+            native_argv = pi_launch_argv(bound_argv, requested)
+        context = args.get('context') or {}
+        account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new',
+            before_select=admit_account, allow_popup=isinstance(context.get('layout'), str) and bool(context['layout']))
         if popup: return popup
-        bound_argv = provider_argv(runtime['argv'], account)
-        check_model_provider(bound_argv, requested, options, runtime)
-        native_argv = pi_launch_argv(bound_argv, requested)
+        assert native_argv is not None  # all successful selection paths completed read-only admission
         launcher = runtime.get("bridge_argv", default_bridge())
         # The local isolated launcher locates its installed package itself. Neither it nor
         # a configured host launcher injects a module path into the agent environment.

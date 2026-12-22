@@ -288,17 +288,22 @@ def environment(account, env=None):
     return result
 
 
-def choose(ext, args, runtime, command):
+def choose(ext, args, runtime, command, *, before_select=None, allow_popup=True):
+    """Validate a prospective choice before committing policy state or publishing UI."""
     rows, revision = snapshot(ext)
     selected = args.get('account')
     if '_account_revision' in args and (type(args['_account_revision']) is not int or args['_account_revision'] != revision):
         raise VqroError('account choices changed; choose again before launching', 'stale')
     registered = [row for row in rows if row['runtime'] == runtime]
     candidates = [row for row in registered if selection_problem(row) is None]
-    if selected == 'normal': return None, None
+    if selected == 'normal':
+        if before_select: before_select(None)
+        return None, None
     if selected is None and not registered:
         from accounts_policy import settings
-        if settings(ext)['new_agents'] == 'ask': return None, None
+        if settings(ext)['new_agents'] == 'ask':
+            if before_select: before_select(None)
+            return None, None
         # Explicit capacity/rotation policy with no candidate must ask, not guess normal-login capacity.
     if selected is not None:
         account = next((row for row in candidates if row['id'] == selected), None)
@@ -306,12 +311,20 @@ def choose(ext, args, runtime, command):
             invalid = next((row for row in registered if row['id'] == selected), None)
             reason = selection_problem(invalid) if invalid else 'Account is missing or belongs to another program.'
             raise VqroError('account is not selectable: ' + reason, 'invalid')
+        if before_select: before_select(account)
         return account, None
     if selected is None:
         from accounts_policy import pick_new
-        account = pick_new(ext, candidates, runtime,
+        account = pick_new(ext, candidates, runtime, before_select=before_select,
                            credential_identities={row['id']: credential_identity(row) for row in rows})
         if account is not None: return account, None
+    if not allow_popup:
+        alternative = {key: args[key] for key in ('runtime',) if key in args}
+        alternative['account'] = 'normal'
+        raise VqroError('account required — next: ' + json.dumps(alternative), 'invalid', data={'accounts':[
+            {'account':'normal','label':'Shared runtime login'},
+            *[{'account':row['id'],'label':row['label'],'provider':row.get('provider')}
+              for row in distinct_accounts(candidates)]]})
     view = 'accounts-choice-' + command.replace('.', '-')
     from vqro_placement import forwarded as launch_choices
     forwarded = launch_choices(args)

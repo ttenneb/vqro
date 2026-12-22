@@ -169,18 +169,74 @@ class PiOverrideTests(unittest.TestCase):
             self.assertEqual(spawn['argv'][-2:], ['--model', model])
 
     def test_account_provider_is_checked_after_binding(self):
-        core = FakeCore(); app = pi.Pi(core)
-        account = {'runtime':'pi','provider':'anthropic'}
-        # Use the real provider_argv composition, replacing only credential admission.
-        with mock.patch('pi.choose_account', return_value=(account, None)), \
-             mock.patch('account_credentials.require_launch_binding'), \
-             mock.patch('pi.account_environment', return_value={}), \
-             mock.patch('pi.launch_metadata', return_value={}):
-            with self.assertRaises(VqroError) as error:
-                app.new({'model':'openai-codex/gpt-6-luna'})
+        core, app = self.account_fixture(pinned=False)
+        with self.assertRaises(VqroError) as error:
+            app.new({'runtime':'opus','account':'a','model':'openai-codex/gpt-6-luna'})
         self.assertEqual(error.exception.kind, 'conflict')
-        self.assertEqual(str(error.exception), 'model provider conflicts with runtime "pi" — next: {"runtime": "pi"}')
+        self.assertEqual(str(error.exception), 'model provider conflicts with runtime "opus" — next: {"runtime": "opus"}')
         self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def account_fixture(self, mode='ask', pinned=True):
+        core = FakeCore(); app = pi.Pi(core)
+        core.apply([{'op':'set','key':pi.SETTINGS,'value':{'runtimes':[
+            {'name':'opus','argv':['pi1','--mode','rpc'] + (['--provider','anthropic','--model','opus'] if pinned else [])},
+            {'name':'other','argv':['pi1','--provider','openai-codex','--model','gpt-other']}]}},
+            {'op':'set','key':'doc/settings/accounts','value':{'accounts':[
+                {'id':'a','label':'A','runtime':'pi','kind':'subscription','provider':'anthropic','native_provider':'vqro-account-a'}]}},
+            {'op':'set','key':'doc/settings/accounts-policy','value':{'new_agents':mode}}], 'fixture')
+        return core, app
+
+    def test_script_explicit_runtime_account_choice_errors_without_publication_or_writes(self):
+        core, app = self.account_fixture()
+        before = copy.deepcopy((core.entries, core.live, core.transactions))
+        with self.assertRaises(VqroError) as error:
+            app.new({'runtime':'opus'})
+        self.assertEqual(error.exception.kind, 'invalid')
+        message = str(error.exception)
+        self.assertEqual(len(message.splitlines()), 1)
+        self.assertEqual(message.count('next:'), 1)
+        self.assertEqual(json.loads(message.split('next: ',1)[1]), {'runtime':'opus','account':'normal'})
+        self.assertEqual([row['account'] for row in error.exception.data['accounts']], ['normal','a'])
+        self.assertEqual((core.entries, core.live, core.transactions), before)
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_interactive_explicit_runtime_keeps_account_chooser_and_context(self):
+        core, app = self.account_fixture()
+        answer = app.new({'runtime':'opus','context':{'layout':'main'}})
+        items = core.live[answer['client']['popup']['view']]['items']
+        self.assertTrue(items)
+        for item in items:
+            if item.get('command'):
+                self.assertEqual(item['args']['context'], {'layout':'main'})
+                self.assertEqual(item['args']['runtime'], 'opus')
+
+    def test_runtime_provider_conflicts_precede_account_chooser_and_rotation(self):
+        for mode in ('ask','round_robin'):
+            core, app = self.account_fixture(mode)
+            before = copy.deepcopy((core.entries, core.live, core.transactions))
+            with self.assertRaises(VqroError) as error:
+                app.new({'runtime':'opus','model':'openai-codex/gpt-other'})
+            self.assertEqual(error.exception.kind, 'conflict')
+            self.assertEqual((core.entries, core.live, core.transactions), before)
+            self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_account_bound_provider_conflict_precedes_rotation_commit(self):
+        core, app = self.account_fixture('round_robin', pinned=False)
+        before = copy.deepcopy((core.entries, core.live, core.transactions))
+        with self.assertRaises(VqroError) as error:
+            app.new({'runtime':'opus','model':'openai-codex/gpt-other'})
+        self.assertEqual(error.exception.kind, 'conflict')
+        self.assertEqual((core.entries, core.live, core.transactions), before)
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_valid_round_robin_selection_is_still_committed_once(self):
+        core, app = self.account_fixture('round_robin')
+        before = len(core.transactions)
+        app.new({'runtime':'opus'})
+        self.assertEqual(core.value('doc/accounts/round-robin/pi'), {'last':'a'})
+        writes = [op for tx in core.transactions[before:] for op in tx if op['key']=='doc/accounts/round-robin/pi']
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(sum(method == 'resource.spawn' for method, _ in core.calls), 1)
 
     def test_provider_neutral_runtime_does_not_guess_or_rewrite_provider(self):
         core = FakeCore(); app = pi.Pi(core)

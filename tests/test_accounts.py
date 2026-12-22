@@ -51,7 +51,7 @@ class AccountTests(unittest.TestCase):
     def test_pi_choice_before_spawn_and_named_profile_mapping(self):
         self.add()
         pi = Pi(self.core)
-        answer = pi.new({'cwd':'/fake project'})
+        answer = pi.new({'cwd':'/fake project','context':{'layout':'main'}})
         self.assertIn('popup', answer['client'])
         self.assertEqual(self.spawns(), [])
         answer = pi.new({'account':'work','cwd':'/fake project'})
