@@ -2006,15 +2006,24 @@ export class Screen extends Renderable {
       if (o.kind === "popup") {
         const value = a.panelValue(o.view);
         const w = Math.min(Math.max(30, o.width), W - 4);
-        // A list_detail page wants room for both panes (as the TUI sizes it), whatever the filter leaves.
+        const title=clean(value.title ?? a.viewTitle(o.view));
+        // Short captions retain their border placement; longer context uses the
+        // same interior wrapping/height bound as an option menu, never width clipping.
+        const heading=width(title)>Math.max(1,w-4)?dialogHeading(title,undefined,w-4,H-6).lines:[];
+        // Measure wrapped descriptions too: row count alone can clip context even
+        // when the terminal has enough height to display the whole confirmation.
         const st = a.state("@popup");
-        const n = listDetailOn(value, st.page) ? 28 + (value.pages ? 2 : 0) + 2 : rowsOf(value, st).length + (value.pages ? 2 : 0) + 3 + 3;
-        const h = Math.min(Math.max(6, n), H - 3);
+        const rowsHeight=rowsOf(value, st).reduce((h,row)=>h+rowHeight(row,Math.max(1,w-2),st.composers.get(row.id),v=>iconText(a,v)),0);
+        const n = listDetailOn(value, st.page) ? 28 + (value.pages ? 2 : 0) + 2 : rowsHeight + (value.pages ? 2 : 0) + 3 + 3;
+        const h = Math.min(Math.max(6, n+heading.length), H - 3);
         const r = { x: Math.floor((W - w) / 2), y: Math.max(1, Math.floor((H - 1 - h) / 2)), w, h };
         box(buf, r, a.pal.color("border_focus"), a.pal.bg);
-        text(buf, r.x + 1, r.y, fit(` ${clean(value.title ?? a.viewTitle(o.view))} `, w - 2), a.pal.color("border_focus"));
+        if(!heading.length)text(buf, r.x + 1, r.y, fit(` ${title} `, w - 2), a.pal.color("border_focus"));
+        heading.forEach((s,j)=>text(buf,r.x+2,r.y+1+j,s,a.pal.color("heading"),a.pal.bg));
         a.hits.push({ rect: r, act: (e) => this.click("@popup", o.view, e, { ...o.ctx, panel: "@popup", panel_view: o.view }) });
-        drawPanel(a, buf, inset(r), "@popup", o.view, a.overlay === o);
+        const body=inset(r);body.y+=heading.length;body.h=Math.max(0,body.h-heading.length);
+        drawPanel(a, buf, body, "@popup", o.view, a.overlay === o);
+        if(rowsHeight>body.h&&!heading.includes("…"))text(buf,r.x+1,r.y+r.h-1," … ",a.pal.color("dim"),a.pal.bg);
         text(buf,r.x+r.w-12,r.y+r.h-1," Esc close ",a.pal.color("dim"),a.pal.bg);
         continue;
       }
@@ -2045,16 +2054,13 @@ export class Screen extends Renderable {
         sel = o.sel;
       } else continue;
       const w = Math.min(W - (o.kind==="menu"?2:4), Math.max(width(title) + 2, ...items.map((s) => width(s) + 2), o.kind==="menu"?28:24));
-      let heading=o.kind==="menu"?[...wrapText(clean(o.title),Math.max(1,w-4)),...(o.description?wrapText(clean(o.description),Math.max(1,w-4)):[])].filter(Boolean):[];
-      const maxHeading=Math.max(0,H-6);
-      if(heading.length>maxHeading){heading=heading.slice(0,maxHeading);if(heading.length)heading[heading.length-1]="…";}
+      const {lines:heading,titleHeight}=o.kind==="menu"?dialogHeading(o.title,o.description,w-4,H-6):{lines:[],titleHeight:0};
       const h = Math.min(H - 3, items.length + 2 + heading.length);
       const at = o.kind === "menu" ? o.at : undefined;
       const r = { x: at ? Math.max(0, Math.min(at.x, W - w)) : Math.floor((W - w) / 2),
         y: at ? Math.max(0, Math.min(at.y, H - h)) : Math.max(1, Math.floor((H - 1 - h) / 2)), w, h };
       box(buf, r, a.pal.color("border_focus"), a.pal.bg);
       if(o.kind!=="menu")text(buf, r.x + 1, r.y, fit(title, w - 2), a.pal.color("prompt"));
-      const titleHeight=o.kind==="menu"?wrapText(clean(o.title),Math.max(1,w-4)).filter(Boolean).length:0;
       heading.forEach((s,j)=>text(buf,r.x+2,r.y+1+j,fit(s,w-4),a.pal.color(j<titleHeight?"heading":"dim"),a.pal.bg));
       const hint=o.kind==="menu"?" Enter select · Esc close ":" Esc close ";
       text(buf,r.x+1,r.y+h-1,fit(hint,w-2),a.pal.color("dim"),a.pal.bg);
@@ -2569,6 +2575,15 @@ const rowHeight = (row: m.Row, w: number, c?: m.Composer, icon:(v:Json)=>string=
 };
 
 const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+
+/** Shared dialog context: clip only at the height budget, with an explicit final marker. */
+function dialogHeading(title:string,description:string|undefined,w:number,budget:number) {
+  const titles=wrapText(clean(title),Math.max(1,w)).filter(Boolean);
+  let lines=[...titles,...(description?wrapText(clean(description),Math.max(1,w)).filter(Boolean):[])];
+  const limit=Math.max(0,budget);
+  if(lines.length>limit){lines=lines.slice(0,limit);if(lines.length)lines[lines.length-1]="…";}
+  return {lines,titleHeight:titles.length};
+}
 
 /** Word-wrap a paragraph (feature `wrap`); newlines start new lines, long words break. */
 export function wrapText(text: string, w: number): string[] {

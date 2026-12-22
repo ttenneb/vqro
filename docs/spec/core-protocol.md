@@ -1939,7 +1939,10 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   Missing/hidden targets are ignored. Older clients ignore unknown reply fields. Extensions choose what to show;
   the focus mechanism is independent of resource/view kind. A drop-down, prompt or picker opened from a popup is
   drawn over it, anchored at its row; the popup stays visible underneath and takes input again when that closes.
-  The prefix key cancels it and opens the prefix menu.
+  The prefix key cancels it and opens the prefix menu. OpenTUI keeps a fitting popup title on the border;
+  longer titles wrap inside the dialog with the same height budget as option-menu context. Only height-budget
+  overflow replaces context with an explicit `…`. Popup sizing measures wrapped body rows, including ordinary
+  description text; a height-clipped body shows `…` beside the close hint rather than implying complete context.
 - Panels: `{title?, items: [row]}` or `{title?, pages: [{title, items}]}`. Rows:
   `{type?: "item"|"toggle"|"header"|"separator"|"text", text, id?, detail?, detail_style?, description?, checked?,
   style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,

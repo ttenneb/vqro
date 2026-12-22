@@ -36,7 +36,9 @@ context and opaque dialogs in the native renderer at 80/40 columns, using the sh
 It uses an in-memory RPC recorder only; no core, backend, credentials or agent is started. Set `TABLE_CAPTURE_DIR` to
 retain exact native text/spans for comparison. `bun tests/pinned-child-table.ts` additionally checks text table rows,
 folded bottom-pinned controls and draft-safe expansion above a compact composer. Unit regressions and the typecheck
-remain `bun test` / `bun run check`.
+remain `bun test` / `bun run check`. `bun tests/options-panel.ts` qualifies generic popup confirmation titles
+and descriptions at80/40, negative Enter versus explicit affirmative selection, and explicit markers only when
+context exceeds its height budget. Set `POPUP_CAPTURE_DIR` to retain native text/spans; it starts no core or agent.
 
 Versions (2026-11-19): Bun 1.4.2 (already user-local at `~/.local/bin/bun`), `@opentui/core` 0.9.5 (MIT; its
 Linux native library also contains FFmpeg, LGPL-2.1-or-later), TypeScript 7.0.2 and `@types/bun` 1.4.5 for

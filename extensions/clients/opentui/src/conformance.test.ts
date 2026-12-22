@@ -140,6 +140,35 @@ test("option confirmation wraps its declared subject and description at forty co
   expect(a.overlay?.kind==="menu"&&a.overlay.description).toBeUndefined();
 });
 
+test("options-panel popup wraps the complete confirmation context at forty columns", async () => {
+  mockRenderer();const {App,Screen}=await import("./app"),screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const context={options_title:"Send again “Please compare the two queue layouts.”?",options_description:"It may already have arrived. Sending again may run it twice."};
+  a.ws.entries.set("view/confirm",{kind:"panel",title:context.options_title,items:[{type:"text",wrap:true,text:context.options_description},{text:"Don't send again"},{text:"Send again anyway (may duplicate)"}]});
+  a.overlay={kind:"popup",view:"confirm",width:72,ctx:{}};
+  const writes:{s:string,x:number,y:number}[]=[];screen.overlays({drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}} as any,40,24);
+  const text=writes.map(w=>w.s).join(" ").replace(/\s+/g," ");
+  expect(text).toContain("two queue layouts.”?");
+  expect(text).toContain("It may already have arrived. Sending again may run it twice.");
+  expect(writes.filter(w=>w.s.includes("Send again “"))[0].s).not.toContain("…");
+  expect(text).toContain("Don't send again");expect(text).toContain("Esc close");
+});
+
+test("popup context uses wrapped height and marks only height-budget overflow", async () => {
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const clipped of ["none","title","description"]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const title=clipped==="title"?"Send again “"+"subject ".repeat(100)+"”?":"Send again “Please compare the two queue layouts.”?";
+    const description=clipped==="description"?"context ".repeat(100):"It may already have arrived. Inspect all expected changes and preserve the existing checks before finishing safely.";
+    a.ws.entries.set("view/confirm",{kind:"panel",title,items:[{type:"text",wrap:true,text:description},{text:"Don't send again"},{text:"Send again anyway (may duplicate)"}]});
+    a.overlay={kind:"popup",view:"confirm",width:72,ctx:{}};
+    const writes:{s:string,y:number}[]=[],height=clipped==="none"?24:12;
+    screen.overlays({drawText(s:string,_x:number,y:number){writes.push({s,y});},fillRect(){}} as any,40,height);
+    expect(writes.some(w=>w.s.trim()==="…")).toBe(clipped!=="none");
+    expect(writes.every(w=>w.y>=0&&w.y<height)).toBe(true);
+    if(clipped==="none")expect(writes.map(w=>w.s).join(" ")).toContain("finishing safely.");
+  }
+});
+
 test("modal and menu expose close and selection hints without background glyphs", async () => {
   mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
   a.ws.entries.set("view/dialog",{kind:"panel",title:"Dialog",items:[{text:"Choice"}]});
