@@ -1,8 +1,6 @@
 """Removal authority on a private real repository with three linked checkouts."""
 import copy
-import os
 import unittest
-from unittest import mock
 
 from test_workspace_tabs import VqroError
 import test_workspace_tree as tree
@@ -46,7 +44,9 @@ class WorkspaceRemove(unittest.TestCase):
         self.assertEqual(result["client"]["popup"]["view"], self.ws["REMOVE_CONFIRM"])
         self.assertEqual(self.core.entries, before)
         popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
-        self.assertIn("3 layouts containing 3 tabs", popup["items"][0]["text"])
+        self.assertIn("Remove coop and the tabs of its 2 worktrees (3 tabs)?", popup["items"][0]["text"])
+        self.assertNotIn("layouts", popup["items"][0]["text"])
+        self.assertEqual(popup["items"][-1]["text"], "Remove")
         self.assertIn("Programs keep running", popup["items"][0]["text"])
         cancel, confirm = popup["items"][1:]
         self.assertEqual(cancel["text"], "Cancel")
@@ -56,6 +56,18 @@ class WorkspaceRemove(unittest.TestCase):
         for path in (self.repo, self.node, self.models):
             self.assertIsNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
         self.assertEqual(self.core.calls, [])
+
+    def test_standalone_linked_worktree_confirms_before_removing_siblings(self):
+        self.scan(self.node)
+        self.layouts(self.repo, self.node, self.models)
+        self.remove(self.node)
+        popup = self.core.live[self.ws["REMOVE_CONFIRM"]]
+        self.assertIn("2 worktrees (3 tabs)", popup["items"][0]["text"])
+        for path in (self.repo, self.node, self.models):
+            self.assertIsNotNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
+        self.core.handlers["workspaces.remove"](popup["items"][-1]["args"])
+        for path in (self.repo, self.node, self.models):
+            self.assertIsNone(self.core.value("layout/" + self.ws["layout_name"](str(path))))
 
     def test_primary_repo_script_confirmation(self):
         self.scan(self.repo)

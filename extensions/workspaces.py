@@ -546,9 +546,9 @@ def remove(args):
             tabs = sum(len(node.get("tabs", [])) for n in doomed for node in walk(ext.value(f"layout/{n}")))
             common = {"path": path, "_remove_guard": guard}
             ext.publish(REMOVE_CONFIRM, {"title": f"Remove {folder_title(path)}?", "items": [
-                {"type": "text", "text": f"Remove {len(doomed)} layouts containing {tabs} tabs. Programs keep running.", "style": "warn"},
+                {"type": "text", "text": f"Remove {folder_title(path)} and the tabs of its {sum(n != layout_name(path) for n in doomed)} worktrees ({tabs} tabs)? Programs keep running.", "style": "warn"},
                 {"text": "Cancel", "command": "workspaces.remove", "args": dict(common, cancel=True)},
-                {"text": "Remove layouts", "style": "error", "command": "workspaces.remove", "args": dict(common, confirm=True)}]})
+                {"text": "Remove", "style": "error", "command": "workspaces.remove", "args": dict(common, confirm=True)}]})
             return {"client": {"popup": {"view": REMOVE_CONFIRM, "width": 64}}}
         # Their terminal views go too unless another layout shows them; the programs keep running.
         kept = set()
