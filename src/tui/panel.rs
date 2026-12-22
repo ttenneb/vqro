@@ -643,9 +643,10 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         let compact=composer.is_some_and(|i|rows[i].item["_tui_compact"]==true);
         let minimum = if compact {3}else if composer.is_some() { 5 } else { 2 };
         bottom_y = area.bottom() - wanted.min((room / 2).max(minimum).min(room));
-        // A composer's own top rule separates it from the list; keep the shared
-        // separator's cell as breathing room rather than drawing a second rule.
-        if kind(&rows[first_bottom].item) != "composer" {
+        // A composer (including one following a pinned group) owns its rules.
+        // Keep the shared separator's cell as breathing room above that group.
+        let input_group = rows[first_bottom].has_children && composer.is_some_and(|c| c > first_bottom);
+        if kind(&rows[first_bottom].item) != "composer" && !input_group {
             buf.set_string(area.x, bottom_y, "─".repeat(area.width as usize), pal.border(false));
         }
         let mut by = bottom_y + 1;
@@ -2017,6 +2018,23 @@ mod tests {
         let mut buf = Buffer::empty(area);
         draw_composer(&mut buf, area, &item, true, 0, 0, &mut Hits::default(), &Palette::default(), &Icons::default(), Some((&c, true)));
         assert!(buffer_line(&buf, area, 1).contains("alpha"), "cursor follows back to the beginning");
+    }
+
+    #[test]
+    fn r105_followup_pinned_group_before_composer_uses_blank_separator() {
+        for width in [38,78] {for group in [true,false] {for composer in [true,false] {for expanded in [false,true] {
+            let mut pinned=json!({"id":"g","text":"Pinned group","pin":"bottom","expanded":expanded});
+            if group {pinned["children"]=json!([{"text":"Child"}]);}
+            let mut items=vec![json!({"type":"text","text":"Conversation"}),pinned];
+            if composer {items.push(json!({"type":"composer","id":"c","text":"Message","pin":"bottom","send_button":false}));}
+            let value=Arc::new(json!({"items":items}));let area=Rect::new(0,0,width,24);let mut buf=Buffer::empty(area);
+            render(&mut buf,area,&value,&mut State::default(),true,&Palette::default(),&Icons::default(),None);
+            let y=(0..24).find(|y|buffer_line(&buf,area,*y).contains("Pinned group")).unwrap();
+            let above=buffer_line(&buf,area,y-1);
+            if group&&composer {assert!(above.trim().is_empty(),"{width}, expanded={expanded}: expected breathing room, got {above}");}
+            else {assert!(above.chars().all(|c|c=='─'),"unrelated pinned content keeps its rule: {above}");}
+            if composer {assert_eq!((0..24).filter(|y|buffer_line(&buf,area,*y).chars().all(|c|c=='─')).count(),if group{2}else{3},"composers keep their own rules");}
+        }}}}
     }
 
     #[test]

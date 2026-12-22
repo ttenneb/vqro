@@ -2395,7 +2395,9 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     const compactComposer=composer>=0&&rows[composer].item._compact_composer===true;
     const minimum = composer >= 0 ? (compactComposer?3:boxed ? 4 : 5) : 2;
     const by = bottom - Math.min(bottom - y, wanted, Math.max(minimum, Math.floor((bottom - y) / 2)));
-    if (!boxed) text(buf, area.x, by, "─".repeat(area.w), p.color("border"));
+    // A composer following a pinned group owns the rules; retain the blank cell above the group.
+    const inputGroup = rows[end].has_children && composer > end;
+    if (!boxed && !inputGroup) text(buf, area.x, by, "─".repeat(area.w), p.color("border"));
     for (let i = end, yy = by + (boxed ? 0 : 1); i < rows.length && yy < bottom; i++) {
       const limit = composer >= 0 && i < composer ? bottom - (compactComposer?2:4) : bottom;
       if (yy < limit) yy += line(i, yy, limit);

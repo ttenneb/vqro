@@ -192,6 +192,20 @@ test("first declared table action survives before overflow", async () => {
   }
 });
 
+test("r105 followup pinned group before composer uses blank separator", async () => {
+  mockRenderer();const {App,drawValue}=await import("./app");
+  for(const w of [38,78]) for(const group of [true,false]) for(const composer of [true,false]) for(const expanded of [false,true]) {
+    const pinned:any={id:"g",text:"Pinned group",pin:"bottom",expanded};if(group)pinned.children=[{text:"Child"}];
+    const items:any[]=[{type:"text",text:"Conversation"},pinned];if(composer)items.push({type:"composer",id:"c",text:"Message",pin:"bottom",send_button:false});
+    const a=new App({requestRender(){}} as any,{} as any,"unused"),writes:{s:string,y:number}[]=[];
+    drawValue(a,{drawText(s:string,_x:number,y:number){writes.push({s,y});},fillRect(){}} as any,{x:0,y:0,w,h:24},"p",{items},false);
+    const y=writes.find(v=>v.s.includes("Pinned group"))!.y;
+    const hasRule=writes.some(v=>v.y===y-1&&v.s==="─".repeat(w));
+    expect(hasRule,`${w}: group=${group}, composer=${composer}, expanded=${expanded}`).toBe(!(group&&composer));
+    if(composer)expect(writes.filter(v=>v.s==="─".repeat(w)).length).toBe(group?2:3);
+  }
+});
+
 test("pinned text child tables keep folded controls in compact layouts", async () => {
   mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("child-table-text-pinned.json"),a=new App({requestRender(){}} as any,{} as any,"unused");
   const writes:string[]=[];
