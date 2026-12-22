@@ -25,7 +25,7 @@ def resume_account(ext, record):
     return account
 
 
-def resume_parameters(ext, record, *, observed_model=None, settings_version=None):
+def resume_parameters(ext, record, *, observed_model=None, settings_version=None, testing_observation=None):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
     from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
     from pi_testing import rpc_testing_launch, testing_enabled, without_testing
@@ -75,7 +75,10 @@ def resume_parameters(ext, record, *, observed_model=None, settings_version=None
     testing = []
     # Global OFF wins without rewriting the saved selection. While ON, only
     # this exact agent's recorded selection can enable optional hooks.
-    if testing_enabled(ext) and record.get('testing_enabled') is True:
+    enabled = testing_enabled(ext)
+    if testing_observation is not None:
+        testing_observation['enabled'] = enabled  # call-local report evidence, never native/persisted state
+    if enabled and record.get('testing_enabled') is True:
         testing, env = rpc_testing_launch(ext, EXTENSIONS, launcher, default_bridge(), env)
     else:
         env = without_testing(env)
@@ -122,7 +125,9 @@ def restore(pi, args):
             same_session = (facts.get('session') or {}).get('id') == session['id']
             if may_be_live and (same_session or row.get('id') in original_ids):
                 raise VqroError('native session may still be running elsewhere; restore refused', 'conflict')
-        params = resume_parameters(ext, record, **({'settings_version': args['settings_version']}
+        testing_observation = {}
+        params = resume_parameters(ext, record, testing_observation=testing_observation,
+                                   **({'settings_version': args['settings_version']}
                                                   if 'settings_version' in args else {}))
         if 'settings_version' in args:
             current = ext.vqro.call('workspace.get', {'key': 'doc/settings/pi'})
@@ -158,7 +163,7 @@ def restore(pi, args):
                     'reason': 'native session identity/idle state did not confirm exact resume; no input sent'}
         result = {'outcome': 'resumed', 'resource': agent, 'host': host}
         from pi_testing import restore_notice
-        notice = restore_notice(ext, record, params)
+        notice = restore_notice(ext, record, params, prepared_testing=testing_observation.get('enabled'))
         if notice:
             result['notice'] = notice
         elif record.get('testing_enabled') is True:

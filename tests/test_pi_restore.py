@@ -93,6 +93,25 @@ class Restore(unittest.TestCase):
                     self.assertEqual(result['notice'], 'testing hooks not restored: original setting unknown')
                 self.assertEqual(self.record.get('testing_enabled'), original)
 
+    def test_off_prepared_on_dispatched_restore_reports_not_attempted_not_unverified(self):
+        self.record['testing_enabled'] = True
+        self.global_testing = False
+        dispatches = []
+        def handoff(ext, params, **kwargs):
+            self.global_testing = True
+            kwargs['before_spawn']()
+            dispatches.append(copy.deepcopy(params))
+            return {'agent': 'new', 'host': 'terminal'}
+        with patch('pi_testing.rpc_testing_launch') as selection, patch('pi_restore.launch', side_effect=handoff):
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'resumed')
+        self.assertEqual(len(dispatches), 1)
+        self.assertNotIn('--testing-plugin', dispatches[0]['argv'])
+        selection.assert_not_called()
+        self.assertNotIn('testing_plugin', result)
+        self.assertEqual(result['notice'], 'Testing was off when this launch was prepared; restart to load testing hooks.')
+        self.assertIs(self.record['testing_enabled'], True)
+
     def test_testing_toggle_in_restore_handoff_refuses_before_native_dispatch(self):
         self.record['testing_enabled'] = True
         dispatches = []

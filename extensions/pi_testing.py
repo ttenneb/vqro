@@ -41,7 +41,7 @@ def without_testing(env):
     return {key: value for key, value in env.items() if not key.startswith("VQRO_TESTING_")}
 
 
-def restore_notice(ext, record, params=None):
+def restore_notice(ext, record, params=None, *, prepared_testing=None):
     # A switch changed after dispatch cannot unload hooks already requested.
     # This read is presentation only: its failure must not turn an observed
     # native resume into a false no-effect outcome.
@@ -54,6 +54,9 @@ def restore_notice(ext, record, params=None):
     # evidence that a prior launch dropped hooks; never require or replay it.
     if enabled is False and params is not None and '--testing-plugin' not in params['argv']:
         return OFF_NOTICE
+    if (prepared_testing is False and record.get('testing_enabled') is True and params is not None
+            and '--testing-plugin' not in params['argv']):
+        return 'Testing was off when this launch was prepared; restart to load testing hooks.'
     if 'testing_enabled' not in record:
         return 'testing hooks not restored: original setting unknown'
     return None
