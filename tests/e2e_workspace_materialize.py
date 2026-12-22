@@ -52,7 +52,16 @@ class Materialize(E2E):
             subprocess.run(['/usr/bin/git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@localhost',
                             '-C', str(repo), *command], env=dict(self.env, GIT_CONFIG_NOSYSTEM='1',
                             GIT_CONFIG_GLOBAL=os.devnull), check=True, capture_output=True, timeout=15)
-        native = ['/usr/bin/node', str(cli), '--mode', 'rpc', '--session-dir', str(self.root / 'sessions'),
+        # Pi rewrites process.title (dist/cli/setup.js), so /proc/cmdline is not an argv record.
+        # Record this single private exec before Pi changes its title, then match that PID to the
+        # bridge's child and its live Node executable/private environment; never guess from a name.
+        boot_file = self.root / 'native-boots.jsonl'
+        wrapper = self.root / 'native-exec.py'
+        wrapper.write_text('import json,os,sys\n'
+            'argv=["/usr/bin/node",' + repr(str(cli)) + ']+sys.argv[1:]\n'
+            'with open(' + repr(str(boot_file)) + ',"a") as out: out.write(json.dumps({"pid":os.getpid(),"argv":argv})+"\\n")\n'
+            'os.execve("/usr/bin/node",argv,os.environ)\n')
+        native = [sys.executable, str(wrapper), '--mode', 'rpc', '--session-dir', str(self.root / 'sessions'),
                   '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-tools']
         values = {
             'doc/settings/workspaces': {'open_shell_when_empty': False},
@@ -107,9 +116,13 @@ class Materialize(E2E):
         terminal = self.hc('get', self.resource(host)['backend_ref'])
         bridge = identity(terminal['pid'])
         children = Path(f'/proc/{terminal["pid"]}/task/{terminal["pid"]}/children').read_text().split()
-        natives = [int(pid) for pid in children if str(cli) in Path(f'/proc/{pid}/cmdline').read_bytes().decode().split('\0')]
-        assert len(natives) == 1, children
-        pid = natives[0]
+        boots = [json.loads(line) for line in boot_file.read_text().splitlines()]
+        assert len(boots) == 1, boots
+        boot = boots[0]
+        pid = boot['pid']
+        assert str(pid) in children, (boot, children)
+        assert boot['argv'][:2] == ['/usr/bin/node', str(cli)], boot
+        assert Path(f'/proc/{pid}/exe').resolve() == Path('/usr/bin/node').resolve()
         self.tracked.extend([bridge, identity(pid)])
         environment = dict(row.split('=', 1) for row in Path(f'/proc/{pid}/environ').read_bytes().decode().split('\0') if '=' in row)
         assert environment['PI_CODING_AGENT_DIR'] == str(self.root / 'agent')
@@ -121,7 +134,9 @@ class Materialize(E2E):
         for key in ('layout/' + target_name, 'doc/layout/' + target_name):
             assert repeat_before[key] == repeat_after[key], key
         self.log.append({'real_pi_version': version, 'real_pi_cli': str(cli), 'native_pid': pid,
-            'native_argv': native, 'bridge_image': str(Path(f'/proc/{terminal["pid"]}/exe').resolve()),
+            'native_argv': boot['argv'], 'runtime_argv': native,
+            'native_cmdline_after_title_change': Path(f'/proc/{pid}/cmdline').read_bytes().decode().split('\0'),
+            'bridge_image': str(Path(f'/proc/{terminal["pid"]}/exe').resolve()),
             'materialized': materialized, 'agent': rid, 'host': host, 'placement_layout': target_name,
             'real_store_materialization': True, 'placeholder_replaced': True, 'placeholder_owner': 'tabs',
             'no_shell': True, 'no_window_focus_change': True, 'no_shared_selection_change': True,
