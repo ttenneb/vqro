@@ -536,6 +536,10 @@
       "destination": "pi_restart.py"
     },
     {
+      "source": "extensions/pi_restart_bindings.py",
+      "destination": "pi_restart_bindings.py"
+    },
+    {
       "source": "extensions/pi_restart_continuity.py",
       "destination": "pi_restart_continuity.py"
     },
