@@ -85,6 +85,9 @@ impl Guard{
         })}))
     }
     async fn check(&self,expected:Option<Binding>,fresh:bool)->Result<(),Error>{
+        // The next writer request includes ordinary inputs: their native hook
+        // does not authorize bypassing an adapter read left behind by a deadline.
+        if self.flights.available_permits()==0{return Err(self.unconfirmed("saved_read_in_flight"));}
         let (binding,sample,revision)={
             let state=self.state.lock().unwrap();
             if state.latched{return Err(error("conflict","Saved session guard latched before native write"));}
@@ -195,11 +198,12 @@ fn sample_file(binding:&Binding)->Option<Sample>{
             while !*released{released=ready.wait(released).unwrap();}drop(released);
             let result=sample_file(binding);finished.send(()).unwrap();result
         });
-        for _ in 0..3{
-            let request=match guard.prepare("compact",&json!({})){Ok(Some(request))=>request,Err(error)=>{assert!(!error.may_have_acted);continue;},_=>panic!("mutation bypassed guard")};
+        let mut admitted=false;
+        for command in ["compact","prompt","compact"]{
+            let request=match guard.prepare(command,&json!({"message":"new ordinary input"})){Ok(Some(request))=>request,Err(error)=>{assert!(!error.may_have_acted);continue;},_=>panic!("mutation bypassed guard")};
             let mut check=(request.check)();
             tokio::select!{
-                result=&mut check=>assert!(result.is_err(),"blocked or busy validation cannot admit"),
+                result=&mut check=>admitted|=result.is_ok(),
                 value=entries.recv()=>{
                     assert!(value.is_some());
                     assert!(tokio::time::timeout(std::time::Duration::ZERO,check).await.is_err(),"outer native request deadline cancels the check, not its IO worker");
@@ -211,6 +215,7 @@ fn sample_file(binding:&Binding)->Option<Sample>{
         // Reap every test worker even on the old unbounded implementation, before RED assertion.
         {let mut value=release.0.lock().unwrap();*value=true;release.1.notify_all();}
         for _ in 0..count{tokio::time::timeout(std::time::Duration::from_secs(2),finishes.recv()).await.unwrap().unwrap();}
+        assert!(!admitted,"ordinary input also fails closed while a detached sampler is blocked");
         assert_eq!(count,1,"caller timeout must not release the actual blocking-read flight");
         assert_eq!(available,0,"cancelled caller must not free the blocked worker's permit");
         let fact=fact.expect("busy read is an adapter observation, not a native cache claim");
