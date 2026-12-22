@@ -113,9 +113,12 @@ An optional `busy:true` is present only when native `isStreaming`/`isCompacting`
 positive. An absent/unknown field is not busy evidence; false `idle`/`queue_empty` alone also includes unknown.
 The explicit per-agent human confirmation may override an unavailable idle proof, but never positive `busy:true`.
 Old bridges without `busy` remain compatible: the human click is authority, not inferred native idle.
-An unresolved start preflight refuses this read. Only that direct post-drain observation, not cached resource
-publication, can authorize native `agent.stop`. Without this capability or exact current idle/empty evidence,
-the path refuses plainly rather than stopping. Another route can still race the final read/stop gap, as disclosed.
+An unresolved start preflight refuses this read. For ordinary external-check restarts, only that direct post-drain
+observation, not cached resource publication, authorizes native `agent.stop`; missing capability or exact current
+idle/empty evidence refuses. The explicit per-agent human-confirmed exception instead uses the live owner's
+revocable idle confirmation, still refusing positive native `busy:true` but allowing an unknown, unsupported or
+failed idle read. Every observed activity-field change or observation gap revokes that click; usage-only updates
+do not. Another route can still race the final read/stop gap, as disclosed.
 The Pi bridge's fixed-stop `data.exit` projects the owned native wait's `code`, `observed`, and `signal` flag.
 `signal:true` means a positively observed status without a numeric code; a failed/lost wait has `observed:false`
 and `signal:false`. Existing exit semantics are unchanged. Human-only non-clean continuation requires positive
