@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM, compact_panel
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM, compact_panel, restart_impact
 from agent_restart_watch import LegacyWatches, facts, activity
 from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
@@ -155,14 +155,11 @@ class AgentRestarts:
                      and (not args.get('resource') or row['id'] == args['resource'])]
         if len(resources) > LIMIT:
             raise VqroError('More than 128 agents; select an agent individually. Nothing restarted.', 'too_large')
+        impact = restart_impact(resources)
         if self.ext.script_mode():
-            ids = ', '.join(label(row['id'], 64) for row in sorted(resources, key=lambda row: row['id'])[:8])
-            if len(resources) > 8:
-                ids += ', …'
-            self.ext.refuse(f'agents.restart: would stop and resume {len(resources)} agent(s)' + (f' ({ids})' if ids else '')
-                            + '; human confirmation required; nothing restarted.',
-                            'open Restart agent… in the agent pane; Cancel is selected',
-                            argv=['vqro', 'help', 'agents.restart'])
+            self.ext.refuse(impact + '; human confirmation required; nothing restarted.',
+                            'keep the current agents running; open Restart agent… for explicit human confirmation',
+                            argv=['vqro', 'help', 'agents.restart'], impact=impact)
         rows = []
         for resource in sorted(resources, key=lambda row: row['id']):
             rid = resource['id']
@@ -211,7 +208,7 @@ class AgentRestarts:
                         if row.get('ticket'): self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
                     raise VqroError('Restart report capacity reached; resolve stale panes or cancel waiting jobs first.', 'overloaded')
             job_id = uuid.uuid4().hex
-            self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id}
+            self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id, 'impact': impact}
         items = [{'type': 'text', 'text': 'Restart the listed agents in their existing panes. No earlier input is replayed.'},
                  {'type': 'text', 'style': 'warn', 'text': NOTICE},
                  {'type':'text','style':'warn','text':'sends made directly through resource.invoke are not held'},
@@ -238,7 +235,7 @@ class AgentRestarts:
             items.append({'type':'text','style':'warn','text':'Nothing can be restarted from this selection; see the reasons above. No agent is waiting.'})
         items.append({'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
         self.ext.publish('agents-restart-confirm', compact_panel(self.jobs[job_id], items, confirmation=True))
-        return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100}}}
+        return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100, 'reveal': 'agents-restart-cancel'}}}
 
     def select_account(self, args):
         owner = self.owner()

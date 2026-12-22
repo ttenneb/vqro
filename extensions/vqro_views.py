@@ -214,16 +214,21 @@ def guard_close_ops(ops, guards):
     return guarded
 
 
-def confirm_popup(ext, view, title_, reasons, command, args, stop_label, keep_label, problem=None):
+def confirm_popup(ext, view, title_, reasons, command, args, stop_label, keep_label, problem=None, *, impact=None, alternative=None):
     """Publish the close confirmation with Cancel as its non-destructive keyboard default.
 
     Each choice runs `command` with the same pane/tab context and stop, keep or cancel.
     """
-    items = [{"type": "text", "text": problem, "style": "error"}] if problem else []
+    items = [{"type": "text", "text": impact, "style": "warn"}] if impact else []
+    if alternative:
+        items.append({"type": "text", "text": alternative})
+    if problem:
+        items.append({"type": "text", "text": problem, "style": "error"})
     items += [{"type": "text", "text": reason, "style": "warn"} for reason in reasons]
-    items += [{"text": "Cancel", "style": "dim", "command": command, "args": dict(args, cancel=True)},
+    items += [{"id": "close-cancel", "text": "Cancel", "style": "dim", "command": command, "args": dict(args, cancel=True)},
               {"text": keep_label, "command": command, "args": dict(args, keep=True)}]
-    if not problem:
+    if not problem and stop_label:
         items.append({"text": stop_label, "style": "error", "command": command, "args": dict(args, stop=True)})
     ext.publish(view, {"title": title_, "items": items})
-    return {"client": {"popup": {"view": view, "width": 64}}}
+    # Reusing a popup otherwise retains its prior selection, which might have been Stop.
+    return {"client": {"popup": {"view": view, "width": 64, "reveal": "close-cancel"}}}

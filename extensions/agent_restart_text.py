@@ -16,6 +16,15 @@ FRESH_REFUSAL = ('This agent cannot prove it is idle right now; restart it after
 CUSTOM_GUARD_NOTE = 'A custom bridge_argv must load the restart guard itself to get the safe path.'
 
 
+def restart_impact(resources):
+    """Observed selection scope, not a promise that native restart checks will admit every target."""
+    ids = ', '.join(label(row['id'], 64) for row in sorted(resources, key=lambda row: row['id'])[:8])
+    if len(resources) > 8:
+        ids += ', …'
+    return (f'agents.restart: would request guarded stop/resume for {len(resources)} selected agent(s)'
+            + (f' ({ids})' if ids else '') + '; all their panes follow; no earlier input is replayed')
+
+
 def refusal_text(reason):
     """Plain presentation for known refusals; never echo arbitrary diagnostic prose."""
     if not isinstance(reason, str):
@@ -191,6 +200,11 @@ def compact_panel(job, items, *, confirmation=False):
                       and cancel and row.get('args', {}).get('resource') == cancel.get('args', {}).get('resource')), None)
         if cancel and human:
             primary, secondary = cancel, human
+    if confirmation:
+        cancel = next((row for row in actions if row.get('command') == 'agents.restart.cancel'), None)
+        if cancel:
+            secondary = primary if primary and primary.get('command') != 'agents.restart.cancel' else None
+            primary = dict(cancel, id='agents-restart-cancel')
     details = []
     if unverified_account:
         launch = single.get('launch_account_name')
@@ -240,6 +254,8 @@ def compact_panel(job, items, *, confirmation=False):
             item.update(command=action['command'], args=action.get('args', {}), actions=[action])
             item['children'].append({'type': 'chips', 'chips': [dict(action)]})
         return {'title': 'Restart', 'items': [item]}
+    if confirmation and job.get('impact'):
+        headline = job['impact'] + '. ' + headline
     result = [{'type': 'text', 'style': style, 'text': headline}]
     if confirmation and single and single.get('state') == 'waiting' and single.get('account_choices'):
         result.append({'type':'select','text':'Account (same current model/provider)',

@@ -243,12 +243,17 @@ class ResourceViews(unittest.TestCase):
                     {"op": "set", "key": "layout/main", "value": {"tabs": [{"title": "only", "node": {"view": "old"}}], "active": 0}}], "fixture")
         core.shells = ["r7"]
         before = len(core.transactions)
-        result = module["close_tab"]({"context": {"layout": "main", "layout_version": core.version("layout/main"), "tab_path": [], "tab_index": 0}})
+        popup = module["close_tab"]({"context": {"layout": "main", "layout_version": core.version("layout/main"), "tab_path": [], "tab_index": 0}})
+        items = core.live[popup['client']['popup']['view']]['items']
+        self.assertIn('replacement shell', items[0]['text'])
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+        confirm = next(row['args'] for row in items if row.get('args',{}).get('keep'))
+        result = module['close_tab'](confirm)
         self.assertEqual(core.value("layout/main"), {"tabs": [{"title": "sh", "node": {"view": "term-r7"}}], "active": 0})
         self.assertEqual(core.value("view/term-r7")["resource"], "r7")
         self.assertIsNone(core.value("view/old"))
         self.assertEqual(len(core.transactions), before+1)
-        self.assertEqual(result["client"], {"focus": {"view": "term-r7"}})
+        self.assertEqual(result["client"], {"focus": {"view": "term-r7"}, "close": True})
 
     def test_closing_the_last_tab_of_a_changed_layout_spawns_nothing(self):
         module, core = load("tabs")

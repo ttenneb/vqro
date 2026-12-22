@@ -109,6 +109,10 @@ class CloseAgentBinding(unittest.TestCase):
             with self.subTest(kind=kind):
                 core,view,context,close=self.fixture(kind)
                 core.resources['r9']['status']['state']='idle'
+                chosen = {'context':context}
+                if kind == 'tabs':
+                    popup = core.live[close(chosen)['client']['popup']['view']]
+                    chosen = next(row['args'] for row in popup['items'] if row.get('args',{}).get('stop'))
                 invoke=core.invoke
                 def rebind_after_stop(name,args=None):
                     result=invoke(name,args)
@@ -116,7 +120,7 @@ class CloseAgentBinding(unittest.TestCase):
                     return result
                 core.invoke=rebind_after_stop;core.calls.clear()
                 with self.assertRaisesRegex(VqroError,'stop was already requested'):
-                    close({'context':context})  # no popup/captured args: this is an idle close
+                    close(chosen)  # idle tabs now disclose stop impact and require explicit consent
                 self.assertEqual([args['resource'] for name,args in core.calls if name=='agents.stop'],['r9'])
                 self.assertIn(view,str(core.value('layout/main')))
                 self.assertEqual(core.value('view/'+view)['resource'],'r10')

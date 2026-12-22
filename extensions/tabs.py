@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurrence, replace_at, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import context_fields, required_string, node_at
+from vqro_display import label
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import agent_bridge, busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource, redeclare_view
 from tab_stacks import convert, migration_picker, moved_focus, stack_entry, stack_target, walk as layout_nodes
@@ -282,13 +283,15 @@ def close_tab(args):
     if args.get("cancel"):
         return {"client": {"close": True}}
     ext.fresh()
-    key, ver, root, tabs, i = tab_target(args)
-    if ver is not None and ext.version(key) != ver:
-        raise VqroError('layout changed; reopen close confirmation; nothing stopped or closed', 'conflict')
-    if not 0 <= i < len(tabs["tabs"]):
-        raise VqroError("that tab is gone", "conflict")
-    closing = views_in(tabs["tabs"][i]["node"])
     with ext.cache_lock:
+        key, ver, root, tabs, i = tab_target(args)
+        observed_version = ext.version(key)
+        if ver is not None and observed_version != ver:
+            raise VqroError('layout changed; reopen close confirmation; nothing stopped or closed', 'conflict')
+        ver = observed_version
+        if not 0 <= i < len(tabs["tabs"]):
+            raise VqroError("that tab is gone", "conflict")
+        closing = views_in(tabs["tabs"][i]["node"])
         targets = close_targets(ext, closing, args)
         guards = close_guards(ext, closing)
     guarded = dict(args, _close_targets=targets)
@@ -301,18 +304,29 @@ def close_tab(args):
         rid for rid in targets['resources']
         if rid not in still and not agent_bridge(ext, rid) and not ended(ext.resources.get(rid))))
     name = tabs["tabs"][i].get("title") or "tab"
-    if ending and ext.script_mode():
-        replacement = '; open a replacement shell' if len(tabs['tabs']) == 1 else ''
-        ext.refuse(f'tabs.close: would close "{name}", stop ' + ', '.join(ending[:16]) + replacement + '; nothing stopped or closed.',
-                   'keep its programs running instead (keep:true); closing the last tab still opens a shell',
-                   argv=['vqro', 'run', 'tabs.close', json.dumps({'keep': True, 'context': args.get('context') or {}}, ensure_ascii=False)])
-    confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={'_close_targets': targets},
-                   stop_label="Close and stop it" if len(ending) == 1 else "Close and stop them",
-                   keep_label="Keep it running, close the tab" if len(ending) == 1 else "Keep them running, close the tab")
-    if ending and not args.get("stop"):
+    replacement = len(tabs['tabs']) == 1
+    programs = ', '.join(ending[:16]) + (f', … ({len(ending)} programs total)' if len(ending) > 16 else '')
+    impact = f'tabs.close: would remove tab "{label(name, 64)}"; ' + ('stop ' + programs if ending else 'keep programs running')
+    if replacement:
+        impact += '; open a replacement shell'
+        alternative = 'Cancel keeps this tab and its programs; closing this last tab opens a replacement shell.'
+        next_text, next_argv = 'keep this tab; use its menu for explicit replacement-shell confirmation', ['vqro', 'help', 'tabs.close']
+    else:
+        alternative = 'Cancel keeps this tab; Keep running closes only the tab, without stopping its programs.'
+        next_text = 'keep its programs running instead (keep:true)'
+        next_argv = ['vqro', 'run', 'tabs.close', json.dumps({'keep': True,
+            'context': dict(args.get('context') or {}, layout_version=ver)}, ensure_ascii=False)]
+    if (ending or replacement) and ext.script_mode():
+        ext.refuse(impact + '; nothing stopped or closed.', next_text, argv=next_argv, impact=impact)
+    confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close",
+                   args={'_close_targets': targets, 'context': dict(args.get('context') or {}, layout_version=ver)},
+                   impact=impact, alternative=alternative,
+                   stop_label=("Close and stop it" if len(ending) == 1 else "Close and stop them") if ending else None,
+                   keep_label=("Keep programs running, close tab and open replacement shell" if replacement else
+                               "Keep it running, close the tab" if len(ending) == 1 else "Keep them running, close the tab"))
+    if (ending or replacement) and not (args.get("stop") or args.get("keep")):
         reasons = [why for why in (busy(ext, rid) for rid in ending) if why]
-        if reasons:
-            return confirm_popup(ext, CLOSE_CONFIRM, reasons=reasons, **confirm)
+        return confirm_popup(ext, CLOSE_CONFIRM, reasons=reasons, **confirm)
     for rid in ending:
         try:
             stop(ext, rid)

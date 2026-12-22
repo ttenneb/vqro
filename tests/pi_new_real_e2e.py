@@ -165,6 +165,26 @@ class Probe(E2E):
             self.log.append({'changed_path':'agents.send strict missing/stale refusal then explicit start',
                 'resource':rid,'delivery':sent.get('delivery'),'receipt':sent,'native_hook_marker':marker,
                 'native_sends':1,'model_turns':0})
+            snapshot = self.snapshot()
+            layout = snapshot['entries']['layout/main']
+            index = next(i for i, tab in enumerate(layout['value']['tabs']) if tab['node'].get('view') == 'agents-' + rid)
+            selections = [('tabs.close', {'context':{'layout':'main','layout_version':layout['version'],
+                'tab_path':[], 'tab_index':index}}), ('agents.restart', {'resource':rid})]
+            for command, selection in selections:
+                reply = self.command([str(self.args.vqro),'run','--json',command,json.dumps(selection)], allow_error=True)
+                assert reply.returncode != 0 and not reply.stdout
+                rejected = json.loads(reply.stderr)['error']['data']
+                assert rejected['outcome'] == 'rejected' and rejected['impact'], rejected
+                confirmation = self.interactive(command, selection)['client']['popup']
+                items = self.snapshot()['live'][confirmation['view']]['items']
+                assert rejected['impact'] in items[0]['text'], items
+                cancel = next(item for item in items if item.get('command'))
+                assert cancel['args'].get('cancel') or cancel['command'] == 'agents.restart.cancel', cancel
+                assert confirmation['reveal'] == cancel['id']
+                self.interactive(cancel['command'], cancel['args'])
+                assert self.resource(rid)['available'] is True
+                self.log.append({'changed_path':command + ' real-Pi script refusal / same-impact UI Cancel',
+                    'resource':rid,'impact':rejected['impact'],'cancel_selected':True,'native_stop_or_resume':False})
         assert len([row for row in self.boots() if '--version' not in row['argv']]) == 2, self.boots()
         for row in self.boots():
             self.tracked.append(identity(row['pid']))

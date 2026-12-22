@@ -10,7 +10,12 @@ class ConciseRestart(unittest.TestCase):
     def compact(self, panel):
         items=panel['items']
         self.assertEqual(sum(row.get('type')=='text' for row in items),1)
-        self.assertLessEqual(sum(bool(row.get('command')) for row in items),1)
+        controls = [row for row in items if row.get('command')]
+        if any(row.get('id') == 'agents-restart-cancel' for row in controls):
+            self.assertEqual(controls[0]['command'], 'agents.restart.cancel')
+            self.assertLessEqual(len(controls), 2)  # explicit Cancel plus one intended action
+        else:
+            self.assertLessEqual(len(controls), 1)  # reports retain their compact recovery surface
         details=next(row for row in items if row.get('text')=='Details' or row.get('display_hint') == 'status')
         self.assertFalse(details.get('expanded',True))
         self.assertTrue(details.get('children'))
@@ -86,7 +91,7 @@ class ConciseRestart(unittest.TestCase):
         self.assertNotIn('left unchanged', str(panel))
         self.assertNotIn('only pane', str(panel))
 
-    def test_current_model_confirmation_is_one_headline_one_action_and_collapsed_details(self):
+    def test_current_model_confirmation_has_safe_cancel_then_restart_and_collapsed_details(self):
         invoke=self.f.ext.invoke
         def current(name,args):
             reply=invoke(name,args)
@@ -97,7 +102,8 @@ class ConciseRestart(unittest.TestCase):
         panel=self.f.ext.live['agents-restart-confirm'];items=self.compact(panel)
         self.assertIn('GPT-6.2 Sol',items[0]['text']);self.assertIn('high',items[0]['text'])
         self.assertNotIn('Protected',items[0]['text'])
-        self.assertEqual(next(x for x in items if x.get('command'))['command'],'agents.restart.confirm')
+        self.assertEqual([row['command'] for row in items if row.get('command')],
+                         ['agents.restart.cancel', 'agents.restart.confirm'])
         self.assertIn('No earlier input',str(panel))
         self.assertEqual(result['client']['popup']['view'],'agents-restart-confirm')
 
@@ -111,7 +117,7 @@ class ConciseRestart(unittest.TestCase):
         items=self.compact(self.f.ext.live['agents-restart-confirm'])
         self.assertIn("account can't be confirmed",items[0]['text'])
         self.assertEqual(items[0]['style'],'warn')
-        self.assertFalse(any(item.get('command') for item in items))
+        self.assertEqual([item['command'] for item in items if item.get('command')], ['agents.restart.cancel'])
         self.assertNotIn('accounts.offer',str(items))
         details=next(item for item in items if item.get('text')=='Details')
         explanation=str(details['children'])

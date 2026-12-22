@@ -59,7 +59,7 @@ class ClosePane(unittest.TestCase):
 
     def test_a_running_program_asks_first_then_each_choice_does_what_it_says(self):
         reply = self.close(1, "term-r3")
-        self.assertEqual(reply, {"client": {"popup": {"view": "panes.close-confirm", "width": 64}}})
+        self.assertEqual(reply, {"client": {"popup": {"view": "panes.close-confirm", "width": 64, "reveal": "close-cancel"}}})
         self.assertEqual((kills(self.core), self.views()[1]), ([], "term-r3"), "asking changes nothing")
         popup = self.core.live["panes.close-confirm"]
         self.assertEqual(popup["title"], "Close pane?")
@@ -235,10 +235,13 @@ class CloseTab(unittest.TestCase):
 
     def test_one_popup_lists_what_runs_and_stop_ends_every_program(self):
         reply = self.close()
-        self.assertEqual(reply, {"client": {"popup": {"view": "tabs.close-confirm", "width": 64}}})
+        self.assertEqual(reply, {"client": {"popup": {"view": "tabs.close-confirm", "width": 64, "reveal": "close-cancel"}}})
         popup = self.core.live["tabs.close-confirm"]
         self.assertEqual(popup["title"], 'Close tab "build"?')
-        self.assertEqual([i["text"] for i in popup["items"] if "command" not in i], ["cargo is still running."])
+        text = [i['text'] for i in popup['items'] if 'command' not in i]
+        self.assertIn('stop r1, r3', text[0])
+        self.assertIn('Cancel keeps this tab', text[1])
+        self.assertEqual(text[2:], ['cargo is still running.'])
         self.assertEqual(kills(self.core), [])
         self.close(stop=True)
         self.assertEqual(sorted(kills(self.core)), ["r1", "r3"])
@@ -265,9 +268,11 @@ class CloseTab(unittest.TestCase):
         self.assertEqual(kills(self.core), [])
         self.assertEqual([t["title"] for t in self.core.value("layout/main")["tabs"]], ["edit"])
 
-    def test_a_tab_of_plain_shells_closes_without_asking(self):
+    def test_a_tab_of_plain_shells_asks_before_stopping_them(self):
         self.core.resources["r3"]["state"] = "finished"
-        self.assertNotIn("popup", (self.close() or {}).get("client", {}))
+        self.assertIn('popup', self.close()['client'])
+        self.assertEqual(kills(self.core), [])
+        self.close(stop=True)
         self.assertEqual(kills(self.core), ["r1"], "the ended program is left alone")
 
 

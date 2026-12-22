@@ -1663,6 +1663,32 @@ data is retained within the 32 KiB output bound; oversized errors explicitly mar
 inventing a clean rejection. Parser/legacy errors supply a safe help action. An indeterminate or partial
 effect's next action is `inspect the original delivery; do not resend.`; no automatic resend is added.
 
+### Extension-owned impact guardrails
+
+Risk and impact remain extension policy, not core schema inference. Qualified pilots use the same
+bounded observed-scope impact in a pre-effect script refusal (`data.impact`, alongside `next`) and their
+interactive confirmation. Safe Cancel is the first action and is explicitly selected through the existing
+`client.popup.reveal` mechanism, including when a popup is reused; no new client primitive is added.
+
+- `pi.new` refuses required runtime/account choices before chooser publication, policy cursor writes or
+  spawn. Layout context never overrides script interaction. Known provider conflicts keep the exact
+  alternative while saying nothing launched; ordinary interactive errors keep their inline wording.
+- `agents.send` requires an explicit mode in script interaction. `auto` may use its existing evidenced-idle
+  start path, but cannot open a chooser; stale mode choices refuse without publication or native send.
+- `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement
+  shell for a last tab. Scripts may use `keep:true` for a non-last tab; required stops or a replacement shell
+  refuse before effects. Interactive default closes disclose every intended stop (including idle shells)
+  and last-tab replacement before confirmation. The same observed layout version fences the confirmation
+  and script alternative; a moved/replaced selection refuses instead of closing a different tab.
+- `agents.restart` reports the observed selected scope as a **request** for guarded stop/resume, not a promise
+  every selected agent will qualify. Script refusal precedes restart reservations/jobs; interactive Cancel
+  remains visible beside the existing action, with current model/account and safety details preserved.
+  Authorization, native idle checks, revocable consent, protected continuity and no replay are unchanged.
+
+There is no universal `--yes` or permission implied by an impact report. Effects already sent remain
+partial/indeterminate as reported, never relabelled into a clean rejection. Other raw primitives remain
+recovery mechanisms rather than guarded workflows.
+
 ### Command attribution and undo (D24)
 
 A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation,interaction,deadline_ms?}`.
