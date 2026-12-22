@@ -185,12 +185,18 @@ class RestartAliases(unittest.TestCase):
         self.assertEqual(panel['items'][0]['text'], 'Original reply')
         status = panel['items'][-1]
         self.assertEqual(status['display_hint'], 'status')
-        self.assertEqual(status['short'], '1 pane on old agent')
+        self.assertEqual(status['short'], '1 stale pane')
+        self.assertLessEqual(len(status['short']), 16)
         self.assertFalse(status['expanded'])
         self.assertNotIn('late', status['text'])
         self.assertEqual(status['children'][0]['text'], 'Details')
         driver.publish_details('race')
         self.assertIn('Panes still showing the old agent: late', str(case.ext.live['agents-restart-details']))
+        for count in (3, 9999, 10000):
+            driver.jobs['race']['agents'][0]['remaining_views'] = ['late'] * count
+            short = driver.pane_warning('new')[0]['short']
+            self.assertLessEqual(len(short), 16)
+            self.assertIn('stale panes', short)
 
     def test_clean_affected_layout_is_fenced_against_a_late_ended_hint(self):
         case = self.case(); original = case.ext.apply

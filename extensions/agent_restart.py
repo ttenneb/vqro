@@ -748,9 +748,10 @@ class AgentRestarts:
             return []
         job_id, row = match
         count = len(row['remaining_views'])
+        short_count = str(count) if count < 10000 else 'Many'
         return [{'id': 'agents:' + row['resource'] + ':restart', 'type': 'text', 'focusable': True,
                  'display_hint': 'status', 'style': 'warn', 'text': row['binding_notice'],
-                 'short': str(count) + (' pane' if count == 1 else ' panes') + ' on old agent',
+                 'short': short_count + (' stale pane' if count == 1 else ' stale panes'),
                  'expanded': False, 'children': [{'text': 'Details', 'command': 'agents.restart.report',
                                                 'args': {'job': job_id, 'details': True}}]}]
 
