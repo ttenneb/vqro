@@ -18,8 +18,9 @@ and makes it the shared default where new windows open (`workspace/active`), cre
 the folder the first time. The
 layout's settings (`doc/layout/<name>` = {cwd, title}) say which folder it starts in; tabs, panes and the
 Pi launcher read that, never this extension. Terminals not in any workspace stay in the `main` layout.
-Removing a workspace removes its layout, never its terminals: they keep running and stay reachable from
-the sidebar and the resource chooser.
+Removing a workspace removes only layouts no remaining entry owns, never its terminals: they keep
+running and stay reachable from the sidebar and the resource chooser. Removing multiple owned layouts
+asks first; scripts can explicitly confirm with confirm:true.
 """
 import copy
 import hashlib
@@ -494,24 +495,53 @@ def add(args):
     ext.notify(f"created {path}" if created else f"added {os.path.basename(path)}", "ok")
 
 
-@ext.command("workspaces.remove", "Remove a workspace and its tabs (args: path; files and running programs untouched)")
-def remove(args):
-    path = norm(required_string(args, "path"))
+def owned_layouts(path):
+    """An entry owns its checkout plus listed worktrees; git facts are read now, not from the timer."""
+    names = {layout_name(path)}
+    top = (git(path, "rev-parse", "--show-toplevel") or "").strip()
+    if top and os.path.realpath(top) == os.path.realpath(path):
+        names.update(layout_name(w["path"]) for w in worktrees(path) if not w.get("bare"))
+    return names
 
-    # The workspace's own layout and its worktrees' layouts.
-    item = next((w for w in last_data[0] if norm(w["path"]) == path), {})
-    names = [layout_name(path)] + [t["layout"] for t in item.get("worktrees", [])]
+
+REMOVE_CONFIRM = "workspaces.remove-confirm"
+
+
+@ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, confirm:true to approve worktree layout removal; files and running programs untouched)")
+def remove(args):
+    if args.get("cancel"):
+        return {"client": {"close": True}}
+    path = norm(required_string(args, "path"))
+    if "confirm" in args and not isinstance(args["confirm"], bool):
+        raise VqroError("confirm must be true or false", "invalid")
 
     def attempt():
-        items = [i for i in entries() if norm(i["path"]) != path]
+        ext.fresh()
+        listed = entries()
+        if not any(norm(i["path"]) == path for i in listed):
+            raise VqroError("workspace is not listed", "not_found")
+        items = [i for i in listed if norm(i["path"]) != path]
+        kept_names = set().union(*(owned_layouts(i["path"]) for i in items))
+        names = owned_layouts(path) - kept_names
         active = (ext.value("workspace/active") or {}).get("layout")
-        doomed = [n for n in names if ext.value(f"layout/{n}") is not None]
+        doomed = sorted(n for n in names if ext.value(f"layout/{n}") is not None)
         extra = []
         if active in doomed:
             if ext.value(f"layout/{MAIN}") is None:
                 doomed.remove(active)  # nowhere to go: it stays, listed with the other layouts
             else:
                 extra += select(MAIN)
+        guard = {key: ext.version(key) for key in [LIST, *(f"layout/{n}" for n in doomed)]}
+        if args.get("_remove_guard") is not None and args["_remove_guard"] != guard:
+            raise VqroError("workspace layouts changed; reopen removal confirmation", "conflict")
+        if any(n != layout_name(path) for n in doomed) and not args.get("confirm"):
+            tabs = sum(len(node.get("tabs", [])) for n in doomed for node in walk(ext.value(f"layout/{n}")))
+            common = {"path": path, "_remove_guard": guard}
+            ext.publish(REMOVE_CONFIRM, {"title": f"Remove {folder_title(path)}?", "items": [
+                {"type": "text", "text": f"Remove {len(doomed)} layouts containing {tabs} tabs. Programs keep running.", "style": "warn"},
+                {"text": "Cancel", "command": "workspaces.remove", "args": dict(common, cancel=True)},
+                {"text": "Remove layouts", "style": "error", "command": "workspaces.remove", "args": dict(common, confirm=True)}]})
+            return {"client": {"popup": {"view": REMOVE_CONFIRM, "width": 64}}}
         # Their terminal views go too unless another layout shows them; the programs keep running.
         kept = set()
         for key, entry in list(ext.entries.items()):
@@ -526,7 +556,8 @@ def remove(args):
         extra += [{"op": "delete", "key": f"view/{v}", "expect": ext.version(f"view/{v}")}
                   for v in sorted(gone - kept) if ext.value(f"view/{v}") is not None and not is_panel(v)]
         save(items, "workspaces: remove", extra)
-    ext.retrying(attempt)
+        return {"client": {"close": True}}
+    return ext.retrying(attempt)
 
 
 @ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}')
@@ -620,6 +651,7 @@ def timer():
 
 
 ext.contribute({
+    "view/" + REMOVE_CONFIRM: {"kind": "panel", "title": "Remove workspace?", "items": []},
     "view/workspaces.switch": {"kind": "panel", "title": "Switch workspace", "items": [{"type": "text", "text": "No live content available; inspect extension status."}]},
     "binding/workspaces.switch": {"key": "w", "command": "workspaces.switch", "label": "switch workspace"},
     # Each window names the workspace it shows (its layout's title), from its own context.
