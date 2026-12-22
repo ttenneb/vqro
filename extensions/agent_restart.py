@@ -382,8 +382,15 @@ class AgentRestarts:
             self.pump()
 
     def pump(self, *, in_callback=False):
+        # caller() is None in the standing worker. An immediate async pump
+        # still has live callback attribution even when in_callback is False;
+        # never inspect/cancel somebody else's ticket under that attribution.
+        requester_scope = None
+        if self.ext.caller() is not None:
+            _, requester_scope = self.requester()
         with self.lock:
             waiting = [(job['job'], row) for job in self.jobs.values() if job['state'] == 'confirmed'
+                       and (requester_scope is None or job.get('requester', job['owner']['value']) == requester_scope)
                        for row in job['agents'] if row['state'] == 'waiting']
         deadline = self.ext.command_deadline(default_ms=30000) if in_callback and hasattr(self.ext, 'command_deadline') else None
         for job_id, row in waiting:
