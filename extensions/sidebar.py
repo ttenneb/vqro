@@ -182,13 +182,14 @@ def term_row(rid, r, where=False):
     st = status_of(r)
     badges = []
     if ended(r):
-        badges.append({"text": "ended", "style": "dim"})
+        badges.append({"text": "ended", "style": "dim", "priority": "status"})
     elif not r.get("available", True) and r.get("kind") == "agent":
         badges.extend(disconnected_badges(r))
     elif not r.get("available", True):
-        badges.append({"text": "unavailable", "style": "warn"})
+        badges.append({"text": "unavailable", "style": "warn", "priority": "status"})
     elif st.get("state"):
-        badges.append({"text": st["state"], "style": STATUS.get(st["state"])})
+        badges.append({"text": st["state"], "style": STATUS.get(st["state"]),
+                       **({"priority": "status"} if st["state"] in ("ended", "error", "missing", "unavailable", "unknown") else {})})
     if isinstance(st.get("progress"), (int, float)):
         badges.append({"text": f"{int(st['progress'])}%", "style": "info"})
     live = r.get("state") == "live"
@@ -227,9 +228,9 @@ def disconnected_badges(r):
     """An unavailable agent: its bridge terminal finished (being removed), or state unknown since when."""
     host = ext.resources.get(r.get("host")) if r.get("host") else None
     if host and host.get("kind") == "terminal" and ended(host):
-        return [{"text": "ended", "style": "dim"}]
+        return [{"text": "ended", "style": "dim", "priority": "status"}]
     since = unknown_since(ext, r)
-    return [{"text": "unknown since " + since if since else "unknown", "style": "warn"}]
+    return [{"text": "unknown since " + since if since else "unknown", "style": "warn", "priority": "status"}]
 
 
 def counts_of(rows):
@@ -557,7 +558,7 @@ def build(sh=None, compact=True):
                 "icon": ICON["repo" if w.get("git") else "folder"],
                 "icon_style": "error" if w.get("missing") else ("changed" if w.get("dirty") else "muted"),
                 "style": "error" if w.get("missing") else "bold",
-                "badges": ([{"text": "missing", "style": "error"}] if w.get("missing") else git_badges(w)) + own_badges, **current_when(w.get("layout")),
+                "badges": ([{"text": "missing", "style": "error", "priority": "status"}] if w.get("missing") else git_badges(w)) + own_badges, **current_when(w.get("layout")),
                 "children": kids, "command": "workspaces.open", "args": {"path": w["path"]}, "menu": menu,
             })
         claimed = {w.get("layout") for w in data} | {t.get("layout") for w in data for t in w.get("worktrees", [])}

@@ -1591,25 +1591,44 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                     right = right.saturating_sub(1);
                 }
             }
-            let badges: Vec<(String, Style, bool)> = item["badges"]
+            let badges: Vec<(String, Style, bool, bool)> = item["badges"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|b| Some((format!(" {} ", b["text"].as_str()?), badge_style(b, pal), b["spinner"] == true)))
+                .filter_map(|b| Some((format!(" {} ", b["text"].as_str()?), badge_style(b, pal), b["spinner"] == true, b["priority"] == "status")))
                 .collect();
             let room_for_text = |right: u16| right.saturating_sub(x) as usize;
             let mut bx = right;
             let mut placed = Vec::new();
-            // The name keeps some room before badges get any.
+            // Explicit status badges reserve space before informational badges and the name.
+            // Keep room for a shortened name when the full badge fits; otherwise retain a styled icon.
+            let mut remaining = right.saturating_sub(x);
+            let status_icon = serde_json::json!({"name": "blocked", "text": "!"});
+            let fallback = icons.resolve(&status_icon).filter(|g| icons::width(g) == 1).unwrap_or("!");
+            let mut status_text = vec![None; badges.len()];
+            for (index, (t, _, _, status)) in badges.iter().enumerate().rev() {
+                if !status || remaining == 0 { continue; }
+                let shown = if remaining >= icons::width(t) + icons::width(text).min(2) + 1 { t.clone() } else { fallback.into() };
+                remaining = remaining.saturating_sub(icons::width(&shown) + 1);
+                status_text[index] = Some(shown);
+            }
             let keep = icons::width(text).min(12) + 1;
-            for (t, s, spinner) in badges.iter().rev() {
-                let bw = icons::width(t);
-                if bx < x + bw + keep {
-                    break;
-                }
-                bx -= bw;
-                placed.push((bx, t.clone(), *s, *spinner));
-                bx = bx.saturating_sub(1);
+            let mut informational = true;
+            for (index, (t, s, spinner, status)) in badges.iter().enumerate().rev() {
+                let shown = if *status {
+                    status_text[index].clone()
+                } else if informational && remaining >= icons::width(t) + keep {
+                    remaining = remaining.saturating_sub(icons::width(t) + 1);
+                    Some(t.clone())
+                } else {
+                    informational = false;
+                    None
+                };
+                let Some(shown) = shown else { continue };
+                bx -= icons::width(&shown);
+                let animate = *spinner && shown != fallback;
+                placed.push((bx, shown, *s, animate));
+                bx = bx.saturating_sub(1).max(x);
             }
             buf.set_string(x, y, truncate(text, room_for_text(bx)), ink(body_style));
             // Cells with their own style (`column_styles`, laid out by `ColumnLayout::apply`), within the text's room.
@@ -2515,6 +2534,55 @@ mod tests {
         let area=Rect::new(0,0,120,24);let mut buf=Buffer::empty(area);render(&mut buf,area,&value,&mut st,true,&Palette::default(),&Icons::new(None,false),None);
         let text=(0..24).map(|y|(0..120).map(|x|buf[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");assert!(text.contains("1 of 2"));assert!(text.contains("One detail"));
         let mut plain=(*value).clone();plain.as_object_mut().unwrap().remove("list_detail");assert!(missing(&plain).is_empty());assert_eq!(super::rows(&plain,&State::default()).len(),3);
+    }
+
+    #[test]
+    fn nested_ended_terminal_badge_survives_default_sidebar_width_and_current_gutter() {
+        let mut value = json!({"items":[{"text":"Workspace", "expanded":true, "children":[
+            {"text":"Tab", "expanded":true, "children":[
+                {"text":"terminal-with-a-long-name", "icon":{"name":"terminal", "text":"›"}, "current_when":{"layout":"main"},
+                 "badges":[{"text":"ended", "style":"dim", "priority":"status"}]}
+            ]}
+        ]}]});
+        crate::ui_model::window::mark_current(&mut value, Some("main"));
+        let value = Arc::new(value);
+        for (icon_set, fallback) in [(Value::Null, "!"), (json!({"glyphs":{"blocked":"?"}}), "?"),
+            (json!({"glyphs":{"blocked":"!!"}}), "!")] { for width in [28, 14] {
+            let area = Rect::new(0, 0, width, 5);
+            let mut buf = Buffer::empty(area);
+            let palette = Palette::default();
+            render(&mut buf, area, &value, &mut State::default(), true, &palette, &Icons::new(Some(&icon_set), false), None);
+            let terminal = (0..area.width).map(|x| buf[(x, 2)].symbol()).collect::<String>();
+            if width == 28 {
+                assert!(terminal.contains("ended"), "nested status must precede name room: {terminal:?}");
+                assert!(terminal.contains('…'), "the name, not status, truncates: {terminal:?}");
+            } else {
+                let dot = (0..width).find(|x| buf[(*x, 2)].symbol() == fallback).expect("narrow status retains a one-cell icon");
+                assert_eq!(buf[(dot, 2)].fg, palette.badge(Some("dim")).fg.unwrap());
+            }
+        } }
+    }
+
+    #[test]
+    fn badge_priority_is_explicit_and_status_precedes_informational_badges() {
+        let paint = |priority: Value, width| {
+            let value = Arc::new(json!({"items":[{"text":"terminal-with-a-long-name", "badges":[
+                {"text":"ended", "style":"dim", "priority":priority},
+                {"text":"23 working", "style":"info"}
+            ]}]}));
+            let area = Rect::new(0, 0, width, 2);
+            let mut buf = Buffer::empty(area);
+            render(&mut buf, area, &value, &mut State::default(), true, &Palette::default(), &Icons::new(None, false), None);
+            (0..width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        let legacy = paint(Value::Null, 19);
+        assert_eq!(legacy, paint(json!("future"), 19), "unknown priority preserves legacy packing");
+        assert!(!legacy.contains("ended"));
+        let status = paint(json!("status"), 19);
+        assert!(status.contains("ended"), "status outranks trailing informational badges: {status:?}");
+        assert!(!status.contains("working"));
+        let wide = paint(json!("status"), 80);
+        assert!(wide.find("ended").unwrap() < wide.find("working").unwrap(), "declared order remains intact");
     }
 
     #[test]

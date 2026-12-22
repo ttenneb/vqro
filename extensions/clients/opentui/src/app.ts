@@ -2881,7 +2881,28 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   if(anchoredDetail&&detail&&right>x+width(detail)+2){right-=width(detail);detailX=right;right--;}
   const placed: { badge: Json; text: string; x: number }[] = [];
   const keep = Math.min(width(label), 12) + 1;
-  for (const badge of [...badges].reverse()) {
+  if(badges.some(b=>b.priority==="status")) {
+    // Reserve explicit status before names and informational badges, retaining declared order.
+    let remaining=Math.max(0,right-x);
+    const icon=iconText(a,{name:"blocked",text:"!"}),fallback=width(icon)===1?icon:"!";
+    const shown=new Map<number,string>();
+    for(let i=badges.length-1;i>=0;i--) {
+      const badge=badges[i];if(badge.priority!=="status"||remaining===0)continue;
+      const full=` ${clean(badge.text)} `;
+      const t=remaining>=width(full)+textOffset+Math.min(width(clean(it.text)),2)+1?full:fallback;
+      shown.set(i,t);remaining=Math.max(0,remaining-width(t)-1);
+    }
+    for(let i=badges.length-1;i>=0;i--) {
+      const badge=badges[i];if(badge.priority==="status")continue;
+      const available=remaining-keep;if(available<3)break;
+      const t=fit(` ${clean(badge.text)} `,available);
+      shown.set(i,t);remaining=Math.max(0,remaining-width(t)-1);
+    }
+    for(let i=badges.length-1;i>=0;i--) {
+      const t=shown.get(i);if(t===undefined)continue;
+      right-=width(t);placed.push({badge:badges[i],text:t,x:right});right=Math.max(x,right-1);
+    }
+  } else for (const badge of [...badges].reverse()) {
     const available = right - x - (placed.length ? keep : 1);
     if (available < 3) break;
     const t = fit(` ${clean(badge.text)} `, available);

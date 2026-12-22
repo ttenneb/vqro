@@ -683,6 +683,44 @@ function withComposerViewport(a:any,Screen:any) {
   a.sendComposer=(key:any,row:any,composer:any,ctx:any)=>{paintComposerViewport(a,Screen,key.replace(/#detail$/,""));submit(key,row,composer,ctx);};
 }
 
+test("nested ended terminal badge survives default sidebar width and current gutter", async () => {
+  mockRenderer(); const {App,drawRow}=await import("./app");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const value={items:[{text:"Workspace",expanded:true,children:[{text:"Tab",expanded:true,children:[
+    {text:"terminal-with-a-long-name",icon:{name:"terminal",text:"›"},current_when:{layout:"main"},badges:[{text:"ended",style:"dim",priority:"status"}]}
+  ]}]}]};
+  const row=m.rows(m.markCurrent(value,"main"))[2];
+  for(const [glyph,fallback] of [[undefined,"!"],["?","?"],["!!","!"]]) for(const w of [28,14]) {
+    a.ws.entries.set("doc/settings/icons",{glyphs:glyph?{blocked:glyph}:{}});
+    const writes:{s:string,x:number,y:number}[]=[];
+    const buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
+    drawRow(a,buf as any,{x:0,y:0,w,h:1},row,false,0,()=>{});
+    if(w===28) expect(writes.some(v=>v.s.includes("ended"))).toBe(true);
+    else expect(writes.some(v=>v.s===fallback)).toBe(true);
+    expect(writes.every(v=>v.x>=0&&v.x+Bun.stringWidth(v.s)<=w)).toBe(true);
+  }
+});
+
+test("badge priority is explicit and status precedes informational badges", async () => {
+  mockRenderer();const {App,drawRow}=await import("./app");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const paint=(priority:unknown,w:number)=>{
+    const item={text:"terminal-with-a-long-name",badges:[{text:"ended",style:"dim",priority},{text:"23 working",style:"info"}]};
+    const writes:{s:string,x:number}[]=[];
+    const buf={drawText(s:string,x:number){writes.push({s,x});},fillRect(){}};
+    drawRow(a,buf as any,{x:0,y:0,w,h:1},m.rows({items:[item]})[0],false,0,()=>{});
+    return writes;
+  };
+  const legacy=paint(undefined,19);
+  expect(paint("future",19)).toEqual(legacy);
+  expect(legacy.some(v=>v.s.includes("ended"))).toBe(false);
+  const status=paint("status",19);
+  expect(status.some(v=>v.s.includes("ended"))).toBe(true);
+  expect(status.some(v=>v.s.includes("working"))).toBe(false);
+  const wide=paint("status",80);
+  expect(wide.find(v=>v.s.includes("ended"))!.x).toBeLessThan(wide.find(v=>v.s.includes("working"))!.x);
+});
+
 test("constrained badge rows reserve the final badge before long warning prefixes", async () => {
   mockRenderer();const {App,drawRow}=await import("./app");
   const a=new App({requestRender(){}} as any,{} as any,"unused");

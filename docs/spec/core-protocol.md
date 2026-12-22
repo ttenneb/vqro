@@ -1945,7 +1945,7 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   description text; a height-clipped body shows `…` beside the close hint rather than implying complete context.
 - Panels: `{title?, items: [row]}` or `{title?, pages: [{title, items}]}`. Rows:
   `{type?: "item"|"toggle"|"header"|"separator"|"text", text, id?, detail?, detail_style?, description?, checked?,
-  style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
+  style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true, priority?: "status"}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
   menu?: [menu item], icon?: an icon (see Icons) before the text, in the icon column, icon_style?}`, plus `chips`
   rows (`{type: "chips", chips: [{text, icon?, checked?, style?, command, args?, input?, prefill?, options?}]}`, wrapping; a
   chip with an icon and empty text is the icon alone) and `select` rows (`{type: "select", text, value, options: [{label, value}], command}`);
@@ -2441,8 +2441,15 @@ Rust TUI and OpenTUI support them; the text client ignores the chrome and keeps 
   badge without painting over the title. Unknown style names use the ordinary palette fallback.
 
 Row badges retain declared left-to-right order. Width-constrained packing reserves the final badge first;
-leading badges and label/detail text may truncate or drop before later badges. Producers can place an essential
-status last without teaching the renderer lifecycle policy. Text clients retain their ordinary readable badge text.
+leading badges and label/detail text may truncate or drop before later badges. An optional badge
+`priority: "status"` reserves that badge before informational badges and name room: shorten the name with
+`…` first (retaining two cells for a shortened name when the full badge fits). If the full badge still does
+not fit, show a one-cell icon in the badge's semantic style instead of dropping it, whenever a cell remains
+after the row prefix. Resolve the active icon set's `blocked` glyph; use ASCII `!` if it is absent or wider
+than one cell (never use the colour-only agent-status dot). Multiple status badges reserve space last-first, retaining declared display order.
+This is producer-declared importance, not client lifecycle policy; semantic `style` alone does not imply
+importance. Absent or unknown `priority` values retain existing packing. Older clients ignore this optional
+hint. Text clients retain their ordinary readable badge text without width-constrained packing.
 
 Collapsible “More” sections need no new widget: use ordinary tree rows with `expanded:false` and readable
 children. Every action and warning must remain available in the ordinary fallback. None of these hints changes

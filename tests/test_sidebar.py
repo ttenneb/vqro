@@ -87,6 +87,15 @@ class SidebarTests(unittest.TestCase):
                 self.assertEqual(row['badges'][0]['text'], expected)
                 self.assertEqual(module['status_counts']().get('working', 0), working)
 
+    def test_state_badges_are_explicitly_prioritized_but_working_counts_are_not(self):
+        module = load()
+        for state in ("error", "missing", "unavailable", "unknown", "working", "blocked", "idle"):
+            resource = {"id": "r1", "kind": "terminal", "argv": ["sh"], "state": "live", "status": {"state": state}}
+            badge = module["term_row"]("r1", resource)["badges"][0]
+            self.assertEqual(badge.get("priority"), "status" if state in ("error", "missing", "unavailable", "unknown") else None)
+        rows = [{"id": "term:r1", "badges": [{"text": "working", "style": "info"}]}]
+        self.assertEqual(module["rollup"](rows), [{"text": "1 working", "style": "info"}])
+
     def test_tier1_status_shows_only_where_the_terminal_reports_none(self):
         module = load(); ext = module["ext"]
         ext.resources = {
@@ -134,7 +143,7 @@ class SidebarTests(unittest.TestCase):
         module["ended_cmd"]({"id": "ended:stray"})
         fold = next(row for row in module["build"]() if row.get("id") == "ended:stray")
         dead = next(row for row in fold["children"] if row.get("args", {}).get("resource") == "r3")
-        self.assertIn({"text": "ended", "style": "dim"}, dead["badges"])
+        self.assertIn({"text": "ended", "style": "dim", "priority": "status"}, dead["badges"])
         self.assertNotIn("_ended", dead, "internal marks are not published")
         module["ended_cmd"]({"id": "ended:stray"})
         with mock.patch.object(ext, "value", return_value={"hide_ended": True}):
@@ -166,7 +175,7 @@ class SidebarTests(unittest.TestCase):
         self.assertTrue(agent["badges"][0]["text"].startswith("unknown since "), agent["badges"])
         ext.providers = herdr
         agent = next(row for row in module["build"]() if row.get("args", {}).get("resource") == "r2")
-        self.assertEqual(agent["badges"], [{"text": "unknown", "style": "warn"}])
+        self.assertEqual(agent["badges"], [{"text": "unknown", "style": "warn", "priority": "status"}])
         ext.providers = {}  # the host's provider declares no terminal.kill: no Stop
         agent = next(row for row in module["build"]() if row.get("args", {}).get("resource") == "r2")
         self.assertNotIn("agents.stop", str(agent["menu"]))
@@ -176,7 +185,7 @@ class SidebarTests(unittest.TestCase):
         ext.resources["r2"]["host"] = "r1"
         ext.resources["r1"]["state"] = "finished"
         agent = next(row for row in module["build"]() if row.get("args", {}).get("resource") == "r2")
-        self.assertEqual(agent["badges"], [{"text": "ended", "style": "dim"}])
+        self.assertEqual(agent["badges"], [{"text": "ended", "style": "dim", "priority": "status"}])
 
     def scale_resources(self):
         resources = {f"r{i}": {"id": f"r{i}", "kind": "terminal", "argv": ["sh"], "state": "live",
