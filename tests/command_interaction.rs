@@ -131,6 +131,19 @@ async fn cli_bounded_errors_keep_classification_and_parser_errors_need_no_core()
     let envelope: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(envelope["error"]["data"]["outcome"],"indeterminate");
     assert_eq!(envelope["error"]["data"]["incomplete"],true);
+    for (field,value) in [("kind",json!("\u{202e}".repeat(40000))), ("outcome",json!("\0".repeat(40000))),
+                          ("outcome",json!({"oversized":"x".repeat(40000)}))] {
+        let mut data = json!({"kind":"invalid","outcome":"indeterminate"}); data[field] = value;
+        let mut error = vqro::rpc::RpcError::new("invalid", "fixture error"); error.data = Some(data);
+        let output = mock_cli(&["run","--json","fixture"],json!(["ability/vqro.command-interaction@1"]),Some(Err(error)),
+            json!({"name":"fixture","args":null,"interaction":"script"})).await;
+        assert!(!output.status.success()); assert!(output.stdout.is_empty());
+        assert!(output.stderr.len()<=32*1024, "unbounded {field}: {} bytes",output.stderr.len());
+        let text = String::from_utf8(output.stderr).unwrap(); assert!(!text.contains('\u{202e}'));
+        let envelope: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(envelope["error"]["data"]["incomplete"],true);
+        assert_eq!(envelope["error"]["data"]["next"]["text"],"inspect the original delivery; do not resend.");
+    }
     for args in [vec!["run"], vec!["run","--json"]] {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_vqro")).args(&args).env_clear().output().await.unwrap();
         assert!(!output.status.success()); assert!(output.stdout.is_empty());

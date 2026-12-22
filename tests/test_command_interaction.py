@@ -1,4 +1,5 @@
 """Script interaction is a callback control, not a TTY or args convention."""
+import json
 import pathlib
 import sys
 import threading
@@ -65,6 +66,22 @@ class CommandInteraction(unittest.TestCase):
         self.assertEqual(error['data']['kind'], 'unsupported')
         self.assertEqual(error['data']['outcome'], 'indeterminate')
         self.assertIn('do not resend', error['data']['next']['text'])
+
+    def test_popup_fallback_retains_known_unknown_effect_and_safe_next(self):
+        for result, cap in (({'delivery': 'recorded-receipt', 'receipt': 'x' * 290,
+                              'client': {'popup': {'view': 'chooser'}}}, 512),
+                            ({'receipt': {1}, 'client': {'popup': {'view': 'chooser'}}}, 64 * 1024 * 1024)):
+            with self.subTest(cap=cap):
+                peer, sent = self.peer()
+                peer.handler = lambda *_: result
+                with patch('vqro_ext.MAX_RECORD_BYTES', cap):
+                    peer._dispatch({'id': 7, 'method': 'command.invoke', 'params': {'interaction': 'script'}})
+                data = sent[-1]['error']['data']
+                self.assertEqual(data['kind'], 'unsupported')
+                self.assertEqual(data['outcome'], 'indeterminate')
+                self.assertTrue(data['incomplete'])
+                self.assertEqual(data['next']['text'], 'inspect the original delivery; do not resend.')
+                self.assertLessEqual(len((json.dumps(sent[-1]) + '\n').encode()), cap)
 
     def test_declaration_and_explicit_invoke_use_existing_seam(self):
         ext = Extension.__new__(Extension)

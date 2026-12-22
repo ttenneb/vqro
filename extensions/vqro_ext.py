@@ -672,8 +672,20 @@ class Vqro:
                         data = {"kind": kind, "incomplete": True}
                     error = {"code": -32000, "message": message, "data": data}
                     reply = {"jsonrpc": "2.0", "id": msg["id"], "error": error}
-                    for message, details in ((message, data), (message, {"kind": kind}),
-                                             (fallback, {"kind": "extension", "incomplete": True})):
+                    # Fallback may omit a result that cannot be encoded, but cannot erase
+                    # known effect uncertainty or turn it into a clean-rejection-looking error.
+                    compact = {'kind': kind if isinstance(kind, str) and len(kind.encode('utf-8', errors='replace')) <= 128 else 'extension',
+                               'incomplete': True}
+                    outcome = data.get('outcome')
+                    if isinstance(outcome, str) and outcome in ('rejected', 'recorded', 'dispatched', 'accepted', 'observed', 'indeterminate'):
+                        compact['outcome'] = outcome
+                    elif 'outcome' in data:
+                        compact['outcome'] = 'unknown'
+                    if compact.get('outcome') not in (None, 'rejected'):
+                        compact['next'] = {'text': 'inspect the original delivery; do not resend.'}
+                    elif compact.get('outcome') == 'rejected':
+                        compact['next'] = {'text': 'inspect usage with vqro --help'}
+                    for message, details in ((message, data), (message, compact), (fallback, compact)):
                         error.update(message=message, data=details)
                         try:
                             json.dumps(reply, ensure_ascii=False, allow_nan=False).encode("utf-8")

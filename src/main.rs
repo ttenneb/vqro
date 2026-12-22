@@ -292,7 +292,7 @@ fn render_error(error: &anyhow::Error, json_output: bool, out: &mut impl Write) 
     let data = wire.data.get_or_insert_with(||serde_json::json!({}));
     if !data.is_object() { *data = serde_json::json!({"kind":kind,"incomplete":true}); }
     data.as_object_mut().unwrap().entry("kind").or_insert(serde_json::json!(kind));
-    let uncertain = data["outcome"].as_str().is_some_and(|outcome|outcome!="rejected")
+    let uncertain = data.get("outcome").is_some_and(|outcome|!outcome.is_null() && outcome!="rejected")
         || (data["outcome"]!="rejected" && matches!(data["kind"].as_str(),Some("timeout"|"disconnected"|"io"|"backend"|"unavailable"|"indeterminate")));
     if uncertain {
         data["next"] = serde_json::json!({"text":"inspect the original delivery; do not resend."});
@@ -308,9 +308,16 @@ fn render_error(error: &anyhow::Error, json_output: bool, out: &mut impl Write) 
         if output.len().saturating_add(1)>LIMIT {
             // Preserve the result classification; never turn omitted evidence into a clean rejection.
             let fallback = serde_json::json!({"error":{"code":wire.code,"message":bounded(&wire.message),
-                "data":{"kind":wire.kind(),"outcome":wire.data.as_ref().and_then(|data|data.get("outcome")),
+                "data":{"kind":bounded(wire.kind()),"outcome":wire.data.as_ref().and_then(|data|data.get("outcome"))
+                    .map(|value|value.as_str().map(bounded).unwrap_or_else(||"unknown".to_owned())),
                     "incomplete":true,"next":{"text":if uncertain {"inspect the original delivery; do not resend."} else {"inspect usage with vqro --help"}}}}});
             output = escape_terminal_controls(&serde_json::to_string(&fallback)?);
+        }
+        // Check the final encoded representation too, not only the discarded original.
+        if output.len().saturating_add(1)>LIMIT {
+            output = serde_json::json!({"error":{"code":wire.code,"message":"error details omitted",
+                "data":{"kind":"error","outcome":if uncertain {"indeterminate"} else {"unknown"},
+                    "incomplete":true,"next":{"text":"inspect the original delivery; do not resend."}}}}).to_string();
         }
         writeln!(out,"{output}")?;
     } else {

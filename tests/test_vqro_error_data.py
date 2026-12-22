@@ -113,17 +113,17 @@ class OutboundErrorDataTests(unittest.TestCase):
                       {'bad': float('nan')}, {'bad': '\ud800'}, cyclic):
             with self.subTest(value=repr(value)):
                 reply = self.dispatch_error(sdk.VqroError('refused', 'quota', data=value))
-                self.assertEqual(reply['data'], {'kind': 'quota'})
+                self.assertEqual(reply['data'], {'kind': 'quota', 'incomplete': True})
 
     def test_oversized_metadata_falls_back_inside_the_reply_cap(self):
         with patch.object(sdk, 'MAX_RECORD_BYTES', 256):
             reply = self.dispatch_error(sdk.VqroError('refused', 'quota', data={'huge': 'x' * 1024}))
-        self.assertEqual(reply['data'], {'kind': 'quota'})
+        self.assertEqual(reply['data'], {'kind': 'quota', 'incomplete': True})
 
-    def test_unrepresentable_kind_or_message_has_a_small_generic_fallback(self):
+    def test_unrepresentable_message_keeps_known_kind_in_small_incomplete_fallback(self):
         with patch.object(sdk, 'MAX_RECORD_BYTES', 256):
             reply = self.dispatch_error(sdk.VqroError('m' * 1024, 'quota', data={'bad': {1}}))
-        self.assertEqual(reply['data']['kind'], 'extension')
+        self.assertEqual(reply['data']['kind'], 'quota')
         self.assertTrue(reply['data']['incomplete'])
 
     def test_exception_with_raising_string_gets_one_generic_incomplete_reply(self):
