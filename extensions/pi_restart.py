@@ -231,6 +231,13 @@ class PiRestarts:
                 continue  # a hidden declaration is not a pane-write target
             if self.ext.vqro.call('workspace.get', {'key': key}) != expected:
                 raise VqroError('Restart configuration or pane changed; nothing stopped.', 'conflict')
+        if 'params' in plan:
+            # Preview-frozen argv must not outlive a fresh global testing cut.
+            # This guard repeats at the actual before_spawn boundary. Ignore
+            # only the freshly allocated terminal name, never argv or env.
+            current = self.parameters(plan['record'], plan['record']['model'])
+            if any(current[key] != plan['params'][key] for key in ('argv', 'env')):
+                raise VqroError('Settings changed; confirm the restart again', 'stale')
     def revalidate(self, plan):
         self.validate_context(plan)
         source = self.resource(plan['source']['id'])

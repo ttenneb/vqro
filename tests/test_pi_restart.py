@@ -235,6 +235,40 @@ class Restart(unittest.TestCase):
         self.assertIn('testing hooks not restored: original setting unknown', result['notice'])
         self.assertIn('testing hooks not restored: original setting unknown', str(self.ext.value('view/pane')['agent_notice']))
 
+    def test_testing_toggle_after_preview_refuses_before_stop_until_reconfirmed(self):
+        for before, after in ((True, False), (False, True)):
+            with self.subTest(before=before, after=after):
+                case = Restart()
+                case.setUp()
+                try:
+                    case.record['testing_enabled'] = True
+                    case.ext.entries['extension/test-unit']['value']['enabled'] = before
+                    with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
+                               (['--testing-plugin', '/fake/testing.ts'], dict(env, VQRO_TESTING_SOCKET='private'))):
+                        prepared = case.prepare()
+                        case.ext.entries['extension/test-unit']['value']['enabled'] = after
+                        with self.assertRaisesRegex(VqroError, 'Settings changed; confirm the restart again'):
+                            case.execute(prepared['ticket'])
+                    self.assertFalse(any(name == 'fake.launch' for name, _ in case.ext.calls))
+                    self.assertEqual(case.native['lifecycle'], 'live')
+                finally:
+                    case.doCleanups()
+
+    def test_testing_toggle_at_final_spawn_cut_never_launches_forbidden_hooks(self):
+        self.record['testing_enabled'] = True
+        with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
+                   (['--testing-plugin', '/fake/testing.ts'], dict(env, VQRO_TESTING_SOCKET='private'))):
+            prepared = self.prepare()
+            def final_cut(ext, params, **kwargs):
+                self.ext.entries['extension/test-unit']['value']['enabled'] = False
+                kwargs['before_spawn']()
+                return self.launch(ext, params, **kwargs)
+            with patch('pi_restart.launch', side_effect=final_cut):
+                result = self.flow.restart({'ticket': prepared['ticket']})
+        self.assertEqual(result['state'], 'failed')
+        self.assertIn('Settings changed; confirm the restart again', str(result))
+        self.assertFalse(any(name == 'fake.launch' for name, _ in self.ext.calls))
+
     def test_global_off_wins_restart_without_rewriting_saved_testing_intent(self):
         for on, saved in ((on, saved) for on in (True, False) for saved in (True, False, None)):
             with self.subTest(global_on=on, saved=saved):
@@ -267,7 +301,7 @@ class Restart(unittest.TestCase):
         with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
                    (['--testing-plugin', '/fake/new-plugin.ts'], dict(env, VQRO_TESTING_SOCKET='private-endpoint', VQRO_TESTING_STATE_DIR='/fake/state'))):
             plan = self.prepare()
-        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+            self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
         params = next(args for method, args in self.ext.calls if method == 'fake.launch')
         self.assertEqual(params['argv'].count('--model'), 1)
         self.assertEqual(params['argv'].count('--thinking'), 1)
