@@ -460,7 +460,13 @@ def set_project_dir(args):
     return result
 
 
-@ext.command("workspaces.add", 'Add a workspace folder, creating one level if missing (args: text or path). Example: {"path":"./project"}',
+def refuse_listed_worktree(path, items):
+    for item in items:
+        if layout_name(path) in owned_layouts(item["path"]) and os.path.realpath(item["path"]) != os.path.realpath(path):
+            raise VqroError(f"already listed as a worktree of {item['path']}; open it from there", "conflict")
+
+
+@ext.command("workspaces.add", 'Add a workspace folder, creating one level if missing; refuses paths already listed as a repo worktree: open them from there (args: text or path). Example: {"path":"./project"}',
              input="Folder path, or a new folder name")
 def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
@@ -471,8 +477,9 @@ def add(args):
     ext.fresh()
     bare = not raw.startswith("~") and not any(sep in raw for sep in ("/", os.sep, os.altsep) if sep)
     path = norm(os.path.join(project_dir(), raw) if bare else raw)
-    if any(norm(item["path"]) == path for item in entries()):
+    if any(os.path.realpath(item["path"]) == os.path.realpath(path) for item in entries()):
         raise VqroError("already added", "conflict")
+    refuse_listed_worktree(path, entries())
     created = False
     if not os.path.isdir(path):
         try:
@@ -485,8 +492,9 @@ def add(args):
         # From the cache, which may not have seen a write that just happened (two adds in a row): a conflict
         # reloads it and tries again, so the list is never written without an entry it already has.
         items = entries()
-        if any(norm(i["path"]) == path for i in items):
+        if any(os.path.realpath(i["path"]) == os.path.realpath(path) for i in items):
             return False
+        refuse_listed_worktree(path, items)
         items.append({"path": path})
         save(items, "workspaces: add")
         return True
