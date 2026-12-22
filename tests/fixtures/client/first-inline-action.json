@@ -1,0 +1,19 @@
+{
+  "kind": "panel",
+  "list_footer": false,
+  "items": [{
+    "id": "work", "text": "Pending work", "expanded": true,
+    "child_table": {"columns": [{"width": 6}, {"width": "fill", "min_width": 8}, {"width": 7, "priority": 1}]},
+    "children": [
+      {"id": "header", "type": "text", "table_header": true, "focusable": false, "columns": ["State", "Message", "Time"], "detail": "Action"},
+      {"id": "waiting", "type": "text", "columns": ["Wait", "Keep the existing checks.", "01:00"], "children": [{"type": "text", "text": "Full retained message"}], "actions": [
+        {"text": "Edit", "command": "fixture.edit", "args": {"row": "waiting"}},
+        {"text": "Cancel this item", "command": "fixture.cancel", "args": {"row": "waiting"}}
+      ]},
+      {"id": "uncertain", "type": "text", "columns": ["Maybe", "Please compare both layouts.", "01:01"], "children": [{"type": "text", "text": "Full retained message"}], "actions": [
+        {"text": "Send again…", "command": "fixture.retry", "args": {"row": "uncertain"}},
+        {"text": "Edit", "command": "fixture.edit", "args": {"row": "uncertain"}}
+      ]}
+    ]
+  }]
+}

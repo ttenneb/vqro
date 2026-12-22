@@ -179,6 +179,19 @@ test("modal and menu expose close and selection hints without background glyphs"
   }
 });
 
+test("first declared table action survives before overflow", async () => {
+  mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("first-inline-action.json");
+  for(const [state,w,edit,retry] of [[6,32,true,false],[6,38,true,true],[13,32,false,false],[13,38,true,false],[6,78,true,true],[13,78,true,true]] as const) {
+    const a=new App({requestRender(){}} as any,{} as any,"unused"),writes:{s:string,x:number,y:number}[]=[],panel=structuredClone(value);
+    panel.items[0].child_table.columns[0].width=state;
+    drawValue(a,{drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}} as any,{x:0,y:0,w,h:10},"p",panel,false);
+    expect(writes.some(v=>v.s==="[Edit]")).toBe(edit);expect(writes.some(v=>v.s==="[Send again…]")).toBe(retry);
+    if(w<78) {expect(writes.filter(v=>v.s==="+1").length).toBe(Number(edit)+Number(retry));expect(writes.filter(v=>v.s==="+2").length).toBe(2-Number(edit)-Number(retry));}
+    else expect(writes.some(v=>v.s.startsWith("+"))).toBe(false);
+    expect(writes.filter(v=>v.s.startsWith("[")||v.s.startsWith("+")).every(v=>v.x+Bun.stringWidth(v.s)<=w)).toBe(true);
+  }
+});
+
 test("pinned text child tables keep folded controls in compact layouts", async () => {
   mockRenderer();const {App,drawValue}=await import("./app"),value=await fixture("child-table-text-pinned.json"),a=new App({requestRender(){}} as any,{} as any,"unused");
   const writes:string[]=[];

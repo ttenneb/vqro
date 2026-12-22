@@ -39,6 +39,25 @@ export function actionMenu(item:Json):Json[] {
   }
   return menu;
 }
+function actionColumns(spec:Json[],data:m.Row[],available:number,wanted:number) {
+  const baseline=m.columnWidths(spec,data,available);
+  if(!wanted)return {widths:baseline,actionWidth:0};
+  const minimum=spec.reduce((n,c,i)=>n+(c.width==="fill"?Math.min(baseline[i],Number.isInteger(c.min_width)&&c.min_width>=0?c.min_width:12):baseline[i]),Math.max(0,baseline.filter(n=>n>0).length-1));
+  const minima=spec.map((c,i)=>Math.min(baseline[i],Number.isInteger(c.min_width)&&c.min_width>=0?c.min_width:c.width==="fill"?12:0));
+  // A first action may buy room by dropping declared optional columns, never
+  // by squeezing a retained column below its minimum. Include the action gap.
+  const fits=(target:number)=>{
+    const budget=available-target-1;if(budget<0)return false;
+    const ws=m.columnWidths(spec,data,budget),extent=ws.reduce((n,w)=>n+w,0)+Math.max(0,ws.filter(w=>w>0).length-1);
+    return extent<=budget&&ws.every((w,i)=>w>=minima[i]||(w===0&&typeof spec[i].priority==="number"));
+  };
+  const first:number[]=[],overflow:number[]=[];
+  for(const row of data){const actions=inlineActions(row.item);if(!actions.length)continue;
+    first.push(cells(actions[0][1])+2+(actions.length>1?cells(`+${actions.length-1}`)+1:0));overflow.push(cells(`+${actions.length}`));}
+  const preferred=(values:number[])=>[...new Set(values)].sort((a,b)=>b-a).find(fits)??0;
+  const actionWidth=Math.max(Math.min(wanted,Math.max(0,available-minimum-1)),preferred(first),preferred(overflow));
+  return {widths:m.columnWidths(spec,data,Math.max(0,available-actionWidth-Number(actionWidth>0))),actionWidth};
+}
 export function childTables(rows:m.Row[], width:number, icon:(v:Json)=>string, fit:(s:string,w:number)=>string, sorts:Record<string,m.ColumnSort>=Object.create(null)):m.Row[] {
   const out=rows.map(r=>({...r,item:{...r.item}})),byParent=new Map<number,number[]>();
   rows.forEach((r,i)=>{if(r.parent!==null&&Array.isArray(r.item.columns)){const indices=byParent.get(r.parent)??[];indices.push(i);byParent.set(r.parent,indices);}});
@@ -49,13 +68,9 @@ export function childTables(rows:m.Row[], width:number, icon:(v:Json)=>string, f
     const indices=byParent.get(parent)??[];
     if(!indices.length)continue;
     const data=indices.map(i=>rows[i]), start=Math.max(1,...data.map(r=>prefix(r,icon)));
-    const wanted=Math.max(0,...data.map(r=>inlineActions(r.item).reduce((n,[,s])=>n+cells(s)+3,0)));
+    const wanted=Math.max(0,...data.map(r=>Math.max(0,inlineActions(r.item).reduce((n,[,s])=>n+cells(s)+3,0)-1)));
     const reserve=Math.max(1,...data.map(r=>(typeof r.item.detail==="string"&&!(wanted>0&&r.item.table_header===true)?cells(r.item.detail)+1:0)+(typeof r.item.badges?.[0]?.text==="string"?cells(r.item.badges[0].text)+3+(r.item.badges[0].spinner===true?2:0):0)+1));
-    const available=Math.max(0,w-start-reserve), baseline=m.columnWidths(spec,data,available);
-    const gaps=Math.max(0,baseline.filter(n=>n>0).length-1);
-    const minimum=spec.reduce((n,c,i)=>n+(c.width==="fill"?Math.min(baseline[i],Number.isInteger(c.min_width)&&c.min_width>=0?c.min_width:12):baseline[i]),gaps);
-    const actionWidth=Math.min(wanted,Math.max(0,available-minimum));
-    const widths=m.columnWidths(spec,data,Math.max(0,available-actionWidth));
+    const available=Math.max(0,w-start-reserve),{widths,actionWidth}=actionColumns(spec,data,available,wanted);
     const extent=widths.reduce((n,v)=>n+v,0)+Math.max(0,widths.filter(n=>n>0).length-1);
     for(const i of indices) {
       const r=out[i],lead=Math.max(0,start-prefix(r,icon));let line="",offset=0;

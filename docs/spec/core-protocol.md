@@ -2137,6 +2137,11 @@ New row types, components and view kinds are progressive enhancements: every cli
 - **Row `actions`** (feature `actions`): `[{text, command, args?, input?}]`. These are drawn right-aligned in the
   row as `[text]` buttons, before its detail and badges. A click runs the action in the row's context. Put the same
   entries in the row's `menu` for clients without the feature.
+  In table overflow regions, declaration order supplies priority: prefer the first declared action inline
+  before `+N`, dropping only columns allowed by their declared width priorities and preserving retained
+  column minima (including the default fill minimum). If no first action fits, retain `+N` for all actions.
+  Count only hidden actions; the overflow menu remains the complete row menu, including visible actions.
+  Clients never infer action importance or State widths from labels.
   Optional row `suffix_position: "after_text"` puts its badges, detail and actions immediately after the text
   (left-to-right: text, badges, detail, actions), instead of at the far right. Any other/absent value retains the
   right anchor. The text keeps today's minimum room; when space is short this becomes the same placement and

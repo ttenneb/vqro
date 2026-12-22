@@ -40,6 +40,10 @@ remain `bun test` / `bun run check`. `bun tests/options-panel.ts` qualifies gene
 and descriptions at80/40, negative Enter versus explicit affirmative selection, and explicit markers only when
 context exceeds its height budget. Set `POPUP_CAPTURE_DIR` to retain native text/spans; it starts no core or agent.
 
+`bun tests/first-inline-action.ts` qualifies primary declared actions and honest overflow counts at 40/80
+columns. `ACTION_PUBLICATIONS` optionally supplies pure producer publications (`{cases:[{name,value,expected}]}`);
+`ACTION_CAPTURE_DIR` retains exact native text/spans. It uses only an in-memory RPC recorder, never an agent.
+
 Versions (2026-11-19): Bun 1.4.2 (already user-local at `~/.local/bin/bun`), `@opentui/core` 0.9.5 (MIT; its
 Linux native library also contains FFmpeg, LGPL-2.1-or-later), TypeScript 7.0.2 and `@types/bun` 1.4.5 for
 `bun run check` only. Panel features: the base set plus `icon_names`, `current_when`, `follow`, `list_detail`

@@ -6996,14 +6996,11 @@ mod tests {
                       "actions":actions,"menu":[{"label":"Existing","command":"client.copy","args":{"text":"existing"}}]}]}));
         app.leaves = vec!["p".into()];
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(48, 12)).unwrap();
-        let mut at = None;
         terminal.draw(|f| {
             app.draw_view(f, "p", Rect::new(0, 0, 48, 12), true, &Palette::default(), &Icons::default());
-            for y in 0..12 { let line: String = (0..48).map(|x| f.buffer_mut()[(x,y)].symbol().to_string()).collect();
-                if let Some(x) = line.find("+3") { at = Some(Position::new(line[..x].chars().count() as u16, y)); }
-            }
         }).unwrap();
-        let at = at.expect("overflow label must be drawn");
+        let (rect,_)=app.hit.panels["p"].action_overflows.first().expect("overflow label must be drawn");
+        let at=Position::new(rect.x,rect.y);
         assert!(app.panel_click("p", "p", at, MouseButton::Left, json!({})));
         assert!(!app.quit, "overflow opens the menu, never the row's command");
         match &app.overlay {

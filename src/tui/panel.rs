@@ -874,21 +874,39 @@ fn suffix_width(item: &Value, action_header:bool) -> u16 {
     detail.saturating_add(badge).saturating_add(1)
 }
 
+fn action_columns(spec: &[Value], rows: &[Flat], available: usize, wanted: usize) -> (Vec<usize>, usize) {
+    let baseline=column_widths(spec,rows,available);
+    if wanted==0 {return (baseline,0);}
+    let minimum=spec.iter().zip(&baseline).fold(0usize,|n,(c,&w)|n.saturating_add(if c["width"]=="fill" {w.min(c["min_width"].as_u64().unwrap_or(12).min(usize::MAX as u64) as usize)}else{w}))
+        .saturating_add(baseline.iter().filter(|&&w|w>0).count().saturating_sub(1));
+    let minima:Vec<_>=spec.iter().zip(&baseline).map(|(c,&w)|w.min(c["min_width"].as_u64().unwrap_or(if c["width"]=="fill"{12}else{0}).min(usize::MAX as u64) as usize)).collect();
+    // First actions may buy room through declared priority drops, not by
+    // squeezing retained columns below their minima. Include the action gap.
+    let fits=|target:usize| {
+        let Some(budget)=available.checked_sub(target.saturating_add(1)) else{return false;};
+        let ws=column_widths(spec,rows,budget);
+        let extent=ws.iter().fold(0usize,|n,&w|n.saturating_add(w)).saturating_add(ws.iter().filter(|&&w|w>0).count().saturating_sub(1));
+        extent<=budget&&ws.iter().enumerate().all(|(i,&w)|w>=minima[i]||(w==0&&spec[i]["priority"].is_number()))
+    };
+    let mut first=std::collections::BTreeSet::new();let mut overflow=std::collections::BTreeSet::new();
+    for row in rows {let actions:Vec<_>=inline_actions(&row.item).collect();if let Some((_,label))=actions.first() {
+        first.insert(icons::width(label) as usize+2+if actions.len()>1{icons::width(&format!("+{}",actions.len()-1)) as usize+1}else{0});
+        overflow.insert(icons::width(&format!("+{}",actions.len())) as usize);
+    }}
+    let preferred=|values:std::collections::BTreeSet<usize>|values.into_iter().rev().find(|target|fits(*target)).unwrap_or(0);
+    let action_width=wanted.min(available.saturating_sub(minimum.saturating_add(1))).max(preferred(first)).max(preferred(overflow));
+    (column_widths(spec,rows,available.saturating_sub(action_width).saturating_sub(usize::from(action_width>0))),action_width)
+}
+
 fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> ColumnLayout {
     let data: Vec<&Flat> = rows.iter().filter(|r| r.item["columns"].is_array()).collect();
     let start = data.iter().map(|r| prefix_width(r, icons)).max().unwrap_or(1);
     let wanted = data.iter().map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
-        n.saturating_add(icons::width(text).saturating_add(3)))).max().unwrap_or(0);
+        n.saturating_add(icons::width(text).saturating_add(3))).saturating_sub(1)).max().unwrap_or(0);
     let reserve = data.iter().map(|r| suffix_width(&r.item,wanted>0&&r.item["table_header"]==true)).max().unwrap_or(1);
     let owned: Vec<Flat> = data.iter().map(|r| (*r).clone()).collect();
     let available = width.saturating_sub(start.saturating_add(reserve)) as usize;
-    let baseline = column_widths(spec, &owned, available);
-    // Preserve each fill column's declared minimum (12 cells by default); actions may not erase the body.
-    let minimum = spec.iter().zip(&baseline).map(|(c, &w)| if c["width"] == "fill" {
-        (c["min_width"].as_u64().unwrap_or(12).min(usize::MAX as u64) as usize).min(w)
-    } else { w }).sum::<usize>().saturating_add(baseline.iter().filter(|&&w| w > 0).count().saturating_sub(1));
-    let action_width = (wanted as usize).min(available.saturating_sub(minimum));
-    let widths = column_widths(spec, &owned, available.saturating_sub(action_width));
+    let (widths,action_width)=action_columns(spec,&owned,available,wanted as usize);
     let action_start = (start as usize).saturating_add(widths.iter().sum::<usize>())
         .saturating_add(widths.iter().filter(|&&w| w > 0).count().saturating_sub(1)).saturating_add(1);
     let actions = (wanted > 0).then_some((action_start.min(u16::MAX as usize) as u16, action_width as u16));
@@ -2223,6 +2241,28 @@ mod tests {
         let hits = render(&mut buf, area, &Arc::new(v), &mut state, true, &Palette::default(), &icons, None);
         assert_eq!(hits.actions.len(), 2);
         assert!(hits.actions.iter().all(|(rect, _, _)| rect.right() <= 60));
+    }
+
+    #[test]
+    fn first_declared_table_action_survives_before_overflow() {
+        let fixture=serde_json::from_str::<Value>(include_str!("../../tests/fixtures/client/first-inline-action.json")).unwrap();
+        // A32-cell pane leaves26 cells after the shared disclosure/suffix reserves.
+        for (state_width,width,expected) in [(6,32,[true,false]),(6,38,[true,true]),(13,32,[false,false]),(13,38,[true,false]),(6,78,[true,true]),(13,78,[true,true])] {
+            let mut v=fixture.clone();v["items"][0]["child_table"]["columns"][0]["width"]=json!(state_width);let value=Arc::new(v);
+            let area=Rect::new(0,0,width,10);let mut buf=Buffer::empty(area);let mut state=State::default();
+            let hits=render(&mut buf,area,&value,&mut state,true,&Palette::default(),&Icons::default(),None);
+            let flat=super::rows(&value,&state);
+            for (id,wanted) in ["waiting","uncertain"].into_iter().zip(expected) {
+                let index=flat.iter().position(|row|row.id==id).unwrap();
+                assert_eq!(hits.actions.iter().any(|(_,row,action)|*row==index&&*action==0),wanted,"first declared action at width {width}, State {state_width}, row {id}");
+                let menu=table_action_menu(&flat[index].item).unwrap();assert_eq!(menu["menu"].as_array().unwrap().len(),2);
+                if width<78 {let (rect,_)=hits.action_overflows.iter().find(|(_,row)|*row==index).unwrap();assert_eq!((rect.x..rect.right()).map(|x|buf[(x,rect.y)].symbol()).collect::<String>(),if wanted{"+1"}else{"+2"});}
+            }
+            let layout=column_layout(value["items"][0]["child_table"]["columns"].as_array().unwrap(),&flat[1..],width-1,&Icons::default());
+            assert!(layout.widths[1]>=8);assert_eq!(layout.widths[0],state_width);
+            if width==78 {assert_eq!(hits.actions.len(),4);assert!(hits.action_overflows.is_empty());}
+            assert!(hits.actions.iter().all(|(rect,_,_)|rect.right()<=area.right()));
+        }
     }
 
     #[test]
