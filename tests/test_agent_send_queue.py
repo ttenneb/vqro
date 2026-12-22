@@ -291,6 +291,19 @@ class SendQueueTests(unittest.TestCase):
         self.assertGreaterEqual(columns[1]['min_width'], 8)
         self.assertEqual(queue.QUEUE_COLUMNS[0]['width'], 16, 'the module default is not mutated')
 
+    def test_async_startup_rejection_retains_plain_reason_and_never_replays(self):
+        record = self.agents.send_queue.admit(self.resource, 'first ordinary message', 'start', principal='owner')
+        message = 'Not sent: Pi was still starting. Send again.'
+        entities = {('receipt', record['delivery']): (1, {'delivery': record['delivery'], 'stage': 'rejected',
+                    'error': {'kind': 'starting', 'message': message, 'source': 'adapter'}})}
+        self.agents.send_queue.reconcile(self.resource, entities, True)
+        self.assertEqual(record['stage'], 'rejected')
+        self.assertEqual(record.get('error'), message)
+        self.assertEqual(record.get('error_kind'), 'starting')
+        self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], message)
+        self.assertTrue(self.agents.send_queue.retryable(record))
+        self.assertEqual(len(self.agents.send_queue.records), 1, 'only an explicit retry may create another delivery')
+
     def test_relay100_unmatched_acceptance_uses_plain_words_without_claiming_delivery(self):
         record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')
         self.agents.send_queue.update(record, 'admitted')

@@ -2,6 +2,16 @@
 use super::*;
 #[path="../../../tests/support/frame_metadata.rs"] mod frame_metadata;
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,WriteHalf};
+#[test]
+fn startup_prewrite_reason_survives_the_async_receipt_without_relabelling_unknown(){
+    let message="Not sent: Pi was still starting. Send again.";
+    let result=Err(native::Error{kind:"starting",message:message.into(),may_have_acted:false});
+    let value=send_receipt(&json!({"delivery":"first"}),"n6",&result);
+    assert_eq!(value["stage"],"rejected");assert_eq!(value["error"],json!({"kind":"starting","message":message,"source":"adapter"}));
+    let unknown=Err(native::Error{kind:"timeout",message:"private native detail".into(),may_have_acted:true});
+    let value=send_receipt(&json!({"delivery":"first"}),"n6",&unknown);
+    assert_eq!(value["stage"],"unknown");assert!(value.get("error").is_none(),"never promise not-sent for an already-started write");
+}
 fn relay114_observe(agent:&mut Agent,record:Value){
     let event=native::Event::Record(record);agent.signals.observe(&event);agent.observe(&event);
 }

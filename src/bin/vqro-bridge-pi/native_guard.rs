@@ -176,6 +176,28 @@ fn sample_file(binding:&Binding)->Option<Sample>{
         current(&guard,&binding); // Native validation, not this adapter's read, supplies a new baseline.
         assert!((request.check)().await.is_ok());
     }
+    #[tokio::test]async fn first_ordinary_send_waits_for_positive_status_not_just_rpc_metadata(){
+        let guard=Guard::new(true);let binding=Binding{id:"starting-session".into(),file:None};
+        guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":binding.id}})));
+        let request=guard.prepare("prompt",&json!({"message":"first ordinary message"})).unwrap().unwrap();
+        let mut check=(request.check)();
+        let poll=std::future::poll_fn(|cx|std::task::Poll::Ready(check.as_mut().poll(cx))).await;
+        assert!(poll.is_pending(),"RPC metadata alone cannot reject or admit a legitimate warm-up send");
+        status(&guard,&binding,"pending",Value::Null);
+        let poll=std::future::poll_fn(|cx|std::task::Poll::Ready(check.as_mut().poll(cx))).await;
+        assert!(poll.is_pending(),"pending status is not positive readiness");
+        status(&guard,&binding,"current",Value::Null);
+        assert!((check).await.is_ok());assert!(request.token.pending(),"validation cannot start native writing");
+    }
+    #[tokio::test]async fn unavailable_initial_status_has_bounded_plain_retryable_no_write_reason(){
+        let guard=Guard::new(true);let binding=Binding{id:"unsupported-session".into(),file:None};
+        guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":binding.id}})));
+        let request=guard.prepare("prompt",&json!({"message":"first ordinary message"})).unwrap().unwrap();
+        let error=tokio::time::timeout(std::time::Duration::from_secs(2),(request.check)()).await.unwrap().unwrap_err();
+        assert_eq!(error.kind,"starting");assert_eq!(error.message,"Not sent: Pi was still starting. Send again.");assert!(!error.may_have_acted);
+        assert!(guard.prepare("get_state",&json!({})).unwrap().is_none());assert!(guard.prepare("abort",&json!({})).unwrap().is_none());
+        assert!(!guard.state.lock().unwrap().latched,"missing readiness is not a fabricated saved-file-change latch");
+    }
     #[tokio::test]async fn managed_mutation_requires_positive_native_guard_even_without_a_saved_path(){
         let guard=Guard::new(true);
         guard.observe(&Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":"memory-session"}})));
