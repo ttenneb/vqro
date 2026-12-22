@@ -52,6 +52,9 @@ made directly through `resource.invoke` are not held.
 remains. Confirm with Cancel initially selected, quit all other Pis using its file first, and check the new
 paused tab before normal Unpause. It keeps saved configuration/testing and never replays input; managed
 inventory is not a global file lock ([reopen guide](docs/recipes/reopen-saved-pi.md)).
+**Agent settings → Session** shows the reported session id and native file separately, with exact Copy path.
+Pi's local **/session** opens the same panel without sending input. Missing files are not guessed, and filename/id
+mismatches stay explicit ([session guide](docs/recipes/agent-session.md)).
 Protected launch-notice links follow an attested same-session successor without rewriting original receipts.
 Both legacy routes use the same protected boundaries without upgrading their weaker idle evidence; a disarmed or
 aborted restart carries nothing. Off and pause still win; later ordinary inbox moves need an explicit owner action.

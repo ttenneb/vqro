@@ -26,6 +26,7 @@ import agent_display
 import agent_work
 import agent_context
 import agent_model_settings
+import agent_session
 from agent_send_queue import SendQueue, RETENTION_NOTE
 from coordination_store import OperationalStore
 import vqro_send_timing
@@ -380,7 +381,7 @@ def view_axes(view):
     return {axis: view[axis] for axis in VIEW_AXES if view.get(axis) in VIEW_AXES[axis]}
 
 
-OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
+OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-session-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
                   "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
 
 
@@ -856,6 +857,7 @@ class Agents:
         self.migrate_view_profiles()
         from agent_restart import AgentRestarts
         self.restarts = AgentRestarts(ext)
+        self.sessions = agent_session.AgentSessions(self)
         ext.on_event(self.event)
         self.publish_panels()
         self.refresh(prune_views=True)
@@ -1983,7 +1985,8 @@ class Agents:
         return rows
 
     def has_settings(self, r):
-        return bool(parent_notice(self.ext, r) or self.customization_rows(r) or agent_model_settings.catalogue_unreported(r)
+        return bool(agent_session.reported(r) or parent_notice(self.ext, r) or self.customization_rows(r)
+                    or agent_model_settings.catalogue_unreported(r)
                     or (self.supported(r, "configure") and advertised(r, "config"))
                     or (self.supported(r, "command") and advertised(r, "commands")))
 
@@ -2635,6 +2638,9 @@ class Agents:
         """Publish admission before invoking; the bridge, not a detached extension thread, owns native waiting."""
         if 'delivery' in args:
             return self.delivery_status(args)
+        local = self.sessions.local(args)
+        if local is not None:
+            return local
         with self.send_timing.trace(args) as timing:
             with timing.stage('inventory'):
                 r = self.agent(args, inspect=True)
@@ -3171,6 +3177,8 @@ class Agents:
     def settings_panel(self, r):
         """Generic rows from the agent's own declarations; nothing is assumed about a runtime."""
         rid, items = r["id"], []
+        if agent_session.reported(r):
+            items.append(agent_session.settings_row(r))
         notice = parent_notice(self.ext, r)
         if notice:
             items.extend([
@@ -3731,6 +3739,7 @@ class Agents:
     def event(self, kind, event):
         from agent_launch_wait import remember
         remember(self.ext, kind, event)
+        self.sessions.event(kind, event)
         if kind in ("entries", "resource", "resource.removed", "provider", "missed"):
             if kind == 'entries' and any(change.get('key') == VIEW_DEFAULTS or change.get('key', '').startswith(VIEW_PANE)
                     for change in event.get('changes') or [] if isinstance(change, dict)):
