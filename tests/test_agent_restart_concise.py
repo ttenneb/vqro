@@ -35,6 +35,24 @@ class ConciseRestart(unittest.TestCase):
         self.assertIn(reason,str(self.f.ext.live[full['client']['popup']['view']]))
         self.assertNotIn(reason,str(details['children']))
 
+    def test_fixed_launcher_refusal_has_specific_plain_headline_and_exact_full_diagnostics(self):
+        original = self.f.ext.invoke
+        reason = 'fresh work refuses resume, prompt-bearing or unrecognized native argv'
+        def refuse(name, args):
+            if name == 'pi.restart.prepare':
+                raise VqroError(reason, 'unsupported')
+            return original(name, args)
+        self.f.ext.invoke = refuse
+        result = self.f.flow.prepare({'resource': 'r1'})
+        items = self.compact(self.f.ext.live['agents-restart-confirm'])
+        self.assertIn('its launcher has a fixed session or unsupported startup arguments', items[0]['text'])
+        self.assertNotIn(reason, items[0]['text'])
+        details = next(row for row in items if row.get('text') == 'Details')
+        action = next(row for row in details['children'] if row.get('text') == 'Full diagnostics')
+        self.assertEqual(action['args'], {'job': result['job'], 'details': True})
+        reply = self.f.flow.report(action['args'])
+        self.assertIn(reason, str(self.f.ext.live[reply['client']['popup']['view']]))
+
     def test_current_model_confirmation_is_one_headline_one_action_and_collapsed_details(self):
         invoke=self.f.ext.invoke
         def current(name,args):
