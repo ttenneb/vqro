@@ -2133,11 +2133,19 @@ popup behavior is unchanged.
   gutter before its content. A window showing layout `name` draws `* ` there, with only the marker in the
   `accent` role; other windows draw two spaces. The label retains its original style. The gutter stays reserved
   whether current or not, so changing layouts never shifts the label or its wrapping. The marker remains outside
-  the truncatable label. Selection is independent: only the keyboard/mouse-selected row receives the selection
-  band, and a current row may also be selected. Repeated appearances of the same layout get the same current
-  marker. The plain text client uses the same reserved `* ` marker without colour. This is a client-local mark
-  (`current: true` in the client models), not published state or a badge. Clients without the feature ignore it
-  (`current_when` in `requires` if a panel depends on it).
+  the truncatable label. Repeated appearances of the same layout get the same current marker. The Rust client
+  follows a declared current row when it changes or navigation ends: keyboard navigation temporarily moves
+  the selection band independently; Enter activates the selected row, and Esc or leaving the panel returns
+  the band to current. A row-body click selects and invokes its command; carets retain their expansion-only
+  action. A tab-row command that transfers focus out of the panel therefore returns its neutral band to the
+  existing layout row, not a new current-tab target. A collapsed current row uses its nearest visible ancestor;
+  a current row hidden entirely by a filter has no neutral band or implicit activation target. Following never
+  expands ancestors or clears filters; explicit reveal actions retain their existing behavior. Panels without
+  `current_when` keep their independent selection. The marker remains useful while navigating and is not the
+  selection band. The plain text client uses the same reserved `* ` marker without colour; older clients may
+  retain independent selection while still marking current. This is client-local state (`current: true` in
+  client models), not published state or a badge. Clients without the feature ignore it (`current_when` in
+  `requires` if a panel depends on it).
 
 ### Fallbacks (D29)
 

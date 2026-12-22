@@ -20,6 +20,12 @@ pub struct RetiredComposer {
 #[derive(Default, Clone)]
 pub struct State {
     pub sel: usize,
+    /// Current-row identity and temporary navigation are client-local, never workspace state.
+    pub(crate) current_row: Option<String>,
+    pub(crate) current_navigation: bool,
+    pub(crate) current_focused: bool,
+    /// A filtered-out current row has no implicit selection or band.
+    pub(crate) current_hidden: bool,
     /// Render-only animation frame, supplied by the client's visible-spinner clock (not a cache key).
     pub spinner_frame: usize,
     /// The page titles when last shown, so the same page stays shown when a page is added or removed before it.
@@ -65,6 +71,7 @@ pub struct State {
 /// Only fields that affect flattening belong to this cache key. Selection/scroll/chips do not.
 pub(crate) struct Prepared {
     value: Arc<Value>, features: &'static [&'static str], page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) total:usize,
+    current_declared: bool, current_paths: Vec<Vec<String>>, current_filtered: bool,
 }
 impl State {
     /// Presentation data is disposable; keep drafts, expansion and scroll choices independently.
@@ -172,6 +179,51 @@ impl State {
         self.prepare_with(value, features)
     }
 
+    pub(crate) fn begin_current_navigation(&mut self) {
+        self.current_navigation = true;
+        self.current_hidden = false;
+    }
+
+    /// End navigation even when this occurrence is hidden and cannot paint a focus transition.
+    pub(crate) fn end_current_navigation(&mut self) -> bool {
+        let declared = self.current_row.is_some() || self.prepared.as_ref().is_some_and(|p| p.current_declared);
+        let was = declared && self.current_navigation;
+        if declared {
+            self.current_navigation = false;
+            self.current_focused = false;
+            if was { self.manual_scroll = false; }
+        }
+        was
+    }
+
+    pub(crate) fn sync_current_selection(&mut self, value: &Arc<Value>, features: &'static [&'static str], focused: bool) {
+        let prepared = self.prepare_for(value, features);
+        let current = prepared.current_paths.first().and_then(|path| path.last()).cloned();
+        let changed = self.current_row != current;
+        let lost_focus = self.current_focused && !focused;
+        self.current_focused = focused;
+        if !prepared.current_declared {
+            self.current_row = None;
+            self.current_navigation = false;
+            self.current_hidden = false;
+            return;
+        }
+        if changed || !focused || !self.current_navigation {
+            let marked = |at: usize| prepared.rows.get(at).is_some_and(|row|
+                row.item["current_when"].is_object() && row.item["current"] == true && selectable(&row.item));
+            // Repeated appearances of the current target keep the already-selected appearance.
+            let at = marked(self.sel).then_some(self.sel)
+                .or_else(|| (0..prepared.rows.len()).find(|at| marked(*at)))
+                .or_else(|| (!prepared.current_filtered).then(|| prepared.current_paths.iter().find_map(|path|
+                    path.iter().rev().skip(1).find_map(|id| prepared.rows.iter().position(|row| row.id == *id && selectable(&row.item))))).flatten());
+            self.current_hidden = at.is_none();
+            if let Some(at) = at { self.sel = at; self.chip = 0; }
+            if changed || lost_focus { self.manual_scroll = false; }
+        }
+        if changed || !focused { self.current_navigation = false; }
+        self.current_row = current;
+    }
+
     fn prepare_with(&mut self, value: &Arc<Value>, features: &'static [&'static str]) -> Arc<Prepared> {
         self.keep_page(value);
         if let Some(cache) = &self.prepared {
@@ -189,7 +241,9 @@ impl State {
             }
         }
         let total=if self.filter.is_empty()&&self.facets.is_empty(){shown.iter().filter(|r|selectable(&r.item)).count()}else{let mut unfiltered=self.clone();unfiltered.filter.clear();unfiltered.facets.clear();rows_for(value,&unfiltered,features).iter().filter(|r|selectable(&r.item)).count()};
-        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),rows:shown,total });
+        let (current_declared, current_paths) = current_paths_for(value, self, features);
+        let current_filtered = !self.filter.is_empty() || !chosen_facets(value, self, features).is_empty();
+        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),rows:shown,total,current_declared,current_paths,current_filtered });
         self.prepared=Some(prepared.clone()); prepared
     }
 }
@@ -924,6 +978,36 @@ pub fn retain_selection_for(v: &Value, st: &mut State, id: Option<&str>, feature
     st.sel = id.and_then(|id| visible.iter().position(|r| r.id == id)).unwrap_or_else(|| first(&visible));
 }
 
+/// Current annotations, including hidden descendants, share the row model's fallback/id rules.
+/// Cache them with prepared rows; following never expands, filters or publishes anything.
+fn current_paths_for(v: &Value, st: &State, features: &[&str]) -> (bool, Vec<Vec<String>>) {
+    fn declared(items: &[Value]) -> bool {
+        items.iter().any(|item| item["current_when"].is_object()
+            || item["children"].as_array().is_some_and(|children| declared(children)))
+    }
+    let toolbar = v["toolbar"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let items = page_items(v, st);
+    // Most panels do not declare a current row. Do not clone their history merely to discover that.
+    if !declared(toolbar) && !declared(items) { return (false, Vec::new()); }
+    fn collect(items: &[Value], prefix: &str, path: &mut Vec<String>, features: &[&str], declared: &mut bool, paths: &mut Vec<Vec<String>>) {
+        for (item, id) in shown(items, prefix, features) {
+            let follows = item["current_when"].is_object();
+            *declared |= follows;
+            path.push(id.clone());
+            if follows && item["current"] == true && selectable(&item) { paths.push(path.clone()); }
+            if let Some(children) = item["children"].as_array() {
+                collect(children, &format!("{id}/"), path, features, declared, paths);
+            }
+            path.pop();
+        }
+    }
+    let (mut declared, mut paths) = (false, Vec::new());
+    let mut path = Vec::new();
+    collect(toolbar, "toolbar/", &mut path, features, &mut declared, &mut paths);
+    collect(items, "", &mut path, features, &mut declared, &mut paths);
+    (declared, paths)
+}
+
 /// Ordinary menu contributions used by compact facet controls and keyboard actions alike.
 pub fn compact_menus(v: &Value, st: &State) -> Vec<Value> {
     compact_menus_for(v, st, SUPPORTED)
@@ -955,7 +1039,7 @@ pub fn selected_detail(v:&Arc<Value>,st:&State)->Option<(String,Value)> {
     selected_detail_for(v,st,SUPPORTED)
 }
 pub fn selected_detail_for(v:&Arc<Value>,st:&State,features:&[&str])->Option<(String,Value)> {
-    if !list_detail_for(v,st,features){return None;}
+    if st.current_hidden || !list_detail_for(v,st,features){return None;}
     let fallback;
     let rows=if let Some(cache)=st.prepared.as_ref().filter(|p|Arc::ptr_eq(&p.value,v)&&p.features == features&&p.page==st.page&&p.filter==st.filter&&p.open==st.open){&cache.rows}else{fallback=rows_for(v,st,features);&fallback};
     let at=if rows.get(st.sel).is_some_and(|r|selectable(&r.item)){st.sel}else{first(rows)};
@@ -1055,6 +1139,7 @@ pub fn last(rows: &[Flat]) -> usize {
 /// Activate a row: run its command (the caller does that), or open/close it if it only has children.
 /// Returns the row to run, if any.
 pub fn activate(rows: &[Flat], st: &mut State, i: usize) -> Option<Value> {
+    if st.current_hidden { return None; }
     let r = rows.get(i)?;
     if !selectable(&r.item) {
         return None;

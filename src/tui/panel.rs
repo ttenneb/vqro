@@ -450,6 +450,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
         return hits;
     }
     st.keep_page(v);
+    st.sync_current_selection(v, SUPPORTED, focused);
     let mut area = area;
 
     // Page bar.
@@ -589,7 +590,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         if h == 0 {
             break;
         }
-        draw_row(buf, Rect { x: area.x, y, width: area.width, height: h }, r, focused && i == st.sel, st.chip, i, 0, hits, pal, icons, composer_of(st, r, focused), unfolded(r, st));
+        draw_row(buf, Rect { x: area.x, y, width: area.width, height: h }, r, focused && !st.current_hidden && i == st.sel, st.chip, i, 0, hits, pal, icons, composer_of(st, r, focused), unfolded(r, st));
         y += h;
     }
     // The facet/sort line (features `facets`, `sort`): client-drawn, below the toolbar.
@@ -660,7 +661,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
                 if composer.is_some_and(|c| i < c) { continue; }
                 break;
             }
-            draw_row(buf, Rect { x: area.x, y: by, width: area.width, height: h }, r, focused && i == st.sel, st.chip, i, 0, hits, pal, icons, composer_of(st, r, focused), unfolded(r, st));
+            draw_row(buf, Rect { x: area.x, y: by, width: area.width, height: h }, r, focused && !st.current_hidden && i == st.sel, st.chip, i, 0, hits, pal, icons, composer_of(st, r, focused), unfolded(r, st));
             by += h;
         }
     }
@@ -724,7 +725,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     let(mut line,mut used,mut remaining)=(0u32,0u32,tail.map(|(_,n)|n).unwrap_or(u32::MAX));let mut plan=Vec::new();
     for(j,_)in list.iter().enumerate(){let h=heights[j];if line+h<=top{line+=h;continue;}let skip=top.saturating_sub(line);line+=h;if used>=u32::from(body.height){break;}let mut take=(h-skip).min(u32::from(body.height)-used);if budgeted[j]{take=take.min(remaining);remaining-=take;}if take>0{plan.push((j,skip,take));used+=take;}}
     let mut y=if tail.is_some()&&v["follow"]==true&&!st.manual_scroll&&top==total.saturating_sub(scroll_height){body.bottom().saturating_sub(used as u16)}else{body.y};
-    for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y+=take as u16;}
+    for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&!st.current_hidden&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y+=take as u16;}
 
     // A following list (a conversation) scrolled away from its newest rows says how to get back.
     if v["follow"] == true && top + u32::from(body.height) < total && body.height > 1 {
@@ -2660,7 +2661,13 @@ mod tests {
             if themed { palette.selection = Some(Color::Blue); palette.selection_text = Some(Color::White); }
             for sel in [0, 1] {
                 let mut buffer = Buffer::empty(area);
-                let mut state = State { sel, ..Default::default() };
+                let mut state = State::default();
+                // Neutral selection now follows current. Marker/style independence is exercised
+                // while the user is actively navigating; keep every original visual assertion.
+                let mut initial = Buffer::empty(area);
+                render(&mut initial, area, &value, &mut state, true, &palette, &Icons::new(None, false), None);
+                state.begin_current_navigation();
+                state.sel = sel;
                 let hits = render(&mut buffer, area, &value, &mut state, true, &palette, &Icons::new(None, false), None);
                 assert_eq!(buffer[(0, 0)].symbol(), "*");
                 assert_eq!(buffer[(0, 2)].symbol(), "*", "the same current item has the same cue everywhere");

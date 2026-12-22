@@ -23,6 +23,8 @@ mod keys;
 mod mouse;
 mod panel;
 mod panel_selection;
+#[cfg(test)]
+mod relay124_tests;
 mod compose;
 mod stack;
 mod stack_input;
@@ -1839,8 +1841,12 @@ impl App {
         let typing = container.editing.is_some();
         // An active search: n/N step through matches, Esc ends it (feature search).
         if !typing && !container.search.is_empty() && matches!(k.code, KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc) {
-            if k.code == KeyCode::Esc { container.search.clear(); self.message.clear(); self.pstate.insert(key.into(), container); }
+            if k.code == KeyCode::Esc { container.search.clear(); container.end_current_navigation(); self.message.clear(); self.pstate.insert(key.into(), container); }
             else { self.pstate.insert(key.into(), container); self.search_step(key, view, if k.code == KeyCode::Char('n') { 1 } else { -1 }); }
+            return true;
+        }
+        if !typing && k.code == KeyCode::Esc && container.end_current_navigation() {
+            self.pstate.insert(key.into(), container);
             return true;
         }
         if !typing && pages>0 && matches!(k.code,KeyCode::Char('[')|KeyCode::Char(']')) {
@@ -1905,6 +1911,12 @@ impl App {
             }
             st.editing = None;
         }
+        if matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+            | KeyCode::Left | KeyCode::Right | KeyCode::Char('j' | 'k' | 'h' | 'l' | 'g' | 'G')) {
+            st.begin_current_navigation();
+        }
+        // No neutral band means no implicit row target. Editing and explicit mouse controls keep their paths.
+        if st.current_hidden { self.pstate.insert(key.into(), save(container, st)); return true; }
         if let Some(r) = rows.get(st.sel).filter(|r| panel::kind(&r.item) == "composer") {
             let (item, id) = (r.item.clone(), r.id.clone());
             if item["_tui_tiny"]==true||(self.has_stack_ancestor(key)&&!self.panel_context_visible(key)){self.message=panel::PANE_TOO_SMALL.into();return true;}
@@ -1996,6 +2008,7 @@ impl App {
                 }
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
+                st.end_current_navigation();
                 let at = st.sel;
                 run = panel::activate(&rows, &mut st, at);
             }
@@ -2257,6 +2270,7 @@ impl App {
         let row = args["row"].as_str().unwrap_or("");
         match panel::reveal(&value, st, row) {
             Some(notices) => {
+                st.begin_current_navigation();
                 if !notices.is_empty() { self.message = notices.join("; "); }
                 self.pstate.insert(key.to_string(), root);
                 true
@@ -3231,6 +3245,7 @@ impl App {
                     // Navigation for pane-scoped keys (D29): j/k, Home/End, next/previous matching row, expand.
                     action @ ("down" | "up" | "first" | "last" | "end" | "next" | "prev" | "toggle") => {
                         let rows = panel::rows(&value, st);
+                        st.begin_current_navigation();
                         st.manual_scroll = false;
                         match action {
                             "down" => st.sel = panel::step(&rows, st.sel, 1),
@@ -4032,6 +4047,8 @@ impl App {
         // scrolled) and typing goes on; a key typed into the draft follows the end again.
         let typing = st.editing.clone().filter(|_| rows.get(i).is_some_and(|r| panel::kind(&r.item) != "composer"));
         st.sel = i;st.manual_scroll = typing.is_some();
+        st.current_hidden = false;
+        st.current_navigation = false;
         if button == MouseButton::Right {
             if let Some(r) = rows.get(i) {
                 ctx["row"] = json!(r.id);
@@ -4198,6 +4215,7 @@ impl App {
         self.overrides.clear();
         self.stack_title=None;
         self.stack_drag=None;
+        for state in self.pstate.values_mut() { state.end_current_navigation(); }
         self.panel_values.lock().unwrap().clear();
     }
 
@@ -4343,6 +4361,14 @@ impl App {
         let gone: Vec<String> = self.terms.keys().filter(|v| !self.leaves.contains(v) && !self.occurrences.contains_key(*v)).cloned().collect();
         for v in gone { self.retire_terminal(&v); }
         let mut cursor = None;
+        let panel_focus = match self.overlay.as_ref() {
+            Some(Overlay::Popup { .. }) => Some("@popup".to_string()),
+            Some(_) => None,
+            None => self.leaves.get(self.focus).cloned().filter(|_| self.stack_title.is_none()),
+        };
+        for (key, state) in &mut self.pstate {
+            if panel_focus.as_deref() != Some(key.as_str()) { state.end_current_navigation(); }
+        }
         let leaves = self.hit.leaves.clone();
         for (i, (view, rect, _)) in leaves.iter().enumerate() {
             if rect.width==0 || rect.height==0 {continue;}
