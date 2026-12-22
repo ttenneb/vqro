@@ -1804,15 +1804,10 @@ impl App {
                     .filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
                 needed.retain(|id| !lifted.contains(id));
             }
-            // A pane's own history scroll is not ancestor clipping. Old non-pinned
-            // rows above its first rendered body row are not context at this input.
-            // Logical surfaces still exist before ancestor clipping, so a warning
-            // hidden by a Stack ancestor (or only partly rendered) remains required.
-            if let Some(first) = hits.row_ids.keys().copied().filter(|i| rows.get(*i).is_some_and(|r| !r.pinned && !r.bottom)).min() {
-                for row in rows.iter().take(first).filter(|r| !r.pinned && !r.bottom && panel::kind(&r.item) != "composer") {
-                    needed.remove(&row.id);
-                }
-            }
+            // Local history can be above OR below its scroll window, or partly
+            // painted at either boundary. This set was recorded before ancestor
+            // clipping: an ancestor cannot turn required input context into history.
+            needed.retain(|id| !hits.local_history_omissions.contains(id));
             if !needed.is_subset(&visible) {
                 return false;
             }
@@ -1881,7 +1876,7 @@ impl App {
         fn collect(
             value: &Arc<Value>,
             state: &panel::State,
-            hits: &panel::Hits,
+            hits: &mut panel::Hits,
             composers: &mut Vec<Rect>,
             warnings: &mut Vec<ContextRect>,
         ) -> bool {
@@ -1892,6 +1887,14 @@ impl App {
                 fallback = panel::rows(value, state);
                 &fallback
             };
+            let locally_complete: HashSet<_> = hits.surfaces.iter()
+                .filter(|(_, _, full)| *full).map(|(_, index, _)| *index).collect();
+            hits.local_history_omissions = rows.iter().enumerate()
+                // Only declared following conversations have a local history window;
+                // a static form's warning card remains required even if oversized.
+                .filter(|(index, row)| value["follow"] == true && !row.pinned && !row.bottom && row.item["essential"] != true
+                    && panel::kind(&row.item) != "composer" && !locally_complete.contains(index))
+                .map(|(_, row)| row.id.clone()).collect();
             let mut complete = true;
             let active = if state.detail_focus {
                 None
@@ -1904,6 +1907,7 @@ impl App {
             };
             for (r, index, full) in &hits.surfaces {
                 if let Some(row) = rows.get(*index) {
+                    if hits.local_history_omissions.contains(&row.id) { continue; }
                     if panel::kind(&row.item) == "composer" {
                         if active == Some(row.id.as_str()) {
                             complete &= *full && r.width >= 12;
@@ -1922,7 +1926,7 @@ impl App {
                 if let (Some((_, detail)), Some(child), Some(hits)) = (
                     panel::selected_detail(value, state),
                     state.detail.as_deref(),
-                    hits.detail.as_deref(),
+                    hits.detail.as_deref_mut(),
                 ) {
                     complete &= collect(&Arc::new(detail), child, hits, composers, warnings);
                 }
@@ -1971,15 +1975,15 @@ impl App {
                 });
             rect(viewport.logical) // Includes the complete screen AND any terminal notice.
         } else {
-            complete &= self.panel_context_visible_in(key, viewport.logical, None);
             let value = self.panel_value(key);
             let state = self.pstate.get(key).cloned().unwrap_or_default();
             let mut composers = Vec::new();
-            if let Some(hits) = self.hit.panels.get(key) {
+            if let Some(hits) = self.hit.panels.get_mut(key) {
                 complete &= collect(&value, &state, hits, &mut composers, &mut warnings);
             } else {
                 complete = false;
             }
+            complete &= self.panel_context_visible_in(key, viewport.logical, None);
             let union = composers
                 .iter()
                 .copied()
@@ -2190,10 +2194,18 @@ impl App {
                         self.stack_title = previous;
                         ctx["stack_entry_id"] = json!(e.entry);
                     }
-                    let mut items =
-                        self.menu_items(if child { "stack_child" } else { "stack" }, &ctx);
+                    let direct = child && ctx["view"].is_string();
+                    let mut items = if direct { self.menu_items("pane", &ctx) } else { Vec::new() };
+                    let mut append = |item: Item| {
+                        if !direct || !items.iter().any(|previous| previous.same_action(&item)) {
+                            items.push(item);
+                        }
+                    };
+                    for item in self.menu_items(if child { "stack_child" } else { "stack" }, &ctx) {
+                        append(item);
+                    }
                     if child {
-                        items.push(Item::from_entry(
+                        append(Item::from_entry(
                             &json!({"label":if ctx["occurrence"].is_null(){"Zoom a view occurrence…"}else{"Zoom this occurrence"},"command":"client.zoom"}),
                         ));
                     }
@@ -2203,7 +2215,7 @@ impl App {
                         ("next", "Next child"),
                         ("prev", "Previous child"),
                     ] {
-                        items.push(Item::from_entry(&json!({"label":label,"command":"client.stack","args":{"action":action,"stack_id":s.id}})));
+                        append(Item::from_entry(&json!({"label":label,"command":"client.stack","args":{"action":action,"stack_id":s.id}})));
                     }
                     self.open_over(Overlay::Menu {
                         items,

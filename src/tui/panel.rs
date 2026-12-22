@@ -27,7 +27,7 @@
 //! data, e.g. a theme preview swatch, and needs the `badge_color` feature.
 
 use std::sync::Arc;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::clip_buffer::Buffer;
 use ratatui::buffer::Buffer as NativeBuffer;
@@ -138,6 +138,8 @@ pub struct Hits {
     pub composers: Vec<(Rect, usize, usize)>,
     /// Full necessary context surfaces, including rules/hints; bool is logical completeness.
     pub surfaces: Vec<(Rect,usize,bool)>,
+    /// Ordinary history omitted by this panel's own scroll, before ancestor clipping.
+    pub local_history_omissions: HashSet<String>,
     /// Copyable text from the same rendered cells, excluding panel chrome.
     pub text: super::panel_selection::Text,
 }

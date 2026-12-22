@@ -6,6 +6,8 @@ mod review;
 mod round2;
 #[path = "stack_round3_tests.rs"]
 mod round3;
+#[path = "stack_relay119_tests.rs"]
+mod relay119;
 
 fn setup(root: Value) -> App {
     let (mut app, _) = tests::app();

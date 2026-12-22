@@ -195,6 +195,14 @@ struct Item {
 
 
 impl Item {
+    /// Equal activation, even when two menu scopes describe it with different chrome.
+    fn same_action(&self, other: &Self) -> bool {
+        !self.command.is_empty() && self.command == other.command && self.args == other.args
+            && self.input == other.input && self.pick == other.pick && self.prefill == other.prefill
+            && self.multiline == other.multiline && self.max_bytes == other.max_bytes
+            && self.options == other.options
+    }
+
     fn from_entry(v: &Value) -> Item {
         Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
@@ -3114,6 +3122,10 @@ impl App {
             "client.menu" => {
                 if self.child_capture(){self.message="Finish the current mouse gesture before opening a menu".into();return;}
                 let place = args["where"].as_str().unwrap_or("pane").to_string();
+                let title = self.stack_title_context().is_some_and(|title|
+                    ["layout", "layout_version", "path", "stack_id", "stack_entry_id"].iter()
+                        .all(|key| title[*key] == ctx[*key]));
+                if place == "pane" && title { self.stack_title_menu(); return; }
                 let items = self.menu_items(&place, &ctx);
                 if items.is_empty() {
                     self.message = format!("no {place} menu items (are their extensions on?)");
@@ -3616,9 +3628,10 @@ impl App {
                     return true;
                 }
                 let Some(idx) = self.hit.leaves.iter().position(|(_, outer, _)| outer.contains(pos)) else { return false };
-                let changed_focus = self.focus != idx;
+                let changed_focus = self.focus != idx || self.stack_title.is_some();
                 if changed_focus { self.last_panel_press = None; }
                 self.focus = idx;
+                self.stack_title = None; // A body press addresses this leaf, never a previously focused sibling title.
                 if button == MouseButton::Left {
                     if let Some((_, view, action)) = self.hit.title_actions.iter().find(|(r, _, _)| r.contains(pos)).cloned() {
                         let ctx = self.ctx_leaf(idx);
