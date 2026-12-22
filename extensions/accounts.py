@@ -334,6 +334,8 @@ class Accounts:
         if len(rows) != 1:
             return False
         source = rows[0]
+        if self.queue_read_blocked(source):
+            return False
         if not self.queue_read_candidate(source):
             return True
         episode = native_error_episode(source)
@@ -490,7 +492,10 @@ class Accounts:
         try:
             if not self.refresh_pi_queue(rid):
                 return
-            source=self.source(rid);configured=policy.settings(self.ext);mode=configured['blocked']
+            source=self.source(rid)
+            if self.queue_read_blocked(source):
+                return  # the cache is scheduling only; this is the authoritative episode
+            configured=policy.settings(self.ext);mode=configured['blocked']
             message='Agent '+label(rid)+' reported a native limit/error episode. Earlier input is never replayed.'
             if mode=='notify': return self.notify_once(source,mode,message)
             if mode=='offer_restart':

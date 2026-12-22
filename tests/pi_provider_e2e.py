@@ -1079,6 +1079,8 @@ def main():
     parser.add_argument('--isolated-root', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--parent-net', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.account_auto_unknown_queue and not args.account_auto_cutover:
+        parser.error('--account-auto-unknown-queue requires --account-auto-cutover')
     if args.account_auto_cutover:
         if args.real_pi_metadata or args.agents_ui or args.with_coordination or args.bridge_program:
             parser.error('--account-auto-cutover uses its own model-free native fixture and real Rust bridge')

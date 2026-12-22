@@ -62,6 +62,10 @@ class AccountAuto(E2E):
         for old,new in changes:
             assert old in source, 'native RPC fixture shape changed: '+old
             source = source.replace(old,new)
+        if getattr(self.args, 'account_auto_unknown_queue', False):
+            # Harness-only option belongs INSIDE the fake program, not the
+            # configured native argv that fresh-work admission must validate.
+            source = source.replace('import threading', 'import threading\nsys.argv.append("--error-queue-unknown")', 1)
         program = self.root/'pi-account-fixture'
         program.write_text('#!'+sys.executable+'\n'+source); program.chmod(0o700)
         return program
@@ -87,7 +91,7 @@ class AccountAuto(E2E):
         b = dict(a,id='b',label='Fixture B',native_provider='alias-b')
         continuation = 'Private AUTO continuation (one NEW fixture turn).'
         unknown_queue = getattr(self.args, 'account_auto_unknown_queue', False)
-        native_argv = [str(native),'--mode','rpc'] + (['--error-queue-unknown'] if unknown_queue else [])
+        native_argv = [str(native),'--mode','rpc']
         self.set_entries({'doc/settings/pi':{'runtimes':[{'name':'private-account-fixture','argv':native_argv}]},
             'doc/settings/accounts':{'accounts':[a,b]},'doc/settings/accounts-policy':{'blocked':'auto_restart','continuation_text':continuation}})
         reply = self.effect('pi.new',{'runtime':'private-account-fixture','account':'a','cwd':str(self.root/'work')})

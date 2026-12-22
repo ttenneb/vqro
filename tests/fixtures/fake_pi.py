@@ -225,6 +225,19 @@ for line in sys.stdin.buffer:
                         "contextUsage": {"tokens": None, "contextWindow": 4096, "percent": None}, "cost": 0})
     elif kind == "prompt":
         message = command.get("message")
+        if "--error-queue-unknown" in sys.argv and isinstance(message, str) and message.endswith("fixture-usage-limit"):
+            accepted.append(message)
+            active = True
+            # Deterministically establish native start before ACK. Otherwise an
+            # admission-fence get_state may race the instant fake turn and make
+            # its queue known again, masking the intended unknown-queue shape.
+            emit({"type": "agent_start"})
+            user_message(message, command.get("images", []))
+            reply(command, {"disposition": "started"})
+            trace({"fixture_error_queue_unknown": True})
+            # Like real agent_end, no pending-count or queue_update follows.
+            error_turn("You have hit your ChatGPT usage limit.")
+            continue
         if message == "crash":
             os._exit(23)
         if message == "linger":
@@ -262,13 +275,6 @@ for line in sys.stdin.buffer:
             emit({"type": "turn_start"})
             if user_messages:
                 user_message(message + (rewrite_hint or ""), command.get("images", []))
-            if "--error-queue-unknown" in sys.argv and isinstance(message, str) and message.endswith("fixture-usage-limit"):
-                # The real public send invalidates the bridge's old membership.
-                # Like Pi1.5.2 agent_end, this turn supplies NO queue count/update;
-                # only a subsequent native get_state can confirm empty.
-                trace({"fixture_error_queue_unknown": True})
-                error_turn("You have hit your ChatGPT usage limit.")
-                continue
             if message in ("fixture-model-error", "fixture-retry-success"):
                 emit({"type": "message_end", "message": {"role": "user", "content": message}})
                 error_turn("ResourceNotFoundException: Model use case details have not been submitted", 4,

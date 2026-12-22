@@ -69,6 +69,30 @@ class QueueObservation(unittest.TestCase):
                 self.app.handle_blocked('r1');self.app.handle_blocked('r1')
                 self.assertEqual(len(self.reads),1);self.app.dispatch.execute.assert_not_called()
 
+    def test_authoritative_failed_episode_cannot_bypass_older_cache(self):
+        for cached_queue in (None, []):
+            with self.subTest(cached_queue=cached_queue):
+                self.setUp();cached=copy.deepcopy(self.row);cached['data']['agent']['queue']=cached_queue
+                actual=copy.deepcopy(self.row);actual['data']['agent']['completion']['native']['timestamp']+=1
+                self.core.resources['r1']=cached
+                def lost_reply():
+                    actual['data']['agent']['queue']=[]
+                    raise TimeoutError('synthetic response lost after publication')
+                self.callback=lost_reply
+                original=self.core.call
+                def call(method,params=None):
+                    if method=='resource.list' and params.get('id')=='r1':return {'resources':[copy.deepcopy(actual)]}
+                    return original(method,params)
+                self.core.call=call
+                if cached_queue==[]:
+                    # Establish a failed authoritative episode with a scheduling
+                    # cache that initially names unknown work, then lags behind.
+                    cached['data']['agent']['queue']=None
+                self.app.handle_blocked('r1');self.app.dispatch.execute.assert_not_called()
+                cached['data']['agent']['queue']=cached_queue
+                self.app.handle_blocked('r1');self.assertEqual(len(self.reads),1)
+                self.app.dispatch.execute.assert_not_called()
+
     def test_failed_reply_with_later_publication_stays_inert_for_same_error(self):
         self.answer_change={'epoch':'foreign'};self.app.handle_blocked('r1')
         self.assertEqual(self.row['data']['agent']['queue'],[])
