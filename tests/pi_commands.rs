@@ -7,7 +7,7 @@ use serde_json::json;
 #[test]
 fn only_advertised_explicit_names_run_and_arguments_are_not_flattened(){
     let mut c=Commands::default();c.observe(&json!({"commands":[{"name":"example","description":"Native command"}]}));
-    assert_eq!(c.facts().len(),5);assert!(matches!(c.prepare("example",Some(&json!("a\nb"))).unwrap(),Prepared::Prompt{message} if message=="/example a\nb"));
+    assert_eq!(c.facts().len(),6);assert!(matches!(c.prepare("example",Some(&json!("a\nb"))).unwrap(),Prepared::Prompt{message} if message=="/example a\nb"));
     assert_eq!(c.prepare("unknown",None).err().unwrap().kind,"unsupported");assert_eq!(c.prepare("example",Some(&json!(["text"]))).err().unwrap().kind,"invalid");
     assert!(matches!(c.prepare("new_session",None).unwrap(),Prepared::NewSession));assert_eq!(c.prepare("new_session",Some(&json!("ignored?"))).err().unwrap().kind,"unsupported");
 }
@@ -35,10 +35,10 @@ fn builtin_rpc_commands_preserve_explicit_instructions(){
 }
 #[test]
 fn native_command_catalogs_are_bounded_and_unknown_is_not_empty(){
-    let mut c=Commands::default();let rows:Vec<_>=(0..100).map(|n|json!({"name":format!("cmd{n}"),"description":"é".repeat(200)})).collect();c.observe(&json!(rows));assert!(c.incomplete);assert_eq!(c.facts().len(),commands::MAX_COMMANDS+4);
-    for row in c.facts().iter().skip(4){assert!(row["description"].as_str().unwrap().len()<=300);}
-    c.observe(&json!({"wrong":[]}));assert!(c.incomplete);assert_eq!(c.facts().len(),4,"builtins remain native, unknown custom inventory is not known empty");
-    c.observe(&json!({"commands":[{"name":"bad name"},{"name":"compact"}]}));assert!(c.incomplete);assert_eq!(c.facts().len(),4);
+    let mut c=Commands::default();let rows:Vec<_>=(0..100).map(|n|json!({"name":format!("cmd{n}"),"description":"é".repeat(200)})).collect();c.observe(&json!(rows));assert!(c.incomplete);assert_eq!(c.facts().len(),commands::MAX_COMMANDS+5);
+    for row in c.facts().iter().skip(5){assert!(row["description"].as_str().unwrap().len()<=300);}
+    c.observe(&json!({"wrong":[]}));assert!(c.incomplete);assert_eq!(c.facts().len(),5,"builtins remain available, unknown custom inventory is not known empty");
+    c.observe(&json!({"commands":[{"name":"bad name"},{"name":"compact"}]}));assert!(c.incomplete);assert_eq!(c.facts().len(),5);
 }
 #[test]
 fn cycle_result_projects_no_native_credential_fields_and_requires_reported_shape(){

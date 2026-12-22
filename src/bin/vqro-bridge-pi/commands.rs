@@ -29,7 +29,7 @@ impl Commands {
             // Every native name Pi would expand or run, including one that shares a built-in's name (a template
             // called `compact`): the literal-send refusal set must not lose it.
             if !self.slash.iter().any(|known|known==name){self.slash.push(name.into());}
-            if ["new_session","cycle_model","compact","get_state"].contains(&name) || self.native.iter().any(|row|row["name"]==name){continue;}
+            if ["new_session","cycle_model","compact","get_state","reload_saved_history"].contains(&name) || self.native.iter().any(|row|row["name"]==name){continue;}
             let mut value=json!({"name":name,"input":{"hint":"Arguments (optional)"}});
             if let Some(description)=row["description"].as_str(){let end=description.char_indices().map(|(at,_)|at).take_while(|at|*at<=300).last().unwrap_or(0);let end=if description.len()<=300{description.len()}else{end};value["description"]=json!(&description[..end]);if end<description.len(){self.incomplete=true;}}
             self.native.push(value);
