@@ -264,6 +264,19 @@ class AgentRestarts:
             if any(row.get('path') == EXTERNAL_PATH for row in job['agents']) and args.get('older_confirmed') is not True:
                 raise VqroError('Confirm the disclosed missing-safe-restart-check risk for this run.', 'forbidden')
             job.update(state='authorizing', older_confirmed=args.get('older_confirmed') is True)
+        # Inbox metadata is not stop authority. Capture every default-executor
+        # handover before ANY watch is armed: capture's SDK reload must remain
+        # a genuine invalidation, never a way to erase later live publications.
+        if self.executor == self.restart_one:
+            from agent_restart_inbox import capture
+            for row in job['agents']:
+                if row['state'] != 'waiting':
+                    continue
+                try:
+                    row['inbox_before_stop'] = capture(self.ext, row['resource'])
+                except Exception as error:
+                    row.update(state='skipped', reason=str(error))
+                    self.cancel_unstarted(row)
         # Record exact protected intent in the live owner callback before either
         # legacy watch arming or a worker can approach the native stop boundary.
         for row in job['agents']:
@@ -303,6 +316,8 @@ class AgentRestarts:
         return self.report({'job': job['job']})
 
     def confirm_idle(self,args):
+        with self.lock:
+            publication = self.legacy.publications.get(args.get('resource'), 0)
         owner=self.owner()
         with self.lock:
             job=self.jobs.get(args.get('job'))
@@ -310,7 +325,7 @@ class AgentRestarts:
             if (not job or job['owner']!=owner or job['state']!='confirmed' or not row
                     or row['state']!='waiting' or not row.get('human_available')):
                 raise VqroError('This per-agent idle confirmation is stale; nothing repeated.','conflict')
-        answer=self.ext.invoke('pi.restart.confirm_idle',{'ticket':row['ticket']})
+        answer=self.ext.invoke('pi.restart.confirm_idle',{'ticket':row['ticket'], 'publication':publication})
         with self.lock:
             row['authorization']=answer.get('authorization')
         self.pump(in_callback=not self.asynchronous)
@@ -490,6 +505,7 @@ class AgentRestarts:
         reservation = args.get('reservation') or uuid.uuid4().hex
         with self.admissions,self.human_close_scope(args,rid,reservation):
             confirmed_activity = copy.deepcopy(args.get('activity', activity(self.ext.resources.get(rid, {}))))
+            confirmed_publication = args.get('publication', self.legacy.publications.get(rid, 0))
             self.leases.assert_restart_known(rid)
             if args.get('event') is True or args.get('human_confirmed') is True:
                 watch=self.legacy.inspect(args)
@@ -505,7 +521,8 @@ class AgentRestarts:
                              else 'Local input is still settling; restarting admission stays closed, nothing stopped.')
                     raise VqroError(message,'timeout',data={'outcome':'rejected','sent':False})
                 self.admissions.wait(remaining)
-            if args.get('human_confirmed') is True and activity(self.ext.resources.get(rid, {})) != confirmed_activity:
+            if args.get('human_confirmed') is True and (activity(self.ext.resources.get(rid, {})) != confirmed_activity
+                    or self.legacy.publications.get(rid, 0) != confirmed_publication):
                 watch = self.legacy.rows[rid]
                 self.legacy.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')
                 raise VqroError(watch['reason'], 'conflict', data={'outcome': 'rejected', 'sent': False})
@@ -525,7 +542,7 @@ class AgentRestarts:
                 watch=self.legacy.rows[rid]
                 if watch['state']!='consumed':
                     watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'),
-                                 confirmed_activity=confirmed_activity)
+                                 confirmed_activity=confirmed_activity, confirmed_publication=confirmed_publication)
                 watch['state']='consumed'
                 self.legacy.validate(watch)
         return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}
@@ -597,7 +614,8 @@ class AgentRestarts:
         # Save pre-stop inbox/identity facts, not authority. The clicking owner
         # alone can finish handover if this call is running in the worker.
         from agent_restart_inbox import capture
-        binding = capture(self.ext, row['resource'])
+        binding = (copy.deepcopy(row['inbox_before_stop']) if 'inbox_before_stop' in row
+                   else capture(self.ext, row['resource']))
         result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart', 'deadline_ms': 30000,
             'args': {'ticket': row['ticket'], 'older_confirmed': row.get('older_confirmed') is True}})
         result['inbox'] = binding
@@ -904,6 +922,13 @@ class AgentRestarts:
                 items.append({'type':'text','text':text})
             if row.get('stop_actor'):
                 items.append({'type':'text','text':'Stop dispatch service: '+row['stop_actor']+'; live principal/initiator forwarded.'})
+            if row.get('forced_stop'):
+                items.append({'type': 'text', 'style': 'warn', 'text': row['resource'] + ' was stopped forcibly; its saved session was kept.'})
+                native_exit = row.get('native_exit') or {}
+                text = ('Native exit: signal (signal number unavailable).' if 'code' in native_exit and native_exit['code'] is None
+                        else 'Native exit code: ' + str(native_exit['code']) + '.' if 'code' in native_exit
+                        else 'Native exit: observed; signal details unavailable.')
+                items.append({'type': 'text', 'text': text})
             for key, label in (('startup', 'Original startup observation'), ('finish_observation', 'Latest finish observation')):
                 if row.get(key):
                     items.append({'type': 'text', 'text': label + ': ' + str(row[key])})
@@ -957,6 +982,6 @@ class AgentRestarts:
         details = args.get('details') is True
         job = self.publish_details(job_id) if details else self.publish(job_id)
         # Tickets are launcher-local references, not a public report field.
-        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox', 'reservation', '_finish_revision')} for row in job['agents']]
+        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox', 'inbox_before_stop', 'reservation', '_finish_revision')} for row in job['agents']]
         return {'job': job_id, 'agents': agents, 'client': {'popup': {
             'view': 'agents-restart-details' if details else 'agents-restart-report', 'width': 100 if details else 80}}}

@@ -245,7 +245,7 @@ class PiRestarts:
             raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
         return source
 
-    def arm(self,args, *, human=False):
+    def arm(self,args, *, human=False, publication=None, after_event_seq=None):
         if set(args)!={'ticket'}: raise VqroError('Arming accepts only its prepared ticket.','invalid')
         self.owner()
         plan,source=self.current(args.get('ticket'))
@@ -255,7 +255,9 @@ class PiRestarts:
             plan,source=self.current(args['ticket'])
         seq=(facts(source).get('settled') or {}).get('seq',0)
         answer=self.ext.invoke('agents.restart.admission',{'action':'arm','resource':source['id'],
-            'reservation':plan['reservation'],'identity':plan['source'],'after_seq':seq if type(seq) is int else 0})
+            'reservation':plan['reservation'],'identity':plan['source'],'after_seq':seq if type(seq) is int else 0,
+            **({'publication': publication} if publication is not None else {}),
+            **({'after_event_seq': after_event_seq} if after_event_seq is not None else {})})
         with self.lock:
             cancelled=self.tickets.get(args['ticket'],{}).get('state')!='prepared'
             safe_release=self.sources.get(source['id'])!=args['ticket']
@@ -269,17 +271,24 @@ class PiRestarts:
         return answer
 
     def confirm_idle(self,args):
-        if set(args)!={'ticket'}: raise VqroError('Human confirmation accepts only this prepared agent ticket.','invalid')
+        # Freeze before owner/context RPCs too: a direct protected invocation
+        # must not forget an ABA publication that arrived before arm processed.
+        clicked_seq = getattr(self.ext, 'seq', 0)
+        clicked_seq = clicked_seq if type(clicked_seq) is int else 0
+        if set(args) not in ({'ticket'}, {'ticket', 'publication'}):
+            raise VqroError('Human confirmation accepts only this prepared ticket and its observed publication cut.','invalid')
+        if 'publication' in args and (type(args['publication']) is not int or args['publication'] < 0):
+            raise VqroError('Invalid human publication cut.','invalid')
         owner=self.owner()  # never the waiting worker's standing identity
         plan,source=self.current(args.get('ticket'))
         if not human_available(source) or (plan['path'] != LEGACY_PATH and idle(source)):
             raise VqroError('This agent is working or no longer needs human idle confirmation; nothing stopped.','conflict')
-        if not plan.get('legacy_armed') or not plan.get('continuity_intent'):
-            self.arm({'ticket':args['ticket']}, human=True)
+        armed = self.arm({'ticket':args['ticket']}, human=True, publication=args.get('publication'), after_event_seq=clicked_seq)
+        publication = args.get('publication', armed.get('publication', 0))
         authority={'kind':'human_confirmation','principal':owner['value'],'at_ms':int(time.time()*1000),
                    'resource':source['id'],'core_epoch':self.ext.epoch,'identity':plan['source']}
         closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],
-            'human_confirmed':True,'activity':activity(source)})
+            'human_confirmed':True,'activity':activity(source),'publication':publication})
         if closed.get('closed') is not True or closed.get('reservation')!=plan['reservation']:
             raise VqroError('Owned send admission is unconfirmed; nothing stopped.','indeterminate')
         self.current(args['ticket'])  # drain cannot silently change the confirmed target
@@ -745,10 +754,18 @@ class PiRestarts:
                               and data.get('idle') is True and data.get('queue_empty') is True
                               and data.get('model') == expected_model)
                 except Exception:
-                    proven = False
-                if not proven:
-                    return self.no_effect(result, fence, FRESH_REFUSAL, reply='not dispatched')
-                result['idle_evidence'] = 'Native get_state round trip after local admission drained'
+                    observed, data, proven = {}, {}, False
+                if human:
+                    # Old bridges have no positive-busy field. False idle or
+                    # queue_empty alone also represents unknown, not busy proof.
+                    if (observed.get('outcome') == 'observed' and data.get('source') == 'native.get_state'
+                            and data.get('epoch') == native['epoch'] and data.get('session') == session['id']
+                            and data.get('busy') is True):
+                        return self.no_effect(result, fence, source['id'] + ' is busy; nothing stopped.', reply='not dispatched')
+                else:
+                    if not proven:
+                        return self.no_effect(result, fence, FRESH_REFUSAL, reply='not dispatched')
+                    result['idle_evidence'] = 'Native get_state round trip after local admission drained'
             request = {'session': session['id'], 'file': session['native']['file'],
                        'provider': model['native']['provider'], 'model': model['id'], 'thinking': model['effort']}
             self.continuity.stop_admitted(plan)
@@ -791,9 +808,20 @@ class PiRestarts:
                 ended = self.exit_source(plan)
                 exit_info = ended.get('exit') or {}
                 if facts(ended).get('lifecycle') == 'ended':
-                    if plan['path'] not in (EXTERNAL_PATH,LEGACY_PATH) and (exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code'] != 0):
+                    clean = (exit_info.get('success') is True and type(exit_info.get('code')) is int
+                             and exit_info['code'] == 0)
+                    human_fixed_stop = (human and result.get('stop_actor') == 'extension:agents'
+                                        and stopped.get('outcome') == 'observed')
+                    if not clean and ((human and not human_fixed_stop)
+                                      or not human and plan['path'] not in (EXTERNAL_PATH, LEGACY_PATH)):
                         raise VqroError('Old Pi did not confirm successful shutdown; no replacement started.', 'indeterminate')
                     result.update(stopped=True, old_exit=copy.deepcopy(exit_info))
+                    if human_fixed_stop and not clean:
+                        result['forced_stop'] = True
+                        native_exit = (stopped.get('data') or {}).get('exit')
+                        if isinstance(native_exit, dict) and 'code' in native_exit:
+                            result['native_exit'] = {'code': native_exit['code']}
+                        result['forced_stop_notice'] = source['id'] + ' was stopped forcibly; its saved session was kept.'
                     break
                 if time.monotonic() >= deadline:
                     raise VqroError('Old Pi exit remains unconfirmed; no replacement started; never retry automatically.', 'indeterminate')

@@ -131,15 +131,22 @@ any active human confirmation.
   replacement is pending, then baselines only from the fully replaced cache (cache → admission lock order).
 - **Per-agent human confirmation:** when idle is not proven and the bridge does not positively report working,
   including an unknown native-guarded agent, the waiting report says **vqro can't confirm r292 is idle.**
-  (with the selected ID) and offers **Restart now (I can see it is idle)**. Only the live workspace owner can press
+  (with the selected ID). **Cancel waiting restart** is the first selectable/default action;
+  **Restart now (I can see it is idle)** is second. Only the live workspace owner can press
   it for that exact agent. The click is human authority, not vqro/native idle proof; it does not require a cached
   idle state. vqro freezes state/status/queue/requests/settlement, blocks/drains owned sends, and stops once through
-  the existing Pi-only stop service—no native quiesce followed by fallback. Any activity change after the click
-  revokes it: **r292 changed after your confirmation; nothing stopped. Confirm again.** Identity, session,
+  the existing Pi-only stop service—no native quiesce is attempted after this click. Any newer activity or
+  settlement publication after the click revokes it, even if values later return to the clicked snapshot: **r292 changed after your confirmation; nothing stopped. Confirm again.** Identity, session,
   account/model, owner, observation continuity and the physical pre-stop cut remain fenced. A bridge-proven
   working agent keeps waiting with Cancel; bulk confirmation never presses human buttons.
 
-Publication and human routes preserve the existing positive-exit, one-spawn/readback/binding and no-input-replay rules.
+The external-check human route still makes its read-only `get_state` check: a positively reported busy native
+refuses **r292 is busy; nothing stopped.** A failed, unsupported or unknown answer does not override the human click.
+Only for a human-confirmed fixed stop that vqro dispatched and observed, exact old-process death may include the
+forced signal exit. The report says **r292 was stopped forcibly; its saved session was kept.** Details report the
+native exit (including an unavailable signal number honestly). The proven-idle native route still requires its
+graceful quiesce exit. Publication and human routes preserve exact exit identity, one-spawn/readback/binding and
+no-input-replay rules. Inbox handover metadata is captured before arming; its existing CAS checks still reject staleness.
 Another route can start activity between observation/confirmation and stop; no native atomic-idle claim is made.
 Cancellation releases only known unstarted work; uncertain effects stay fenced.
 

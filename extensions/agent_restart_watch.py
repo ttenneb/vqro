@@ -40,6 +40,8 @@ def identity(row):
 class LegacyWatches:
     def __init__(self,parent):
         self.parent,self.ext,self.rows=parent,parent.ext,{}
+        self.publications = {}  # live resource callbacks only, bounded by current resource IDs
+        self.publication_events = {}  # core event sequence, never a cache-reload sequence
 
     def generation(self,row):
         return row.get('provider_generation',(self.ext.providers.get(row.get('provider')) or {}).get('generation'))
@@ -48,6 +50,9 @@ class LegacyWatches:
         rid,reservation=args['resource'],args['reservation']
         row=self.ext.resources.get(rid,{})
         self.parent.leases.assert_restart_known(rid)
+        if ('publication' in args and args['publication'] != self.publications.get(rid, 0)
+                or 'after_event_seq' in args and self.publication_events.get(rid, 0) > args['after_event_seq']):
+            raise VqroError(rid + ' changed after your confirmation; nothing stopped. Confirm again.', 'conflict')
         if getattr(self.ext,'degraded',None):
             raise VqroError('Observation continuity is degraded; bridge-publication wait cannot be armed.','unavailable')
         if identity(row)!=args.get('identity'):
@@ -75,7 +80,7 @@ class LegacyWatches:
         row=self.rows.get(args['resource'])
         if not row or row['reservation']!=args.get('reservation'):
             raise VqroError('Bridge-publication watch is absent or superseded; nothing stopped.','conflict')
-        return copy.deepcopy(row)
+        return dict(copy.deepcopy(row), publication=self.publications.get(args['resource'], 0))
 
     def validate(self,watch):
         """Local-only final-cut check; caller holds cache -> admission locks."""
@@ -90,7 +95,8 @@ class LegacyWatches:
         seq=(facts(row).get('settled') or {}).get('seq')
         human = watch.get('kind') == 'human_confirmation'
         expected=watch.get('confirmed_seq') if human else (watch.get('settlement') or {}).get('seq')
-        if human and activity(row) != watch.get('confirmed_activity'):
+        if human and (activity(row) != watch.get('confirmed_activity')
+                      or self.publications.get(rid, 0) != watch.get('confirmed_publication')):
             self.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')
             raise VqroError(watch['reason'], 'conflict', data={'outcome': 'rejected', 'sent': False})
         if (getattr(self.ext,'degraded',None) or self.ext.epoch!=watch['core_epoch']
@@ -116,6 +122,18 @@ class LegacyWatches:
             watch['reason']='Earlier owned input drained; sends reopened, waiting for a new bridge publication.'
 
     def observe(self,kind,data):
+        if kind == 'resource' and isinstance(data, dict) and isinstance(data.get('id'), str):
+            rid = data['id']
+            self.publications[rid] = self.publications.get(rid, 0) + 1
+            seq = getattr(self.ext, 'seq', None)
+            self.publication_events[rid] = seq if type(seq) is int else self.publications[rid]
+        elif kind in ('snapshot', 'missed'):
+            self.publications = {key: value for key, value in self.publications.items() if key in self.ext.resources}
+            self.publication_events = {key: value for key, value in self.publication_events.items() if key in self.ext.resources}
+        elif kind == 'resource.removed':
+            rid = (data or {}).get('id', (data or {}).get('resource'))
+            self.publications.pop(rid, None)
+            self.publication_events.pop(rid, None)
         for watch in list(self.rows.values()):
             if watch['state'] not in ('armed','observed','consumed'): continue
             rid=watch['resource']
@@ -136,7 +154,8 @@ class LegacyWatches:
             if watch['state'] in ('observed','consumed'):
                 expected=watch.get('confirmed_seq') if watch.get('kind')=='human_confirmation' else watch['settlement']['seq']
                 if watch.get('kind') == 'human_confirmation':
-                    if activity(data) != watch.get('confirmed_activity'):
+                    if (activity(data) != watch.get('confirmed_activity')
+                            or self.publications.get(rid, 0) != watch.get('confirmed_publication')):
                         self.disarm(watch, rid + ' changed after your confirmation; nothing stopped. Confirm again.')
                 elif seq!=expected or not idle(data):self.disarm(watch,'Activity changed after restart authorization')
                 continue

@@ -17,6 +17,17 @@ class ConciseRestart(unittest.TestCase):
         self.assertLessEqual(len({row['style'] for row in items if row.get('style')}),1)
         return items
 
+    def test_forced_human_stop_keeps_plain_outcome_and_signal_details(self):
+        plan = self.f.flow.prepare({'resource': 'r1'})
+        self.f.flow.confirm({'job': plan['job']})
+        row = self.f.flow.jobs[plan['job']]['agents'][0]
+        row.update(forced_stop=True, native_exit={'code': None}, stop_actor='extension:agents')
+        self.f.flow.publish(plan['job'])
+        panel = self.f.ext.live['agents-restart-report']
+        self.assertEqual(panel['items'][0]['text'], 'r1 was stopped forcibly; its saved session was kept.')
+        self.f.flow.report({'job': plan['job'], 'details': True})
+        self.assertIn('Native exit: signal (signal number unavailable).', str(self.f.ext.live['agents-restart-details']))
+
     def test_failed_prepare_unknown_reason_keeps_full_diagnostics_reachable(self):
         original=self.f.ext.invoke
         reason='specific new provider refusal XYZ'

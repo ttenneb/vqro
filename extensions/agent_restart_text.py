@@ -97,7 +97,7 @@ def confirmation_details(rows, items, job):
 
 
 def compact_panel(job, items, *, confirmation=False):
-    """One visible headline/action; existing controls and evidence stay in Details."""
+    """One headline; unknown-idle confirmation exposes safe Cancel before Restart."""
     rows = job['agents']
     waiting = [row for row in rows if row.get('state') == 'waiting']
     single = rows[0] if len(rows) == 1 else None
@@ -142,7 +142,10 @@ def compact_panel(job, items, *, confirmation=False):
         elif single.get('finish_host') or single.get('finish_reservation'):
             headline, style = rid + ' restart not finished.', 'warn'
         elif state == 'restarted':
-            headline, style = rid + ' restarted.', 'ok'
+            if single.get('forced_stop'):
+                headline, style = rid + ' was stopped forcibly; its saved session was kept.', 'warn'
+            else:
+                headline, style = rid + ' restarted.', 'ok'
         elif state == 'waiting':
             headline = 'Waiting for ' + rid + ' to become idle.'
             if single.get('human_available'):
@@ -176,6 +179,13 @@ def compact_panel(job, items, *, confirmation=False):
         priority = ('agents.restart.finish', 'agents.show', 'agents.restart.confirm_idle',
                     'agents.restart.move_inbox', 'agents.restart.cancel')
         primary = next((row for command in priority for row in actions if row.get('command') == command), None)
+    secondary = None
+    if not confirmation:
+        cancel = next((row for row in actions if row.get('command') == 'agents.restart.cancel'), None)
+        human = next((row for row in actions if row.get('command') == 'agents.restart.confirm_idle'
+                      and cancel and row.get('args', {}).get('resource') == cancel.get('args', {}).get('resource')), None)
+        if cancel and human:
+            primary, secondary = cancel, human
     details = []
     if unverified_account:
         launch = single.get('launch_account_name')
@@ -186,7 +196,8 @@ def compact_panel(job, items, *, confirmation=False):
     for row in confirmation_details(rows, items, job.get('job')) if confirmation else items:
         if unverified_account and row.get('command') != 'agents.restart.report' and row.get('command'):
             continue
-        if primary and row.get('command') == primary.get('command') and row.get('args') == primary.get('args'):
+        if any(action and row.get('command') == action.get('command') and row.get('args') == action.get('args')
+               for action in (primary, secondary)):
             continue
         if row.get('text') == 'Details':
             row = dict(row, text='Full diagnostics')
@@ -228,6 +239,8 @@ def compact_panel(job, items, *, confirmation=False):
             'command':'agents.restart.account','args':{'job':job['job'],'_account_revision':single['account_revision']}})
     if primary:
         result.append(primary)
+    if secondary:
+        result.append(secondary)
     result.append({'id': 'restart-details-' + str(job.get('job', 'current')), 'text': 'Details',
                    'expanded': False, 'children': details})
     return {'title': 'Restart', 'items': result}

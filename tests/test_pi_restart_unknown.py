@@ -61,12 +61,113 @@ class UnknownPi(unittest.TestCase):
         with self.assertRaises(VqroError):
             self.execute(plan['ticket'])
 
+    def test_human_observed_fixed_stop_accepts_exact_signaled_death_and_keeps_session(self):
+        plan = self.prepared()
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        call = self.ext.call
+        def signaled(method, args):
+            result = call(method, args)
+            if method == 'resource.invoke' and args.get('op') == 'agent.stop':
+                self.source['exit'] = {'success': False, 'code': 71}
+                return {'outcome': 'observed', 'data': {'exit': {'code': None}}}
+            return result
+        self.ext.call = signaled
+        original_session = copy.deepcopy(self.native['session'])
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted', result)
+        self.assertTrue(result['forced_stop'])
+        self.assertEqual(result['native_exit'], {'code': None})
+        self.assertEqual(result['forced_stop_notice'], 'old was stopped forcibly; its saved session was kept.')
+        self.assertEqual(self.native['session'], original_session)
+        self.assertEqual(sum(name == 'resource.invoke' and args.get('op') == 'agent.stop'
+                             for name, args in self.ext.calls), 1)
+
+    def test_human_nonclean_exit_without_observed_fixed_stop_does_not_spawn(self):
+        plan = self.prepared()
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        call = self.ext.call
+        def unconfirmed(method, args):
+            result = call(method, args)
+            if method == 'resource.invoke' and args.get('op') == 'agent.stop':
+                self.source['exit'] = {'success': False, 'code': 71}
+                return {'outcome': 'accepted'}
+            return result
+        self.ext.call = unconfirmed
+        result = self.execute(plan['ticket'])
+        self.assertFalse(result['resumed'], result)
+        self.assertFalse(result['stopped'], result)
+        self.assertNotIn('forced_stop', result)
+        self.assertNotIn('new', self.ext.resources)
+
     def test_worker_cannot_supply_human_authority_for_unknown(self):
         plan = self.prepared()
         self.ext.caller_record = dict.fromkeys(('principal', 'actor', 'initiator'), 'extension:agents')
         with self.assertRaises(VqroError):
             self.flow.confirm_idle({'ticket': plan['ticket']})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+
+    def test_direct_human_click_freezes_event_seq_before_arm_accepts_the_call(self):
+        plan = self.prepared()
+        self.ext.seq = 11
+        invoke = self.ext.invoke
+        def changed(name, args):
+            if name == 'agents.restart.admission' and args.get('action') == 'arm':
+                for seq, state in ((12, 'running'), (13, 'unknown')):
+                    self.ext.seq = seq
+                    self.native['state'] = state
+                    self.agents.event('resource', copy.deepcopy(self.source))
+            return invoke(name, args)
+        self.ext.invoke = changed
+        with self.assertRaisesRegex(VqroError, 'changed after your confirmation'):
+            self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_transient_activity_publications_during_arm_revoke_even_after_values_return(self):
+        plan = self.prepared()
+        invoke = self.ext.invoke
+        def changed(name, args):
+            result = invoke(name, args)
+            if name == 'agents.restart.admission' and args.get('action') == 'arm':
+                for state in ('running', 'unknown'):
+                    self.native['state'] = state
+                    self.agents.event('resource', copy.deepcopy(self.source))
+            return result
+        self.ext.invoke = changed
+        with self.assertRaisesRegex(VqroError, 'changed after your confirmation'):
+            self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_transient_activity_publications_during_drain_revoke_even_after_values_return(self):
+        from unittest.mock import patch
+        plan = self.prepared()
+        self.agents.in_flight['old'] = 1
+        def drained(timeout):
+            for state in ('running', 'unknown'):
+                self.native['state'] = state
+                self.agents.event('resource', copy.deepcopy(self.source))
+            self.agents.in_flight.pop('old')
+        with patch.object(self.agents.admissions, 'wait', side_effect=drained), self.assertRaisesRegex(
+                VqroError, 'changed after your confirmation'):
+            self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_equal_activity_values_in_a_new_publication_still_revoke(self):
+        plan = self.prepared()
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.agents.event('resource', copy.deepcopy(self.source))
+        with self.assertRaisesRegex(VqroError, 'changed after your confirmation'):
+            self.execute(plan['ticket'])
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_snapshot_invalidation_is_not_counted_as_a_live_publication(self):
+        plan = self.prepared()
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        before = dict(self.agents.legacy.publications)
+        self.agents.event('snapshot', {})
+        self.assertEqual(self.agents.legacy.publications, before)
+        with self.assertRaises(VqroError):
+            self.execute(plan['ticket'])
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
 
     def test_activity_change_at_physical_send_cut_is_no_stop_not_a_retry(self):
         plan = self.prepared()
@@ -93,6 +194,51 @@ class UnknownPi(unittest.TestCase):
             self.flow.confirm_idle({'ticket': plan['ticket']})
         self.assertNotIn('old', self.agents.blocked)
         self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_external_unknown_human_authority_does_not_recheck_native_idle(self):
+        from unittest.mock import patch
+        from agent_restart_text import EXTERNAL_PATH
+        self.native['commands'] = [{'name': 'get_state'}]
+        prepare = self.flow.prepare
+        with patch.object(self.flow, 'prepare', side_effect=lambda args: prepare(dict(args, allow_older=True))):
+            plan = self.prepared()
+        self.assertEqual(plan['path'], EXTERNAL_PATH)
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.fresh_idle = False
+        with patch('pi_restart.launch', side_effect=self.launch):
+            result = self.flow.restart({'ticket': plan['ticket'], 'older_confirmed': True})
+        self.assertTrue(result['stopped'], result)
+        self.assertEqual([args['op'] for name, args in self.ext.calls if name == 'resource.invoke'], ['agent.command', 'agent.stop'])
+
+    def test_external_human_unknown_or_failed_get_state_allows_but_positive_busy_refuses(self):
+        from unittest.mock import patch
+        for mode in ('unknown', 'unsupported', 'old bridge', 'busy'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.native['commands'] = [{'name': 'get_state'}]
+                prepare = self.flow.prepare
+                with patch.object(self.flow, 'prepare', side_effect=lambda args: prepare(dict(args, allow_older=True))):
+                    plan = self.prepared()
+                self.flow.confirm_idle({'ticket': plan['ticket']})
+                call = self.ext.call
+                def read(method, args):
+                    if method == 'resource.invoke' and args.get('args', {}).get('name') == 'get_state':
+                        if mode == 'unsupported':
+                            raise VqroError('unsupported read', 'unsupported')
+                        result = call(method, args)
+                        result['data'].update(idle=False, queue_empty=False)
+                        if mode in ('unknown', 'busy'):
+                            result['data']['busy'] = True if mode == 'busy' else None
+                        return result
+                    return call(method, args)
+                self.ext.call = read
+                with patch('pi_restart.launch', side_effect=self.launch):
+                    result = self.flow.restart({'ticket': plan['ticket'], 'older_confirmed': True})
+                if mode == 'busy':
+                    self.assertFalse(result['stop_requested'], result)
+                    self.assertIn('old is busy; nothing stopped.', result['reason'])
+                else:
+                    self.assertTrue(result['stopped'], result)
 
     def test_positive_working_state_never_offers_human_override(self):
         plan = self.prepared()

@@ -20,6 +20,22 @@ pub(super) fn request(args: &Value, metadata: &Value, idle: bool, queue: Option<
     Ok(format!("/vqro-restart-quiesce {text}"))
 }
 
+fn positively_busy(data: &Value) -> bool {
+    data["isStreaming"] == true || data["isCompacting"] == true
+        || data["pendingMessageCount"].as_u64().is_some_and(|count| count > 0)
+}
+
+#[test]
+fn positive_busy_never_infers_busy_from_unknown_or_missing_native_fields() {
+    for data in [json!({}), json!({"isStreaming":null,"isCompacting":null,"pendingMessageCount":null}),
+                 json!({"isStreaming":false,"isCompacting":false,"pendingMessageCount":0})] {
+        assert!(!positively_busy(&data), "{data}");
+    }
+    for data in [json!({"isStreaming":true}), json!({"isCompacting":true}), json!({"pendingMessageCount":1})] {
+        assert!(positively_busy(&data), "{data}");
+    }
+}
+
 /// A read on the same ordered native channel, after earlier admitted UI RPCs
 /// drained. Never decide external-check restart from the asynchronous publisher.
 /// Holding the start/session gate excludes an unresolved admitted preflight.
@@ -46,10 +62,13 @@ pub(super) async fn observe(shared: &std::sync::Arc<super::Shared>, args: &Value
     let queue_empty = reply.data["pendingMessageCount"].as_u64() == Some(0);
     // Project only bounded public model/session fields; raw native model objects
     // can contain configured credential-bearing headers.
-    Ok(Outcome::Observed(Some(json!({"source":"native.get_state", "epoch":agent.epoch(), "session":session["id"],
+    let mut observation = json!({"source":"native.get_state", "epoch":agent.epoch(), "session":session["id"],
         "idle":agent.state()=="idle" && current.idle() && reply.data["isStreaming"]==false && reply.data["isCompacting"]==false,
         "queue_empty":queue_empty,
-        "model":{"id":model["id"],"provider":model["native"]["provider"],"api":model["native"]["api"],"thinking":model["effort"]}}))))
+        "model":{"id":model["id"],"provider":model["native"]["provider"],"api":model["native"]["api"],"thinking":model["effort"]}});
+    // Optional positive evidence, never reinterpret false idle/queue proof as busy.
+    if positively_busy(&reply.data) { observation["busy"] = json!(true); }
+    Ok(Outcome::Observed(Some(observation)))
 }
 
 pub(super) async fn dispatch(shared: &std::sync::Arc<super::Shared>, args: &Value, deadline: tokio::time::Instant)

@@ -41,6 +41,22 @@ class Inbox(unittest.TestCase):
         plan.update(destination='r2', pending=pending(self.ext, 'r1'))
         return plan
 
+    def test_restart_executor_uses_prearm_capture_without_reloading_armed_event_cut(self):
+        from agent_restart import AgentRestarts
+        from unittest.mock import patch
+        before_arm = capture(self.ext, 'r1')
+        row = {'resource': 'r1', 'ticket': 'ticket', 'inbox_before_stop': before_arm}
+        flow = AgentRestarts(self.ext, asynchronous=False)
+        call = self.ext.call
+        def invoke(method, args):
+            if method == 'command.invoke' and args['name'] == 'pi.restart':
+                return {'state': 'failed', 'resumed': False}
+            return call(method, args)
+        self.ext.call = invoke
+        with patch('agent_restart_inbox.capture', side_effect=AssertionError('fresh after arm revokes stop cut')):
+            result = flow.restart_one(row)
+        self.assertEqual(result['inbox'], before_arm)
+
     def test_typed_notices_are_not_taken_by_the_ordinary_owner_handover(self):
         self.messages[0]['launch_notice'] = {'receipt':'protected-notice'}
         result = finish(self.ext,self.plan())

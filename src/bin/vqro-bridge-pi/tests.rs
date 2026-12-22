@@ -615,6 +615,7 @@ for line in sys.stdin:
     let result=restart::observe(&shared,&args,Instant::now()+Duration::from_secs(2)).await.unwrap();
     let Outcome::Observed(Some(status))=result else{panic!("native status was not observed");};
     assert_eq!(status["source"],"native.get_state");assert_eq!(status["idle"],false);assert_eq!(status["queue_empty"],true);
+    assert_eq!(status["busy"],true,"positive native streaming must remain distinguishable from unknown idle");
     assert_eq!(status["session"],"fixture");assert!(!status.to_string().contains("fixture-secret"));
     assert_eq!(published_idle["data"]["agent"]["state"],"idle","old published facts must not authorize stop");
     dispose(&shared,&provider).await;

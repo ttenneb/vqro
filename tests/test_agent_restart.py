@@ -212,6 +212,8 @@ class Bulk(unittest.TestCase):
         report = str(self.ext.live['agents-restart-report'])
         self.assertIn("vqro can't confirm r1 is idle.", report)
         self.assertIn('Restart now (I can see it is idle)', report)
+        actions = [item['command'] for item in self.ext.live['agents-restart-report']['items'] if item.get('command')]
+        self.assertEqual(actions[:2], ['agents.restart.cancel', 'agents.restart.confirm_idle'])
         self.assertEqual(self.executed, [])
         self.flow.confirm_idle({'job': plan['job'], 'resource': 'r1'})
         self.assertEqual(self.executed, ['r1'])

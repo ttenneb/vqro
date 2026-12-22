@@ -109,6 +109,10 @@ A missing native guard requires explicit external-check risk acceptance and owne
 closure/drain. It then invokes the bridge's declared read-only `get_state` command on the same ordered native
 channel as earlier admitted input. An observed reply carries `source:"native.get_state"`, epoch/session,
 `idle`, `queue_empty`, and bounded model/provider/API/thinking fields; raw native model headers are never exposed.
+An optional `busy:true` is present only when native `isStreaming`/`isCompacting` is true or its pending count is
+positive. An absent/unknown field is not busy evidence; false `idle`/`queue_empty` alone also includes unknown.
+The explicit per-agent human confirmation may override an unavailable idle proof, but never positive `busy:true`.
+Old bridges without `busy` remain compatible: the human click is authority, not inferred native idle.
 An unresolved start preflight refuses this read. Only that direct post-drain observation, not cached resource
 publication, can authorize native `agent.stop`. Without this capability or exact current idle/empty evidence,
 the path refuses plainly rather than stopping. Another route can still race the final read/stop gap, as disclosed.
