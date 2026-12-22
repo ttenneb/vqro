@@ -28,6 +28,19 @@ class SendQueueTests(unittest.TestCase):
         return [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
                 for row in group['children'] if row.get('id', '').startswith('send:')]
 
+    def test_queue_state_column_leaves_the_message_room_at_forty_columns(self):
+        # relay-105 follow-up (c): a fixed 16-cell State column starved the message preview at 40
+        # columns. State sizes to its (short, plain) captions and never exceeds the longest one
+        # a pinned row can show; the message keeps its min_width.
+        import agent_send_queue as queue
+        state, message = queue.QUEUE_COLUMNS[0], queue.QUEUE_COLUMNS[1]
+        pinned = {'Queued', 'Sending', 'Accepted', 'Delivered', 'Not confirmed', 'Failed', 'Waiting'}
+        self.assertTrue(pinned <= set(queue.CAPTIONS.values()) | {'Waiting', 'Not confirmed'})
+        width = state.get('width')
+        self.assertTrue(width is None or (isinstance(width, int) and width <= max(map(len, pinned))), state)
+        self.assertEqual(message.get('width'), 'fill')
+        self.assertGreaterEqual(message.get('min_width', 0), 8)
+
     def test_relay100_unmatched_acceptance_uses_plain_words_without_claiming_delivery(self):
         record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')
         self.agents.send_queue.update(record, 'admitted')
