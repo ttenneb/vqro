@@ -28,6 +28,43 @@ async fn stop(process: &Process, writer: tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn request_guard_rechecks_after_queue_delay_without_writing_or_touching_native_work() {
+    for (command,args) in [("set_model",json!({"modelId":"m"})),("new_session",json!({})),
+        ("compact",json!({})),("prompt",json!({"message":"/extension-command"}))] {
+        let (process,receiver)=fixture();
+        let closed=Arc::new(AtomicBool::new(false));let observed=closed.clone();
+        let token=WriteToken::new();
+        let guard=WriteGuard {token:token.clone(),check:Arc::new(move||{
+            let observed=observed.clone();Box::pin(async move {
+                if observed.load(Ordering::SeqCst){Err(Error::new("conflict","adapter fence closed before native write"))}else{Ok(())}
+            })
+        })};
+        let mut queued=process.submit_guarded(command,args,Instant::now()+Duration::from_secs(5),guard,false).unwrap();
+        closed.store(true,Ordering::SeqCst); // It was admitted, but the writer has not started.
+        let (writer,mut reader)=tokio::io::duplex(128);
+        let running=tokio::spawn(write_native(writer,receiver,process.inner.clone()));
+        let error=queued.reply().await.unwrap_err();assert!(!error.may_have_acted);
+        assert_eq!(error.kind,"conflict");assert!(!token.write_begun());
+        stop(&process,running).await;let mut bytes=Vec::new();reader.read_to_end(&mut bytes).await.unwrap();
+        assert!(bytes.is_empty(),"delayed {command} must not reach native stdin");
+    }
+}
+#[tokio::test]
+async fn request_guard_revocation_wins_while_fresh_validation_is_waiting() {
+    let (process,receiver)=fixture();let token=WriteToken::new();
+    let checking=Arc::new(tokio::sync::Notify::new());let release=Arc::new(tokio::sync::Notify::new());
+    let (began,resume)=(checking.clone(),release.clone());
+    let guard=WriteGuard {token:token.clone(),check:Arc::new(move||{
+        let (began,resume)=(began.clone(),resume.clone());Box::pin(async move{began.notify_one();resume.notified().await;Ok(())})
+    })};
+    let mut queued=process.submit_guarded("compact",json!({}),Instant::now()+Duration::from_secs(5),guard,false).unwrap();
+    let (writer,mut reader)=tokio::io::duplex(128);
+    let running=tokio::spawn(write_native(writer,receiver,process.inner.clone()));
+    checking.notified().await;assert!(token.cancel_before_write());release.notify_one();
+    assert!(!queued.reply().await.unwrap_err().may_have_acted);
+    stop(&process,running).await;let mut bytes=Vec::new();reader.read_to_end(&mut bytes).await.unwrap();assert!(bytes.is_empty());
+}
+#[tokio::test]
 async fn notify_admission_returns_without_a_writer_and_completion_waits_for_flush() {
     let (process, receiver) = fixture();
     let first = process.enqueue_notify("user", json!({"text":"first"}), Instant::now()+Duration::from_secs(5)).unwrap();
