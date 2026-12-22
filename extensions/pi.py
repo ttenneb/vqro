@@ -35,6 +35,47 @@ def runtimes(value):
     return validate_runtimes(value, brand="Pi")
 
 
+def native_selection(argv):
+    """Read only literal configured selectors, not a runtime's model catalogue."""
+    selection = {}
+    for index, arg in enumerate(argv[1:], 1):
+        if arg == '--':
+            break
+        for key in ('provider', 'model'):
+            if arg.startswith('--' + key + '='):
+                selection[key] = arg.split('=', 1)[1]
+            elif arg == '--' + key and index + 1 < len(argv):
+                selection[key] = argv[index + 1]
+    return selection
+
+
+def runtime_choices(options):
+    return [{'name': row['name'], **{key: label(value) for key, value in native_selection(row['argv']).items()}}
+            for row in options]
+
+
+def check_model_provider(argv, requested, options, runtime):
+    """Refuse evidenced conflicts; unknown selectors still belong to native Pi."""
+    provider = native_selection(argv).get('provider')
+    model = requested.get('model')
+    if not provider or not model:
+        return
+    qualified, separator, model_id = model.partition('/')
+    offers = [row for row in options if native_selection(row['argv']).get('model') == (model_id if separator else model)
+              and (native_selection(row['argv']).get('provider') == qualified if separator else
+                   native_selection(row['argv']).get('provider') not in (None, provider))]
+    if (separator and qualified != provider) or (not separator and offers):
+        if offers:
+            target = offers[0]
+            message = json.dumps(model) + ' is configured for runtime ' + json.dumps(target['name'])
+            alternative = {'runtime': target['name'], 'model': model}
+        else:
+            message = 'model provider conflicts with runtime ' + json.dumps(runtime['name'])
+            alternative = {'runtime': runtime['name']}  # keep its configured model, do not guess a new provider
+        raise VqroError(message + ' — next: ' + json.dumps(alternative), 'conflict',
+            data={'runtimes': runtime_choices(options), 'model': model, 'provider': provider})
+
+
 class Pi:
     def __init__(self, ext):
         from agent_launch_wait import install
@@ -42,7 +83,10 @@ class Pi:
         self.ext = ext
         for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.exit", self.resume_exit, "Read the existing account attempt's observed native exit; never infer or replay"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
-            ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None)(self.guarded(fn))
+            ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None,
+                description=('Without context.layout, multiple runtimes require an explicit runtime; errors list configured models/providers. '
+                    'Model overrides never change a pinned provider. To wait for the agent you launch, end your turn: its settled notice wakes you '
+                    '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
         def initialize():
             if not ext.version(SETTINGS):
                 old = ext.value(LEGACY)
@@ -82,6 +126,11 @@ class Pi:
         selected = args.get("runtime") or args.get("value")
         cwd = launch_cwd(self.ext, args)
         if selected is None and len(options) > 1:
+            # UI convention only, not authentication: scripts may also supply placement context.
+            context = args.get('context') or {}
+            if not isinstance(context.get('layout'), str) or not context['layout']:
+                raise VqroError('runtime required — next: ' + json.dumps({'runtime': options[0]['name']}), 'invalid',
+                    data={'runtimes': runtime_choices(options)})
             self.ext.publish("pi-runtimes", {"title": "New Pi agent: runtime", "requires": ["menu"], "items": [
                 {"text": label(r["name"]), "description": label(" ".join(r["argv"])), "command": "pi.new",
                  "args": dict(forwarded(args), runtime=r['name'], **({'cwd': cwd} if cwd else {}))} for r in options]})
@@ -92,7 +141,9 @@ class Pi:
         if args.get('fresh') is True: require_fresh('pi', runtime['argv'])
         account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new')
         if popup: return popup
-        native_argv = pi_launch_argv(provider_argv(runtime['argv'], account), requested)
+        bound_argv = provider_argv(runtime['argv'], account)
+        check_model_provider(bound_argv, requested, options, runtime)
+        native_argv = pi_launch_argv(bound_argv, requested)
         launcher = runtime.get("bridge_argv", default_bridge())
         # The local isolated launcher locates its installed package itself. Neither it nor
         # a configured host launcher injects a module path into the agent environment.

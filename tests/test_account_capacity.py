@@ -368,7 +368,7 @@ class CapacityPolicy(unittest.TestCase):
         core=Core();launcher=Pi(core)
         core.apply([{'op':'set','key':'doc/settings/pi','value':{'runtimes':[
             {'name':'one','argv':['pi1','--mode','rpc']},{'name':'two','argv':['pi1','--mode','rpc']}]}}],'fake variants')
-        reply=launcher.new({'account':'normal','fresh':True})
+        reply=launcher.new({'account':'normal','fresh':True,'context':{'layout':'main'}})
         options=core.live[reply['client']['popup']['view']]['items']
         self.assertTrue(options)
         self.assertTrue(all(row['args']['fresh'] is True for row in options if row.get('command')=='pi.new'))

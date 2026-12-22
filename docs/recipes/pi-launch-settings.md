@@ -11,6 +11,24 @@ vqro run pi.new '{"runtime":"pi","model":"anthropic/claude-sonnet-4-5","thinking
 vqro run pi.new '{"runtime":"pi","thinking":"high","account":"normal"}'
 ```
 
+For `pi.new`, multiple configured runtimes require `runtime` in scripts without
+`context.layout`; the one-line `invalid` error ends with one `next:` JSON
+alternative selecting the first configured runtime. Error `data.runtimes` lists
+all configured names/providers/models (omitted selectors mean native defaults).
+Bundled UIs supply this layout context and keep the chooser. It is a UI convention,
+not authentication: scripts supplying layout context should still name a runtime.
+
+`pi.new` never changes a pinned `--provider` for a model override. An explicitly
+qualified different provider is a `conflict`; so is an unqualified model exactly
+configured in another runtime with a different pinned provider. The error names
+a matching configured runtime and ends with one safe `next:` JSON alternative;
+full choices remain in error `data.runtimes`. If none matches, the alternative
+selects the original runtime without overriding its configured model.
+Other unqualified selectors retain native Pi
+resolution/error behaviour; these checks do not claim a launch-time model catalogue.
+A provider-neutral runtime leaves provider resolution to Pi. This additional
+cross-runtime conflict check applies to `pi.new`, not the Tier-1 launchers.
+
 These are argument examples, not approval of a provider, model, account or spend.
 Use only the trial owner's approved choices. Omitting either option keeps that
 option in the configured argv unchanged. Supplying one replaces only its own

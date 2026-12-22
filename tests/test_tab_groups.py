@@ -80,6 +80,7 @@ class TabGroups(unittest.TestCase):
                 self.assertEqual(row["args"]["placement"], {"where": "tab", "layout": "main", "path": [1], "expect": 1})
                 result = self.invoke(row["command"], row["args"])
                 self.assertEqual(result["placement"], row["args"]["placement"])
+                self.assertEqual(result["context"], context)
             with self.assertRaises(VqroError):
                 self.invoke(rows[0]["command"], dict(rows[0]["args"], context=dict(context, tab_path=[])))
         self.assertEqual(self.core.value("menu/tabs.new")["command"], "tabs.new_in_group")

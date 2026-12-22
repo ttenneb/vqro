@@ -1,5 +1,6 @@
 """Literal Pi launch overrides; runtime/configuration evidence is never inferred from argv."""
 import copy
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -76,6 +77,13 @@ class PiOverrideTests(unittest.TestCase):
         result = pi_launch_observation(core, 'r2', {'model':'anthropic/sonnet'})
         self.assertEqual(result['comparison']['model'], 'unknown')
 
+    def test_pi_new_discovery_explains_script_selection_and_settled_notices(self):
+        core = FakeCore(); pi.Pi(core)
+        help_text = core.command_metadata['pi.new']['description']
+        for text in ('context.layout', 'pinned provider', 'end your turn',
+                     'docs/recipes/automatic-parent-notices.md', 'do not poll'):
+            self.assertIn(text, help_text)
+
     def test_invalid_pi_new_values_do_not_read_or_spawn(self):
         obj = pi.Pi.__new__(pi.Pi); obj.ext = FakeCore()
         for args in ({'model':'bad;value'}, {'thinking':'HIGH'}):
@@ -90,7 +98,7 @@ class PiOverrideTests(unittest.TestCase):
             {'name':'two','argv':['pi1','--mode','rpc','--model','old','--thinking','medium']} ]}}], 'fixture')
         settings = copy.deepcopy(core.value(pi.SETTINGS))
         request = {'model':'anthropic/sonnet','thinking':'high','account':'normal'}
-        app.new(request)
+        app.new(dict(request, context={'layout':'main'}))
         chosen = core.live['pi-runtimes']['items'][1]['args']
         self.assertEqual(chosen['model'], request['model'])
         self.assertEqual(chosen['thinking'], request['thinking'])
@@ -109,6 +117,77 @@ class PiOverrideTests(unittest.TestCase):
         self.assertEqual(core.value(pi.SETTINGS), settings)
         self.assertEqual(core.value('doc/agent-restore/views/agents-r2')['model']['id'], 'resolved-id')
         self.assertFalse(any(method == 'resource.invoke' for method, _ in core.calls))
+
+    def test_script_runtime_selection_errors_with_configured_models_without_spawn(self):
+        core = FakeCore(); app = pi.Pi(core)
+        core.apply([{'op':'set','key':pi.SETTINGS,'value':{'runtimes':[
+            {'name':'opus','argv':['pi1','--provider','anthropic','--model','opus']},
+            {'name':'cheap test','argv':['pi1','--provider=openai-codex','--model=gpt-6-luna']},
+            {'name':'native defaults','argv':['pi1']} ]}}], 'fixture')
+        for context in (None, {}, {'layout':''}, {'layout':True}, {'layout':7}):
+            args = {'model':'gpt-6-luna'}
+            if context is not None: args['context'] = context
+            with self.assertRaises(VqroError) as error:
+                app.new(args)
+            self.assertEqual(error.exception.kind, 'invalid')
+            self.assertEqual(str(error.exception), 'runtime required — next: {"runtime": "opus"}')
+            self.assertEqual(error.exception.data['runtimes'], [
+                {'name':'opus','provider':'anthropic','model':'opus'},
+                {'name':'cheap test','provider':'openai-codex','model':'gpt-6-luna'},
+                {'name':'native defaults'}])
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+        self.assertNotIn('pi-runtimes', core.live)
+
+    def test_cross_provider_models_refuse_before_spawn_and_name_offering_runtime(self):
+        for model in ('openai-codex/gpt-6-luna', 'gpt-6-luna'):
+            core = FakeCore(); app = pi.Pi(core)
+            core.apply([{'op':'set','key':pi.SETTINGS,'value':{'runtimes':[
+                {'name':'opus','argv':['pi1','--provider','anthropic','--model','opus']},
+                {'name':'cheap test','argv':['pi1','--provider=openai-codex','--model=gpt-6-luna']} ]}}], 'fixture')
+            with self.assertRaises(VqroError) as error:
+                app.new({'runtime':'opus','model':model,'account':'normal'})
+            self.assertEqual(error.exception.kind, 'conflict')
+            message = str(error.exception)
+            self.assertEqual(len(message.splitlines()), 1)
+            self.assertEqual(message.count('next:'), 1)
+            alternative = json.loads(message.split('next: ', 1)[1])
+            self.assertEqual(alternative, {'runtime':'cheap test','model':model})
+            self.assertIn('is configured for runtime "cheap test"', message)
+            self.assertEqual(error.exception.data['provider'], 'anthropic')
+            self.assertEqual(error.exception.data['runtimes'][1],
+                {'name':'cheap test','provider':'openai-codex','model':'gpt-6-luna'})
+            self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_matching_provider_and_unknown_unqualified_models_keep_literal_behavior(self):
+        for model in ('anthropic/sonnet', 'unknown-native-selector'):
+            core = FakeCore(); app = pi.Pi(core)
+            core.apply([{'op':'set','key':pi.SETTINGS,'value':{'runtimes':[
+                {'name':'opus','argv':['pi1','--provider=anthropic','--model','opus']} ]}}], 'fixture')
+            app.new({'runtime':'opus','model':model,'account':'normal'})
+            spawn, = [args for method, args in core.calls if method == 'resource.spawn']
+            self.assertIn('--provider=anthropic', spawn['argv'])
+            self.assertEqual(spawn['argv'][-2:], ['--model', model])
+
+    def test_account_provider_is_checked_after_binding(self):
+        core = FakeCore(); app = pi.Pi(core)
+        account = {'runtime':'pi','provider':'anthropic'}
+        # Use the real provider_argv composition, replacing only credential admission.
+        with mock.patch('pi.choose_account', return_value=(account, None)), \
+             mock.patch('account_credentials.require_launch_binding'), \
+             mock.patch('pi.account_environment', return_value={}), \
+             mock.patch('pi.launch_metadata', return_value={}):
+            with self.assertRaises(VqroError) as error:
+                app.new({'model':'openai-codex/gpt-6-luna'})
+        self.assertEqual(error.exception.kind, 'conflict')
+        self.assertEqual(str(error.exception), 'model provider conflicts with runtime "pi" — next: {"runtime": "pi"}')
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_provider_neutral_runtime_does_not_guess_or_rewrite_provider(self):
+        core = FakeCore(); app = pi.Pi(core)
+        app.new({'model':'openai-codex/gpt-6-luna','account':'normal'})
+        spawn, = [args for method, args in core.calls if method == 'resource.spawn']
+        self.assertNotIn('--provider', spawn['argv'])
+        self.assertEqual(spawn['argv'][-2:], ['--model','openai-codex/gpt-6-luna'])
 
     def test_account_popup_preserves_independent_settings(self):
         from account_credentials import choose

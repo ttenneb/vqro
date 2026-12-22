@@ -283,7 +283,7 @@ class PiTests(unittest.TestCase):
 
     def test_runtime_picker_does_not_spawn_before_selection(self):
         self.core.apply([{"op": "set", "key": SETTINGS, "value": {"runtimes": [{"name": "one", "argv": ["/one"]}, {"name": "two", "argv": ["/two"]}]}}], "settings")
-        result = self.command("new")
+        result = self.command("new", context={"layout":"main"})
         self.assertEqual(result["client"]["popup"]["view"], "pi-runtimes")
         self.assertEqual(self.native(), [])
         self.command("new", runtime="two")
