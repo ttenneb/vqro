@@ -90,6 +90,66 @@ fn stop_report_keeps_native_death_observation_distinct_from_failed_wait(){
     assert!(stop_report(&covers,None)["exit"].is_null());
 }
 #[test]
+fn relay129_aggregate_is_display_silent_but_keeps_turn_recovery(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,
+        "data":{"isStreaming":false,"isCompacting":false}}));
+    relay114_observe(&mut agent,json!({"type":"agent_start"}));
+    let run=agent.run.clone().unwrap();
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"agent_end","bytes":1203630,"limit":1048576}));
+    assert!(agent.journal.entity("notice","native-record-size").is_none(),"a duplicate aggregate is not a missing conversation item");
+    assert_eq!(agent.run.as_deref(),Some(run.as_str()));
+    assert_eq!(agent.state(),"running");
+    relay114_observe(&mut agent,json!({"type":"agent_settled","aborted":false}));
+    assert_eq!(agent.state(),"idle");
+    assert_eq!(agent.completion.as_ref().unwrap()["id"],run);
+    assert_eq!(agent.completion.as_ref().unwrap()["reason"],"end_turn");
+}
+#[test]
+fn relay129_aggregate_does_not_increment_a_real_content_loss_notice(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"tool_execution_end","bytes":1153433,"limit":1048576,
+        "retained":{"type":"tool_execution_end","toolCallId":"large-tool","toolName":"read","result":{"content":[{"type":"text","text":"kept"}]}}}));
+    let before=agent.journal.entity("notice","native-record-size").unwrap().1.clone();
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"agent_end","bytes":2400000,"limit":1048576}));
+    assert_eq!(agent.journal.entity("notice","native-record-size").unwrap().1,&before);
+}
+#[test]
+fn relay129_native_tool_omissions_do_not_inject_prose_into_output(){
+    use vqro::native_process::Codec;
+    for kind in ["tool_execution_update","tool_execution_end","message_end"]{
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+        let body="x".repeat(1100000);
+        let wire=if kind=="message_end"{format!(r#"{{"type":"{kind}","message":{{"role":"toolResult","toolCallId":"large-tool","toolName":"read","content":[{{"type":"text","text":"KEPT-TOOL-{body}"}}]}}}}"#)}
+            else{format!(r#"{{"type":"{kind}","toolCallId":"large-tool","toolName":"read","result":{{"content":[{{"type":"text","text":"KEPT-TOOL-{body}"}}]}}}}"#)}.into_bytes();
+        let omission=native::PiCodec.oversized_record(&wire[..native::MAX_RECORD],wire.len() as u64).unwrap();
+        relay114_observe(&mut agent,omission.record);
+        let snapshot=String::from_utf8(agent.journal.snapshot()).unwrap();
+        let tools:Vec<Value>=snapshot.lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["kind"]=="tool").collect();
+        assert_eq!(tools.len(),1,"{kind}");
+        assert_eq!(tools[0]["value"]["native"]["record_bytes"],wire.len() as u64);
+        let body=tools[0]["value"]["content"].to_string();
+        assert!(body.contains("KEPT-TOOL"),"{kind}");
+        assert!(!body.contains("_display_note") && !body.contains("in Pi"),"only structured tool size belongs in the row: {kind}");
+    }
+}
+#[test]
+fn relay129_oversized_assistant_has_exactly_one_short_cut_marker(){
+    use vqro::native_process::Codec;
+    let body="x".repeat(1100000);
+    let wire=format!(r#"{{"type":"message_end","message":{{"role":"assistant","timestamp":1,"content":[{{"type":"text","text":"KEPT-REPLY-{body}"}}]}}}}"#).into_bytes();
+    let omission=native::PiCodec.oversized_record(&wire[..native::MAX_RECORD],wire.len() as u64).unwrap();
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());relay114_observe(&mut agent,omission.record);
+    let snapshot=String::from_utf8(agent.journal.snapshot()).unwrap();
+    let message=snapshot.lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).find(|row|row["kind"]=="message").unwrap();
+    let content=message["value"]["content"].as_array().unwrap();
+    assert!(content.iter().any(|part|part["text"].as_str().is_some_and(|text|text.starts_with("KEPT-REPLY"))));
+    let notes:Vec<_>=content.iter().filter(|part|part["_display_note"]==true).collect();
+    assert_eq!(notes.len(),1);
+    assert_eq!(notes[0]["text"],"Reply continues in Pi");
+    assert!(!content.to_string().contains("record bytes"));
+}
+#[test]
 fn relay114_unknown_activity_has_no_coarse_working_status(){
     let agent=Agent::new("fixture".into(),admission::Signals::new());
     let facts=agent.facts("fixture",".");

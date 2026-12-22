@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
-from agent_transcript import Names, rows, tool_row
+from agent_transcript import Names, rows, tool_row, group_row, tools_table, view_settings
 
 
 class OversizedPiNotice(unittest.TestCase):
@@ -60,6 +60,63 @@ class OversizedPiNotice(unittest.TestCase):
         self.assertNotIn('group', item)
         self.assertFalse(any('notice:' in row.get('text', '') for row in result))
         self.assertTrue(any('Reply body' in str(row) for row in result[1:]))
+
+
+class RecordPlacement(unittest.TestCase):
+    def render(self, entries, tools='summary'):
+        names = Names({'r2': {'id': 'r2', 'kind': 'agent', 'name': 'Pi',
+                             'data': {'agent': {'v': 0, 'state': 'idle'}}}}, 'r2', 'owner')
+        return rows(entries, names, 'tail', view=view_settings({'tools': tools}), presentation=True)
+
+    def test_tool_record_note_is_only_in_tool_use_output_cells(self):
+        legacy = '1127 KB in Pi (oversized native record)'
+        value = {'position': 1, 'title': 'read', 'status': 'completed',
+                 'content': [{'type': 'text', 'text': 'Kept output'},
+                             {'type': 'text', '_display_note': True, 'text': legacy}],
+                 'native': {'toolCallId': 'large', 'record_bytes': 1153433}, 'incomplete': ['content']}
+        for mode in ('show', 'summary', 'hide'):
+            with self.subTest(mode=mode):
+                rendered = self.render({('tool', 't1'): (1, value)}, mode)
+                self.assertNotIn(legacy, str(rendered))
+        for row, output in ((group_row([('t1', value)])['children'][1], -1),
+                            (tools_table([('t1', value)], 'Tool Use')['items'][0], 4)):
+            self.assertEqual(row['columns'][output], '1.1 MB · full output in Pi')
+            self.assertEqual(row['column_styles'][output], 'dim')
+            self.assertNotIn('badges', row)
+
+    def test_assistant_native_record_marker_is_dim_inside_its_reply(self):
+        note = 'Reply continues in Pi'
+        value = {'position': 1, 'role': 'assistant', 'final': True,
+                 'native': {'native_record_bytes': 1153433}, 'incomplete': ['content'],
+                 'content': [{'type': 'text', 'text': 'Kept assistant prefix'},
+                             {'type': 'text', '_display_note': True, 'text': note}]}
+        rendered = self.render({('message', 'm1'): (1, value)})
+        self.assertFalse(any(row.get('text') == note for row in rendered))
+        reply = next(row for row in rendered if row.get('id') == 'm:m1')
+        notes = [row for row in reply.get('children', []) if row.get('text') == note]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0].get('style'), 'dim')
+        self.assertEqual(reply['children'][-1]['text'], note)
+        self.assertIn('Kept assistant prefix', str(reply['children']))
+
+    def test_assistant_empty_prefix_still_keeps_marker_inside_message(self):
+        value = {'position': 1, 'role': 'assistant', 'final': True,
+                 'native': {'native_record_bytes': 1153433}, 'incomplete': ['content'],
+                 'content': [{'type': 'text', '_display_note': True, 'text': 'Reply continues in Pi'}]}
+        rendered = self.render({('message', 'm1'): (1, value)})
+        reply = next(row for row in rendered if row.get('id') == 'm:m1')
+        self.assertEqual(reply['children'][-1]['text'], 'Reply continues in Pi')
+        self.assertNotIn('Reply continues in Pi', [row.get('text') for row in rendered])
+
+    def test_status_chip_counts_records_not_unique_items(self):
+        notice = {'position': 1, 'display_hint': 'status', 'severity': 'warn',
+                  'native': {'kind': 'oversized_record', 'count': 2, 'bytes': 1153433,
+                             'limit': 1048576, 'record_type': 'tool_execution_end'}}
+        rendered = self.render({('notice', 'native-record-size'): (1, notice)})
+        chip = next(row for row in rendered if row.get('display_hint') == 'status')
+        self.assertEqual(chip['text'], '2 large records · Details')
+        self.assertFalse(chip['expanded'])
+        self.assertTrue(all(child.get('style') == 'dim' for child in chip['children']))
 
 
 if __name__ == '__main__':
