@@ -29,7 +29,11 @@ class AccountPopup(unittest.TestCase):
         self.assertEqual(prepared[-1]['_account_revision'],7)
         popup=self.f.ext.live['agents-restart-confirm']
         buttons=[row for row in popup['items'] if row.get('command') and row.get('type')!='select']
-        self.assertEqual(len(buttons),1);self.assertEqual(buttons[0]['text'],'Restart with account B')
+        self.assertEqual(len(buttons),2)
+        self.assertEqual(buttons[0]['command'],'agents.restart.cancel')
+        self.assertEqual(second['client']['popup']['reveal'], buttons[0]['id'])
+        self.assertEqual(buttons[1]['command'],'agents.restart.confirm')
+        self.assertEqual(buttons[1]['text'],'Restart with account B')
         self.f.flow.confirm({'job':second['job']})
         self.assertEqual(self.f.executed,['r1'])
 

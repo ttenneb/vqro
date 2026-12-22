@@ -5,6 +5,8 @@ import unittest
 
 from test_resource_views import load
 import test_agent_restart as restart_fixture
+import test_agent_restart_account as account_fixture
+from pi_new_real_e2e import cancel_action
 from vqro_ext import VqroError
 
 
@@ -69,6 +71,20 @@ class CloseImpact(unittest.TestCase):
 class RestartImpact(unittest.TestCase):
     setUp = restart_fixture.Bulk.setUp
     execute = restart_fixture.Bulk.execute
+
+    def test_native_probe_cancel_identity_skips_existing_account_selector(self):
+        fixture = account_fixture.AccountPopup()
+        fixture.setUp()
+        reply = fixture.f.flow.prepare({'resource':'r1'})
+        popup = reply['client']['popup']
+        items = fixture.f.ext.live[popup['view']]['items']
+        selector = next(item for item in items if item.get('command'))
+        self.assertEqual(selector['command'], 'agents.restart.account')
+        cancel = cancel_action(items, popup)
+        self.assertEqual(cancel['command'], 'agents.restart.cancel')
+        self.assertEqual(popup['reveal'], cancel['id'])
+        fixture.f.flow.cancel(cancel['args'])
+        self.assertEqual(fixture.f.executed, [])
 
     def test_same_selected_scope_disclosure_and_cancel_before_restart(self):
         self.ext._command_context.interaction = 'script'

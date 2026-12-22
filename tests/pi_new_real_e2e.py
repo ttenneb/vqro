@@ -20,6 +20,15 @@ from extension_layout import install_extensions
 from pi_provider_e2e import E2E, REPO, identity
 
 
+def cancel_action(items, popup):
+    """Use the selected identity: a command-bearing account selector may precede Cancel."""
+    matches = [item for item in items if item.get('id') == popup.get('reveal') and item.get('command')]
+    assert len(matches) == 1, (popup, items)
+    cancel = matches[0]
+    assert cancel['args'].get('cancel') or cancel['command'] == 'agents.restart.cancel', cancel
+    return cancel
+
+
 class Probe(E2E):
     def interactive(self, name, args=None):
         # These two readiness/picker controls intentionally model the existing UI path.
@@ -200,8 +209,7 @@ class Probe(E2E):
                 confirmation = self.interactive(command, selection)['client']['popup']
                 items = self.snapshot()['live'][confirmation['view']]['items']
                 assert rejected['impact'] in items[0]['text'], items
-                cancel = next(item for item in items if item.get('command'))
-                assert cancel['args'].get('cancel') or cancel['command'] == 'agents.restart.cancel', cancel
+                cancel = cancel_action(items, confirmation)
                 assert confirmation['reveal'] == cancel['id']
                 self.interactive(cancel['command'], cancel['args'])
                 assert self.resource(rid)['available'] is True
