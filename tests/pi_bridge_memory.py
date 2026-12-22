@@ -38,6 +38,19 @@ def rss():
     return None
 
 
+async def published_effect(core, effect, op, payload):
+    """Direct transport must use the identity the bridge actually published."""
+    rows = [row for row in core.resources.values() if row.get('backend_ref') == 'agent']
+    assert len(rows) == 1, 'one published Pi endpoint required before effects'
+    incarnation = rows[0].get('incarnation')
+    assert isinstance(incarnation, str) and incarnation, 'published Pi incarnation is unavailable'
+    result = await core.call('effect.invoke', {'effect':effect, 'op':'agent.'+op,
+        'ref':'agent', 'incarnation':incarnation, 'args':payload, 'deadline_ms':2000})
+    assert 'error' not in result, result
+    assert result['result']['outcome'] in ('accepted','observed','dispatched'), result
+    return result
+
+
 async def run(args):
     core = BridgeCore()
     sock = await core.start()
@@ -58,10 +71,7 @@ async def run(args):
                 for _ in range(amount):
                     count += 1
                     for op, payload in [('prompt', {'message': 'memory fixture'}), ('abort', {})]:
-                        result = await core.call('effect.invoke', {'effect': f'e{count:09}-{op}',
-                            'op': 'agent.'+op, 'ref': 'agent', 'incarnation': '', 'args': payload,
-                            'deadline_ms': 2000})
-                        assert 'error' not in result, result
+                        await published_effect(core, f'e{count:09}-{op}', op, payload)
                 await bridge.publish()
                 await asyncio.sleep(.05)
                 gc.collect()
@@ -77,7 +87,9 @@ async def run(args):
                 samples.append(sample)
                 print(json.dumps(sample), flush=True)
             first, last = samples[0], samples[-1]
-            result = {'samples': samples, 'growth': last['current']-first['current'],
+            result = {'first_effect_accepted':count > 0,
+                      'published_incarnation':next(iter(core.resources.values()))['incarnation'],
+                      'samples': samples, 'growth': last['current']-first['current'],
                       'peak_growth': last['peak']-first['peak'],
                       'rss_growth': last['rss']-first['rss'] if last['rss'] is not None and first['rss'] is not None else None}
             if args.report:

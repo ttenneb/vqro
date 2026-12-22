@@ -93,6 +93,16 @@ class AccountAuto(E2E):
         assert isinstance(source.get('incarnation'),str) and 0 < len(source['incarnation']) <= 128, source
         assert source['data']['agent']['host']['incarnation'] == source['incarnation'], source
         assert source['data']['agent']['tool_principal'] not in (None,'','owner'), source
+        # First human control after initial publication: the real core must route
+        # the published incarnation, never the legacy empty transport pin.
+        trace_path = self.root/'native-trace.jsonl'
+        before = sum(json.loads(line).get('type')=='get_state' for line in trace_path.read_text().splitlines())
+        first = self.effect('agents.command',{'resource':old,'name':'get_state'})
+        assert first.get('outcome') in ('observed','dispatched'), first
+        self.wait(lambda:sum(json.loads(line).get('type')=='get_state' for line in trace_path.read_text().splitlines())==before+1,
+                  'first published-incarnation effect reaches the same native child')
+        self.log.append({'first_core_effect':True,'resource':old,'published_incarnation':source['incarnation'],
+                         'command':'get_state','outcome':first['outcome']})
         entries = self.snapshot()['entries']
         original = next(key[5:] for key,row in entries.items() if key.startswith('view/')
             and isinstance(row['value'],dict) and row['value'].get('resource')==old and row['value'].get('owner')=='agents')

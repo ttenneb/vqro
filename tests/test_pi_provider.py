@@ -178,6 +178,25 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         return await self.core.call("effect.invoke", {"effect": f"e{self.effects}", "op": "agent." + op,
             "ref": "agent", "incarnation": self.bridge.facts()['incarnation'], "args": args or {}, "deadline_ms": 1000})
 
+    async def test_memory_first_effect_after_publish_uses_published_incarnation(self):
+        from pi_bridge_memory import published_effect
+        await self.start()
+        published = self.core.resources['r7']['incarnation']
+        self.assertTrue(published)
+        result = await published_effect(self.core, 'memory-first-published', 'abort', {})
+        self.assertNotIn('error', result)
+        self.assertIn(result['result']['outcome'], ('accepted','observed','dispatched'))
+        self.assertEqual(self.core.resources['r7']['incarnation'], published)
+
+    async def test_memory_transport_requires_publication_before_dispatch(self):
+        from pi_bridge_memory import published_effect
+        await self.start()
+        self.core.resources['r7'].pop('incarnation')
+        with mock.patch.object(self.core,'call') as transport:
+            with self.assertRaises(AssertionError):
+                await published_effect(self.core, 'not-published', 'abort', {})
+        transport.assert_not_called()
+
     async def test_native_launch_incarnation_is_nonempty_and_not_the_injected_provider_instance(self):
         bridge = await self.start()
         incarnation = bridge.facts()['incarnation']
