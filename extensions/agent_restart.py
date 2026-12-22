@@ -318,6 +318,7 @@ class AgentRestarts:
     def confirm_idle(self,args):
         with self.lock:
             publication = self.legacy.publications.get(args.get('resource'), 0)
+            observation_generation = self.legacy.continuity_cut()
         owner=self.owner()
         with self.lock:
             job=self.jobs.get(args.get('job'))
@@ -325,7 +326,9 @@ class AgentRestarts:
             if (not job or job['owner']!=owner or job['state']!='confirmed' or not row
                     or row['state']!='waiting' or not row.get('human_available')):
                 raise VqroError('This per-agent idle confirmation is stale; nothing repeated.','conflict')
-        answer=self.ext.invoke('pi.restart.confirm_idle',{'ticket':row['ticket'], 'publication':publication})
+        answer=self.ext.invoke('pi.restart.confirm_idle',{'ticket':row['ticket'], 'publication':publication,
+                                                       'observation_generation':observation_generation,
+                                                       'observation_instance':self.admission_instance})
         with self.lock:
             row['authorization']=answer.get('authorization')
         self.pump(in_callback=not self.asynchronous)
@@ -506,6 +509,10 @@ class AgentRestarts:
         with self.admissions,self.human_close_scope(args,rid,reservation):
             confirmed_activity = copy.deepcopy(args.get('activity', activity(self.ext.resources.get(rid, {}))))
             confirmed_publication = args.get('publication', self.legacy.publications.get(rid, 0))
+            confirmed_observation = args.get('observation_generation', self.legacy.continuity_cut())
+            if args.get('human_confirmed') is True and (confirmed_observation != self.legacy.continuity_cut()
+                    or args.get('observation_instance', self.admission_instance) != self.admission_instance):
+                raise VqroError(self.legacy.lost(rid), 'conflict')
             self.leases.assert_restart_known(rid)
             if args.get('event') is True or args.get('human_confirmed') is True:
                 watch=self.legacy.inspect(args)
@@ -521,6 +528,10 @@ class AgentRestarts:
                              else 'Local input is still settling; restarting admission stays closed, nothing stopped.')
                     raise VqroError(message,'timeout',data={'outcome':'rejected','sent':False})
                 self.admissions.wait(remaining)
+            if args.get('human_confirmed') is True and (confirmed_observation != self.legacy.continuity_cut()
+                    or args.get('observation_instance', self.admission_instance) != self.admission_instance):
+                self.legacy.disarm(self.legacy.rows[rid], self.legacy.lost(rid))
+                raise VqroError(self.legacy.lost(rid), 'conflict', data={'outcome': 'rejected', 'sent': False})
             if args.get('human_confirmed') is True and (activity(self.ext.resources.get(rid, {})) != confirmed_activity
                     or self.legacy.publications.get(rid, 0) != confirmed_publication):
                 watch = self.legacy.rows[rid]
@@ -542,7 +553,9 @@ class AgentRestarts:
                 watch=self.legacy.rows[rid]
                 if watch['state']!='consumed':
                     watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'),
-                                 confirmed_activity=confirmed_activity, confirmed_publication=confirmed_publication)
+                                 confirmed_activity=confirmed_activity, confirmed_publication=confirmed_publication,
+                                 confirmed_observation_generation=confirmed_observation,
+                                 confirmed_observation_instance=self.admission_instance)
                 watch['state']='consumed'
                 self.legacy.validate(watch)
         return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}

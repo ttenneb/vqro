@@ -406,7 +406,7 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
         _=>rejected("unsupported","undeclared agent operation"),
     }
 }
-fn stop_report(covers:&[Value],exit:Option<&native::Exit>)->Value {json!({"covers":covers,"covers_evidence":"requested","exit":exit.map(|exit|json!({"code":exit.code})),"pending":"unknown"})}
+fn stop_report(covers:&[Value],exit:Option<&native::Exit>)->Value {json!({"covers":covers,"covers_evidence":"requested","exit":exit.map(|exit|json!({"code":exit.code,"observed":exit.observed,"signal":exit.observed && exit.code.is_none()})),"pending":"unknown"})}
 fn native_message(reply:&native::Reply)->String {reply.error.as_str().unwrap_or("native operation failed; outcome unknown").chars().take(1024).collect()}
 /// Pi's prompt ACK carries `data.disposition` (`started | queued | handled`, rpc-mode.js prompt case). Only `queued`
 /// is evidence of placement (held by the runtime); `started` is not yet insertion and `handled` is not declared, so

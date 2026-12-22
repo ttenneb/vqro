@@ -17,6 +17,17 @@ class ConciseRestart(unittest.TestCase):
         self.assertLessEqual(len({row['style'] for row in items if row.get('style')}),1)
         return items
 
+    def test_positive_busy_and_unconfirmed_native_death_stay_plain_not_hidden(self):
+        for reason, stopped in (('r1 is busy; nothing stopped.', False),
+                                ('vqro could not confirm r1 stopped; nothing started. Check it before trying again.', True)):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.f.flow.executor = lambda row: {'state': 'failed' if stopped else 'skipped',
+                    'reason': reason + (' Local admission stays closed.' if stopped else ''), 'stop_requested': stopped}
+                plan = self.f.flow.prepare({'resource': 'r1'})
+                self.f.flow.confirm({'job': plan['job']})
+                self.assertEqual(self.f.ext.live['agents-restart-report']['items'][0]['text'], reason)
+
     def test_forced_human_stop_keeps_plain_outcome_and_signal_details(self):
         plan = self.f.flow.prepare({'resource': 'r1'})
         self.f.flow.confirm({'job': plan['job']})

@@ -167,6 +167,11 @@ def compact_panel(job, items, *, confirmation=False):
             else:
                 short = refusal_text(reason) or 'check current session details.'
             headline, style = "Can't restart " + rid + ' — ' + short, 'warn'
+            plain = reason.removeprefix('Not restarted: ')
+            known = (rid + ' is busy; nothing stopped.',
+                     'vqro could not confirm ' + rid + ' stopped; nothing started. Check it before trying again.',
+                     'vqro lost track of ' + rid + ' after your confirmation; nothing stopped. Confirm again.')
+            headline = next((text for text in known if plain.startswith(text)), headline)
             if primary is None and state == 'skipped' and not unverified_account:
                 primary = {'text': 'Open agent', 'command': 'agents.show', 'args': {'resource': rid}}
     else:
@@ -210,6 +215,10 @@ def compact_panel(job, items, *, confirmation=False):
         stopped = single.get('stopped') is True
         headline = ('Pane reconnection unconfirmed' if single.get('resumed') else
                     'Restart unfinished — stopped' if stopped else 'Restart not confirmed')
+        unknown_stop = ('vqro could not confirm ' + single['resource']
+                        + ' stopped; nothing started. Check it before trying again.')
+        if not stopped and not single.get('resumed') and single.get('reason', '').startswith(unknown_stop):
+            headline = unknown_stop
         plain_details = [
             {'type': 'text', 'style': 'dim', 'text': 'Old agent: stopped.' if stopped else 'Old agent: stop not confirmed.'},
             {'type': 'text', 'style': 'dim', 'text': 'Replacement: running.' if single.get('resumed') else 'Replacement: not confirmed.'},

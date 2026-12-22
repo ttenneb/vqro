@@ -135,15 +135,24 @@ any active human confirmation.
   **Restart now (I can see it is idle)** is second. Only the live workspace owner can press
   it for that exact agent. The click is human authority, not vqro/native idle proof; it does not require a cached
   idle state. vqro freezes state/status/queue/requests/settlement, blocks/drains owned sends, and stops once through
-  the existing Pi-only stop service—no native quiesce is attempted after this click. Any newer activity or
-  settlement publication after the click revokes it, even if values later return to the clicked snapshot: **r292 changed after your confirmation; nothing stopped. Confirm again.** Identity, session,
+  the existing Pi-only stop service—no native quiesce is attempted after this click. Every observed publication
+  is checked: changed state/status/queue/requests/settled/lifecycle/session/incarnation revokes, even if a later
+  publication returns to the clicked snapshot. Usage/caps/config/items/metadata-only updates do not revoke: **r292 changed after your confirmation; nothing stopped. Confirm again.** Identity, session,
   account/model, owner, observation continuity and the physical pre-stop cut remain fenced. A bridge-proven
   working agent keeps waiting with Cancel; bulk confirmation never presses human buttons.
+
+A snapshot reload, missed-events gap or degraded observation after the click always revokes, even before the
+first arm: **vqro lost track of r292 after your confirmation; nothing stopped. Confirm again.** The clicking
+frontend freezes the observer's instance/generation on the existing owner RPC; arm, drain and the physical cut
+require it unchanged. A direct Pi invocation cannot read that foreign generation at entry and instead freezes
+a same-host monotonic cut; observer startup and every continuity break are recorded against it. No backend or
+native-runtime clock is used.
 
 The external-check human route still makes its read-only `get_state` check: a positively reported busy native
 refuses **r292 is busy; nothing stopped.** A failed, unsupported or unknown answer does not override the human click.
 Only for a human-confirmed fixed stop that vqro dispatched and observed, exact old-process death may include the
-forced signal exit. The report says **r292 was stopped forcibly; its saved session was kept.** Details report the
+forced signal exit only with positive native code/signal evidence. An unknown or failed native wait is not death:
+**vqro could not confirm r292 stopped; nothing started. Check it before trying again.** The report says **r292 was stopped forcibly; its saved session was kept.** Details report the
 native exit (including an unavailable signal number honestly). The proven-idle native route still requires its
 graceful quiesce exit. Publication and human routes preserve exact exit identity, one-spawn/readback/binding and
 no-input-replay rules. Inbox handover metadata is captured before arming; its existing CAS checks still reject staleness.

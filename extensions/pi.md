@@ -116,6 +116,11 @@ Old bridges without `busy` remain compatible: the human click is authority, not 
 An unresolved start preflight refuses this read. Only that direct post-drain observation, not cached resource
 publication, can authorize native `agent.stop`. Without this capability or exact current idle/empty evidence,
 the path refuses plainly rather than stopping. Another route can still race the final read/stop gap, as disclosed.
+The Pi bridge's fixed-stop `data.exit` projects the owned native wait's `code`, `observed`, and `signal` flag.
+`signal:true` means a positively observed status without a numeric code; a failed/lost wait has `observed:false`
+and `signal:false`. Existing exit semantics are unchanged. Human-only non-clean continuation requires positive
+native code/signal evidence after our observed stop, plus exact exit identity; absent old-bridge signal proof or
+a failed wait never authorizes a successor. Signal numbers may remain unavailable and are reported as such.
 The report identifies the capability-qualified path. Guarded shutdown requires successful exit; the explicit
 external path reports its observed termination status. A missing shutdown ACK is reported separately;
 only an exact positive native-exit observation can authorize the next spawn, even if retention then removes the

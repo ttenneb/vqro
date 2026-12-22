@@ -6,6 +6,17 @@ fn relay114_observe(agent:&mut Agent,record:Value){
     let event=native::Event::Record(record);agent.signals.observe(&event);agent.observe(&event);
 }
 #[test]
+fn stop_report_keeps_native_death_observation_distinct_from_failed_wait(){
+    let covers = [json!("foreground"), json!("queued")];
+    let lost = native::Exit {code:None,success:false,observed:false};
+    let signal = native::Exit {code:None,success:false,observed:true};
+    assert_eq!(stop_report(&covers,Some(&lost))["exit"]["observed"],false);
+    assert_eq!(stop_report(&covers,Some(&lost))["exit"]["signal"],false);
+    assert_eq!(stop_report(&covers,Some(&signal))["exit"]["observed"],true);
+    assert_eq!(stop_report(&covers,Some(&signal))["exit"]["signal"],true);
+    assert!(stop_report(&covers,None)["exit"].is_null());
+}
+#[test]
 fn relay114_unknown_activity_has_no_coarse_working_status(){
     let agent=Agent::new("fixture".into(),admission::Signals::new());
     let facts=agent.facts("fixture",".");

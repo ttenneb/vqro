@@ -245,7 +245,8 @@ class PiRestarts:
             raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
         return source
 
-    def arm(self,args, *, human=False, publication=None, after_event_seq=None):
+    def arm(self,args, *, human=False, publication=None, after_event_seq=None,
+            observation_generation=None, observation_instance=None, clicked_at_ns=None):
         if set(args)!={'ticket'}: raise VqroError('Arming accepts only its prepared ticket.','invalid')
         self.owner()
         plan,source=self.current(args.get('ticket'))
@@ -257,7 +258,10 @@ class PiRestarts:
         answer=self.ext.invoke('agents.restart.admission',{'action':'arm','resource':source['id'],
             'reservation':plan['reservation'],'identity':plan['source'],'after_seq':seq if type(seq) is int else 0,
             **({'publication': publication} if publication is not None else {}),
-            **({'after_event_seq': after_event_seq} if after_event_seq is not None else {})})
+            **({'after_event_seq': after_event_seq} if after_event_seq is not None else {}),
+            **({'observation_generation': observation_generation, 'observation_instance': observation_instance}
+               if observation_generation is not None else {}),
+            **({'clicked_at_ns': clicked_at_ns} if clicked_at_ns is not None else {})})
         with self.lock:
             cancelled=self.tickets.get(args['ticket'],{}).get('state')!='prepared'
             safe_release=self.sources.get(source['id'])!=args['ticket']
@@ -273,22 +277,40 @@ class PiRestarts:
     def confirm_idle(self,args):
         # Freeze before owner/context RPCs too: a direct protected invocation
         # must not forget an ABA publication that arrived before arm processed.
+        clicked_at_ns = time.monotonic_ns()
         clicked_seq = getattr(self.ext, 'seq', 0)
         clicked_seq = clicked_seq if type(clicked_seq) is int else 0
-        if set(args) not in ({'ticket'}, {'ticket', 'publication'}):
+        if 'ticket' not in args or set(args) - {'ticket', 'publication', 'observation_generation', 'observation_instance'}:
             raise VqroError('Human confirmation accepts only this prepared ticket and its observed publication cut.','invalid')
         if 'publication' in args and (type(args['publication']) is not int or args['publication'] < 0):
             raise VqroError('Invalid human publication cut.','invalid')
+        if 'observation_generation' in args and (type(args['observation_generation']) is not int
+                                                  or args['observation_generation'] < 0):
+            raise VqroError('Invalid human observation generation.', 'invalid')
+        if 'observation_instance' in args and (not isinstance(args['observation_instance'], str)
+                                              or not 1 <= len(args['observation_instance']) <= 160):
+            raise VqroError('Invalid human observation instance.', 'invalid')
+        # The normal clicking frontend IS the observer: its generation travels
+        # on the existing owner RPC. A direct Pi invocation cannot read that
+        # foreign generation at entry, so only that path uses the same-host
+        # monotonic cut; no backend/runtime clock is consulted.
+        observation_generation = (args.get('observation_generation')
+                                  if (self.ext.caller() or {}).get('actor') == 'extension:agents'
+                                  and args.get('observation_instance') else None)
         owner=self.owner()  # never the waiting worker's standing identity
         plan,source=self.current(args.get('ticket'))
         if not human_available(source) or (plan['path'] != LEGACY_PATH and idle(source)):
             raise VqroError('This agent is working or no longer needs human idle confirmation; nothing stopped.','conflict')
-        armed = self.arm({'ticket':args['ticket']}, human=True, publication=args.get('publication'), after_event_seq=clicked_seq)
+        armed = self.arm({'ticket':args['ticket']}, human=True, publication=args.get('publication'),
+                         after_event_seq=clicked_seq, observation_generation=observation_generation,
+                         observation_instance=args.get('observation_instance'), clicked_at_ns=clicked_at_ns if observation_generation is None else None)
         publication = args.get('publication', armed.get('publication', 0))
         authority={'kind':'human_confirmation','principal':owner['value'],'at_ms':int(time.time()*1000),
                    'resource':source['id'],'core_epoch':self.ext.epoch,'identity':plan['source']}
         closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],
-            'human_confirmed':True,'activity':activity(source),'publication':publication})
+            'human_confirmed':True,'activity':activity(source),'publication':publication,
+            'observation_generation':armed.get('observation_generation'),
+            'observation_instance':armed.get('observation_instance')})
         if closed.get('closed') is not True or closed.get('reservation')!=plan['reservation']:
             raise VqroError('Owned send admission is unconfirmed; nothing stopped.','indeterminate')
         self.current(args['ticket'])  # drain cannot silently change the confirmed target
@@ -810,17 +832,23 @@ class PiRestarts:
                 if facts(ended).get('lifecycle') == 'ended':
                     clean = (exit_info.get('success') is True and type(exit_info.get('code')) is int
                              and exit_info['code'] == 0)
+                    native_exit = (stopped.get('data') or {}).get('exit')
+                    native_exit = native_exit if isinstance(native_exit, dict) else {}
+                    positive_death = (isinstance(native_exit, dict) and native_exit.get('observed') is not False
+                                      and (type(native_exit.get('code')) is int or native_exit.get('signal') is True))
                     human_fixed_stop = (human and result.get('stop_actor') == 'extension:agents'
-                                        and stopped.get('outcome') == 'observed')
-                    if not clean and ((human and not human_fixed_stop)
-                                      or not human and plan['path'] not in (EXTERNAL_PATH, LEGACY_PATH)):
+                                        and stopped.get('outcome') == 'observed' and positive_death)
+                    if human and (native_exit.get('observed') is False or not clean and not human_fixed_stop):
+                        raise VqroError('vqro could not confirm ' + source['id']
+                                        + ' stopped; nothing started. Check it before trying again.', 'indeterminate')
+                    if not clean and not human and plan['path'] not in (EXTERNAL_PATH, LEGACY_PATH):
                         raise VqroError('Old Pi did not confirm successful shutdown; no replacement started.', 'indeterminate')
                     result.update(stopped=True, old_exit=copy.deepcopy(exit_info))
                     if human_fixed_stop and not clean:
                         result['forced_stop'] = True
-                        native_exit = (stopped.get('data') or {}).get('exit')
-                        if isinstance(native_exit, dict) and 'code' in native_exit:
-                            result['native_exit'] = {'code': native_exit['code']}
+                        if isinstance(native_exit, dict):
+                            result['native_exit'] = {key: native_exit[key] for key in ('code', 'observed', 'signal')
+                                                     if key in native_exit}
                         result['forced_stop_notice'] = source['id'] + ' was stopped forcibly; its saved session was kept.'
                     break
                 if time.monotonic() >= deadline:

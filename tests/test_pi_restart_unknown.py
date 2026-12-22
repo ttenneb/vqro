@@ -69,14 +69,14 @@ class UnknownPi(unittest.TestCase):
             result = call(method, args)
             if method == 'resource.invoke' and args.get('op') == 'agent.stop':
                 self.source['exit'] = {'success': False, 'code': 71}
-                return {'outcome': 'observed', 'data': {'exit': {'code': None}}}
+                return {'outcome': 'observed', 'data': {'exit': {'code': None, 'observed': True, 'signal': True}}}
             return result
         self.ext.call = signaled
         original_session = copy.deepcopy(self.native['session'])
         result = self.execute(plan['ticket'])
         self.assertEqual(result['state'], 'restarted', result)
         self.assertTrue(result['forced_stop'])
-        self.assertEqual(result['native_exit'], {'code': None})
+        self.assertEqual(result['native_exit'], {'code': None, 'observed': True, 'signal': True})
         self.assertEqual(result['forced_stop_notice'], 'old was stopped forcibly; its saved session was kept.')
         self.assertEqual(self.native['session'], original_session)
         self.assertEqual(sum(name == 'resource.invoke' and args.get('op') == 'agent.stop'
@@ -98,6 +98,27 @@ class UnknownPi(unittest.TestCase):
         self.assertFalse(result['stopped'], result)
         self.assertNotIn('forced_stop', result)
         self.assertNotIn('new', self.ext.resources)
+
+    def test_failed_native_wait_or_missing_signal_proof_never_authorizes_spawn(self):
+        for evidence in ({'code': None}, {'code': None, 'observed': False, 'signal': False}):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                plan = self.prepared()
+                self.flow.confirm_idle({'ticket': plan['ticket']})
+                call = self.ext.call
+                def lost_wait(method, args):
+                    result = call(method, args)
+                    if method == 'resource.invoke' and args.get('op') == 'agent.stop':
+                        self.source['exit'] = {'success': False, 'code': None}
+                        return {'outcome': 'observed', 'data': {'exit': copy.deepcopy(evidence)}}
+                    return result
+                self.ext.call = lost_wait
+                result = self.execute(plan['ticket'])
+                self.assertFalse(result['resumed'], result)
+                self.assertFalse(result['stopped'], result)
+                self.assertTrue(result['reason'].startswith('vqro could not confirm old stopped; nothing started. Check it before trying again.'))
+                self.assertEqual(result['admission_release'], 'retained')
+                self.assertNotIn('forced_stop', result)
 
     def test_worker_cannot_supply_human_authority_for_unknown(self):
         plan = self.prepared()
@@ -151,12 +172,83 @@ class UnknownPi(unittest.TestCase):
             self.flow.confirm_idle({'ticket': plan['ticket']})
         self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
 
-    def test_equal_activity_values_in_a_new_publication_still_revoke(self):
+    def test_metadata_only_publications_do_not_revoke_human_authority(self):
         plan = self.prepared()
         self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.native['usage'] = {'at_ms': 123}
         self.agents.event('resource', copy.deepcopy(self.source))
-        with self.assertRaisesRegex(VqroError, 'changed after your confirmation'):
-            self.execute(plan['ticket'])
+        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+
+    def test_prearm_snapshot_missed_and_degraded_transitions_revoke_the_entire_click(self):
+        for kind in ('snapshot', 'missed', 'degraded'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                plan = self.prepared()
+                invoke = self.ext.invoke
+                def gap(name, args):
+                    if name == 'agents.restart.admission' and args.get('action') == 'arm':
+                        if kind == 'degraded':
+                            self.ext.degraded = 'known missing observations'
+                        else:
+                            self.agents.event(kind, {})
+                    return invoke(name, args)
+                self.ext.invoke = gap
+                with self.assertRaisesRegex(VqroError, 'vqro lost track of old after your confirmation'):
+                    self.flow.confirm_idle({'ticket': plan['ticket']})
+                self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_frontend_generation_cut_rejects_prearm_gap_without_using_foreign_clock(self):
+        plan = self.prepared()
+        self.ext.caller_record.update(actor='extension:agents')
+        generation = self.agents.legacy.continuity_cut()
+        invoke = self.ext.invoke
+        def gap(name, args):
+            if name == 'agents.restart.admission' and args.get('action') == 'arm':
+                self.assertNotIn('clicked_at_ns', args)
+                self.agents.event('snapshot', {})
+            return invoke(name, args)
+        self.ext.invoke = gap
+        with self.assertRaisesRegex(VqroError, 'vqro lost track of old after your confirmation'):
+            self.flow.confirm_idle({'ticket': plan['ticket'], 'observation_generation': generation,
+                                        'observation_instance': self.agents.admission_instance})
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_observer_restart_cannot_reset_generation_and_revive_the_old_click(self):
+        for frontend in (False, True):
+            with self.subTest(frontend=frontend):
+                self.setUp()
+                plan = self.prepared()
+                args = {'ticket': plan['ticket']}
+                if frontend:
+                    self.ext.caller_record.update(actor='extension:agents')
+                    args.update(observation_generation=self.agents.legacy.continuity_cut(),
+                                observation_instance=self.agents.admission_instance)
+                invoke = self.ext.invoke
+                def restarted(name, params):
+                    if name == 'agents.restart.admission' and params.get('action') == 'arm':
+                        self.agents = AgentRestarts(self.ext, asynchronous=False)
+                    return invoke(name, params)
+                self.ext.invoke = restarted
+                with self.assertRaisesRegex(VqroError, 'vqro lost track of old after your confirmation'):
+                    self.flow.confirm_idle(args)
+                self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_observation_gap_before_new_click_is_a_new_baseline_not_an_old_authority(self):
+        plan = self.prepared()
+        self.agents.event('snapshot', {})
+        self.flow.confirm_idle({'ticket': plan['ticket']})
+        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+
+    def test_gap_during_input_drain_cannot_be_resurrected_as_human_authority(self):
+        from unittest.mock import patch
+        plan = self.prepared()
+        self.agents.in_flight['old'] = 1
+        def drained(timeout):
+            self.agents.event('missed', {})
+            self.agents.in_flight.pop('old')
+        with patch.object(self.agents.admissions, 'wait', side_effect=drained), self.assertRaisesRegex(
+                VqroError, 'vqro lost track of old after your confirmation'):
+            self.flow.confirm_idle({'ticket': plan['ticket']})
         self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
 
     def test_snapshot_invalidation_is_not_counted_as_a_live_publication(self):
