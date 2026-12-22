@@ -69,6 +69,30 @@ class FakeManagedSavedSession(unittest.TestCase):
             self.assertEqual(status['state'], 'current')
             self.assertEqual(status['saved_sample'], {'bytes':len(data),'digest':expected})
 
+    def test_changed_or_invalid_saved_header_never_invents_positive_readiness(self):
+        for header in ('[]\n', json.dumps({'type':'session','version':3,'id':'different-session'})+'\n'):
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); session, argv = self.saved_account_fixture(root)
+                process = subprocess.Popen(argv+['--ready-event'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,cwd=root,bufsize=0,
+                    env={'HOME':directory,'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
+                def read():
+                    self.assertTrue(select.select([process.stdout],[],[],2)[0], 'fixture record deadline')
+                    return json.loads(process.stdout.readline())
+                try:
+                    self.assertEqual(read()['type'],'test_ready')
+                    session.write_text(header)
+                    process.stdin.write((json.dumps({'id':'state','type':'get_state'})+'\n').encode());process.stdin.flush()
+                    value = json.loads(read()['statusText'])
+                    self.assertEqual(value['state'],'unconfirmed')
+                    self.assertIsNone(value['saved_sample'])
+                    self.assertEqual(read()['id'],'state','metadata remains available without inventing readiness')
+                finally:
+                    process.stdin.close()
+                    try:process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:process.kill();process.wait(timeout=2)
+                    process.stdout.close();process.stderr.close()
+
     def test_fixture_gate_withholds_positive_but_not_metadata_then_releases_exact_binding(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); session, argv = self.saved_account_fixture(root); gate = root/'positive-ready'

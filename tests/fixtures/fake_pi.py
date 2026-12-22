@@ -3,6 +3,7 @@
 Normal Pi-shaped commands exercise native effects. test_* commands are fixture
 controls (barriers, not sleeps) and are not a proposed production protocol.
 """
+import hashlib
 import json
 import os
 import sys
@@ -17,8 +18,9 @@ MODELS = [{"id": "fake-small", "name": "Fake Small", "provider": "fixture", "rea
 config = {"model": MODELS[0], "thinkingLevel": "off", "steeringMode": "one-at-a-time",
           "followUpMode": "one-at-a-time", "autoCompactionEnabled": True}
 session = 1
-# Managed launch explicitly loads this native integration. Model its positive
-# no-file observation; an unmanaged fixture must not fabricate the feature.
+# Managed launch explicitly loads this native integration. Model the binding
+# ACTUALLY returned by get_state, including specialized saved-file fixtures.
+# An unmanaged fixture must not fabricate this feature.
 managed_saved_status = any(sys.argv[i] in ('-e', '--extension') and
                            sys.argv[i + 1].replace('\\', '/').endswith('/pi_accounts/index.mjs')
                            for i in range(len(sys.argv) - 1))
@@ -108,11 +110,64 @@ if "--no-read" in sys.argv:
     threading.Event().wait()
 
 
+def saved_status(data):
+    global reported_saved_session
+    if not managed_saved_status:
+        return
+    key = (data.get('sessionId'), data.get('sessionFile'))
+    if reported_saved_session == key:
+        return
+    reported_saved_session = key
+    value = {'v':1,'session':key[0],'file':key[1],'state':'current',
+             'reason':'not_saved','saved_sample':None}
+    if key[1] is not None:
+        # Cache this synthetic native snapshot ONCE per actual binding. Later
+        # file changes do not invent a new current native observation.
+        try:
+            with open(key[1], 'rb') as source:
+                before = os.fstat(source.fileno()); size = before.st_size
+                header = source.read(4096)
+                meta = json.loads(header.split(b'\n',1)[0])
+                if not isinstance(meta,dict) or meta.get('type') != 'session' or meta.get('version') != 3 or meta.get('id') != key[0]:
+                    raise ValueError('saved header does not match actual native binding')
+                source.seek(max(0,size-512*1024)); tail = source.read(512*1024)
+                after = os.fstat(source.fileno()); current = os.stat(key[1])
+                if (before.st_size,before.st_mtime_ns,before.st_ino) != (after.st_size,after.st_mtime_ns,after.st_ino) or (before.st_size,before.st_mtime_ns,before.st_ino) != (current.st_size,current.st_mtime_ns,current.st_ino):
+                    raise ValueError('saved file changed during fixture snapshot')
+            value.update(reason='baseline_only',saved_sample={'bytes':size,
+                'digest':hashlib.sha256(str(size).encode()+b'\n'+header+tail).hexdigest()})
+        except FileNotFoundError:
+            value.update(reason='not_persisted',saved_sample={'missing':True})
+        except (OSError,ValueError):
+            value.update(state='unconfirmed',reason='saved_observation_unavailable')
+    def publish(fact):
+        trace({'saved_status':fact,'saved_status_time':time.monotonic()})
+        emit({'type':'extension_ui_request','method':'setStatus','statusKey':'vqro.saved-session.v1',
+              'statusText':json.dumps(fact)})
+    if '--saved-status-gate' in sys.argv and value['state']=='current':
+        gate = sys.argv[sys.argv.index('--saved-status-gate')+1]
+        publish(dict(value,state='pending',reason='fixture_gate',saved_sample=None))
+        def release():
+            while reported_saved_session == key:
+                try:
+                    with open(gate) as source:
+                        if source.read() == 'ready\n':
+                            publish(value); return
+                except FileNotFoundError:
+                    pass
+                threading.Event().wait(.005)
+        threading.Thread(target=release,daemon=True).start()
+    else:
+        publish(value)
+
+
 def reply(command, data=None, success=True):
     record = {"type": "response", "id": command.get("id"),
               "command": command["type"], "success": success}
     if data is not None:
         record["data"] = data
+    if success and command['type']=='get_state' and isinstance(data,dict):
+        saved_status(data)
     emit(record)
 
 
@@ -159,11 +214,6 @@ for line in sys.stdin.buffer:
     trace(command)
     kind = command["type"]
     if kind == "get_state":
-        if managed_saved_status and reported_saved_session != session:
-            reported_saved_session = session
-            emit({'type': 'extension_ui_request', 'method': 'setStatus', 'statusKey': 'vqro.saved-session.v1',
-                  'statusText': json.dumps({'v': 1, 'session': f'{session_prefix}-{session}', 'file': None,
-                      'state': 'current', 'reason': 'not_saved', 'saved_sample': None})})
         reply(command, {"isStreaming": active, "isCompacting": False, **config, "sessionId": f"{session_prefix}-{session}",
                         "messageCount": len(accepted), "pendingMessageCount": len(steering) + len(follow)})
         # New Pi sessions do not fetch unbounded get_messages. Publish synthetic retained

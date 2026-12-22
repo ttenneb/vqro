@@ -9,6 +9,7 @@ import json
 import select
 import subprocess
 import sys
+import time
 import uuid
 
 from extension_layout import install_extensions
@@ -23,7 +24,7 @@ class AccountAuto(E2E):
             {'op':'set','key':key,'value':value,'expect':entries.get(key,{}).get('version',0)}
             for key,value in values.items()], 'note':'private AUTO cutover fixture'})
 
-    def effect(self, name, args=None):
+    def effect(self, name, args=None, *, allow_error=False, readiness_gate=None):
         # The authenticated public SDK, not a fabricated caller envelope.
         if not hasattr(self, 'sdk'):
             program = self.root/'owner-sdk.py'
@@ -41,11 +42,34 @@ class AccountAuto(E2E):
         snapshot = self.snapshot(); key = next(key for key in snapshot['entries'] if key.startswith('layout/'))
         payload = copy.deepcopy(args or {})
         payload['context'] = {'layout':key[7:],'layout_version':snapshot['entries'][key]['version']}
+        began = time.monotonic()
         self.sdk.stdin.write(json.dumps({'name':name,'args':payload,'layout':key[7:]})+'\n'); self.sdk.stdin.flush()
+        if readiness_gate is not None:
+            rid = args['resource']
+            self.wait(lambda:self.resource(rid)['data']['agent']['state']=='unknown',
+                'first native preflight waits for held positive readiness',timeout=2)
+            assert not select.select([self.sdk.stdout],[],[],0)[0], 'startup was refused before positive readiness'
+            assert not any(row.get('type')=='prompt' for row in self.native_trace()), 'native input before positive readiness'
+            readiness_gate.write_text('ready\n')
         assert select.select([self.sdk.stdout],[],[],45)[0], name
-        reply = json.loads(self.sdk.stdout.readline()); self.log.append({'owner_command':name,'reply':reply})
+        reply = json.loads(self.sdk.stdout.readline()); self.log.append({'owner_command':name,'reply':reply,
+            'elapsed_ms':round(1000*(time.monotonic()-began),3)})
+        if not reply['ok'] and allow_error:return reply
         assert reply['ok'], reply
         return reply['result']
+
+    def native_trace(self):
+        return [json.loads(line) for line in (self.root/'native-trace.jsonl').read_text().splitlines()]
+
+    def claimed_continuation(self, resource):
+        path = self.root/'vqro/operational/accounts.json'
+        if not path.exists():return None
+        journal = json.loads(path.read_text())
+        for entry in journal['entries'].values():
+            for claim in entry['value'].get('claims',{}).values():
+                for row in claim.get('continuations',{}).values():
+                    if row.get('resource')==resource and row.get('state')=='claimed':return row
+        return None
 
     def native_fixture(self, session):
         source = (REPO/'tests/fixtures/fake_pi.py').read_text()
@@ -56,8 +80,8 @@ class AccountAuto(E2E):
             ('"messageCount": len(accepted)', '"sessionFile": private_session, "messageCount": len(accepted)'),
             ('"stopReason": "error", "errorMessage": message', '"stopReason": "error", "timestamp":123456, "errorMessage": message'),
             ('trace_path = sys.argv[sys.argv.index("--trace-file") + 1] if "--trace-file" in sys.argv else None', 'trace_path = '+repr(str(self.root/'native-trace.jsonl'))),
-            ('elif kind == "get_commands":', 'elif kind == "get_commands":\n        reply(command,{"commands":[{"name":"vqro-account-quiesce","source":"extension"},{"name":"fixture-error","source":"extension"}]})\n        continue'),
-            ('message = command.get("message")', 'message = command.get("message")\n        if message == "/fixture-error":\n            reply(command); emit({"type":"agent_start"}); error_turn("You have hit your ChatGPT usage limit."); continue\n        if isinstance(message,str) and message.startswith("/vqro-account-quiesce "):\n            reply(command); sys.exit(0)'),
+            ('elif kind == "get_commands":', 'elif kind == "get_commands":\n        reply(command,{"commands":[{"name":"vqro-account-quiesce","source":"extension"},{"name":"fixture-error","source":"extension"},{"name":"fixture-startup-check","source":"extension"}]})\n        continue'),
+            ('message = command.get("message")', 'message = command.get("message")\n        if message == "/fixture-startup-check":\n            reply(command); continue\n        if message == "/fixture-error":\n            reply(command); emit({"type":"agent_start"}); error_turn("You have hit your ChatGPT usage limit."); continue\n        if isinstance(message,str) and message.startswith("/vqro-account-quiesce "):\n            reply(command); sys.exit(0)'),
         ]
         for old,new in changes:
             assert old in source, 'native RPC fixture shape changed: '+old
@@ -66,6 +90,10 @@ class AccountAuto(E2E):
             # Harness-only option belongs INSIDE the fake program, not the
             # configured native argv that fresh-work admission must validate.
             source = source.replace('import threading', 'import threading\nsys.argv.append("--error-queue-unknown")', 1)
+        if getattr(self,'startup_gates',False):
+            marker = 'reported_saved_session = None'
+            assert source.count(marker)==1
+            source = source.replace(marker,marker+'\nsys.argv += ["--saved-status-gate", '+repr(str(self.root/'saved-ready-'))+'+alias]')
         program = self.root/'pi-account-fixture'
         program.write_text('#!'+sys.executable+'\n'+source); program.chmod(0o700)
         return program
@@ -85,6 +113,7 @@ class AccountAuto(E2E):
                   if row.get('available')},'AUTO fixture commands')
         session = self.root/'sessions/native.jsonl'; sid = str(uuid.uuid4())
         session.write_text(json.dumps({'type':'session','version':3,'id':sid,'cwd':str(self.root/'work')})+'\n')
+        self.startup_gates = True
         native = self.native_fixture(session)
         a = {'id':'a','label':'Fixture A','runtime':'pi','kind':'subscription',
              'provider':'openai-codex','native_provider':'alias-a'}
@@ -116,6 +145,19 @@ class AccountAuto(E2E):
         record = copy.deepcopy(entries['doc/agent-restore/views/'+original]['value']); record['title'] = 'Account alias'
         self.set_entries({'view/account-alias':panel,'doc/agent-restore/views/account-alias':record,
             'layout/account-alias':{'view':'account-alias'}})
+        # Genuine bounded timeout: no matching positive observation, no native
+        # bytes. A later positive must not replay this expired owner attempt.
+        began = time.monotonic()
+        refused = self.effect('agents.command',{'resource':old,'name':'fixture-startup-check'},allow_error=True)
+        assert refused['ok'] is False and refused['kind']=='starting', refused
+        assert 'Pi was still starting' in refused['error'] and time.monotonic()-began >= .9, refused
+        assert not any(row.get('type')=='prompt' for row in self.native_trace())
+        # A separately authorized first dispatch must WAIT before writing, then
+        # succeed within its original bound when the exact positive arrives.
+        self.effect('agents.command',{'resource':old,'name':'fixture-startup-check'},
+            readiness_gate=self.root/'saved-ready-alias-a')
+        self.wait(lambda:self.resource(old)['data']['agent']['state']=='idle','startup-check preflight released')
+        assert [row['message'] for row in self.native_trace() if row.get('type')=='prompt']==['/fixture-startup-check'], 'expired input replayed'
         if unknown_queue:
             facts = self.resource(old)['data']['agent']
             sent = self.call('resource.invoke',{'resource':old,'op':'agent.send','args':{
@@ -130,6 +172,15 @@ class AccountAuto(E2E):
                   'AUTO account continuation',timeout=45)
         entries = self.snapshot()['entries']; new = entries['view/'+original]['value']['resource']
         target = self.resource(new)
+        # Read the REAL committed claim; never manufacture an authority record.
+        # The automatic continuation is in preflight while its resumed binding's
+        # positive observation is held. Metadata/readback and Rule-A rebind have
+        # already completed; releasing readiness, not retrying, admits this turn.
+        self.wait(lambda:self.claimed_continuation(new) and self.resource(new)['data']['agent']['state']=='unknown',
+            'automatic continuation waits for exact resumed readiness',timeout=5)
+        assert not any(row.get('type')=='prompt' and str(row.get('message','')).endswith(continuation)
+            for row in self.native_trace()), 'continuation reached native before positive readiness'
+        (self.root/'saved-ready-alias-b').write_text('ready\n')
         assert not self.call('resource.list',{'id':old})['resources'], 'old endpoint must really retire'
         assert target['incarnation'] and target['incarnation'] != source['incarnation'], (source,target)
         assert target['data']['agent']['account']['id'] == 'b', target
@@ -148,20 +199,20 @@ class AccountAuto(E2E):
             saved = entries['doc/agent-restore/views/'+view]['value']
             assert saved['resource']==new and saved['account']['account']=='b', saved
         assert not any('agents-'+new in views_in(row['value']) for key,row in entries.items() if key.startswith('layout/'))
-        def native_trace():
-            return [json.loads(line) for line in (self.root/'native-trace.jsonl').read_text().splitlines()]
-        self.wait(lambda:len([row for row in native_trace() if row.get('type')=='prompt'])>=3,
+        self.wait(lambda:len([row for row in self.native_trace() if row.get('type')=='prompt'])>=4,
                   'one new policy-authorized continuation')
-        trace = native_trace()
+        trace = self.native_trace()
         assert len({row['pid'] for row in trace if 'pid' in row}) == 2, trace
         prompts = [row['message'] for row in trace if row.get('type')=='prompt']
-        assert len(prompts)==3 and (prompts[0].endswith('fixture-usage-limit') if unknown_queue else prompts[0]=='/fixture-error') and prompts[1].startswith('/vqro-account-quiesce '), prompts
+        assert len(prompts)==4 and prompts[0]=='/fixture-startup-check' and (prompts[1].endswith('fixture-usage-limit') if unknown_queue else prompts[1]=='/fixture-error') and prompts[2].startswith('/vqro-account-quiesce '), prompts
         if unknown_queue:
             marker = next(i for i,row in enumerate(trace) if row.get('fixture_error_queue_unknown'))
             quiesce = next(i for i,row in enumerate(trace) if row.get('type')=='prompt' and row.get('message','').startswith('/vqro-account-quiesce '))
             reads = [row for row in trace[marker:quiesce] if row.get('type')=='get_state']
             assert len(reads)==1, ('one bounded positive observation before cutover',reads)
-        assert prompts[2].endswith(continuation) and prompts[2].count(continuation)==1,prompts
+        assert prompts[3].endswith(continuation) and prompts[3].count(continuation)==1,prompts
+        self.log.append({'startup_positive_gate':True,'first_command_waited':True,'resumed_continuation_waited':True,
+            'true_timeout_plain':True,'expired_input_replayed':False,'native_input_before_positive':False})
         self.log.append({'PASS':True,'case':'actual-bridge-AUTO-account-cutover','source':old,'successor':new,
             'source_incarnation':source['incarnation'],'successor_incarnation':target['incarnation'],
             'native_rpc_processes':2,'new_visible_continuations':1,'old_input_replayed':False,'owner_restart_click':False,
