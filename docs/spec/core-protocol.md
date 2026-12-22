@@ -1516,7 +1516,7 @@ load/pruning/forget/no-reconnect regression is `tests/e2e_herdr_drift.py`. No po
 
 | Method | Params | Result |
 |---|---|---|
-| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?` and execution qualification `execution?:{script?:bool}` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`, `execution`); `vqro.*` is reserved for the core |
+| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?`, `careful?` and execution qualification `execution?:{script?:bool}` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`, `execution`); `vqro.*` is reserved for the core |
 | `command.list` | omitted/null/empty for legacy inventory; opt-in `{paged:true, name?, extension?, prefix?, text?, after?, limit?, summary?}` (below) | legacy `commands` (lean rows); paged `commands`, `total`, `next_after` |
 | `command.invoke` | `name`, `args?`, `deadline_ms?`, `owner?` (expected registry owner), `interaction?:"script"|"interactive"`, `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
 
@@ -1550,6 +1550,8 @@ optional, contextual, or obtained through their existing no-argument popup/picke
 Extension-authored metadata is **descriptive**, not a competing argument validator:
 
 - `description`: string, at most **2048 UTF-8 bytes**.
+- `careful`: optional extension-authored impact warning, at most **512 UTF-8 bytes**. It is documentation,
+  not core risk classification, authorization, confirmation or an execution control.
 - `args_schema`: JSON Schema **object**, at most **8 KiB encoded JSON**, at most **16 nested containers**.
   Schema keywords and dialects remain opaque; authors may identify a dialect with `$schema`. Core never resolves
   references, fetches a schema URL, executes examples or applies schemas to `command.invoke` arguments.
@@ -1562,7 +1564,7 @@ Representation errors are `invalid`; size/depth/count bounds are `too_large`, be
 metadata is retained only in the command registry: it is **not** in snapshots, command events, registration replies
 or legacy `command.list` rows. Only opted-in detailed pages serve it out. Old extensions need not provide it; old
 clients keep their existing row shape. Older cores ignore the added registration fields. Python's
-`Extension.command(name, title, input=None, *, description=None, args_schema=None, examples=None)` exposes the same
+`Extension.command(name, title, input=None, *, description=None, args_schema=None, examples=None, execution=None, careful=None)` exposes the same
 optional fields without changing existing decorator calls.
 
 With `paged:true`, filters combine with AND:
@@ -1573,7 +1575,7 @@ With `paged:true`, filters combine with AND:
   Core/ordinary client commands can be discovered without this filter; returned `owner` remains actual attribution.
 - `text`: case-insensitive literal substring in name, title or description, even when summary output hides description.
 - `after`: exclusive command-name cursor. Results are ordered lexically by name; `limit` is **1..100**, default **20**.
-- `summary`: default **true** (lean rows). **false** adds any declared description/schema/examples; it never hides
+- `summary`: default **true** (lean rows). **false** adds any declared description/schema/examples/careful; it never hides
   existing owner, availability or input facts.
 
 Search filters `extension`/`prefix`/`text` are at most **256 UTF-8 bytes** each. Exact `name` and `after` are at most
@@ -1602,6 +1604,16 @@ non-BMP controls use JSON UTF-16 surrogate escapes and round-trip unchanged. Ret
 dynamic command names, use the same control escaping. Shell quoting is separate:
 pass serialized JSON as one argument using the caller's shell rules, or use a subprocess argument-vector API.
 `vqro --help` remains the offline CLI overview. Discovery never starts a core or invokes an effect.
+
+`vqro help <command> --text` opts into three short lines: purpose (description, otherwise title), named
+arguments from the authored schema's `properties`, and **one** example as a literal JSON argv array. It
+adds at most one `Careful:` line when that metadata is declared/nonblank. Missing argument/example metadata
+says **not declared**, never "no arguments". It does not infer required arguments or validate schemas.
+Purposes over 256 UTF-8 bytes, more than 12 names, names over 64 UTF-8 bytes and examples over 1024 escaped bytes are
+explicitly marked for full JSON help, not expanded into verbose output or replaced with guessed examples.
+Author text/control characters are escaped without creating extra physical lines. The final escaped output
+is checked against the same 32 KiB bound **before** printing. Ordinary `help` remains bounded JSON and
+retains complete schema/examples plus optional `careful`; no example/next is executed by either mode.
 
 `vqro.revert` accepts an omitted `txn` for default/latest selection. A supplied target must be an unsigned JSON
 integer; strings, floats, booleans, objects and explicit null are `invalid` before any undo selection or mutation,

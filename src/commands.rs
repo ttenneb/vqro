@@ -40,6 +40,8 @@ pub struct Metadata {
     #[serde(skip_serializing_if="Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if="Option::is_none")]
+    pub careful: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
     pub args_schema: Option<Value>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub examples: Option<Value>,
@@ -50,6 +52,9 @@ impl Metadata {
         let oversized = |why: &str| RpcError::new("too_large", format!("command {name}: {why}; registration not applied"));
         if self.description.as_ref().is_some_and(|v|v.len()>2048) {
             return Err(oversized("description exceeds 2048 UTF-8 bytes"));
+        }
+        if self.careful.as_ref().is_some_and(|value|value.len()>512) {
+            return Err(oversized("careful exceeds 512 UTF-8 bytes"));
         }
         if let Some(schema) = &self.args_schema {
             if !schema.is_object() { return Err(invalid("args_schema must be a JSON Schema object")); }
@@ -72,11 +77,12 @@ impl Metadata {
     }
     /// Separate retained charge; absent metadata keeps legacy budget arithmetic identical.
     pub fn bytes(&self) -> usize {
-        if self.description.is_none() && self.args_schema.is_none() && self.examples.is_none() && self.execution.is_none() { 0 }
+        if self.description.is_none() && self.careful.is_none() && self.args_schema.is_none() && self.examples.is_none() && self.execution.is_none() { 0 }
         else { limits::encoded_bytes(self) }
     }
     pub fn add_to(&self, row: &mut Value) {
         if let Some(description) = &self.description { row["description"] = json!(description); }
+        if let Some(careful) = &self.careful { row["careful"] = json!(careful); }
         if let Some(schema) = &self.args_schema { row["args_schema"] = schema.clone(); }
         if let Some(examples) = &self.examples { row["examples"] = examples.clone(); }
     }

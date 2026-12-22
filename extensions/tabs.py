@@ -267,6 +267,7 @@ CLOSE_CONFIRM = "tabs.close-confirm"
 @ext.command("tabs.close", "Close a tab and stop its programs (asks first while something is running; args: keep = "
              'close only, they keep running; closing the last tab opens a new shell). Example: {"keep":true,"context":{"layout":"main","tab_path":[1],"tab_index":0}}',
              execution={'script': True},
+             careful='Stops unshared programs after confirmation; closing a last tab opens a replacement shell, even with keep:true.',
              description='Select a current tab explicitly. keep:true leaves its programs running. Closing the last tab may open a new shell; do not run an example against real sessions unchanged.',
              args_schema={"type": "object", "description": "Ordinary close request; confirmation/cancellation has extension-owned UI fields.",
                           "properties": {"keep": {"type": "boolean"},

@@ -834,7 +834,14 @@ class Agents:
                                 ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
                                 ("table_page", self.table_page, "Page an in-pane agent table (args: group, direction)"),
                                 ("forget", self.forget, "Forget an unavailable agent's cached facts (its process is not touched)")]:
-            ext.command("agents."+name, title, **({'execution': {'script': True}} if name in ('send', 'delivery_status', 'show') else {}))(self.guarded(fn))
+            ext.command("agents."+name, title,
+                description='Send literal data only in a mode declared by the target agent; delivery lookup never resends.' if name == 'send' else None,
+                args_schema={'type':'object','properties':{key:{'type':'string'} for key in
+                    ('resource','mode','text','delivery')}} if name == 'send' else None,
+                examples=[{'args':{'resource':'r2','mode':'start','text':'Hello'},
+                           'description':'Illustrative: select an observed resource with declared start mode.'}] if name == 'send' else None,
+                careful='Requires an explicit mode in scripts; auto may refuse rather than open a chooser. Delivery lookup never resends.' if name == 'send' else None,
+                **({'execution': {'script': True}} if name in ('send', 'delivery_status', 'show') else {}))(self.guarded(fn))
         for op, title in EFFECTS.items():
             fn = self.answer if op == "answer" else lambda args, op=op: self.effect(op, args)
             ext.command("agents."+op, title, input="Message" if op in V0_MODE else None)(self.guarded(fn))

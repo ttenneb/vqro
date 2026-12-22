@@ -37,8 +37,13 @@ class AgentRestarts:
         self.admission_instance = uuid.uuid4().hex
         self.admission_revision = 0
         self.admission_dirty = False
-        ext.command('agents.restart', 'Restart agent…', execution={'script': True})(self.single)
-        ext.command('agents.restart_all', 'Restart all agents…', execution={'script': True})(self.prepare)
+        ext.command('agents.restart', 'Restart agent…', execution={'script': True},
+                    description='Request guarded restart of a selected agent in its existing panes.',
+                    args_schema={'type':'object','properties':{'resource':{'type':'string'},'context':{'type':'object'}}},
+                    examples=[{'args':{'resource':'r2'},'description':'Illustrative: use an observed resource.'}],
+                    careful='Requires protected human confirmation; earlier input is never replayed. Scripts refuse before reservations.')(self.single)
+        ext.command('agents.restart_all', 'Restart all agents…', execution={'script': True},
+                    careful='Selects all reported agents; protected checks may skip targets. Scripts refuse before reservations.')(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
         ext.command('agents.restart.account', 'Preview this idle Pi restart with a registered subscription alias')(self.select_account)
         ext.command('agents.restart.confirm_idle', 'Restart this one agent on my human idle confirmation')(self.confirm_idle)

@@ -47,6 +47,32 @@ async fn metadata_is_detailed_only_and_replacement_clears_it() {
 }
 
 #[tokio::test]
+async fn careful_is_bounded_detailed_only_and_replacement_clears_it() {
+    let (_root, core, peer) = fixture().await;
+    let careful = "é".repeat(256);
+    let lean = peer.call("command.register",json!({"name":"fixture.careful","careful":careful})).await.unwrap();
+    assert!(lean.get("careful").is_none());
+    assert!(core.lock().unwrap().commands["fixture.careful"].metadata.bytes()>512, "careful-only metadata is charged");
+    let detail = peer.call("command.list",json!({"paged":true,"name":"fixture.careful","summary":false})).await.unwrap();
+    assert_eq!(detail["commands"][0]["careful"],careful);
+    for method in ["workspace.snapshot","command.list"] {
+        let result = peer.call(method,Value::Null).await.unwrap();
+        let row = result["commands"].as_array().unwrap().iter().find(|row|row["name"]=="fixture.careful").unwrap();
+        assert!(row.get("careful").is_none());
+    }
+    let error = peer.call("command.register",json!({"name":"fixture.careful","careful":"é".repeat(257)})).await.unwrap_err();
+    assert_eq!(error.kind(),"too_large");
+    let unchanged = peer.call("command.list",json!({"paged":true,"name":"fixture.careful","summary":false})).await.unwrap();
+    assert_eq!(unchanged["commands"][0]["careful"],careful);
+    let error = peer.call("command.register",json!({"name":"fixture.careful","careful":true})).await.unwrap_err();
+    assert_eq!(error.kind(),"invalid");
+    peer.call("command.register",json!({"name":"fixture.careful"})).await.unwrap();
+    let detail = peer.call("command.list",json!({"paged":true,"name":"fixture.careful","summary":false})).await.unwrap();
+    assert!(detail["commands"][0].get("careful").is_none());
+    server::shutdown(&core).await;
+}
+
+#[tokio::test]
 async fn captured_inventory_keeps_its_immutable_declaration_observation_cut() {
     let (_root, core, peer) = fixture().await;
     peer.call("command.register",declaration("fixture.show")).await.unwrap();

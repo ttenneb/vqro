@@ -786,11 +786,12 @@ class Extension:
 
     # -- setup --------------------------------------------------------------------------------
 
-    def command(self, name, title, input=None, *, description=None, args_schema=None, examples=None, execution=None):
+    def command(self, name, title, input=None, *, description=None, args_schema=None, examples=None, execution=None, careful=None):
         """Register a command; input hints palettes, optional metadata describes discovery.
 
         args_schema is a descriptive JSON Schema object, not a core argument validator.
         examples is a list of {args: object, description?: string}, never shell fragments.
+        careful is one optional short impact warning (at most 512 UTF-8 bytes), not core policy.
         execution={'script': True} qualifies a handler that never opens script choosers.
         That qualification is lean discovery data; descriptive metadata is detailed-only.
         The core bounds each field and the registering extension's total metadata.
@@ -803,7 +804,7 @@ class Extension:
             if not hasattr(self, "command_metadata"):
                 self.command_metadata = {}
             self.command_metadata[name] = {key: value for key, value in (
-                ("description", description), ("args_schema", args_schema), ("examples", examples), ("execution", execution))
+                ("description", description), ("args_schema", args_schema), ("examples", examples), ("execution", execution), ("careful", careful))
                 if value is not None}
             return fn
         return deco

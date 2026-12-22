@@ -37,7 +37,11 @@ tabs), `,` settings, `:` all commands, `u` undo,
 screen) and more. The [Extensions guide](docs/extensions.md) covers the searchable catalogue, detail/actions and static manifests.
 Agents and scripts drive the same primitives with `vqro call <method> '<json>'` and
 `vqro run <command> '<json args>'`. Discover a bounded page with `vqro commands --prefix tabs.` or inspect
-extension-authored arguments with `vqro help tabs.close` ([discovery and quoting](docs/recipes/command-discovery.md)).
+extension-authored arguments with `vqro help tabs.close`; add `--text` for short purpose/args/example/impact help
+([discovery and quoting](docs/recipes/command-discovery.md)). `run` and `call command.invoke` explicitly use script
+interaction: required choices and unsupported old cores/handlers refuse before dispatch. The named
+`--legacy-interaction` path accepts the former chooser behavior without script safety claims. Errors give one
+display-only `next:` action (`run --json` preserves the structured error); nothing resends an uncertain effect.
 Start with the checked [identity/inbox recipe](docs/recipes/agent-identity-inbox.md)
 and [assigned-work report/ACK recipe](docs/recipes/assigned-work-report.md); idle or own-pane final text is not a return report.
 **Restart agent…** is in the agent pane menu and palette; **Restart all agents…** is in the palette and Settings → Agents.

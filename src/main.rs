@@ -88,8 +88,13 @@ enum Cmd {
         #[arg(long)]
         details: bool,
     },
-    /// Show extension-authored command help as JSON (not shell command strings).
-    Help { name: String },
+    /// Show extension-authored command help (JSON by default; never invokes a command).
+    Help {
+        name: String,
+        /// Short purpose, argument names, one literal argv example and an optional Careful line.
+        #[arg(long)]
+        text: bool,
+    },
 }
 
 #[tokio::main]
@@ -169,7 +174,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             let page = command_page(query).await?;
             print_discovery(&page)
         }
-        Cmd::Help { name } => command_help(&name).await,
+        Cmd::Help { name, text } => command_help(&name, text).await,
     }
 }
 
@@ -338,16 +343,61 @@ fn print_discovery(value: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn command_help(name: &str) -> Result<()> {
+fn text_help(name: &str, row: &Value) -> Result<String> {
+    fn short_doc(text: &str) -> String {
+        let mut end = text.len().min(256);
+        while !text.is_char_boundary(end) { end -= 1; }
+        let mut text_out = escape_terminal_controls(&text[..end]);
+        if end < text.len() { text_out.push_str("… (see JSON help)"); }
+        text_out
+    }
+    let summary = row["description"].as_str().filter(|value|!value.trim().is_empty())
+        .or_else(||row["title"].as_str().filter(|value|!value.trim().is_empty()))
+        .unwrap_or("Documentation not declared.");
+    let args = if let Some(properties) = row["args_schema"]["properties"].as_object().filter(|fields|!fields.is_empty()) {
+        let mut keys: Vec<_> = properties.keys().collect(); keys.sort_unstable();
+        let mut names = Vec::new();
+        for key in keys.iter().take(12) {
+            let name = if key.len()>64 { "<long argument name; see JSON help>".into() }
+                else if key.bytes().all(|byte|byte.is_ascii_alphanumeric() || byte==b'_') && !key.is_empty() { (*key).clone() }
+                else { serde_json::to_string(key)? };
+            names.push(escape_terminal_controls(&name));
+        }
+        if keys.len()>12 { names.push(format!("… (+{} more; see JSON help)",keys.len()-12)); }
+        names.join(", ")
+    } else { "not declared".into() };
+    let example = if let Some(args) = row["examples"].as_array().and_then(|rows|rows.first())
+        .and_then(|example|example.get("args")).filter(|args|args.is_object()) {
+        let argv = serde_json::json!(["vqro","run",name,serde_json::to_string(args)?]);
+        let literal = escape_terminal_controls(&serde_json::to_string(&argv)?);
+        if literal.len()>1024 { "Example: declared example is large; see JSON help".to_owned() }
+        else { format!("Example (argv): {literal}") }
+    } else { "Example: not declared".into() };
+    let mut lines = vec![format!("{} — {}",escape_terminal_controls(name),short_doc(summary)), format!("Args: {args}"), example];
+    if let Some(careful) = row["careful"].as_str().filter(|value|!value.trim().is_empty()) {
+        lines.push(format!("Careful: {}",escape_terminal_controls(careful)));
+    }
+    let text = lines.join("\n");
+    if text.len().saturating_add(1)>vqro::commands::PAGE_BYTES {
+        bail!(vqro::rpc::RpcError::new("too_large", "text help output exceeds 32 KiB; use JSON help"));
+    }
+    Ok(text)
+}
+
+async fn command_help(name: &str, text: bool) -> Result<()> {
     let page = command_page(serde_json::json!({"paged":true,"name":name,"summary":false,"limit":1})).await?;
     let rows = page["commands"].as_array().expect("validated page");
     let Some(row) = rows.first() else { bail!(vqro::rpc::RpcError::new("not_found", format!("no registered command {name}"))); };
     if rows.len()!=1 || row["name"]!=name || page["total"]!=1 || !page["next_after"].is_null() {
         bail!(vqro::rpc::RpcError::new("unsupported", "core did not return exact paged command discovery; help not printed"));
     }
+    if text {
+        writeln!(std::io::stdout(), "{}", text_help(name,row)?)?;
+        return Ok(());
+    }
     let output = serde_json::json!({
         "name":name,"summary":row["title"],"owner":row["owner"],"available":row["available"],
-        "description":row["description"],"args_schema":row["args_schema"],"execution":row["execution"],
+        "description":row["description"],"args_schema":row["args_schema"],"execution":row["execution"],"careful":row["careful"],
         "examples":row.get("examples").cloned().unwrap_or_else(||serde_json::json!([])),
         "metadata_notice":"Optional metadata not declared is null/empty, not evidence that a command needs no arguments. Extensions own argument validation.",
         "usage":["vqro","run",name,"<JSON args>"],

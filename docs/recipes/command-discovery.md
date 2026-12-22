@@ -26,6 +26,7 @@ be `conflict`.
 vqro commands --prefix tabs. --limit 10
 vqro commands --extension tabs --text close --details
 vqro help tabs.close
+vqro help workspaces.add --text
 vqro help workspaces.switch
 ```
 
@@ -39,7 +40,7 @@ registering extension, not a command-name prefix.
 
 Summary pages retain names, titles, owner, availability and input hints. `--details`
 and per-command help additionally show extension-authored description, JSON args
-schema and examples, when declared. `tabs.close` and `workspaces.switch` provide
+schema, examples and an optional `careful` warning, when declared. `tabs.close` and `workspaces.switch` provide
 structured versions of their existing checked trial examples. Metadata is optional:
 null/empty in help means **not declared**, not that no arguments are needed. The
 extension still validates its own arguments; schemas are descriptive and are never
@@ -47,9 +48,27 @@ fetched, resolved or executed by discovery. A row that cannot fit is an explicit
 `too_large` error, not a shortened example. Older cores without paging support are
 refused rather than silently returning an unfiltered inventory.
 
-The CLI's help response includes a `usage` argument vector and raw JSON `examples`.
-Do not concatenate them into an executable shell string. Only run an example after
+Default help remains JSON, with a `usage` argument vector and raw JSON `examples`.
+`help <command> --text` is the short view: purpose, declared argument names, one literal
+argv example, and at most one `Careful:` line. Missing metadata says `not declared`;
+large documentation points back to full JSON help. The text example is still an
+argument vector, never a shell command to evaluate.
+Do not concatenate these values into an executable shell string. Only run an example after
 substituting your actual observed selection and checking its effects.
+
+## Strict script invocation
+
+`vqro run` and `vqro call command.invoke` select explicit script interaction regardless
+of TTY or layout context. Old cores or undeclared handlers refuse **before dispatch**;
+required chooser/confirmation paths return structured refusals rather than popups.
+Use the explicitly named `--legacy-interaction` compatibility flag only when accepting
+the former chooser behavior and its lack of script safety guarantees. Other raw calls
+remain ordinary recovery/diagnostic primitives.
+
+An error has one message line and one display-only `next:` line. `run --json` instead
+returns one structured error object to stderr, nonzero exit and no stdout. Next actions
+are never executed. Indeterminate effects require inspection of the original delivery,
+not resending. Successful command JSON is unchanged.
 
 ## JSON arguments and shell quoting are separate
 

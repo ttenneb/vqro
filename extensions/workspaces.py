@@ -491,7 +491,12 @@ def refuse_listed_worktree(path, items):
 
 
 @ext.command("workspaces.add", 'Add a workspace folder, creating one level if missing; refuses paths already listed as a repo worktree: open them from there (args: text or path). Example: {"path":"./project"}',
-             input="Folder path, or a new folder name", execution={'script': True})
+             input="Folder path, or a new folder name", execution={'script': True},
+             description='Add a folder; listed repositories already include their Git worktrees.',
+             args_schema={'type':'object','properties':{'path':{'type':'string'},'text':{'type':'string'}},
+                          'anyOf':[{'required':['path']},{'required':['text']}]},
+             examples=[{'args':{'path':'./project'}}],
+             careful='Creates one missing directory level; already listed Git worktrees are refused.')
 def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
     if not raw:
@@ -552,7 +557,11 @@ REMOVE_CONFIRM = "workspaces.remove-confirm"
 
 @ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, only_this:true to unregister only; scope-fenced confirm:true for worktree layout removal; files and running programs untouched)",
              execution={'script': True},
-             description='only_this removes just the listing, retaining all layouts, views and programs. Ordinary removal uses the existing owned-layout plan and discloses broader scope before confirmation.')
+             description='Remove a listing and only unshared tabs; only_this retains every layout, view and program.',
+             args_schema={'type':'object','properties':{'path':{'type':'string'},'only_this':{'type':'boolean'},
+                          'confirm':{'type':'boolean'},'_remove_guard':{'type':'object'}},'required':['path']},
+             examples=[{'args':{'path':'./project','only_this':True}}],
+             careful='Ordinary removal may drop unshared tabs; programs keep running. only_this unregisters just the listing.')
 def remove(args):
     if args.get("cancel"):
         return {"client": {"close": True}}
@@ -625,7 +634,11 @@ def remove(args):
     return ext.retrying(attempt)
 
 
-@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}', execution={'script': True})
+@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}',
+             execution={'script': True}, description='Switch focus to a workspace folder.',
+             args_schema={'type':'object','properties':{'path':{'type':'string'}},'required':['path']},
+             examples=[{'args':{'path':'./project'}}],
+             careful='Changes focus; may open a shell when materializing missing tabs.')
 def open_workspace(args):
     path = norm(required_string(args, "path"))
     if not os.path.isdir(path):

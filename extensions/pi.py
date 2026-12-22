@@ -86,6 +86,11 @@ class Pi:
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None,
                 execution={'script': True} if name == 'new' else None,
+                args_schema={'type':'object','properties':{**{key:{'type':'string'} for key in
+                    ('runtime','cwd','model','thinking','account')}, 'placement':{'type':'object'},
+                    'context':{'type':'object'}, 'fresh':{'type':'boolean'}}} if name == 'new' else None,
+                examples=[{'args':{'runtime':'pi','account':'normal'},'description':'Illustrative: use an actual configured runtime name.'}] if name == 'new' else None,
+                careful='Required runtime/account choices refuse before launch; model overrides never change a pinned provider. No prompt is sent.' if name == 'new' else None,
                 description=('In script interaction, runtime/account choices require explicit args; layout context never enables a chooser. Errors carry choices and configured models/providers in data. '
                     'Model overrides never change a pinned provider. To wait for the agent you launch, end your turn: its settled notice wakes you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))

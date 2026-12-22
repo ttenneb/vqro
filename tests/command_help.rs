@@ -90,6 +90,55 @@ async fn discovery_checks_output_bound_after_unicode_escaping() {
 }
 
 #[tokio::test]
+async fn text_help_is_short_literal_and_careful_is_optional_while_json_stays_default() {
+    let args = json!({"text":"It's $HOME; `literal`\n雪"});
+    let row = json!({"name":"fixture.show","title":"Show","owner":"ext:fixture","available":true,
+        "description":"Show one literal message.","args_schema":{"type":"object","properties":{"text":{"type":"string"}}},
+        "examples":[{"args":args},{"args":{"text":"not printed"}}],"careful":"May change focus.\nNever auto resend."});
+    let query = json!({"paged":true,"name":"fixture.show","summary":false,"limit":1});
+    let page = json!({"commands":[row],"total":1,"next_after":null});
+    let output = cli(&["help","fixture.show","--text"],page.clone(),query.clone()).await;
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr)); assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap(); let lines:Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(),4); assert_eq!(lines[0],"fixture.show — Show one literal message.");
+    assert_eq!(lines[1],"Args: text");
+    let argv:Value = serde_json::from_str(lines[2].strip_prefix("Example (argv): ").unwrap()).unwrap();
+    assert_eq!(argv[0],"vqro"); assert_eq!(argv[1],"run"); assert_eq!(argv[2],"fixture.show");
+    assert_eq!(serde_json::from_str::<Value>(argv[3].as_str().unwrap()).unwrap(),args);
+    assert_eq!(lines[3],"Careful: May change focus.\\u000aNever auto resend.");
+    assert!(!text.contains("not printed"));
+    let output = cli(&["help","fixture.show"],page,query).await;
+    let help:Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(help["careful"],"May change focus.\nNever auto resend.");
+    assert_eq!(help["examples"].as_array().unwrap().len(),2);
+}
+
+#[tokio::test]
+async fn text_help_names_missing_metadata_and_escapes_control_characters() {
+    let query = json!({"paged":true,"name":"plain","summary":false,"limit":1});
+    let output = cli(&["help","plain","--text"],json!({"commands":[{"name":"plain","title":"Plain","owner":"core","available":true}],"total":1,"next_after":null}),query.clone()).await;
+    assert!(output.status.success()); let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text,"plain — Plain\nArgs: not declared\nExample: not declared\n");
+    let controls = "\u{0085}\u{202e}\u{2028}\u{2029}\u{e0001}";
+    let output = cli(&["help","plain","--text"],json!({"commands":[{"name":"plain","title":controls,"careful":controls,"examples":[{"args":{"text":controls}}]}],"total":1,"next_after":null}),query).await;
+    assert!(output.status.success()); let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(),4);
+    for literal in controls.chars() { assert!(!text.contains(literal)); }
+    assert!(text.contains("\\u0085\\u202e\\u2028\\u2029\\udb40\\udc01"));
+}
+
+#[tokio::test]
+async fn text_help_does_not_expand_large_metadata_into_verbose_output() {
+    let row = json!({"name":"large","title":"Large","description":"x".repeat(2048),
+        "args_schema":{"properties":(0..20).map(|i|(format!("arg{i:02}"),json!({}))).collect::<serde_json::Map<_,_>>()},
+        "examples":[{"args":{"text":"x".repeat(4096)}}]});
+    let output = cli(&["help","large","--text"],json!({"commands":[row],"total":1,"next_after":null}),
+        json!({"paged":true,"name":"large","summary":false,"limit":1})).await;
+    assert!(output.status.success()); let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(),3); assert!(text.len()<1024); assert!(text.contains("see JSON help"));
+}
+
+#[tokio::test]
 async fn help_rejects_oversized_discovery_output_before_printing() {
     let output=cli(&["help","plain"],json!({"commands":[{"name":"plain","title":"x".repeat(33*1024)}],"total":1,"next_after":null}),
         json!({"paged":true,"name":"plain","summary":false,"limit":1})).await;

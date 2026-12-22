@@ -18,6 +18,19 @@ class CommandMetadata(unittest.TestCase):
         ext.vqro = SimpleNamespace(call=lambda method, params: calls.append((method, params)))
         return ext, calls
 
+    def test_optional_careful_uses_existing_registration_and_replacement_clears_it(self):
+        ext, calls = self.extension()
+        ext.command('careful', 'Careful', careful='Changes focus; may open a shell.')(lambda _: None)
+        with patch('vqro_ext.threading.Event'):
+            ext.run()
+        self.assertEqual(calls[0], ('command.register', {'name':'careful','title':'Careful',
+            'careful':'Changes focus; may open a shell.'}))
+        calls.clear()
+        ext.command('careful', 'Replaced')(lambda _: None)
+        with patch('vqro_ext.threading.Event'):
+            ext.run()
+        self.assertNotIn('careful', calls[0][1])
+
     def test_optional_metadata_is_registered_as_json_not_shell_strings(self):
         ext, calls = self.extension()
         schema = {"type": "object", "properties": {"text": {"type": "string"}}}
