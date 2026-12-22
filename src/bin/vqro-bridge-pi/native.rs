@@ -131,6 +131,7 @@ impl Native {
         if result.is_err(){token.cancel_before_write();}result
     }
     pub fn submit(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,false)}
+    #[cfg_attr(test,allow(dead_code))] // Production timed dispatch uses this; independent path fixtures omit diagnostics.
     pub fn submit_timed(&self,command:&str,args:Value,deadline:tokio::time::Instant)->Result<Ticket,Error>{self.submit_checked(command,args,deadline,true)}
     pub async fn call(&self,command:&str,args:Value,timeout:std::time::Duration)->Result<Reply,Error>{
         let mut ticket=self.submit(command,args,tokio::time::Instant::now()+timeout)?;
