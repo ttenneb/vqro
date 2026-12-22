@@ -78,6 +78,8 @@ class Core:
 
     def fresh(self): pass
     command = vqro_ext.Extension.command
+    script_mode = vqro_ext.Extension.script_mode
+    refuse = vqro_ext.Extension.refuse
     def on_event(self, fn): return fn
     def publish(self, view, content): self.live[view] = copy.deepcopy(content)
     def notify(self, *_): pass

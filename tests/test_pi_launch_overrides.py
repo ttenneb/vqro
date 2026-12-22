@@ -80,7 +80,7 @@ class PiOverrideTests(unittest.TestCase):
     def test_pi_new_discovery_explains_script_selection_and_settled_notices(self):
         core = FakeCore(); pi.Pi(core)
         help_text = core.command_metadata['pi.new']['description']
-        for text in ('context.layout', 'pinned provider', 'end your turn',
+        for text in ('script interaction', 'layout context never enables a chooser', 'pinned provider', 'end your turn',
                      'docs/recipes/automatic-parent-notices.md', 'do not poll'):
             self.assertIn(text, help_text)
 
@@ -124,13 +124,16 @@ class PiOverrideTests(unittest.TestCase):
             {'name':'opus','argv':['pi1','--provider','anthropic','--model','opus']},
             {'name':'cheap test','argv':['pi1','--provider=openai-codex','--model=gpt-6-luna']},
             {'name':'native defaults','argv':['pi1']} ]}}], 'fixture')
-        for context in (None, {}, {'layout':''}, {'layout':True}, {'layout':7}):
+        core._command_context.interaction = 'script'
+        for context in (None, {}, {'layout':''}, {'layout':True}, {'layout':7}, {'layout':'main'}):
             args = {'model':'gpt-6-luna'}
             if context is not None: args['context'] = context
             with self.assertRaises(VqroError) as error:
                 app.new(args)
             self.assertEqual(error.exception.kind, 'invalid')
-            self.assertEqual(str(error.exception), 'runtime required — next: {"runtime": "opus"}')
+            self.assertEqual(str(error.exception), 'pi.new: runtime required; nothing launched.')
+            self.assertEqual(error.exception.data['outcome'], 'rejected')
+            self.assertEqual(json.loads(error.exception.data['next']['text']), {'runtime':'opus'})
             self.assertEqual(error.exception.data['runtimes'], [
                 {'name':'opus','provider':'anthropic','model':'opus'},
                 {'name':'cheap test','provider':'openai-codex','model':'gpt-6-luna'},
@@ -188,14 +191,16 @@ class PiOverrideTests(unittest.TestCase):
 
     def test_script_explicit_runtime_account_choice_errors_without_publication_or_writes(self):
         core, app = self.account_fixture()
+        core._command_context.interaction = 'script'
         before = copy.deepcopy((core.entries, core.live, core.transactions))
         with self.assertRaises(VqroError) as error:
             app.new({'runtime':'opus'})
         self.assertEqual(error.exception.kind, 'invalid')
         message = str(error.exception)
         self.assertEqual(len(message.splitlines()), 1)
-        self.assertEqual(message.count('next:'), 1)
-        self.assertEqual(json.loads(message.split('next: ',1)[1]), {'runtime':'opus','account':'normal'})
+        self.assertEqual(message, 'pi.new: account required; nothing launched.')
+        self.assertEqual(error.exception.data['outcome'], 'rejected')
+        self.assertEqual(json.loads(error.exception.data['next']['text']), {'runtime':'opus','account':'normal'})
         self.assertEqual([row['account'] for row in error.exception.data['accounts']], ['normal','a'])
         self.assertEqual((core.entries, core.live, core.transactions), before)
         self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))

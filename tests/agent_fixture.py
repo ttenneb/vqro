@@ -91,6 +91,8 @@ class FakeCore:
         return fn()
 
     command = Extension.command
+    script_mode = Extension.script_mode
+    refuse = Extension.refuse
 
     on_snapshot = Extension.on_snapshot
 

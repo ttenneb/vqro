@@ -18,7 +18,8 @@ class AutomaticNotices:
         self.receipts_error = None
         self.last_publication, self.publish_failed = None, False
         for name in ('setup', 'toggle'):
-            self.ext.command('agent-notices.' + name, 'Parent runtime notices: ' + name)(getattr(self, name))
+            self.ext.command('agent-notices.' + name, 'Parent runtime notices: ' + name,
+                             **({'execution': {'script': True}} if name == 'setup' else {}))(getattr(self, name))
 
     def own_invoke(self, name, args):
         # Same mechanism as CoordinationService.rpc: deliberately act as this

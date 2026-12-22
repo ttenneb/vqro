@@ -37,8 +37,8 @@ class AgentRestarts:
         self.admission_instance = uuid.uuid4().hex
         self.admission_revision = 0
         self.admission_dirty = False
-        ext.command('agents.restart', 'Restart agent…')(self.single)
-        ext.command('agents.restart_all', 'Restart all agents…')(self.prepare)
+        ext.command('agents.restart', 'Restart agent…', execution={'script': True})(self.single)
+        ext.command('agents.restart_all', 'Restart all agents…', execution={'script': True})(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
         ext.command('agents.restart.account', 'Preview this idle Pi restart with a registered subscription alias')(self.select_account)
         ext.command('agents.restart.confirm_idle', 'Restart this one agent on my human idle confirmation')(self.confirm_idle)
@@ -46,7 +46,7 @@ class AgentRestarts:
         ext.command('agents.restart.report', 'Show the per-agent restart report')(self.report)
         ext.command('agents.restart.finish', 'Finish an observed delayed restart in its original pane')(self.finish)
         ext.command('agents.restart.move_inbox', 'Move pending inbox messages to a restarted agent')(self.move_inbox)
-        ext.command('agents.restart.admission', 'Manage bounded owned-send admission and the exact Pi restart cut')(self.admission)
+        ext.command('agents.restart.admission', 'Manage bounded owned-send admission and the exact Pi restart cut', execution={'script': True})(self.admission)
         ext.contribute({
             'view/agents-restart-confirm': {'kind': 'panel', 'title': 'Restart agents', 'items': []},
             'view/agents-restart-details': {'kind': 'panel', 'title': 'Restart details', 'items': []},
@@ -155,6 +155,14 @@ class AgentRestarts:
                      and (not args.get('resource') or row['id'] == args['resource'])]
         if len(resources) > LIMIT:
             raise VqroError('More than 128 agents; select an agent individually. Nothing restarted.', 'too_large')
+        if self.ext.script_mode():
+            ids = ', '.join(label(row['id'], 64) for row in sorted(resources, key=lambda row: row['id'])[:8])
+            if len(resources) > 8:
+                ids += ', …'
+            self.ext.refuse(f'agents.restart: would stop and resume {len(resources)} agent(s)' + (f' ({ids})' if ids else '')
+                            + '; human confirmation required; nothing restarted.',
+                            'open Restart agent… in the agent pane; Cancel is selected',
+                            argv=['vqro', 'help', 'agents.restart'])
         rows = []
         for resource in sorted(resources, key=lambda row: row['id']):
             rid = resource['id']

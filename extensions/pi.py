@@ -54,7 +54,7 @@ def runtime_choices(options):
             for row in options]
 
 
-def check_model_provider(argv, requested, options, runtime):
+def check_model_provider(argv, requested, options, runtime, *, script=False):
     """Refuse evidenced conflicts; unknown selectors still belong to native Pi."""
     provider = native_selection(argv).get('provider')
     model = requested.get('model')
@@ -72,8 +72,9 @@ def check_model_provider(argv, requested, options, runtime):
         else:
             message = 'model provider conflicts with runtime ' + json.dumps(runtime['name'])
             alternative = {'runtime': runtime['name']}  # keep its configured model, do not guess a new provider
-        raise VqroError(message + ' — next: ' + json.dumps(alternative), 'conflict',
-            data={'runtimes': runtime_choices(options), 'model': model, 'provider': provider})
+        raise VqroError(message + ('; nothing launched.' if script else ' — next: ' + json.dumps(alternative)), 'conflict',
+            data={'kind': 'conflict', 'outcome': 'rejected', 'runtimes': runtime_choices(options), 'model': model, 'provider': provider,
+                  'next': {'text': json.dumps(alternative), 'argv': ['vqro', 'run', 'pi.new', json.dumps(alternative)]}})
 
 
 class Pi:
@@ -84,7 +85,8 @@ class Pi:
         for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.exit", self.resume_exit, "Read the existing account attempt's observed native exit; never infer or replay"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None,
-                description=('Without context.layout, runtime/account choices require explicit args; errors carry choices and configured models/providers in data. '
+                execution={'script': True} if name == 'new' else None,
+                description=('In script interaction, runtime/account choices require explicit args; layout context never enables a chooser. Errors carry choices and configured models/providers in data. '
                     'Model overrides never change a pinned provider. To wait for the agent you launch, end your turn: its settled notice wakes you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
         def initialize():
@@ -114,7 +116,8 @@ class Pi:
             try:
                 return fn(args)
             except VqroError as error:
-                self.ext.notify(label(f"Pi: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
+                if not self.ext.script_mode():
+                    self.ext.notify(label(f"Pi: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
                 raise
         return command
 
@@ -126,11 +129,11 @@ class Pi:
         selected = args.get("runtime") or args.get("value")
         cwd = launch_cwd(self.ext, args)
         if selected is None and len(options) > 1:
-            # UI convention only, not authentication: scripts may also supply placement context.
-            context = args.get('context') or {}
-            if not isinstance(context.get('layout'), str) or not context['layout']:
-                raise VqroError('runtime required — next: ' + json.dumps({'runtime': options[0]['name']}), 'invalid',
-                    data={'runtimes': runtime_choices(options)})
+            if self.ext.script_mode():
+                alternative = {'runtime': options[0]['name']}
+                self.ext.refuse('pi.new: runtime required; nothing launched.', json.dumps(alternative),
+                                argv=['vqro', 'run', 'pi.new', json.dumps(alternative)],
+                                runtimes=runtime_choices(options))
             self.ext.publish("pi-runtimes", {"title": "New Pi agent: runtime", "requires": ["menu"], "items": [
                 {"text": label(r["name"]), "description": label(" ".join(r["argv"])), "command": "pi.new",
                  "args": dict(forwarded(args), runtime=r['name'], **({'cwd': cwd} if cwd else {}))} for r in options]})
@@ -140,16 +143,15 @@ class Pi:
             raise VqroError("configured runtime not found", "invalid")
         if args.get('fresh') is True: require_fresh('pi', runtime['argv'])
         # Configuration-proven conflicts precede account policy reads/selection entirely.
-        check_model_provider(runtime['argv'], requested, options, runtime)
+        check_model_provider(runtime['argv'], requested, options, runtime, script=self.ext.script_mode())
         native_argv = None
         def admit_account(account):
             nonlocal native_argv
             bound_argv = provider_argv(runtime['argv'], account)
-            check_model_provider(bound_argv, requested, options, runtime)
+            check_model_provider(bound_argv, requested, options, runtime, script=self.ext.script_mode())
             native_argv = pi_launch_argv(bound_argv, requested)
-        context = args.get('context') or {}
         account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new',
-            before_select=admit_account, allow_popup=isinstance(context.get('layout'), str) and bool(context['layout']))
+            before_select=admit_account, allow_popup=not self.ext.script_mode())
         if popup: return popup
         assert native_argv is not None  # all successful selection paths completed read-only admission
         launcher = runtime.get("bridge_argv", default_bridge())

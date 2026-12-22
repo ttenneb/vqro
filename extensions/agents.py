@@ -803,7 +803,7 @@ class Agents:
         self.tier1_lock = threading.Lock()
         self.tier1_dirty = self.tier1_publishing = False
         ext.command("agents.status", "Report a tier-1 agent's state for its terminal (args: terminal, app, state, seq, facts?)")(self.report_status)
-        ext.command("agents.context", 'Read your bound identity and all evidenced resource/view/layout associations (read-only). Example: {}')(lambda args: agent_context.query(ext))
+        ext.command("agents.context", 'Read your bound identity and all evidenced resource/view/layout associations (read-only). Example: {}', execution={'script': True})(lambda args: agent_context.query(ext))
         from agent_launch_wait import finish, remember
         remember(ext)
         ext.command('agents.finish_launch', 'Finish an observed launch under your authority (host); never spawn or send a prompt')(lambda args: finish(ext, args))
@@ -814,7 +814,7 @@ class Agents:
                                 ("config", self.settings, "Agent settings and commands (popup)"),
                                 ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
-                                ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?, delivery?; delivery looks up an existing send, never resends; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
+                                ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?, delivery?; delivery looks up an existing send, never resends; scripts require explicit mode; auto never opens a script chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
                                 ("delivery_status", self.delivery_status, "Read your own retained delivery status, or any as workspace owner, without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
@@ -834,7 +834,7 @@ class Agents:
                                 ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
                                 ("table_page", self.table_page, "Page an in-pane agent table (args: group, direction)"),
                                 ("forget", self.forget, "Forget an unavailable agent's cached facts (its process is not touched)")]:
-            ext.command("agents."+name, title)(self.guarded(fn))
+            ext.command("agents."+name, title, **({'execution': {'script': True}} if name in ('send', 'delivery_status', 'show') else {}))(self.guarded(fn))
         for op, title in EFFECTS.items():
             fn = self.answer if op == "answer" else lambda args, op=op: self.effect(op, args)
             ext.command("agents."+op, title, input="Message" if op in V0_MODE else None)(self.guarded(fn))
@@ -2040,7 +2040,7 @@ class Agents:
             try:
                 return fn(args)
             except VqroError as error:
-                if not (error.data or {}).get('queue_entry'):
+                if not self.ext.script_mode() and not (error.data or {}).get('queue_entry'):
                     self.optional_notice(label(f"Agents: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
                 raise
         return command
@@ -2084,6 +2084,8 @@ class Agents:
         return resource
 
     def show(self, args):
+        from vqro_placement import prepare
+        args = prepare(self.ext, args)  # refuse script popup placement before declaring/publishing views
         self.ext.fresh()
         r = self.agent(args, inspect=True)
         c = self.conversations.get(r["id"])
@@ -3126,6 +3128,13 @@ class Agents:
             if record is not None and not self.send_queue.matches(record, r):
                 raise VqroError('not sent: the agent changed', 'stale')
         text, mode = args.get("text"), args.get("mode")
+        script = self.ext.script_mode()
+        def refuse_mode(reason):
+            self.ext.refuse('agents.send: ' + reason + '; nothing sent.',
+                            'inspect declared modes and choose one explicitly (vqro help agents.send)',
+                            argv=['vqro', 'help', 'agents.send'])
+        if mode is None and script:
+            refuse_mode('explicit delivery mode required')
         if mode is None:
             return self.choose_mode(r, text if isinstance(text, str) and text.strip() else None)
         if not isinstance(text, str) or not text.strip():
@@ -3133,6 +3142,8 @@ class Agents:
         if mode == "auto":
             mode = self.auto_mode(r)
             if mode is None:
+                if script:
+                    refuse_mode('auto requires an explicit mode for this agent')
                 # No native settle declaration means an unsent local choice, not an emulated queue.
                 # Auto never opens a popup and later state observations never execute this entry.
                 with timing.held(self.lock):
@@ -3149,6 +3160,8 @@ class Agents:
                     self.publish_panel(r)
                 return status
         if "caps_rev" in args and args["caps_rev"] != caps(r).get("rev"):
+            if script:
+                refuse_mode('delivery modes changed; inspect the current declaration')
             # Chosen from a popup whose declaration has changed: show the current choice, never rebind consent.
             self.choose_mode(r, text)
             raise VqroError("this agent's delivery modes changed since they were shown; choose again. Nothing sent.", "stale")

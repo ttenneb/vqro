@@ -23,9 +23,9 @@ class LifecycleExtension(FakeExtension):
         self.view_content = {"prefixes": ["test-"]}
         self.vqro.patient = True
 
-    def command(self, name, title):
+    def command(self, name, title, **metadata):
         self.titles[name] = title
-        return super().command(name, title)
+        return super().command(name, title, **metadata)
 
 
 class BootstrapTests(unittest.TestCase):

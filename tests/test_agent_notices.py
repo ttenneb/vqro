@@ -36,7 +36,7 @@ class Ext:
         self.receipt_rows = [receipt()]
         self.arm_serial = 0
         self.vqro = self
-    def command(self, name, title): return lambda fn: self.handlers.setdefault(name, fn)
+    def command(self, name, title, **metadata): return lambda fn: self.handlers.setdefault(name, fn)
     def on_event(self, fn): self.listeners.append(fn)
     def caller(self): return self.context
     def fresh(self):

@@ -134,8 +134,10 @@ class CoordinationService:
         # production main defers until register() has received every public ACK.
         for name in COMMANDS:
             handler = lambda args: None  # handle() below serves both spellings with identical caller proof.
-            ext.command("coord." + name, command_title(name))(handler)
-            ext.command("coordination." + name, command_title(name))(handler)
+            # Existing machine APIs used by strict launches/notifier setup; none opens a chooser.
+            metadata = {'execution': {'script': True}} if name in ('inbox.window', 'request_route', 'notice.launch', 'notice.list', 'notice.arm') else {}
+            ext.command("coord." + name, command_title(name), **metadata)(handler)
+            ext.command("coordination." + name, command_title(name), **metadata)(handler)
         ext.on_event(self.on_event)
         if not defer_bootstrap:
             self._bootstrap_started = True
@@ -151,7 +153,9 @@ class CoordinationService:
         if self._public_registered:
             return
         for name, title in self.ext.titles.items():
-            self.rpc("command.register", {"name": name, "title": title})
+            params = {"name": name, "title": title}
+            params.update(getattr(self.ext, 'command_metadata', {}).get(name, {}))
+            self.rpc("command.register", params)
         sub = {"from": self.ext.seq, "epoch": self.ext.epoch, "partial_resources": True}
         if self.ext.event_types is not None:
             sub["types"] = list(self.ext.event_types)

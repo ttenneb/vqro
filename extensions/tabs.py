@@ -4,6 +4,7 @@
 Contributes the tab bar `+`, the tab context menu items, and the `n` prefix key.
 """
 import copy
+import json
 import os
 import sys
 
@@ -131,7 +132,7 @@ def open_tab(args):
         return placement_failed(ext, r['id'], error)
 
 
-@ext.command("tabs.show", 'Show a resource (args: resource, or picked) or view (args: view, title) in a tab. Example: {"view":"term-r0","context":{"layout":"main"}}')
+@ext.command("tabs.show", 'Show a resource (args: resource, or picked) or view (args: view, title) in a tab. Example: {"view":"term-r0","context":{"layout":"main"}}', execution={'script': True})
 def show_cmd(args):
     rid = args.get("resource") or args.get("picked")  # `picked`: from a client's resource picker
     if rid:
@@ -264,6 +265,7 @@ CLOSE_CONFIRM = "tabs.close-confirm"
 
 @ext.command("tabs.close", "Close a tab and stop its programs (asks first while something is running; args: keep = "
              'close only, they keep running; closing the last tab opens a new shell). Example: {"keep":true,"context":{"layout":"main","tab_path":[1],"tab_index":0}}',
+             execution={'script': True},
              description='Select a current tab explicitly. keep:true leaves its programs running. Closing the last tab may open a new shell; do not run an example against real sessions unchanged.',
              args_schema={"type": "object", "description": "Ordinary close request; confirmation/cancellation has extension-owned UI fields.",
                           "properties": {"keep": {"type": "boolean"},
@@ -299,6 +301,11 @@ def close_tab(args):
         rid for rid in targets['resources']
         if rid not in still and not agent_bridge(ext, rid) and not ended(ext.resources.get(rid))))
     name = tabs["tabs"][i].get("title") or "tab"
+    if ending and ext.script_mode():
+        replacement = '; open a replacement shell' if len(tabs['tabs']) == 1 else ''
+        ext.refuse(f'tabs.close: would close "{name}", stop ' + ', '.join(ending[:16]) + replacement + '; nothing stopped or closed.',
+                   'keep its programs running instead (keep:true); closing the last tab still opens a shell',
+                   argv=['vqro', 'run', 'tabs.close', json.dumps({'keep': True, 'context': args.get('context') or {}}, ensure_ascii=False)])
     confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={'_close_targets': targets},
                    stop_label="Close and stop it" if len(ending) == 1 else "Close and stop them",
                    keep_label="Keep it running, close the tab" if len(ending) == 1 else "Keep them running, close the tab")

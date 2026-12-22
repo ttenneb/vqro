@@ -29,6 +29,9 @@ def prepare(ext, args, *, terminal=False):
     if where != 'stack' and 'stack_id' in choice:
         raise VqroError('stack_id is only valid for Stack placement', 'invalid')
     if where == 'popup':
+        if ext.script_mode():
+            ext.refuse('popup placement requires interactive interaction; nothing placed.',
+                       'choose an explicit tab, split, Stack or replace placement with an observed layout')
         if terminal:
             raise VqroError('a terminal cannot open as a popup in this client; choose tab, right, below or replace', 'unsupported')
         if set(choice) != {'where'}:

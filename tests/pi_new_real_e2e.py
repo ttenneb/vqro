@@ -21,6 +21,11 @@ from pi_provider_e2e import E2E, REPO, identity
 
 
 class Probe(E2E):
+    def interactive(self, name, args=None):
+        # These two readiness/picker controls intentionally model the existing UI path.
+        return self.command([str(self.args.vqro), 'call', '--legacy-interaction', 'command.invoke',
+                             json.dumps({'name': name, 'args': args or {}})])
+
     def command(self, argv, allow_error=False):
         result = super().command(argv, allow_error)
         if isinstance(result, dict) and isinstance(result.get('entries'), dict):
@@ -55,11 +60,18 @@ class Probe(E2E):
         self.start()
         self.set('view/fixture-empty', {'kind':'panel','items':[]})
         self.set('layout/main', {'tabs':[{'title':'Fixture','node':{'view':'fixture-empty'}}], 'active':0})
+        # Pi's public input hook handles every test prompt without entering a model turn.
+        # Types/source: Pi 1.5.2 dist/core/extensions/types.d.ts InputEvent/InputEventResult.
+        self.input_log = self.root/'native-inputs.jsonl'
+        hook = self.root/'input-hook.mjs'
+        hook.write_text("import fs from 'node:fs'; export default pi => {pi.on('input', async event => {"
+            + 'fs.appendFileSync(' + json.dumps(str(self.input_log)) + ",JSON.stringify({text:event.text,source:event.source})+'\\n');"
+            + "return {action:'handled'};});};\n")
         wrapper = self.root/'pi1'
         wrapper.write_text('#!'+sys.executable+'\nimport json,os,sys\n'
             'with open('+repr(str(self.root/'native-boots.jsonl'))+',"a") as out: out.write(json.dumps({"pid":os.getpid(),"argv":sys.argv[1:]})+"\\n")\n'
-            'os.execve("/usr/bin/node",["/usr/bin/node",'+repr(str(self.args.pi_cli))+']+sys.argv[1:],'
-            'dict({k:v for k,v in os.environ.items() if k not in ("AWS_PROFILE","AWS_BEARER_TOKEN_BEDROCK")},'
+            'os.execve("/usr/bin/node",["/usr/bin/node",'+repr(str(self.args.pi_cli))+',"--extension",'+repr(str(hook))+']+sys.argv[1:],dict('
+            '{k:v for k,v in os.environ.items() if k not in ("AWS_PROFILE","AWS_BEARER_TOKEN_BEDROCK")},'
             'PI_CODING_AGENT_DIR='+repr(str(self.root/'agent'))+'))\n')
         wrapper.chmod(0o700)
         saved = json.loads(self.args.settings.read_text())['value']['runtimes']
@@ -76,10 +88,11 @@ class Probe(E2E):
             self.set('extension/'+name, {'enabled':True,'argv':[sys.executable,str(self.root/'ext'/(module+'.py'))]})
         self.wait(lambda: {'pi.new','agents.show','tabs.show','coord.status'} <=
             {row['name'] for row in self.call('command.list')['commands'] if row.get('available')}, 'launch commands')
-        self.wait(lambda: self.call('command.invoke', {'name':'coord.status'})['state']=='ready', 'coord ready')
-        error = self.invoke({}, error='runtime required')
-        assert len(error.strip().splitlines()) == 1 and error.count('next:') == 1, error
-        # Existing CLI adds its own trailing (kind); the extension message ends at the JSON.
+        self.wait(lambda: self.interactive('coord.status')['state']=='ready', 'coord ready')
+        error = self.invoke({'context': {'layout': 'main'}}, error='runtime required')
+        assert len(error.strip().splitlines()) == 2 and error.count('next:') == 1, error
+        assert 'nothing launched' in error.splitlines()[0]
+        # The next text preserves the exact alternative JSON; the CLI may append literal argv.
         assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':selected[0]['name']}, error
         assert not self.boots(), 'script error spawned native Pi'
         first, second = selected
@@ -89,18 +102,20 @@ class Probe(E2E):
         assert first_provider != second_provider
         for model in (second_model, second_provider+'/'+second_model):
             error = self.invoke({'runtime':first['name'],'model':model,'account':'normal'}, error='is configured for runtime')
-            assert len(error.strip().splitlines()) == 1 and error.count('next:') == 1, error
+            assert len(error.strip().splitlines()) == 2 and error.count('next:') == 1, error
+            assert 'nothing launched' in error.splitlines()[0]
             assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':second['name'],'model':model}, error
         assert not self.boots(), 'provider conflict spawned native Pi'
         self.set('doc/settings/accounts', {'accounts':[{'id':'private-a','label':'Private A','runtime':'pi',
             'kind':'subscription','provider':first_provider,'native_provider':'vqro-account-private-a'}]})
         self.set('doc/settings/accounts-policy', {'new_agents':'ask'})
         before_picker = self.snapshot()['live'].get('accounts-choice-pi-new')
-        error = self.invoke({'runtime':first['name']}, error='account required')
-        assert len(error.strip().splitlines()) == 1 and error.count('next:') == 1, error
+        error = self.invoke({'runtime':first['name'], 'context': {'layout': 'main'}}, error='account required')
+        assert len(error.strip().splitlines()) == 2 and error.count('next:') == 1, error
+        assert 'nothing launched' in error.splitlines()[0]
         assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':first['name'],'account':'normal'}
         assert self.snapshot()['live'].get('accounts-choice-pi-new') == before_picker
-        interactive = self.call('command.invoke', {'name':'pi.new','args':{'runtime':first['name'],'context':{'layout':'main'}}})
+        interactive = self.interactive('pi.new', {'runtime':first['name'],'context':{'layout':'main'}})
         assert interactive['client']['popup']['view'] == 'accounts-choice-pi-new', interactive
         self.set('doc/settings/accounts-policy', {'new_agents':'round_robin'})
         cursor = 'doc/accounts/round-robin/pi'
@@ -127,11 +142,31 @@ class Probe(E2E):
                 return native if session_model.get('id') == model and session_model.get('native', {}).get('provider') == provider else None
             native = self.wait(observed, 'real Pi model/provider observation', timeout=25)
             self.log.append({'runtime':row['name'],'resource':rid,'model':native['session']['model'],
-                'configuration':result.get('configuration'), 'real_pi':'1.5.2','prompt_sent':False})
+                'configuration':result.get('configuration'), 'real_pi':'1.5.2','model_turns':0})
+            before_inputs = self.input_log.read_text().splitlines() if self.input_log.exists() else []
+            before_popup = self.snapshot()['live'].get('agents-send-' + rid)
+            for extra in ({}, {'mode':'start', 'caps_rev':-1}):
+                reply = self.command([str(self.args.vqro), 'run', '--json', 'agents.send',
+                    json.dumps({'resource':rid, 'text':'CLI123-NOT-SENT', **extra})], allow_error=True)
+                assert reply.returncode != 0 and not reply.stdout
+                error = json.loads(reply.stderr)['error']
+                assert error['data']['outcome'] == 'rejected' and error['data']['next'], error
+            assert (self.input_log.read_text().splitlines() if self.input_log.exists() else []) == before_inputs
+            assert self.snapshot()['live'].get('agents-send-' + rid) == before_popup
+            marker = 'CLI123-SCRIPT-SEND-' + rid
+            sent = self.command([str(self.args.vqro), 'run', 'agents.send',
+                json.dumps({'resource':rid,'mode':'start','text':marker})])
+            assert sent.get('outcome') in ('accepted','observed'), sent
+            self.wait(lambda: self.input_log.exists() and any(json.loads(line)['text'] == marker
+                for line in self.input_log.read_text().splitlines()), 'native Pi input-hook handled script send')
+            assert sum(json.loads(line)['text'] == marker for line in self.input_log.read_text().splitlines()) == 1
+            self.log.append({'changed_path':'agents.send strict missing/stale refusal then explicit start',
+                'resource':rid,'delivery':sent.get('delivery'),'receipt':sent,'native_hook_marker':marker,
+                'native_sends':1,'model_turns':0})
         assert len([row for row in self.boots() if '--version' not in row['argv']]) == 2, self.boots()
         for row in self.boots():
             self.tracked.append(identity(row['pid']))
-        self.log.append({'changed_path':'pi.new script error / provider conflict / valid explicit launch',
+        self.log.append({'changed_path':'pi.new strict runtime/account error with layout / provider conflict / valid explicit launch + agents.send',
             'native_launches':2, 'model_turns':0, 'result':'PASS'})
 
 

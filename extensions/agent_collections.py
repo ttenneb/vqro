@@ -30,7 +30,8 @@ class Collections:
         self.lock = threading.RLock()
         ext.contribute(self.PANELS, exclusive=False)
         for name in ('list', 'get', 'observe', 'add_existing', 'done', 'archive', 'unarchive', 'configure', 'settings', 'apply_defaults', 'agent_view'):
-            ext.command('collections.' + name, 'Collections: ' + name.replace('_', ' '))(getattr(self, name))
+            ext.command('collections.' + name, 'Collections: ' + name.replace('_', ' '),
+                        **({'execution': {'script': True}} if name == 'observe' else {}))(getattr(self, name))
 
     def fresh(self):
         self.ext.fresh()

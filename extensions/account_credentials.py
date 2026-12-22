@@ -321,10 +321,12 @@ def choose(ext, args, runtime, command, *, before_select=None, allow_popup=True)
     if not allow_popup:
         alternative = {key: args[key] for key in ('runtime',) if key in args}
         alternative['account'] = 'normal'
-        raise VqroError('account required — next: ' + json.dumps(alternative), 'invalid', data={'accounts':[
-            {'account':'normal','label':'Shared runtime login'},
-            *[{'account':row['id'],'label':row['label'],'provider':row.get('provider')}
-              for row in distinct_accounts(candidates)]]})
+        message = f'{command}: account required; nothing launched.' if ext.script_mode() else 'account required — next: ' + json.dumps(alternative)
+        raise VqroError(message, 'invalid', data={'kind':'invalid', 'outcome':'rejected',
+            'next': {'text': json.dumps(alternative), 'argv': ['vqro', 'run', command, json.dumps(alternative)]},
+            'accounts': [{'account':'normal','label':'Shared runtime login'},
+                *[{'account':row['id'],'label':row['label'],'provider':row.get('provider')}
+                  for row in distinct_accounts(candidates)]]})
     view = 'accounts-choice-' + command.replace('.', '-')
     from vqro_placement import forwarded as launch_choices
     forwarded = launch_choices(args)

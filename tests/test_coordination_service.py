@@ -77,11 +77,12 @@ class FakeExtension:
                                 'identity_reservations': {'max_entries': 4096, 'max_entry_bytes': 2048}}
         self.cache_lock = threading.RLock()
         self.vqro = FakeRPC(self, available=available)
-        self.handlers, self.titles = {}, {}
+        self.handlers, self.titles, self.command_metadata = {}, {}, {}
         self.listeners = []
         self.logs = []
 
-    def command(self, name, title):
+    def command(self, name, title, **metadata):
+        self.command_metadata[name] = metadata
         def register(function):
             self.handlers[name] = function
             self.titles[name] = title

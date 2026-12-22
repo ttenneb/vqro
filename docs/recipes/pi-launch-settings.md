@@ -11,24 +11,27 @@ vqro run pi.new '{"runtime":"pi","model":"anthropic/claude-sonnet-4-5","thinking
 vqro run pi.new '{"runtime":"pi","thinking":"high","account":"normal"}'
 ```
 
-For `pi.new`, multiple configured runtimes require `runtime` in scripts without
-`context.layout`; the one-line `invalid` error ends with one `next:` JSON
-alternative selecting the first configured runtime. Error `data.runtimes` lists
-all configured names/providers/models (omitted selectors mean native defaults).
-Bundled UIs supply this layout context and keep the chooser. It is a UI convention,
-not authentication: scripts supplying layout context should still name a runtime.
-If account policy requires a chooser, the same convention gives scripts an
-`account required — next:` alternative with the selected runtime and `account:"normal"`;
-selectable accounts are in error `data.accounts`, never a script popup. UI callers
-keep the account chooser. Known provider conflicts and account-bound argv admission
+For `pi.new`, explicit **script interaction** requires `runtime` when multiple
+runtimes are configured. `vqro run` and `vqro call command.invoke` select it
+independently of TTY and `context.layout`; supplying placement context cannot open
+a chooser. The pre-effect `invalid` refusal says nothing launched and carries one
+`data.next` JSON alternative selecting the first configured runtime, plus literal
+`argv`. The CLI displays the refusal and one separate `next:` line. Error
+`data.runtimes` lists configured names/providers/models (omitted selectors mean
+native defaults). Ordinary interactive UI invocations keep the chooser.
+If account policy requires a chooser, script interaction similarly returns
+`account required; nothing launched.` and the exact selected-runtime/`account:"normal"`
+alternative. Selectable accounts are in `data.accounts`, never a script popup.
+Legacy interactive errors keep their existing inline wording. `--legacy-interaction`
+is the explicitly named compatibility path, not a script safety guarantee. Known provider conflicts and account-bound argv admission
 happen before a round-robin cursor is committed; refused selections consume no turn
 in that rotation. Later launch failures retain the existing consumed-choice behaviour.
 
 `pi.new` never changes a pinned `--provider` for a model override. An explicitly
 qualified different provider is a `conflict`; so is an unqualified model exactly
 configured in another runtime with a different pinned provider. The error names
-a matching configured runtime and ends with one safe `next:` JSON alternative;
-full choices remain in error `data.runtimes`. If none matches, the alternative
+a matching configured runtime and supplies one safe `data.next` JSON alternative
+(displayed on the CLI's second line); full choices remain in error `data.runtimes`. If none matches, the alternative
 selects the original runtime without overriding its configured model.
 Other unqualified selectors retain native Pi
 resolution/error behaviour; these checks do not claim a launch-time model catalogue.
