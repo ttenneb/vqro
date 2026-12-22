@@ -262,6 +262,13 @@ for line in sys.stdin.buffer:
             emit({"type": "turn_start"})
             if user_messages:
                 user_message(message + (rewrite_hint or ""), command.get("images", []))
+            if "--error-queue-unknown" in sys.argv and isinstance(message, str) and message.endswith("fixture-usage-limit"):
+                # The real public send invalidates the bridge's old membership.
+                # Like Pi1.5.2 agent_end, this turn supplies NO queue count/update;
+                # only a subsequent native get_state can confirm empty.
+                trace({"fixture_error_queue_unknown": True})
+                error_turn("You have hit your ChatGPT usage limit.")
+                continue
             if message in ("fixture-model-error", "fixture-retry-success"):
                 emit({"type": "message_end", "message": {"role": "user", "content": message}})
                 error_turn("ResourceNotFoundException: Model use case details have not been submitted", 4,

@@ -1067,6 +1067,7 @@ def main():
     parser.add_argument('--hc', type=Path, default=Path(shutil.which('herdr-core') or 'herdr-core').resolve())
     parser.add_argument('--real-pi-metadata', action='store_true')
     parser.add_argument('--account-auto-cutover', action='store_true', help='full-only real bridge/core AUTO account continuation, no model or owner restart click')
+    parser.add_argument('--account-auto-unknown-queue', action='store_true', help='AUTO variant: ordinary send leaves native queue unknown after error until one read-only get_state')
     parser.add_argument('--rust-bridge', action='store_true', help='test the actual default Rust launcher/v0 profile, not the explicit legacy Python profile')
     parser.add_argument('--agents-extension', action='store_true', help='drive agents extension commands with fake Pi')
     parser.add_argument('--agents-ui', action='store_true', help='also drive a real TUI in private tmux with fake Pi')
@@ -1105,6 +1106,8 @@ def main():
             command.append('--real-pi-metadata')
         if args.account_auto_cutover:
             command.append('--account-auto-cutover')
+        if args.account_auto_unknown_queue:
+            command.append('--account-auto-unknown-queue')
         if args.rust_bridge:
             command.append('--rust-bridge')
         if args.probe_terminal_invoke:

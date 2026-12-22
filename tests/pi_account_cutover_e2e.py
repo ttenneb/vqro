@@ -86,7 +86,9 @@ class AccountAuto(E2E):
              'provider':'openai-codex','native_provider':'alias-a'}
         b = dict(a,id='b',label='Fixture B',native_provider='alias-b')
         continuation = 'Private AUTO continuation (one NEW fixture turn).'
-        self.set_entries({'doc/settings/pi':{'runtimes':[{'name':'private-account-fixture','argv':[str(native),'--mode','rpc']}]},
+        unknown_queue = getattr(self.args, 'account_auto_unknown_queue', False)
+        native_argv = [str(native),'--mode','rpc'] + (['--error-queue-unknown'] if unknown_queue else [])
+        self.set_entries({'doc/settings/pi':{'runtimes':[{'name':'private-account-fixture','argv':native_argv}]},
             'doc/settings/accounts':{'accounts':[a,b]},'doc/settings/accounts-policy':{'blocked':'auto_restart','continuation_text':continuation}})
         reply = self.effect('pi.new',{'runtime':'private-account-fixture','account':'a','cwd':str(self.root/'work')})
         old = reply['agent']; source = self.resource(old)
@@ -110,7 +112,15 @@ class AccountAuto(E2E):
         record = copy.deepcopy(entries['doc/agent-restore/views/'+original]['value']); record['title'] = 'Account alias'
         self.set_entries({'view/account-alias':panel,'doc/agent-restore/views/account-alias':record,
             'layout/account-alias':{'view':'account-alias'}})
-        self.effect('agents.command',{'resource':old,'name':'fixture-error'})
+        if unknown_queue:
+            facts = self.resource(old)['data']['agent']
+            sent = self.call('resource.invoke',{'resource':old,'op':'agent.send','args':{
+                'v':0,'epoch':facts['epoch'],'caps_rev':facts['caps']['rev'],'mode':'start','delivery':'fixture-error-unknown-queue',
+                'guard':{'session':facts['session']['id']},'content':[{'type':'text','text':'fixture-usage-limit'}],
+                'origin':{'kind':'tool','sender':'vqro.fixture'},'render':['attributed_user']}})
+            assert sent['outcome'] in ('observed','accepted','dispatched'), sent
+        else:
+            self.effect('agents.command',{'resource':old,'name':'fixture-error'})
         # No owner accounts.offer/restart call. Only the real Accounts AUTO worker can cut over.
         self.wait(lambda:self.snapshot()['entries']['view/'+original]['value'].get('resource') != old,
                   'AUTO account continuation',timeout=45)
@@ -141,8 +151,14 @@ class AccountAuto(E2E):
         trace = native_trace()
         assert len({row['pid'] for row in trace if 'pid' in row}) == 2, trace
         prompts = [row['message'] for row in trace if row.get('type')=='prompt']
-        assert len(prompts)==3 and prompts[0]=='/fixture-error' and prompts[1].startswith('/vqro-account-quiesce '), prompts
+        assert len(prompts)==3 and (prompts[0].endswith('fixture-usage-limit') if unknown_queue else prompts[0]=='/fixture-error') and prompts[1].startswith('/vqro-account-quiesce '), prompts
+        if unknown_queue:
+            marker = next(i for i,row in enumerate(trace) if row.get('fixture_error_queue_unknown'))
+            quiesce = next(i for i,row in enumerate(trace) if row.get('type')=='prompt' and row.get('message','').startswith('/vqro-account-quiesce '))
+            reads = [row for row in trace[marker:quiesce] if row.get('type')=='get_state']
+            assert len(reads)==1, ('one bounded positive observation before cutover',reads)
         assert prompts[2].endswith(continuation) and prompts[2].count(continuation)==1,prompts
         self.log.append({'PASS':True,'case':'actual-bridge-AUTO-account-cutover','source':old,'successor':new,
             'source_incarnation':source['incarnation'],'successor_incarnation':target['incarnation'],
-            'native_rpc_processes':2,'new_visible_continuations':1,'old_input_replayed':False,'owner_restart_click':False,'views':[original,'account-alias']})
+            'native_rpc_processes':2,'new_visible_continuations':1,'old_input_replayed':False,'owner_restart_click':False,
+            'unknown_queue_after_error':unknown_queue,'views':[original,'account-alias']})

@@ -801,7 +801,7 @@ else:
             e2e-tui-pick-search e2e-tui-keys e2e-tui-pane-basics e2e-same-setup e2e-workspace-tabs
             e2e-tui-workspaces e2e-herdr-drift e2e-scale-herdr e2e-text-client e2e-opentui
             e2e-close-confirm-tui e2e-close-confirm-opentui e2e-tui-smoke e2e-pi-provider
-            e2e-pi-rust-default e2e-pi-account-auto e2e-agents-ui e2e-codex-launcher e2e-claude-launcher
+            e2e-pi-rust-default e2e-pi-account-auto e2e-pi-account-auto-unknown-queue e2e-agents-ui e2e-codex-launcher e2e-claude-launcher
             e2e-claude-restart e2e-agent-stop e2e-agent-origin e2e-claude-hook pi-bridge-memory
             e2e-sidebar-scale e2e-tui-scale-budgets e2e-item-streams scale-harness no-leftover-processes'''.split())
         quick = set('''licenses vendor-libghostty manifest-deps build-zero-warnings cargo-test
