@@ -72,6 +72,34 @@ class Readiness(unittest.TestCase):
         self.assertFalse(observed['setup_confirmed'])
         self.assertIn('coordination command is unavailable', observed['reason'])
 
+    def test_recorded_runtime_labelled_completions_keep_setup_classification(self):
+        fixture = json.loads((Path(__file__).parent/'fixtures/pi/ui-launch-completion.json').read_text())
+        for case in fixture['cases']:
+            with self.subTest(source=case['source']):
+                probe = StartupProbe()
+                probe.completion, probe.reason = case['completion'], case.get('reason')
+                with patch.object(e2e, 'identity', return_value=None), self.assertRaises(StartupDone):
+                    probe.ui_launch()
+                observed = next(row['ui_launch_completion'] for row in probe.log if 'ui_launch_completion' in row)
+                self.assertEqual(observed['setup_confirmed'], case['setup_confirmed'])
+                if probe.reason:
+                    self.assertEqual(observed['reason'], probe.reason)
+                self.assertEqual(probe.assert_launch[-1], 15, 'runtime labels do not extend the startup budget')
+
+    def test_labelled_unconfirmed_completion_still_requires_a_reason(self):
+        probe = StartupProbe()
+        probe.completion = 'started; setup unconfirmed. [runtime "fake"]'
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'unconfirmed launcher completion has no reason'):
+            probe.ui_launch()
+
+    def test_labelled_completion_is_exact_not_an_arbitrary_started_prefix(self):
+        for text in ('started. [runtime "other"]', 'started. [runtime "fake"] trailing',
+                     'started but failed. [runtime "fake"]', 'created (observed). [runtime "fake"]'):
+            with self.subTest(text=text):
+                probe = StartupProbe(); probe.completion = text
+                with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'truthful launcher completion was not accepted'):
+                    probe.ui_launch()
+
     def test_unconfirmed_completion_without_a_reason_is_not_setup_evidence(self):
         probe = StartupProbe()
         probe.completion = 'started; setup unconfirmed.'
@@ -182,6 +210,29 @@ class Socket:
 
 
 class EventBarrier(unittest.TestCase):
+    def test_recorded_labelled_notice_completes_only_the_observed_spawn_barrier(self):
+        case = json.loads((Path(__file__).parent/'fixtures/pi/ui-launch-completion.json').read_text())['cases'][1]
+        probe = StartupProbe()
+        probe.env = {'VQRO_SOCKET': 'unused.sock'}
+        probe.args.rust_bridge, probe.args.real_pi_metadata = True, False
+        probe.trace, probe.ui_frame = lambda: [], lambda *args: None
+        probe.audit_error = e2e.E2E.audit_error.__get__(probe, e2e.E2E)
+        rows = [{'id': 1, 'result': {}}, {'id': 2, 'result': {}}]
+        for kind, data in (
+                ('effect', {'method': 'resource.spawn', 'outcome': 'observed'}),
+                ('resource', probe.agent_record), ('notify', {'text': case['reason']}),
+                ('notify', {'text': 'r2 ' + case['completion']})):
+            rows.append({'method': 'event', 'params': {'type': kind, 'data': data}})
+        with patch.object(e2e, 'identity', return_value=None), \
+             patch.object(e2e.socket, 'AF_UNIX', 0, create=True), \
+             patch.object(e2e.socket, 'socket', return_value=Socket(rows)):
+            result = probe.ui_launch()
+        self.assertEqual(result, {'outcome': 'observed', 'host': 'r1', 'agent': 'r2'})
+        completion = next(row['ui_launch_completion'] for row in probe.log if 'ui_launch_completion' in row)
+        self.assertFalse(completion['setup_confirmed'])
+        self.assertEqual(completion['reason'], case['reason'])
+        self.assertTrue(any('audited_effect' in row for row in probe.log))
+
     def test_observed_effect_alone_does_not_complete_readiness(self):
         probe = object.__new__(e2e.E2E)
         probe.env, probe.log = {'VQRO_SOCKET': 'unused.sock'}, []

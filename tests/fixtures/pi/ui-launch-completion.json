@@ -1,0 +1,16 @@
+{
+  "sanitization": "Recorded startup notice text; resource ids and runtime labels standardized to the isolated UI fixture. No session, credential or private-path data.",
+  "cases": [
+    {
+      "source": "Actual Pi 1.5.2 plus real bridge model-routing qualification, confirmed launch notification",
+      "completion": "started. [runtime \"fake\"]",
+      "setup_confirmed": true
+    },
+    {
+      "source": "Actual failed agents-ui audit, legacy fake-Pi profile without coordination enabled",
+      "completion": "started; setup unconfirmed. [runtime \"fake\"]",
+      "setup_confirmed": false,
+      "reason": "Pi agent r2 exists; request route initialization unconfirmed (coordination command is unavailable); use human Control and do not replay the launch."
+    }
+  ]
+}
