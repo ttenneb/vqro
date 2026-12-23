@@ -534,10 +534,12 @@ def add(args):
     except VqroError as error:
         if created:
             # mkdir already happened before the list write; a later refusal is not clean rejection.
-            data = dict(error.data or {}, outcome='indeterminate', created_directory=path,
+            # RPC data may be any JSON value; do not reinterpret opaque arrays/scalars as mappings.
+            data = dict(error.data) if isinstance(error.data, dict) else {'original_error_data': error.data}
+            data.update(outcome='indeterminate', created_directory=path,
                         next={'text': 'inspect the original delivery; do not resend.'})
             raise VqroError(f'workspace listing was not confirmed ({error}); directory creation was observed at {path}',
-                            error.kind, data=data) from error
+                            error.kind, data=data, wire_error=error.wire_error) from error
         raise
     if not ext.script_mode():
         ext.notify(f"created {path}" if created else f"added {os.path.basename(path)}", "ok")

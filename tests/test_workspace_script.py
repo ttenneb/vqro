@@ -74,6 +74,35 @@ class WorkspaceScript(unittest.TestCase):
         self.assertEqual(caught.exception.data['next']['text'], 'inspect the original delivery; do not resend.')
         self.assertIn('list write refused', str(caught.exception))
 
+    def test_post_mkdir_error_data_object_absent_and_opaque_are_preserved(self):
+        self.core._command_context.interaction = 'script'
+        cases = (None, {'detail':'backend refusal'}, ['opaque'], [['key','value']],
+                 'opaque', '', False, True, 0, 7, [])
+        for index, original in enumerate(cases):
+            with self.subTest(data=original):
+                path = self.root / f'created-before-error-{index}'
+                wire = {'code':-32000,'message':'list write refused','data':original}
+                error = VqroError('list write refused', 'invalid', data=original, wire_error=wire)
+                before = copy.deepcopy(original)
+                with patch.object(self.core, 'apply', side_effect=error):
+                    with self.assertRaises(VqroError) as caught:
+                        self.core.handlers['workspaces.add']({'path':str(path)})
+                result = caught.exception
+                self.assertTrue(path.is_dir())
+                self.assertEqual(result.kind, error.kind)
+                self.assertEqual(result.data['outcome'], 'indeterminate')
+                self.assertEqual(result.data['created_directory'], str(path))
+                self.assertEqual(result.data['next']['text'], 'inspect the original delivery; do not resend.')
+                if isinstance(original, dict):
+                    for key, value in original.items():
+                        self.assertEqual(result.data[key], value)
+                else:
+                    self.assertEqual(result.data['original_error_data'], original)
+                    self.assertIs(type(result.data['original_error_data']), type(original))
+                self.assertIs(result.wire_error, wire)
+                self.assertEqual(original, before)
+                json.dumps(result.data, allow_nan=False)
+
     def test_interactive_choice_does_not_require_client_profile_inference(self):
         self.scan(self.repo)
         self.layouts(self.repo, self.node, self.models)
