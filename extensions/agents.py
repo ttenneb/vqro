@@ -2605,8 +2605,8 @@ class Agents:
 
     def send_failure(self, record, error):
         data = error.data or {}
-        # A timeout kind alone says nothing about admission. Only explicit local no-write proof rejects.
-        proven = data.get('sent') is False and data.get('outcome') == 'rejected'
+        # Core/provider outcome=rejected is explicit no-effect evidence; a kind or sent=False alone is not.
+        proven = data.get('outcome') == 'rejected'
         self.send_queue.update(record, 'rejected' if proven else 'unknown', str(error),
                                error_kind=error.kind if proven else None)
         error.data = {**data, 'delivery': record['delivery'], 'queue_entry': record['delivery']}

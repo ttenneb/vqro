@@ -97,6 +97,22 @@ class SendQueueTests(unittest.TestCase):
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
         self.assertEqual(record['stage'], 'rejected', 'late progress cannot erase a native command failure')
 
+    def test_startup_command_control_refusal_keeps_one_plain_not_sent_row(self):
+        record = self.command_record()
+        message = 'Not sent: Pi was still starting. Send again.'
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            outcome='rejected', error={'kind': 'starting', 'message': message})}))
+        self.assertEqual(record['stage'], 'rejected')
+        self.assertEqual(record['error_kind'], 'starting')
+        self.assertEqual(len(self.queue()), 1)
+        self.assertIn('Not sent', self.queue()[0]['text'])
+        self.assertIn(message, str(self.queue()[0]))
+        self.assertEqual(self.agents.send_queue.status_rows('r2'), [])
+        revision = record['revision']
+        self.agents.send_queue.update(record, 'rejected', message)
+        self.assertGreater(record['revision'], revision, 'changing only the refusal kind invalidates old row actions')
+        self.assertNotIn('error_kind', record)
+
     def test_relay126_exact_final_result_settles_even_when_other_control_inventory_is_partial(self):
         record = self.command_record()
         values = {('task', 'task-' + str(i)): {'title': 'Native task', 'status': 'completed'} for i in range(40)}
@@ -318,8 +334,11 @@ class SendQueueTests(unittest.TestCase):
                 self.assertEqual(len(invokes), 1, 'no implicit retry after pre-admission refusal')
 
     def test_explicit_command_starting_error_requires_the_same_no_write_proof_as_literal_send(self):
-        for proven in (False, True):
-            with self.subTest(proven=proven):
+        for data, proven in ((None, False), ({'sent': False}, False),
+                             ({'sent': True, 'outcome': 'indeterminate'}, False),
+                             ({'sent': False, 'outcome': 'rejected'}, True),
+                             ({'outcome': 'rejected'}, True)):
+            with self.subTest(data=data):
                 case = pane.AgentPane()
                 case.setUp()
                 resource, args = case.invocation_fixture()
@@ -329,8 +348,7 @@ class SendQueueTests(unittest.TestCase):
                     if method != 'resource.invoke':
                         return original(method, params)
                     invokes.append(params)
-                    raise VqroError('unconfirmed startup response', 'starting',
-                                    data={'sent': False, 'outcome': 'rejected'} if proven else None)
+                    raise VqroError('unconfirmed startup response', 'starting', data=data)
                 with mock.patch.object(case.core, 'call', side_effect=call):
                     try:
                         case.agents.compose(args)
@@ -340,14 +358,18 @@ class SendQueueTests(unittest.TestCase):
                 self.assertEqual(invokes[0]['op'], 'agent.command')
                 self.assertEqual(len(invokes), 1, 'no implicit retry')
                 self.assertEqual(record['stage'], 'rejected' if proven else 'unknown')
-                status = case.agents.send_queue.status_rows(resource['id'])[0]
+                self.assertEqual(case.agents.send_queue.status_rows(resource['id']), [],
+                                 'command result is the only status; do not duplicate it as a send warning')
+                rows = case.agents.send_queue.rows(resource['id'], case.agents.modes(resource))
+                self.assertEqual(len(rows), 1)
                 if proven:
                     self.assertEqual(record.get('error_kind'), 'starting')
-                    self.assertEqual(status['short'], 'Not sent')
+                    self.assertIn('Not sent', rows[0]['text'])
+                    self.assertIn('Nothing was sent', str(rows[0]))
                 else:
                     self.assertNotIn('error_kind', record)
-                    self.assertEqual(status['text'], '1 send not confirmed')
-                    self.assertNotEqual(status['short'], 'Not sent')
+                    self.assertIn('Not confirmed', rows[0]['text'])
+                    self.assertNotIn('Not sent', str(rows[0]))
 
     def test_starting_kind_without_explicit_no_write_proof_stays_unknown(self):
         record = self.agents.send_queue.admit(self.resource, 'unconfirmed message', 'start', principal='owner')

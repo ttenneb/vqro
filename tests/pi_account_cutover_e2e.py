@@ -97,7 +97,7 @@ class AccountAuto(E2E):
         for old,new in changes:
             assert old in source, 'native RPC fixture shape changed: '+old
             source = source.replace(old,new)
-        if getattr(self.args, 'account_auto_unknown_queue', False):
+        if getattr(getattr(self, 'args', None), 'account_auto_unknown_queue', False):
             # Harness-only option belongs INSIDE the fake program, not the
             # configured native argv that fresh-work admission must validate.
             source = source.replace('import threading', 'import threading\nsys.argv.append("--error-queue-unknown")', 1)

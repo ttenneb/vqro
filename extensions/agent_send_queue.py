@@ -304,7 +304,8 @@ class SendQueue:
             detail = record.get('error') or 'Pi reported that the command failed.'
         if record.get('command') and type(control.get('native_success')) is bool:
             record['command_final'] = True
-        self.update(record, stage, detail)
+        self.update(record, stage, detail, error_kind=error.get('kind')
+                    if isinstance(error, dict) and control.get('outcome') == 'rejected' else None)
         if before != tuple(record.get(key) for key in fields):
             self.touch(record)  # exact-revision Clear previews include command-only reporting changes
 
@@ -409,7 +410,8 @@ class SendQueue:
             command = record.get('command')
             no_change = self.no_change(record)
             if command:
-                caption = ('No change' if no_change else 'No answer' if stage == 'unknown' and record.get('reporting_deadline') else 'Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
+                caption = ('Not sent' if stage == 'rejected' and record.get('error_kind') == 'starting' else
+                           'No change' if no_change else 'No answer' if stage == 'unknown' and record.get('reporting_deadline') else 'Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
                            'Compacting…' if command == 'compact' and stage == 'running' else
                            'Compacted' if command == 'compact' and stage == 'handled' else
                            'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
@@ -465,7 +467,8 @@ class SendQueue:
                 detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
             if command:
-                words = ('Pi reported: ' + record['error'] + '. Nothing new to compact.' if no_change else
+                words = ('Pi was still starting. Nothing was sent. Send again.' if stage == 'rejected' and record.get('error_kind') == 'starting' else
+                         'Pi reported: ' + record['error'] + '. Nothing new to compact.' if no_change else
                          'Pi compacted the conversation.' if command == 'compact' and stage == 'handled' else
                          'Pi reported command completion.' if stage == 'handled' else
                          'Compaction finished; waiting for Pi’s result.' if stage == 'running' and record.get('command_phase') == 'finishing' else
