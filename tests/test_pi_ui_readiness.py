@@ -72,7 +72,7 @@ class Readiness(unittest.TestCase):
         self.assertFalse(observed['setup_confirmed'])
         self.assertIn('coordination command is unavailable', observed['reason'])
 
-    def test_recorded_runtime_labelled_completions_keep_setup_classification(self):
+    def test_legacy_recorded_and_plain_completions_keep_setup_classification(self):
         fixture = json.loads((Path(__file__).parent/'fixtures/pi/ui-launch-completion.json').read_text())
         for case in fixture['cases']:
             with self.subTest(source=case['source']):
