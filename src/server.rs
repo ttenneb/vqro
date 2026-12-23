@@ -1683,18 +1683,13 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
                 "interaction":context.interaction,
                 "diagnostic":crate::commit_timing::Context::submit(author.diagnostic).diagnostic()}), deadline).await;
             drop(scope);
-            if context.interaction == crate::commands::Interaction::Script {
-                if let Ok(value) = &result {
-                    if value["client"].get("popup").is_some_and(|popup|!popup.is_null()) {
-                        let mut error = provider::indeterminate("handler returned a popup in script interaction; effects unknown");
-                        error.data.as_mut().unwrap()["kind"] = json!("unsupported");
-                        error.data.as_mut().unwrap()["result"] = value.clone();
-                        error.data.as_mut().unwrap()["next"] = json!({"text":"inspect the original delivery; do not resend."});
-                        return Err(error);
-                    }
+            match result {
+                Ok(value) if context.interaction == crate::commands::Interaction::Script
+                    && value["client"].get("popup").is_some_and(|popup|!popup.is_null()) => {
+                    Err(crate::commands::script_popup_error(value))
                 }
+                result => result,
             }
-            result
         }
     }
 }

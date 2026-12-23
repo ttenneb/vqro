@@ -26,6 +26,62 @@ pub enum Interaction {
     Script,
 }
 
+/// A source-local chooser refusal budget, not a larger transport envelope or admission gate.
+/// Keep small original results intact; oversized/deep evidence must not erase known uncertainty.
+pub fn script_popup_error(result: Value) -> RpcError {
+    let result_bytes = limits::encoded_bytes(&result);
+    let mut summary = json!({"popup_requested":true,"encoded_bytes":result_bytes});
+    for key in ["delivery", "outcome", "state"] {
+        if let Some(value) = result[key].as_str().filter(|value|value.len()<=256) {
+            summary[key] = json!(value);
+        }
+    }
+    let mut error = crate::provider::indeterminate("handler returned a popup in script interaction; effects unknown");
+    let data = error.data.as_mut().unwrap();
+    data["kind"] = json!("unsupported");
+    data["result"] = result;
+    data["next"] = json!({"text":"inspect the original delivery; do not resend."});
+    // The 32 KiB error fits both the core recovery and the smaller provider envelope,
+    // leaving the ordinary request-id/envelope allowance untouched. Depth grows when a
+    // success becomes error.data.result, so check the wrapped shape too.
+    if limits::encoded_bytes(&error)>PAGE_BYTES || !limits::serialized_depth_within(&error,limits::MESSAGE_DEPTH-1) {
+        let data = error.data.as_mut().unwrap();
+        data.as_object_mut().unwrap().remove("result");
+        data["incomplete"] = json!(true);
+        data["result_summary"] = summary;
+    }
+    debug_assert!(limits::encoded_bytes(&error)<=PAGE_BYTES);
+    error
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn popup_refusal_preserves_small_results_and_bounds_oversized_or_deep_evidence() {
+        let original = json!({"delivery":"original","client":{"popup":{"view":"chooser"}}});
+        let error = script_popup_error(original.clone());
+        assert_eq!(error.data.as_ref().unwrap()["result"],original);
+        assert!(error.data.as_ref().unwrap().get("incomplete").is_none());
+        for evidence in [json!("\0".repeat(PAGE_BYTES)),
+            (0..limits::MESSAGE_DEPTH-2).fold(json!(0),|value,_|json!([value]))] {
+            let result = json!({"delivery":"original","outcome":"observed","padding":evidence,
+                "client":{"popup":{"view":"chooser"}}});
+            let error = script_popup_error(result);
+            let data = error.data.as_ref().unwrap();
+            assert_eq!(error.kind(),"unsupported");
+            assert_eq!(data["outcome"],"indeterminate");
+            assert_eq!(data["incomplete"],true);
+            assert!(data.get("result").is_none());
+            assert_eq!(data["result_summary"]["delivery"],"original");
+            assert_eq!(data["next"]["text"],"inspect the original delivery; do not resend.");
+            assert!(limits::encoded_bytes(&error)<=PAGE_BYTES);
+            assert!(limits::serialized_depth_within(&error,limits::MESSAGE_DEPTH-1));
+        }
+    }
+}
+
 /// Opaque documentation. Core bounds representation, but interprets no schema keywords.
 #[derive(Default, Deserialize, Serialize)]
 pub struct Metadata {

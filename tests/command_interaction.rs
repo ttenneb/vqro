@@ -78,6 +78,37 @@ async fn script_dispatch_preserves_undeclared_handlers_and_nested_proof() {
 }
 
 #[tokio::test]
+async fn near_limit_raw_popup_keeps_compact_uncertainty_instead_of_transport_too_large() {
+    let root = tempfile::Builder::new().prefix("vscript").tempdir().unwrap();
+    let socket = root.path().join("s");
+    let core = server::start(socket.clone(), root.path().join("st"), false, Backend::Fake, None).unwrap();
+    let (owner, mut incoming, _) = client::connect(&socket, "raw-popup-owner").await.unwrap();
+    owner.call("command.register",json!({"name":"fixture.large-popup"})).await.unwrap();
+    let (caller, _, _) = client::connect(&socket, "script-caller").await.unwrap();
+    let effect = tokio::spawn(async move { caller.call("command.invoke",json!({"name":"fixture.large-popup","interaction":"script"})).await });
+    let Some(Incoming::Request {id,..}) = incoming.recv().await else { panic!("raw popup callback") };
+    let mut original = json!({"outcome":"observed","delivery":"original-delivery","padding":"","client":{"popup":{"view":"chooser"}}});
+    let overhead = vqro::limits::encoded_bytes(&json!({"jsonrpc":"2.0","id":id,"result":original})) + 1;
+    // The owner's valid success fits, but the additional core error wrapper does not.
+    original["padding"] = json!("x".repeat(vqro::rpc::LARGE_REPLY_BYTES - overhead - 100));
+    assert!(vqro::limits::encoded_bytes(&json!({"jsonrpc":"2.0","id":id,"result":original})) + 1 <= vqro::rpc::LARGE_REPLY_BYTES);
+    owner.respond(id,Ok(original));
+    let error = effect.await.unwrap().unwrap_err();
+    assert_eq!(error.kind(),"unsupported");
+    let data = error.data.unwrap();
+    assert_eq!(data["outcome"],"indeterminate");
+    assert_eq!(data["incomplete"],true);
+    assert_eq!(data["next"]["text"],"inspect the original delivery; do not resend.");
+    assert_eq!(data["result_summary"]["popup_requested"],true);
+    assert_eq!(data["result_summary"]["delivery"],"original-delivery");
+    assert_eq!(data["result_summary"]["outcome"],"observed");
+    assert!(data.get("result").is_none(),"do not present partial evidence as the complete original result");
+    assert!(vqro::limits::encoded_bytes(&data)<1024);
+    assert!(incoming.try_recv().is_err(),"no fallback or replay");
+    server::shutdown(&core).await;
+}
+
+#[tokio::test]
 async fn non_tty_cli_runs_undeclared_commands_and_refuses_the_chooser_result() {
     let root = tempfile::Builder::new().prefix("vscript").tempdir().unwrap();
     let socket = root.path().join("s");

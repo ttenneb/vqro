@@ -1659,7 +1659,11 @@ next_text,argv=...,kind=...,**details)` is for **proven pre-effect refusals only
 not shell source. Effects already dispatched retain their original classification/receipts. An unexpected
 popup result after script dispatch is the generic chooser-request refusal point, for declared and
 undeclared handlers alike: core, SDK and CLI return `unsupported`/`indeterminate`, retaining the original
-result and `data.next`. They never open the requested picker, wait for an answer, reinterpret earlier work
+result and `data.next`. The core's source-local refusal is bounded to 32 KiB: if the original result or
+its wrapped depth cannot fit, it omits `result`, marks `incomplete:true`, and keeps a bounded
+`result_summary` (popup requested, original encoded size and bounded delivery/outcome/state strings),
+`unsupported`/`indeterminate` and the no-resend next action. It never relies on a larger transport cap.
+These fences never open the requested picker, wait for an answer, reinterpret earlier work
 as a clean rejection, or retry it. A handler may already have published view content or performed effects;
 this mechanism cannot undo that work. Script-aware handlers should refuse before their own choice-dependent
 effects, with their existing explicit next action.
@@ -2002,11 +2006,12 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
 
 ## Live view content and popups
 
-Script-qualified commands must check the explicit callback interaction **before** publishing a chooser,
+Script-aware handlers should check the explicit callback interaction **before** publishing a chooser,
 creating a confirmation job/reservation, or starting effects that depend on that choice. They refuse with
 structured `kind`, `outcome:"rejected"`, `next:{text,argv?}` instead. Do not publish a chooser and return
-an error afterwards. Returning a popup despite script interaction reports unsupported/effects unknown;
-it cannot prove that nothing happened (see Commands). Ordinary interactive popup behavior is unchanged.
+an error afterwards. The generic returned-popup refusal also covers undeclared handlers and reports
+unsupported/effects unknown; it cannot prove that nothing happened (see Commands). Ordinary interactive
+popup behavior is unchanged.
 
 - Optional client feature **`terminal_notice`** renders a terminal view's `notice: {text, style?}` as one
   read-only line above its stream, without writing terminal output/input. Any extension can provide it through
