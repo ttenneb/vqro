@@ -118,6 +118,14 @@
       "destination": "agent_launch_timing.py"
     },
     {
+      "source": "extensions/agent_notice_continuity.py",
+      "destination": "agent_notice_continuity.py"
+    },
+    {
+      "source": "extensions/agent_notice_repair.py",
+      "destination": "agent_notice_repair.py"
+    },
+    {
       "source": "extensions/agent_notices.py",
       "destination": "agent_notices.py"
     },
@@ -476,6 +484,10 @@
     {
       "source": "extensions/pi.py",
       "destination": "pi.py"
+    },
+    {
+      "source": "extensions/pi_notice_repair.py",
+      "destination": "pi_notice_repair.py"
     },
     {
       "source": "extensions/pi_accounts/__init__.py",
