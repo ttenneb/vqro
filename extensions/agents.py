@@ -1777,16 +1777,14 @@ class Agents:
         self.schedule_queue_retirement()
         # Native occurrences and earlier local reports stay independent, including identical text/ACKs.
         # Put the one speculative history link under the native header, not beyond the pinned pager.
-        if native_visible:
+        if native:
             reports = [row for row in groups if row.get('id') == 'send-reports']
             native[0]['children'] = reports + native[0]['children']
+            if reports:
+                # An unavailable observation still has an honest history hint,
+                # not a native-item association. Nest it for every client.
+                native[0]['expanded'] = True
             groups = [row for row in groups if row.get('id') != 'send-reports']
-        elif native:
-            # No visible native items: retain honest "sent earlier" wording,
-            # aligned under the unavailable header without implying a match.
-            for report in groups:
-                if report.get('id') == 'send-reports':
-                    report['text'] = '  ' + report['text']
         rows = self.send_queue.status_rows(rid) + native + groups
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)

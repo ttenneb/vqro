@@ -115,8 +115,8 @@ class NativeQueueRows(unittest.TestCase):
         for queue in ([], None):
             with self.subTest(queue=queue):
                 rows = self.bottom(queue)
-                earlier = next(row for row in rows if row.get('id') == 'send-reports')
-                self.assertEqual(earlier['text'].strip(), '1 sent earlier')
+                earlier = next(row for row in walk(rows) if row.get('id') == 'send-reports')
+                self.assertEqual(earlier['text'], '1 sent earlier')
                 self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
                 history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
                 self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in history))
@@ -190,9 +190,13 @@ class NativeQueueRows(unittest.TestCase):
         self.make_v0(queue=None)
         self.report()
         rows = self.bottom(None, incomplete=['queue'])
-        self.assertIn('unavailable', self.native_group(rows)['text'])
-        hint = next(row for row in rows if row.get('id') == 'send-reports')
-        self.assertEqual(hint['text'], '  1 sent earlier')
+        group = self.native_group(rows)
+        self.assertIn('unavailable', group['text'])
+        hint = group['children'][0]
+        self.assertEqual(hint.get('id'), 'send-reports')
+        self.assertEqual(hint['text'], '1 sent earlier')
+        self.assertTrue(group['expanded'], 'the structural hint is visible by default')
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in rows), 'no duplicate root hint')
         self.assertNotIn('among these', hint['text'], 'no visible native list to associate with')
         self.assertEqual(hint['command'], 'agents.send_queue')
         self.assertEqual(hint['args'], {'resource': 'r2'})
