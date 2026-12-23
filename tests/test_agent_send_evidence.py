@@ -168,8 +168,10 @@ class SendEvidenceTests(unittest.TestCase):
                     wording = delivery_words(mode, descriptor)
                     self.assertEqual(row['text'], delivery_label(mode, descriptor))
                     self.assertNotIn('trigger=', row['text'])
-                    self.assertIn('trigger=' + descriptor.get('point', 'unknown'), str(wording['technical']))
-                    self.assertIn('idle=' + descriptor.get('idle', 'unknown'), str(wording['technical']))
+                    self.assertFalse(row['expanded'])
+                    self.assertIn('trigger=' + descriptor.get('point', 'unknown'), str(row['children']))
+                    self.assertIn('idle=' + descriptor.get('idle', 'unknown'), str(row['children']))
+                    self.assertEqual(row['children'][0]['children'], wording['technical'])
                 self.assertEqual(self.native(), [], 'opening details never sends input')
 
     def test_picker_composer_and_delivery_details_show_declared_policies(self):

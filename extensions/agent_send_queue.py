@@ -444,7 +444,11 @@ class SendQueue:
             technical = wording['technical']
             if when(record.get('created_ms')):
                 technical.append({'type': 'text', 'style': 'dim', 'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
+            message = plain(record['text'])
+            message = message[:300] + ('… (preview clipped)' if len(message) > 300 else '')
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': wording['summary']},
+                      {'text': 'Message preview', 'expanded': False,
+                       'children': [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': message}]},
                       {'text': 'Technical details', 'expanded': False, 'children': technical}]
             if mode:
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'Send option: ' +

@@ -80,7 +80,12 @@ def usage_words(usage, now_ms=None):
         except (OverflowError, ValueError, OSError):
             pass
     source = usage.get('source')
-    source = label(plain(source), 256) if isinstance(source, str) and source else 'unknown'
+    if isinstance(source, str) and source:
+        # Preserve the old usage_note prefix + explicit marker (label keeps an unmarked tail).
+        wire = plain(source).encode()
+        source = wire.decode() if len(wire) <= 256 else wire[:253].decode('utf-8', errors='ignore') + '…'
+    else:
+        source = 'unknown'
     technical = f'Usage last observed {observed} · source {source}; may update after the turn. Usage is not an activity indicator.'
     return {'summary': summary, 'technical': [text_row(technical)]}
 

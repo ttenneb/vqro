@@ -49,6 +49,18 @@ class WordingTests(unittest.TestCase):
         for absent in (None, {}, []):
             self.assertIsNone(words.usage_words(absent))
 
+    def test_usage_technical_source_preserves_marked_prefix_clipping(self):
+        import agent_transcript
+        for source in ('pi.get_session_stats:' + 'x' * 260,
+                       'pi.get_session_stats:' + '界' * 200,
+                       '\x1b[31mpi.get_session_stats:' + '界' * 200):
+            prior = agent_transcript.clip(agent_transcript.plain(source), 256)
+            row = words.usage_words({'source': source})['technical'][0]
+            self.assertIn('source ' + prior + ';', row['text'])
+            self.assertIn('pi.get_session_stats:', row['text'])
+            self.assertIn('…', row['text'])
+            self.assertNotIn('\x1b', row['text'])
+
     def test_readiness_refusal_never_claims_the_agent_was_busy(self):
         record = {'stage': 'rejected', 'error_kind': 'busy', 'error_outcome': 'rejected',
                   'error': 'endpoint is not evidenced idle'}
@@ -113,6 +125,36 @@ class WordingTests(unittest.TestCase):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_published_gear_policy_keeps_exact_raw_fields_reachable(self):
+        import json
+        import test_agent_send_queue as queue_tests
+        fixture = queue_tests.SendQueueTests('test_path_starting_send_rejection_is_failed_not_unconfirmed')
+        fixture.setUp()
+        fixture.resource['data']['agent']['caps']['agent.send']['modes']['boundary'] = {
+            'point': 'after_tool_calls', 'idle': 'park'}
+        fixture.core.handlers['agents.pane']({'resource': 'r2'})
+        panel = fixture.core.live['agents-pane-r2']
+        row = next(row for row in panel['items'] if row.get('id') == 'delivery-mode-boundary')
+        self.assertNotIn('trigger=', row['text'])
+        self.assertFalse(row['expanded'])
+        self.assertIn('trigger=after_tool_calls', json.dumps(row['children']))
+        self.assertIn('idle=park', json.dumps(row['children']))
+
+    def test_expanded_send_row_keeps_wrapped_message_preview(self):
+        import json
+        import test_agent_send_queue as queue_tests
+        fixture = queue_tests.SendQueueTests('test_path_starting_send_rejection_is_failed_not_unconfirmed')
+        fixture.setUp()
+        message = 'message beginning ' + 'middle ' * 20 + 'unique tail'
+        record = fixture.agents.send_queue.admit(fixture.resource, message, 'start')
+        fixture.agents.send_queue.update(record, 'rejected', 'endpoint is not evidenced idle')
+        fixture.agents.publish_panel(fixture.resource)
+        row = fixture.queue()[0]
+        self.assertIn(message, json.dumps(row['children']))
+        preview = next(child for child in row['children'] if child.get('text') == 'Message preview')
+        self.assertFalse(preview['expanded'])
+        self.assertTrue(preview['children'][0]['wrap'])
+
     def test_picker_has_short_labels_and_plain_context_for_only_declared_options(self):
         import test_agent_send_queue as queue_tests
         fixture = queue_tests.SendQueueTests('test_path_starting_send_rejection_is_failed_not_unconfirmed')

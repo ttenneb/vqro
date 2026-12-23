@@ -1483,7 +1483,10 @@ class Agents:
         queue = agent_facts(r).get("queue")
         items.append({"type": "header", "text": "Delivery details", "style": "heading"})
         items.extend({"id": "delivery-mode-" + mode, "type": "text", "style": "dim", "wrap": True,
-                      "text": mode_label(mode, descriptor)} for mode, descriptor in modes.items())
+                      "text": mode_label(mode, descriptor), "expanded": False,
+                      "children": [{"text": "Technical details", "expanded": False,
+                                    "children": delivery_words(mode, descriptor)['technical']}]}
+                     for mode, descriptor in modes.items())
         items.append({'id': 'send-retention', 'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE})
         items.append({'text': 'Message queue…', 'command': 'agents.send_queue', 'args': {'resource': rid}})
         if isinstance(queue, list) and queue:  # Native diagnostics, not human-composer submissions.
