@@ -368,12 +368,21 @@ class QueueDismiss(unittest.TestCase):
         self.assertEqual(self.agents.send_queue.records, before)
         self.no_native_effect()
 
-    def test_header_uses_one_existing_action_and_confirmation_view_is_predeclared(self):
-        self.record('unknown')
+    def test_header_clear_is_failed_only_and_confirmation_view_is_predeclared(self):
+        unknown = self.record('unknown')
         self.agents.publish_panel(self.resource)
         group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        self.assertEqual([action['text'] for action in group['actions']], ['Clear'])
-        self.assertEqual(group['menu'][0]['label'], 'Clear failed and unconfirmed…')
-        self.assertEqual(group['actions'][0]['command'], 'agents.queue_dismiss')
+        self.assertNotIn('actions', group, 'one unknown row has only its scoped Dismiss')
+        first, second = self.record('rejected'), self.record('rejected')
+        self.agents.publish_panel(self.resource)
+        group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
+        self.assertEqual([action['text'] for action in group['actions']], ['Clear failed'])
+        self.assertEqual(group['menu'][0]['label'], 'Clear failed')
+        action = group['actions'][0]
+        self.assertEqual(action['command'], 'agents.queue_dismiss')
+        self.assertEqual(action['args']['states'], ['failed'])
+        self.assertEqual({row['delivery'] for row in action['args']['selection']},
+                         {first['delivery'], second['delivery']})
+        self.assertNotIn(unknown['delivery'], {row['delivery'] for row in action['args']['selection']})
         self.assertEqual(self.core.value('view/agents-queue-dismiss-r2')['kind'], 'panel')
         self.no_native_effect()

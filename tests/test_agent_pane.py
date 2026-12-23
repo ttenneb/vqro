@@ -1505,8 +1505,8 @@ class AgentPane(unittest.TestCase):
         gear = self.gear()
         self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
                                                          "Summary…",
-                                                         "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP, agents_module.COMPOSER_AUTO_HELP,
-                                                         "Delivery details", agents_module.RETENTION_NOTE, "Message queue…",
+                                                         "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
+                                                         "Message queue…", "Delivery details",
                                                          "Bridge terminal (pi-bridge-1)", "Restart agent…", "Stop agent…"])
         self.core.calls.clear()
         bridge, restart, stop = gear[-3:]
@@ -1674,8 +1674,10 @@ class AgentPane(unittest.TestCase):
         self.assertFalse(summary['children'][0]['children'][-1]['expanded'])
         self.core.handlers['agents.pane']({'resource': 'r2'})
         details = self.core.live['agents-pane-r2']['items']
-        queue = next(r for r in details if r.get('id') == 'queue')
-        self.assertEqual(queue["text"], "Messages · 1 held by Pi")
+        delivery = next(r for r in details if r.get('id') == 'delivery-details')
+        self.assertFalse(delivery['expanded'])
+        queue = next(r for r in delivery['children'] if r.get('id') == 'queue')
+        self.assertEqual(queue["text"], "1 message waiting in Pi")
         self.assertNotIn('pin', queue)
         self.assertEqual(queue["menu"][0]["command"], "agents.clear_queue")
         self.assertIn('Queue (timing unknown)', queue['children'][0]['text'])

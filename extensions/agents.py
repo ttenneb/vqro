@@ -23,7 +23,7 @@ from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
 from agent_wording import AUTO_DESCRIPTION, COMMAND_HELP, auto_words, delivery_label, delivery_words, send_words
-from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, profile_keys, shadow_axes, proven_shadow
+from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, presentation_rows, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
 import agent_context
@@ -776,6 +776,7 @@ class Agents:
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
         self.open_requests = set()
         self.open_send_queues = set()
+        self.send_queue_focus = {}  # resource -> public delivery; shared like the existing gear/tools popups
         self.queue_pages = {}  # (resource, view) -> existing TablePager, independent of transcript epochs
         self.open_children = {}  # parent resource -> selected native child scope (read-only popup)
         self.open_settings = set()
@@ -955,6 +956,8 @@ class Agents:
         """Follow the resources: a conversation for every agent with an item stream; a gone agent's is dropped, an
         unavailable one's stream is closed but its last state is kept (shown as stale)."""
         self.open_send_queues.intersection_update(self.ext.resources)
+        self.send_queue_focus = {rid: delivery for rid, delivery in self.send_queue_focus.items()
+                                 if rid in self.ext.resources}
         self.queue_pages = {key: pager for key, pager in self.queue_pages.items()
                             if key[0] in self.ext.resources and (key[1] == view(key[0]) or
                                 (self.ext.value('view/' + key[1]) or {}).get('resource') == key[0])}
@@ -1436,12 +1439,10 @@ class Agents:
         """The pane's view filters: show/summary/hide, senders and summary fields."""
         def row(text, what, options):
             return {"text": text, "command": "agents.view", "args": {"resource": rid, "set": what}, "options": options}
-        modes = [{"label": m, "value": m} for m in agent_transcript.MODES]
         hidden = view["hidden_senders"]
+        axes = {kind: VIEW_AXES.get(kind, agent_transcript.MODES) for kind in agent_transcript.KINDS}
         return [
-            *[row(f"{kind.capitalize()}: {view[kind]}", kind,
-                  [{"label": mode, "value": mode} for mode in VIEW_AXES[kind]] if kind in VIEW_AXES else modes)
-              for kind in agent_transcript.KINDS],
+            *presentation_rows(view, axes, 'agents.view', {'resource': rid}),
             row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
                 [{"label": ("hidden: " if key in hidden else "shown: ") + name, "value": key} for key, name in seen.items()]
                 or [{"label": "no senders yet", "value": ""}]),
@@ -1478,30 +1479,31 @@ class Agents:
         elif agent_session.reported(r):
             items.append(agent_session.settings_row(r))
         items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
-        items.append({"id": "auto-help", "type": "text", "style": "dim", "wrap": True,
-                      "text": COMPOSER_AUTO_HELP, "expanded": False,
-                      "children": [{"text": "Technical details", "expanded": False, "children": auto_words()['technical']}]})
+        auto_help = {"id": "auto-help", "type": "text", "style": "dim", "wrap": True,
+                     "text": COMPOSER_AUTO_HELP, "expanded": False,
+                     "children": [{"text": "Technical details", "expanded": False, "children": auto_words()['technical']}]}
         modes = self.modes(r)
         queue = agent_facts(r).get("queue")
-        items.append({"type": "header", "text": "Delivery details", "style": "heading"})
-        items.extend({"id": "delivery-mode-" + mode, "type": "text", "style": "dim", "wrap": True,
-                      "text": mode_label(mode, descriptor), "expanded": False,
-                      "children": [{"text": "Technical details", "expanded": False,
-                                    "children": delivery_words(mode, descriptor)['technical']}]}
-                     for mode, descriptor in modes.items())
-        items.append({'id': 'send-retention', 'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE})
+        delivery = [auto_help] + [{"id": "delivery-mode-" + mode, "type": "text", "style": "dim", "wrap": True,
+                     "text": delivery_words(mode, descriptor)['summary'], "expanded": False,
+                     "children": [{"text": "Technical details", "expanded": False,
+                                   "children": delivery_words(mode, descriptor)['technical']}]}
+                    for mode, descriptor in modes.items()]
+        delivery.append({'text': 'Technical details', 'expanded': False, 'children': [
+            {'id': 'send-retention', 'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE}]})
         items.append({'text': 'Message queue…', 'command': 'agents.send_queue', 'args': {'resource': rid}})
         if isinstance(queue, list) and queue:  # Native diagnostics, not human-composer submissions.
             held = [q for q in queue[:64] if isinstance(q, dict)]
-            items.append({"id": "queue", "text": f"Messages · {len(queue)} held by {plain(str(r.get('name') or rid))}", "style": "dim",
-                          "children": [{"type": "text", "style": "muted", "text": head(plain(f"{mode_label(q['mode'], modes.get(q['mode'], {})) if q.get('mode') else 'queued (mode unknown)'}: {q.get('preview') or ''}"), 300)}
+            noun = 'message' if len(queue) == 1 else 'messages'
+            delivery.append({"id": "queue", "text": f"{len(queue)} {noun} waiting in {plain(str(r.get('name') or rid))}", "style": "dim",
+                          "children": [{"type": "text", "style": "muted", "text": head(plain(f"{delivery_label(q['mode'], modes.get(q['mode'], {})) if q.get('mode') else 'Waiting'}: {q.get('preview') or ''}"), 300)}
                                        for q in held], "expanded": False,
-                          "menu": [{"label": "Clear queue", "command": "agents.clear_queue", "args": {"resource": rid}}]
+                          "menu": [{"label": "Clear agent's queue", "command": "agents.clear_queue", "args": {"resource": rid}}]
                                   if self.supported(r, "clear_queue") else []})
+        items.append({'id': 'delivery-details', 'text': 'Delivery details', 'expanded': False, 'children': delivery})
         usage_note = agent_transcript.usage_note(agent_facts(r))
         if usage_note:
-            items.append({"type": "header", "text": "Usage details", "style": "heading"})
-            items.append(usage_note)
+            items.append({'id': 'usage-details', 'text': 'Usage details', 'expanded': False, 'children': [usage_note]})
         host = self.ext.resources.get(r.get("host"))
         if host and host.get("kind") == "terminal":
             items.append({"text": "Bridge terminal (" + label(host.get("name") or host["id"], 60) + ")", "command": "agents.pane",
@@ -2842,19 +2844,59 @@ class Agents:
         self.publish('agents-send-' + r['id'], selected_panel({'title': 'Choose delivery', 'items': items}))
 
     def queue_panel(self, r):
+        delivery = self.send_queue_focus.get(r['id'])
+        if delivery is not None:
+            record = self.send_queue.records.get(delivery)
+            if record is not None and record['resource'] == r['id']:
+                return selected_panel(self.send_queue.message_panel(
+                    r['id'], delivery, self.modes(r), label(r.get('name') or r['id'])))
+            return selected_panel({'title': 'Message no longer retained', 'items': [
+                {'type': 'text', 'text': 'This message is no longer in the local list.'},
+                {'text': 'All messages', 'command': 'agents.send_queue', 'args': {'resource': r['id'], 'all': True}}]})
         clear = self.send_queue.dismiss_action(r['id'])
-        return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
-                               'items': ([{'type': 'chips', 'chips': [dict(clear, text='Clear failed and unconfirmed…')]}] if clear else []) + [
-                                   {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
-                                   *self.send_queue.rows(r['id'], self.modes(r))]})
+        records = {'send:' + record.get('row_id', record['delivery']): record
+                   for record in self.send_queue.records.values() if record['resource'] == r['id']}
+        groups = {'Needs attention': [], 'Waiting or sending': [], 'History': []}
+        for row in self.send_queue.rows(r['id'], self.modes(r)):
+            record = records.get(row.get('id'))
+            if record is None:
+                groups['History'].append(row)
+                continue
+            stage = record['stage']
+            group = ('History' if self.send_queue.earlier_report(record) else
+                     'Needs attention' if stage in ('rejected', 'unknown', 'choosing') else
+                     'History' if stage in ('cancelled', 'inserted', 'read', 'completed', 'handled', 'supplied') else
+                     'Waiting or sending')
+            groups[group].append(row)
+        items = [{'type': 'chips', 'chips': [clear]}] if clear else []
+        items.extend({'text': title, 'expanded': True, 'children': rows}
+                     for title, rows in groups.items() if rows)
+        if not items:
+            items.append({'type': 'text', 'text': 'No retained messages.'})
+        return selected_panel({'title': 'Messages to ' + label(r.get('name') or r['id']), 'items': items})
 
     def show_send_queue(self, args):
         self.ext.fresh()
         r = self.agent(args, inspect=True)
         with self.lock:
+            delivery = args.get('delivery')
+            if 'delivery' not in args and not args.get('all'):
+                candidates = [record for record in self.send_queue.records.values()
+                              if record['resource'] == r['id'] and not record.get('echoed')
+                              and not record.get('command_cleared')]
+                if len(candidates) == 1 and candidates[0]['stage'] in ('rejected', 'unknown'):
+                    delivery = candidates[0]['delivery']
+            reveal = None
+            if delivery is not None or 'delivery' in args:
+                record = self.retained_delivery(dict(args, resource=r['id'], delivery=delivery))
+                self.send_queue_focus[r['id']] = record['delivery']
+                reveal = 'send:' + record.get('row_id', record['delivery'])
+            else:
+                self.send_queue_focus.pop(r['id'], None)
             self.open_send_queues.add(r['id'])
-            self.publish('agents-send-queue-' + r['id'], self.queue_panel(r))
-        return {'client': {'popup': {'view': 'agents-send-queue-' + r['id']}}}
+            target = 'agents-send-queue-' + r['id']
+            self.publish(target, self.queue_panel(r))
+        return {'client': {'popup': {'view': target, **({'reveal': reveal} if reveal else {})}}}
 
     def queue_dismiss(self, args):
         """Forget selected live reporting rows, never invoke any native queue operation."""
@@ -2877,6 +2919,12 @@ class Agents:
             expected = {row['delivery']: row['revision'] for row in selection}
             if len(expected) != len(selection):
                 raise VqroError('Not cleared: duplicate selection — next: preview again and use apply_args.', 'invalid')
+        delivery = args.get('delivery')
+        if 'delivery' in args:
+            if not isinstance(delivery, str) or not 1 <= len(delivery) <= 128:
+                raise VqroError('Not cleared: invalid delivery — next: reopen the message.', 'invalid')
+            if expected is None and args.get('preview') is not True:
+                raise VqroError('Not cleared: row revision is required — next: reopen the message.', 'stale')
         if type(args.get('preview', False)) is not bool:
             raise VqroError('Not cleared: invalid preview — next: use preview:true or preview:false.', 'invalid')
         principal = self.submitting_principal()
@@ -2899,7 +2947,8 @@ class Agents:
                 raise VqroError('Not cleared: preview is required — next: preview:true, then use its apply_args.', 'stale')
             owner = self.ext.owner()
             records = [record for record in self.send_queue.records.values()
-                       if record['resource'] == r['id'] and self.send_queue.dismissible(record)
+                       if record['resource'] == r['id'] and (delivery is None or record['delivery'] == delivery)
+                       and self.send_queue.dismissible(record)
                        and ((record['stage'] in stages and not self.send_queue.command_ok(record))
                             or ('settled' in states and self.send_queue.command_settled(record)))
                        and (principal == owner or record.get('principal') == principal)]
@@ -2913,6 +2962,8 @@ class Agents:
             command_risk = any(record.get('command') and not self.send_queue.command_settled(record) for record in records)
             risk_words = 'may still finish' if command_risk else 'may have arrived'
             apply = {'resource': r['id'], 'states': states, 'selection': snapshot, 'confirm': True}
+            if delivery is not None:
+                apply['delivery'] = delivery
             result = {'resource': r['id'], 'removed': [], 'would_remove': details, 'selection': snapshot,
                       'apply_args': apply, 'confirmation_required': bool(risk), 'outcome': 'observed'}
             if args.get('preview') is True:
@@ -2949,7 +3000,7 @@ class Agents:
             except Exception as error:
                 result['publication'] = {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
                 result['message'] = f'Cleared {len(records)} from the queue list; display refresh unconfirmed — next: reopen the queue.'
-            if args.get('value') is True:
+            if args.get('value') is True or (delivery is not None and details):
                 result['client'] = {'close': True}
             return result
 

@@ -196,7 +196,8 @@ class SendQueueTests(unittest.TestCase):
         self.assertIn('Pi has not confirmed the result. It may still be running.', row['text'])
         self.assertIn('Check the conversation; do not resend.', row['text'])
         self.assertNotIn('Compacting', row['text'])
-        self.assertEqual(row['actions'], [], 'a timed-out report must not offer resend')
+        self.assertEqual([action['text'] for action in row['actions']], ['Dismiss'],
+                         'local Dismiss is not a resend or native cancellation')
         self.assertEqual(len(self.queue()), 1)
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
         self.assertEqual(record['stage'], 'handled')
@@ -580,7 +581,7 @@ class SendQueueTests(unittest.TestCase):
             first = self.agents.compose(self.args())
         row = self.queue()[0]
         self.assertIn('Failed', row['text'])
-        self.assertEqual([a['text'] for a in row['actions']], ['Send again…', 'Edit'])
+        self.assertEqual([a['text'] for a in row['actions']], ['Send again…', 'Edit', 'Dismiss'])
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
         popup = self.core.live[edited['client']['popup']['view']]
@@ -806,7 +807,7 @@ class SendQueueTests(unittest.TestCase):
         # Retry is offered only while native admission is NOT known (relay-97): a rejected send, or an unknown one
         # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
         # Send again… is declared FIRST on those rows: narrow clients inline only the first action (relay-105 c).
-        for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit']), ('rejected', 'rejected', ['Send again…', 'Edit']),
+        for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit', 'Dismiss']), ('rejected', 'rejected', ['Send again…', 'Edit', 'Dismiss']),
                                         ('unknown', 'accepted', [])):
             with self.subTest(stage=stage, native=native):
                 self.setUp()

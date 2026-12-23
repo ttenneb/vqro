@@ -202,7 +202,9 @@ class SendEvidenceTests(unittest.TestCase):
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
         details = self.agents.gear_panel(self.core.resources['r2'])
-        queue = next(row for row in details['items'] if row.get('id') == 'queue')
+        delivery = next(row for row in details['items'] if row.get('id') == 'delivery-details')
+        self.assertFalse(delivery['expanded'])
+        queue = next(row for row in delivery['children'] if row.get('id') == 'queue')
         self.assertIn('Queue (before it stops)', queue['children'][0]['text'])
         self.assertNotIn('trigger=', queue['children'][0]['text'])
 

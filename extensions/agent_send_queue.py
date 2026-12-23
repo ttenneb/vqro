@@ -206,11 +206,68 @@ class SendQueue:
         self.touch(record)
 
     def dismiss_action(self, rid):
-        if any(record['resource'] == rid and self.dismissible(record) and not self.command_ok(record)
-               and record['stage'] in ('rejected', 'cancelled', 'unknown') for record in self.records.values()):
-            return {'text': 'Clear', 'command': 'agents.queue_dismiss',
-                    'args': {'resource': rid, 'selected_resource': rid, 'states': list(DISMISS_DEFAULT_STATES)}}
+        failed = [record for record in self.records.values() if record['resource'] == rid
+                  and record['stage'] == 'rejected' and self.dismissible(record) and not self.command_ok(record)]
+        if len(failed) >= 2:
+            return {'text': 'Clear failed', 'command': 'agents.queue_dismiss',
+                    'args': {'resource': rid, 'selected_resource': rid, 'states': ['failed'],
+                             'selection': [{'delivery': record['delivery'], 'revision': self.revision(record)}
+                                           for record in failed]}}
         return None
+
+    def dismiss_row_action(self, record):
+        if not self.dismissible(record) or self.command_ok(record):
+            return None
+        state = {'rejected': 'failed', 'cancelled': 'not_sent', 'unknown': 'unconfirmed'}.get(record['stage'])
+        if state is None:
+            return None
+        return {'text': 'Dismiss', 'command': 'agents.queue_dismiss',
+                'args': {'resource': record['resource'], 'delivery': record['delivery'], 'states': [state],
+                         'selection': [{'delivery': record['delivery'], 'revision': self.revision(record)}]}}
+
+    def row_actions(self, record, modes):
+        args = {'resource': record['resource'], 'delivery': record['delivery']}
+        actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}] if self.editable(record) else []
+        if self.retryable(record):
+            actions.insert(0, self.retry_action(record))
+        choices = []
+        if record['stage'] == 'choosing':
+            choices = [{'text': delivery_label(name, modes.get(name, {}) if isinstance(modes, dict) else {}),
+                        'command': 'agents.send_choose',
+                        'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
+            actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
+        dismiss = self.dismiss_row_action(record)
+        if dismiss:
+            actions.append(dismiss)
+        return actions, choices
+
+    def message_panel(self, rid, delivery, modes, name):
+        """One retained public delivery, complete behind Details; not a second outbox."""
+        record = self.get(rid, delivery)
+        wording = send_words(record, name)
+        caption = ('delivery not confirmed' if record['stage'] == 'unknown' else
+                   'not sent' if record['stage'] == 'rejected' and not record.get('command') else
+                   'sent earlier' if self.earlier_report(record) else
+                   CAPTIONS.get(record['stage'], 'Not confirmed').lower())
+        technical = list(wording['technical'])
+        if not record.get('command'):
+            descriptor = modes.get(record['mode'], {}) if isinstance(modes, dict) else {}
+            technical.extend(queue_mode_words(record['mode'], descriptor)['technical'])
+        if when(record.get('created_ms')):
+            technical.append({'type': 'text', 'style': 'dim',
+                              'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
+        actions, choices = self.row_actions(record, modes)
+        return {'title': 'Message to ' + name + ' · ' + caption + '  ' + (when(record.get('created_ms')) or '—'),
+                'items': [{'id': 'send:' + record.get('row_id', delivery), 'type': 'text', 'wrap': False,
+                           'text': clip(plain(record['text']).replace('\n', ' '), 300)},
+                          {'type': 'text', 'wrap': True, 'text': wording['summary']},
+                          *([{'type': 'chips', 'chips': actions}] if actions else []),
+                          *([{'type': 'chips', 'text': 'Send option', 'chips': choices}] if choices else []),
+                          {'text': 'Details', 'expanded': False, 'children': [
+                              {'type': 'text', 'wrap': True, 'text': plain(record['text'])},
+                              {'text': 'Technical details', 'expanded': False, 'children': technical}]},
+                          {'text': 'All messages', 'command': 'agents.send_queue',
+                           'args': {'resource': rid, 'all': True}}]}
 
     @staticmethod
     def retry_action(record):
@@ -421,16 +478,8 @@ class SendQueue:
                            'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
             mode = None if command else {'start': 'Prompt', 'boundary': 'Steer', 'settle': 'Queue', 'admit': 'Admit'}.get(record['mode'])
             args = {'resource': rid, 'delivery': delivery}
-            actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}] if self.editable(record) else []
-            if self.retryable(record):
-                # Most important action first (relay-105 follow-up c): narrow clients show only the
-                # first declared action inline, and for an unconfirmed or failed send that is Send again….
-                actions.insert(0, self.retry_action(record))
-            choices = []
-            if stage == 'choosing':
-                choices = [{'text': delivery_label(name, modes.get(name, {}) if isinstance(modes, dict) else {}), 'command': 'agents.send_choose',
-                            'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
-                actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
+            # Keep Send again first for narrow clients; all surfaces use the same actions.
+            actions, choices = self.row_actions(record, modes)
             preview = plain(record['text']).replace('\n', ' ')[:300]
             if no_change:
                 preview = '/compact'
@@ -453,6 +502,7 @@ class SendQueue:
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': wording['summary']},
                       {'text': 'Message preview', 'expanded': False,
                        'children': [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': message}]},
+                      {'text': 'Full message…', 'command': 'agents.send_queue', 'args': args},
                       {'text': 'Technical details', 'expanded': False, 'children': technical}]
             if self.editable(record):
                 detail.insert(1, {'type': 'text', 'style': 'dim', 'wrap': True,
@@ -498,7 +548,7 @@ class SendQueue:
             if has_actions:
                 header['detail'] = 'Action'
             return {'id': key, 'pin': 'bottom', 'text': title, 'expanded': False,
-                    **({'actions': [clear], 'menu': [dict(clear, text='Clear failed and unconfirmed…', label='Clear failed and unconfirmed…')]} if clear else {}),
+                    **({'actions': [clear], 'menu': [dict(clear, label=clear['text'])]} if clear else {}),
                     'child_table': {'columns': queue_columns(children), 'max_width': 128},
                     'children': [header] + ([{'id': key + '-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else []) + children}
         groups = []

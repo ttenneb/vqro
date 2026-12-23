@@ -10,6 +10,19 @@ STACK_AXES = {axis: tuple(value for value in values if value in PROFILE_AXES[axi
               for axis, values in STACK_MODES.items()}
 
 
+def presentation_rows(values, axes, command, args, *, axis_arg='set'):
+    """One View component: common labels, ordering and option pickers.
+
+    Callers supply only applicable axes and their existing command/CAS context.
+    Sender/summary filters remain pane-local; Stack-only settings follow this block.
+    """
+    order = list(KINDS) + [axis for axis in axes if axis not in KINDS]
+    return [{'text': f'{axis.capitalize()}: {values[axis]}', 'command': command,
+             'args': dict(args, **{axis_arg: axis}),
+             'options': [{'label': mode, 'value': mode} for mode in axes[axis]]}
+            for axis in order if axis in axes]
+
+
 def profile_keys(entries):
     """Referenced documents, including extension-chosen keys outside collections/."""
     out = set()

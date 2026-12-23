@@ -8,6 +8,16 @@ import agent_wording as words
 
 
 class WordingTests(unittest.TestCase):
+    def test_queued_summary_reports_the_prior_ack_not_a_current_native_observation(self):
+        generic = words.send_words({'stage': 'queued', 'mode': 'start'}, 'Pi')
+        settle = words.send_words({'stage': 'queued', 'mode': 'settle'}, 'Pi')
+        self.assertEqual(generic['summary'], 'Pi queued it earlier.')
+        self.assertEqual(settle['summary'], 'Pi queued it earlier, for after its current work. '
+                         'This row cannot move it to Steer or send it again.')
+        self.assertIn('held by the runtime', str(generic['technical']))
+        self.assertIn(words.QUEUED_SETTLE_TECHNICAL, str(settle['technical']))
+        self.assertNotIn("Waiting in the agent's queue", generic['summary'] + settle['summary'])
+
     def test_pi_modes_keep_exact_policy_only_in_technical_rows(self):
         value = words.delivery_words('boundary', {'point': 'after_tool_calls', 'idle': 'start'})
         self.assertIn('after tool calls finish', value['summary'])
@@ -217,7 +227,9 @@ class ProducerTests(unittest.TestCase):
         modes = fixture.resource['data']['agent']['caps']['agent.send']['modes']
         modes['settle'] = {'point': 'would_stop', 'idle': 'start'}
         menu = fixture.agents.gear_panel(fixture.resource)
-        auto = next(row for row in menu['items'] if row.get('id') == 'auto-help')
+        delivery = next(row for row in menu['items'] if row.get('id') == 'delivery-details')
+        self.assertFalse(delivery['expanded'])
+        auto = next(row for row in delivery['children'] if row.get('id') == 'auto-help')
         self.assertIn('Queue if available', auto['text'])
         self.assertIn('hold locally and choose inline', str(auto['children']))
         composer = next(row for row in fixture.agents.bottom_rows(fixture.resource) if row.get('type') == 'composer')
@@ -227,6 +239,7 @@ class ProducerTests(unittest.TestCase):
         row = fixture.agents.send_queue.rows('r2', modes)[0]
         self.assertEqual(row['columns'][1], 'Queue · native-held private fixture')
         self.assertEqual(row['actions'], [])
+        self.assertEqual(row['columns'][0], 'Accepted', 'earlier ACK is not a second native queue item')
         details = next(child for child in row['children'] if child.get('text') == 'Details')
         self.assertFalse(details['expanded'])  # Stage1 reports stay beneath their history disclosure.
         visible = [child.get('text', '') for child in details['children']]
@@ -246,7 +259,9 @@ class ProducerTests(unittest.TestCase):
             'point': 'after_tool_calls', 'idle': 'park'}
         fixture.core.handlers['agents.pane']({'resource': 'r2'})
         panel = fixture.core.live['agents-pane-r2']
-        row = next(row for row in panel['items'] if row.get('id') == 'delivery-mode-boundary')
+        delivery = next(row for row in panel['items'] if row.get('id') == 'delivery-details')
+        self.assertFalse(delivery['expanded'])
+        row = next(row for row in delivery['children'] if row.get('id') == 'delivery-mode-boundary')
         self.assertNotIn('trigger=', row['text'])
         self.assertFalse(row['expanded'])
         self.assertIn('trigger=after_tool_calls', json.dumps(row['children']))

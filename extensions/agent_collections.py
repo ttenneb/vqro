@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, replace_at, views_in
 from vqro_command_args import node_at
 from vqro_views import ended
+from agent_view_settings import presentation_rows
 from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_DEFAULTS, PROFILE_AXES,
                                MAX_MEMBERS, mapping, text, walk, same_owner, parent_identity,
                                prepare_launch, receipt_member, same_identity, annotation_matches, authenticated_principal,
@@ -572,13 +573,9 @@ class Collections:
                     ops.append({'op': 'set', 'key': key, 'value': root, 'expect': version})
                 self.commit(ops, 'collections: all agent children presentation only', extra=[(key, version)])
             context = {'layout': key[7:], 'layout_version': self.ext.version(key), 'stack_id': stack['id'], 'stack_path': path}
-            labels = {'tools': 'Tool calls', 'thinking': 'Thinking text'}
-            items = [{'type': 'text', 'text': 'All agent children · presentation only. Current and future descendants inherit.'}]
-            for axis, values in PROFILE_AXES.items():
-                for value in values:
-                    items.append({'text': labels[axis] + ': ' + value.title() + (' ✓' if defaults[axis] == value else ''),
-                                  'command': 'collections.agent_view', 'args': {'context': context, 'axis': axis,
-                                  'value': value, 'expect': self.ext.version(profile_key)}})
+            items = [{'type': 'text', 'text': 'View settings apply to all agent children. Current and future descendants inherit.'}]
+            items.extend(presentation_rows(defaults, PROFILE_AXES, 'collections.agent_view',
+                         {'context': context, 'expect': self.ext.version(profile_key)}, axis_arg='axis'))
             items.append({'text': 'Collection settings…', 'command': 'collections.settings', 'args': {'context': context}})
             popup = 'collections-agent-view'
             self.ext.publish(popup, {'title': 'Agent view for ' + stack['title'], 'items': items})
