@@ -35,6 +35,38 @@ fn relay126_manual_failure_and_legacy_auto_end_clear_compacting(){
     }
 }
 #[test]
+fn relay126_command_progress_is_manual_scoped_and_terminal_result_is_not_overwritten(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}}));
+    let epoch=agent.epoch().to_owned();agent.configuration_pending(true);agent.begin_command("compact","command-private",&epoch);
+    relay114_observe(&mut agent,json!({"type":"auto_compaction_start","reason":"threshold"}));
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["phase"],"dispatched","unrelated automatic work is not this manual command");
+    relay114_observe(&mut agent,json!({"type":"auto_compaction_end","reason":"threshold"}));
+    relay114_observe(&mut agent,json!({"type":"compaction_start","reason":"manual"}));
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["phase"],"running");
+    relay114_observe(&mut agent,json!({"type":"compaction_end","reason":"manual","result":{"summary":"Summary","firstKeptEntryId":"entry","tokensBefore":1024},"aborted":false}));
+    assert_eq!(agent.state(),"running","the positively observed command is finishing its result/readback");
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["phase"],"finishing");
+    agent.control_result("command-private",json!({"command":"compact","source_epoch":epoch,"native_success":true}));
+    relay114_observe(&mut agent,json!({"type":"compaction_end","reason":"manual","aborted":false}));
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["native_success"],true,"late progress cannot erase the command response");
+    let lost=native::Event::ProtocolError("private transport loss".into());agent.signals.observe(&lost);agent.observe(&lost);
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["native_success"],true,"later transport loss cannot erase a witnessed result");
+    assert_eq!(agent.state(),"unknown");
+}
+#[test]
+fn relay126_lost_native_evidence_stops_reporting_unconfirmed_command_as_compacting(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}}));
+    let epoch=agent.epoch().to_owned();agent.configuration_pending(true);agent.begin_command("compact","command-private",&epoch);
+    relay114_observe(&mut agent,json!({"type":"compaction_start","reason":"manual"}));
+    relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"future_event","bytes":1067552,"limit":1048576}));
+    assert_eq!(agent.state(),"unknown");
+    let result=agent.journal.entity("_control","command-private").unwrap().1;
+    assert_eq!(result["outcome"],"unknown");assert_eq!(result["source_epoch"],epoch);
+    assert!(result["error"]["message"].as_str().unwrap().contains("check Pi"));
+}
+#[test]
 fn stop_report_keeps_native_death_observation_distinct_from_failed_wait(){
     let covers = [json!("foreground"), json!("queued")];
     let lost = native::Exit {code:None,success:false,observed:false};

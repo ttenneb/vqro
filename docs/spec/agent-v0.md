@@ -735,6 +735,13 @@ concatenated.
   return their operation ID at local admission and publish their later native control result. A pre-write
   command expiry is rejected without claiming an uncertain write. Failed post-ACK state readback still
   publishes an operation-correlated, qualified result: acknowledgement alone does not prove a session change.
+  Pi command control items (`_control`, keyed by that operation) carry `command` and the captured
+  `source_epoch`; `phase: dispatched` is local request admission, not evidence of native work. A positively
+  observed native compaction start advances it to `running`, and native compaction end to `finishing` while
+  the command response settles. Its terminal `native_success` and bounded `error.message?` report the actual
+  response. Missing/malformed result evidence stays unconfirmed; no receipt is reconstructed or replayed.
+  A matching retained result may settle a reporting row despite unrelated incomplete control inventory;
+  it never authorizes an input or a control. Wrong source epochs cannot report progress for the current row.
 
 ### 3.3 `agent.interrupt`
 
@@ -1151,6 +1158,13 @@ dialogs remain answerable; nothing is auto-approved.
      `applies_from` values remain unknown, never an immediate-application promise.
    - Advertised commands: `{name, description?, input?: {hint}}`. `agent.command {v, name, args?}` runs only an
      advertised name; `args` is a string. Slash text inside a send is never executed (§3.2).
+     Pi 1.5.2 manual compaction reports `compaction_start/end` with `reason: manual`, followed by the
+     `compact` RPC response; older `auto_compaction_start/end` remain recognized. Positive compaction
+     activity is working, not unknown configuration activity. The command remains interlocked through
+     its native result/readback; a failed or lost readback does not invent idle or success. The composer
+     updates one bounded existing row from requested to Compacting…/Finishing… and one retained done or
+     failed result with its native reason and collapsed Details. Transport loss remains explicitly
+     unconfirmed with a next step; it is never silently retried or presented as completed.
 4. **History.** `agent.history {v, page?}`: retained native history as snapshot records from one frozen history cut,
    in bounded pages, with coverage and gaps; the last page gives the live `{epoch, seq}` at that cut. Separate from
    `resume`; supported only where the adapter can prove the cut.

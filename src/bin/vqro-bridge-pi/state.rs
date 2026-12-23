@@ -64,6 +64,7 @@ pub struct Agent {
     pub testing_plugin:Option<super::testing::Plugin>,
     pub tool_principal_env:bool,pub view:Option<String>,pub view_error:Option<String>,
     pub configuration:super::configuration::Configuration,pub commands:super::commands::Commands,
+    pending_command:Option<super::commands::Pending>,
     // A correlated origin is bound to the one message entity its user message_start created (origins.rs): a later
     // entity, even one created by a standalone native message_end, never inherits it.
     // agent-v0 7 availability: blocked only between Pi's own auto_retry_start and auto_retry_end (its native clear).
@@ -100,7 +101,7 @@ impl Agent {
         let boot=bytes.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
         let mut journal=ItemJournal::new(format!("{boot}.e1"),JournalConfig {max_entities:ENTITY_COUNT,max_entity_bytes:ENTITY_TOTAL,snapshot_buffer_bytes:1024*1024,..Default::default()});
         journal.set_coverage(Coverage::Tail);
-        let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,account_model_provider:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),private_ui:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
+        let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,account_model_provider:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),pending_command:None,availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),private_ui:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
             current_assistant:None,native_draft:None,ignored_message_updates:0,settled_deltas:None,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,settled:None,settled_seq:0,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
         agent.refresh();agent
     }
@@ -136,7 +137,8 @@ impl Agent {
         let current=self.signals.current();
         if self.exit.is_some() {"unknown"}
         else if self.requests.ids().iter().any(|id|self.journal.entity("request",id).is_some_and(|(_,value)|value["status"]=="pending")){"requires_action"}
-        else if current.run_active || current.streaming==Some(true) || current.compacting==Some(true) {"running"}
+        else if current.run_active || current.streaming==Some(true) || current.compacting==Some(true)
+            || self.pending_command.as_ref().is_some_and(|p|p.epoch==self.epoch() && matches!(p.phase,"running"|"finishing")) {"running"}
         else if self.requests.has_unconfirmed() || !self.ui_unconfirmed.is_empty() || self.configuration.pending{"unknown"}
         else if current.idle() {"idle"} else {"unknown"}
     }
@@ -217,7 +219,7 @@ impl Agent {
     pub fn startup_version(&mut self,output:&str){self.startup.version(output);self.publish_startup();}
     pub fn startup_failed(&mut self,fields:&[&str]){self.startup.failed(fields);self.publish_startup();}
     pub fn new_session_epoch(&mut self){
-        self.invalidate_usage();
+        self.invalidate_usage();self.pending_command=None;
         self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.private_ui.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.settled=None;self.settled_seq=0;self.native_error=None;
         self.publish_startup(); // same process, same native reports: the new epoch carries them again
     }
@@ -308,7 +310,42 @@ impl Agent {
         }
     }
     pub fn invalidate_queue(&mut self) {self.queue=None;self.queue_version=self.queue_version.wrapping_add(1);}
-    pub fn control_result(&mut self,id:&str,value:Value) {self.store("_control",id,value,true);}
+    pub fn control_result(&mut self,id:&str,value:Value) {
+        if value["native_success"].is_boolean(){if let Some(p)=self.pending_command.as_mut().filter(|p|p.operation==id){p.settled=true;}}
+        self.store("_control",id,value,true);
+    }
+    pub fn begin_command(&mut self,name:&str,operation:&str,epoch:&str){
+        self.pending_command=Some(super::commands::Pending{name:name.into(),operation:operation.into(),epoch:epoch.into(),phase:"dispatched",settled:false});
+        self.control_result(operation,json!({"command":name,"source_epoch":epoch,"phase":"dispatched"}));
+    }
+    pub fn finish_command(&mut self,operation:&str){
+        if self.pending_command.as_ref().is_some_and(|p|p.operation==operation){self.pending_command=None;}
+    }
+    fn lose_command(&mut self,message:&str){
+        if let Some(p)=self.pending_command.take(){if !p.settled{
+            self.control_result(&p.operation,json!({"command":p.name,"source_epoch":p.epoch,"outcome":"unknown","error":{"message":message}}));
+        }}
+    }
+    fn compaction_notice(&mut self,record:&Value){
+        let start=matches!(record["type"].as_str(),Some("compaction_start"|"auto_compaction_start"));
+        let manual=matches!(record["type"].as_str(),Some("compaction_start"|"compaction_end")) && record["reason"]=="manual";
+        if let Some(p)=self.pending_command.as_mut().filter(|p|p.name=="compact" && manual){
+            if p.settled{return;}
+            p.phase=if start{"running"}else{"finishing"};
+            let (name,operation,epoch,phase)=(p.name.clone(),p.operation.clone(),p.epoch.clone(),p.phase);
+            self.control_result(&operation,json!({"command":name,"source_epoch":epoch,"phase":phase}));
+            return; // The submitting composer row owns this result; never add a second notice.
+        }
+        let error=record["errorMessage"].as_str();
+        let text=if start{"Compacting…"}else if record["aborted"]==true{"Compaction cancelled — next: review Details."}
+            else if error.is_some(){"Compaction failed — next: review Details."}
+            else if super::commands::observed_result("compact",&record["result"]){"Compacted"}
+            else{"Compaction ended — next: review Details."};
+        self.store("notice","native-compaction",json!({"text":text,"display_hint":"status",
+            "severity":if error.is_some() || record["aborted"]==true{"warn"}else{"info"},
+            "native":{"type":record["type"],"reason":record["reason"],"aborted":record["aborted"],
+                "errorMessage":error.map(|text|text.chars().take(300).collect::<String>())}}),true);
+    }
     fn prune_private_ui(&mut self,except:&str)->bool {
         while let Some(index)=self.private_ui.iter().position(|(id,_)|id!=except) {
             let (id,_)=self.private_ui.remove(index).unwrap();
@@ -686,7 +723,7 @@ impl Agent {
     fn omitted_record(&mut self,record:&Value){
         self.incomplete.insert("native".into());self.incomplete.insert("items".into());
         let known=super::native::omission_keeps_activity(record);
-        if !known{self.run=None;}
+        if !known{self.run=None;self.lose_command("Native activity evidence was omitted; check Pi before trying again.");}
         self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
         let bytes=record["bytes"].as_u64().unwrap_or(0);
         if known {
@@ -723,16 +760,16 @@ impl Agent {
     }
     pub fn observe(&mut self,event:&Event) {
         match event {
-            Event::Exited(exit)=>{self.exit=Some(exit.clone());self.run=None;self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.ui_unconfirmed.clear();
+            Event::Exited(exit)=>{self.exit=Some(exit.clone());self.lose_command("Pi exited before the command result was confirmed; check Pi before trying again.");self.run=None;self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.ui_unconfirmed.clear();
                 for id in self.requests.ids(){self.requests.finish(&id);if let Some((_,value))=self.journal.entity("request",&id){let mut value=value.clone();value["status"]=json!("expired");self.store("request",&id,value,false);self.make_prunable("request",&id);}}
             },
-            Event::ProtocolError(_)=>{self.incomplete.insert("native".into());self.journal.set_coverage(Coverage::Tail);},
+            Event::ProtocolError(_)=>{self.lose_command("Native connection failed before the command result was confirmed; check Pi before trying again.");self.incomplete.insert("native".into());self.journal.set_coverage(Coverage::Tail);},
             Event::Record(record)=>{
               if !(record["type"]=="message_start" && record["message"]["role"]=="user") {self.origins.other_record();}
               match record["type"].as_str() {
                 Some("native_record_omitted")=>self.omitted_record(record),
                 Some("extension_ui_request")=>self.ui(record),
-                Some("auto_retry_start"|"auto_retry_end"|"auto_compaction_start"|"auto_compaction_end")=>{
+                Some("auto_retry_start"|"auto_retry_end"|"compaction_start"|"compaction_end"|"auto_compaction_start"|"auto_compaction_end")=>{
                     // Pi's own retry class (pi-ai isRetryableAssistantError): blocked until its auto_retry_end.
                     if record["type"]=="auto_retry_start" {
                         let mut value=json!({"state":"blocked","reason":"_retrying","native":{"attempt":record["attempt"],"maxAttempts":record["maxAttempts"],
@@ -740,7 +777,9 @@ impl Agent {
                         if let Some(delay)=count(&record["delayMs"]){value["retry_after_ms"]=json!(delay);}
                         self.availability=Some(value);
                     } else if record["type"]=="auto_retry_end" {self.availability=Some(json!({"state":"available"}));}
-                    if matches!(record["type"].as_str(),Some("auto_compaction_start"|"auto_compaction_end")){self.invalidate_usage();}self.runtime_notice(record);},
+                    if matches!(record["type"].as_str(),Some("compaction_start"|"compaction_end"|"auto_compaction_start"|"auto_compaction_end")){
+                        self.invalidate_usage();self.compaction_notice(record);
+                    }else{self.runtime_notice(record);}},
                 Some("queue_update")=>{
                     self.origins.queue_update(record);
                     self.queue=super::queue::summary(record);self.queue_version=self.queue_version.wrapping_add(1);

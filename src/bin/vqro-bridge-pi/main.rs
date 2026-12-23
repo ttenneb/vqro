@@ -155,7 +155,7 @@ async fn run()->Result<std::process::ExitCode> {
                     if !may_be_reply || !shared.activity_refreshing.load(std::sync::atomic::Ordering::Relaxed){
                         shared.activity_refresh.store(true,std::sync::atomic::Ordering::Relaxed);shared.metadata_refresh.notify_one();
                     }
-                }else if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end"))
+                }else if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"compaction_end"|"auto_compaction_end"))
                     || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true){shared.metadata_refresh.notify_one();}
             }
         }
@@ -465,16 +465,19 @@ async fn publish_fenced(shared:&Shared,provider:&Provider)->Result<(),ProviderEr
     provider.upsert(shared.facts(&shared.provider_name)).await?;
     provider.call("resource.list",json!({"provider":shared.provider_name,"backend_ref":"agent"})).await?;Ok(())
 }
-enum Mutation {Configure(configuration::Change),NewSession {before:Option<String>,epoch:String,operation:Option<String>,guard:Option<tokio::sync::OwnedMutexGuard<()>>},Command {name:String,command:&'static str,args:Value,operation:String,guard:Option<tokio::sync::OwnedMutexGuard<()>>}}
+enum Mutation {Configure(configuration::Change),NewSession {before:Option<String>,epoch:String,operation:Option<String>,guard:Option<tokio::sync::OwnedMutexGuard<()>>},Command {name:String,command:&'static str,args:Value,operation:String,epoch:String,guard:Option<tokio::sync::OwnedMutexGuard<()>>}}
 impl Mutation {
     fn request(&self)->(&str,Value){match self{Self::Configure(change)=>(change.command,change.args.clone()),Self::NewSession{..}=>("new_session",json!({})),Self::Command{command,args,..}=>(command,args.clone())}}
     fn id(&self)->&str{match self{Self::Configure(change)=>&change.id,Self::NewSession{..}=>"session.new",Self::Command{name,..}=>name}}
     fn operation(&self)->Option<&str>{match self{Self::Command{operation,..}=>Some(operation),Self::NewSession{operation,..}=>operation.as_deref(),_=>None}}
     fn release_guard(&mut self){match self{Self::NewSession{guard,..}|Self::Command{guard,..}=>{guard.take();},_=>{}}}
+    fn source_epoch(&self)->Option<&str>{match self{Self::Command{epoch,..}|Self::NewSession{epoch,..}=>Some(epoch),_=>None}}
+    fn command_name(&self)->&str{if matches!(self,Self::NewSession{..}){"new_session"}else{self.id()}}
 }
 async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutation,reply:Result<native::Reply,native::Error>)->Result<Outcome,ProviderError>{
     if let (Some(operation),Err(error))=(change.operation(),&reply){
-        shared.agent.lock().unwrap().control_result(operation,json!({"outcome":if error.may_have_acted{"unknown"}else{"rejected"},"error":error.kind}));shared.wake();
+        let mut agent=shared.agent.lock().unwrap();agent.finish_command(operation);
+        agent.control_result(operation,json!({"command":change.command_name(),"source_epoch":change.source_epoch(),"outcome":if error.may_have_acted{"unknown"}else{"rejected"},"error":{"kind":error.kind,"message":error.message}}));drop(agent);shared.wake();
     }
     let reply=match reply{Ok(reply)=>reply,Err(error) if !error.may_have_acted=>{let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return rejected(error.kind,error.message);},Err(error)=>{shared.agent.lock().unwrap().incomplete.insert("config".into());shared.wake();return Err(ProviderError::new("backend",format!("native mutation outcome unknown: {error}")));}};
     // An ACK is not the reported value. Keep this one bounded workflow alive after the caller deadline,
@@ -485,9 +488,12 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
         let levels=match native.submit("get_available_thinking_levels",json!({}),Instant::now()+Duration::from_secs(3)){Ok(mut ticket)=>ticket.reply().await,Err(error)=>Err(error)};
         if !matches!(levels,Ok(ref reply) if reply.success){shared.agent.lock().unwrap().configuration.observe_levels(&Value::Null);}
     }
-    if let Mutation::Command{name,operation,..}=&change{
+    if let Mutation::Command{name,command,operation,epoch,..}=&change{
         let result=if vqro::limits::encoded_bytes(&command_data)<=48*1024{json!({"result":command_data})}else{json!({"incomplete":["result"]})};
-        shared.agent.lock().unwrap().control_result(operation,json!({"command":name,"native_success":reply.success,"native":result}));shared.wake();
+        let mut value=json!({"command":name,"source_epoch":epoch,"native_success":reply.success,"native":result});
+        if reply.success && !commands::observed_result(command,&reply.data){value["value_evidence"]=json!("unknown");}
+        if !reply.success{value["error"]=json!({"message":native_message(&reply).chars().take(300).collect::<String>()});}
+        shared.agent.lock().unwrap().control_result(operation,value);shared.wake();
     }
     let read=match native.submit("get_state",json!({}),Instant::now()+Duration::from_secs(3)){
         Ok(mut ticket)=>ticket.reply().await,
@@ -495,6 +501,7 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
     };
     if !matches!(read,Ok(ref value) if value.success && value.data.is_object()){
         let mut agent=shared.agent.lock().unwrap();agent.incomplete.insert("config".into());
+        if let Some(operation)=change.operation(){agent.finish_command(operation);}
         if let Mutation::NewSession{operation:Some(operation),epoch,..}=&change {
             agent.control_result(operation,json!({"command":"new_session","native_success":reply.success,
                 "source_epoch":epoch,"outcome":"unknown","value_evidence":"unknown","readback":"unconfirmed"}));
@@ -502,7 +509,8 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
         drop(agent);shared.wake();
         return if reply.success{Ok(Outcome::Accepted(Some(json!({"id":change.id(),"value_evidence":"unknown"}))))}else{Err(ProviderError::new("backend","native mutation failed; current state unverified"))};
     }
-    let (observed,data)={let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);
+    let (observed,data)={let mut agent=shared.agent.lock().unwrap();change.release_guard();
+        if let Some(operation)=change.operation(){agent.finish_command(operation);}agent.configuration_pending(false);
         match &change{
             Mutation::Configure(change)=>{let observed=agent.configuration.matches(change);(observed,json!({"id":change.id,"value":change.value,"value_evidence":if observed{"reported"}else{"not_matched"}}))},
             Mutation::Command{name,command,operation,..}=>{let mut data=json!({"name":name,"operation":operation});if vqro::limits::encoded_bytes(&command_data)<=48*1024{data["result"]=command_data.clone();}else{data["incomplete"]=json!(["result"]);} (commands::observed_result(command,&reply.data),data)},
@@ -567,14 +575,15 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
         commands::Prepared::Rpc{name,command,args}=>{
             if Instant::now()>=deadline{return rejected("timeout","command deadline elapsed before write");}
             let guard=match shared.starts.get().unwrap().session_guard(){Ok(guard)=>guard,Err(error)=>return rejected(error.kind,error.message)};
-            {let mut agent=shared.agent.lock().unwrap();if agent.configuration.pending{return rejected("busy","native mutation is unresolved");}agent.configuration_pending(true);}shared.wake();
-            dispatch_mutation(shared,provider,Mutation::Command{name,command,args,operation:format!("command-{}",fresh()),guard:Some(guard)},deadline,true).await
+            let epoch={let mut agent=shared.agent.lock().unwrap();if agent.configuration.pending{return rejected("busy","native mutation is unresolved");}let epoch=agent.epoch().to_owned();agent.configuration_pending(true);epoch};shared.wake();
+            dispatch_mutation(shared,provider,Mutation::Command{name,command,args,operation:format!("command-{}",fresh()),epoch,guard:Some(guard)},deadline,true).await
         }
         commands::Prepared::Prompt{message}=>{
             let operation=format!("command-{}",fresh());let weak=Arc::downgrade(shared);let op=operation.clone();let command_name=name.to_string();
+            let source_epoch=shared.agent.lock().unwrap().epoch().to_owned();
             let receipt:admission::Receipt=Arc::new(move|native,result|{if let Some(shared)=weak.upgrade(){
-                let mut value=json!({"command":command_name,"native_id":native});
-                match result{Ok(reply)=>{value["native_success"]=json!(reply.success);if vqro::limits::encoded_bytes(&reply.data)<=48*1024{value["result"]=reply.data;}else{value["incomplete"]=json!(["result"]);}},Err(error)=>{value["outcome"]=json!(if error.may_have_acted{"unknown"}else{"rejected"});value["error"]=json!(error.kind);}}
+                let mut value=json!({"command":command_name,"source_epoch":source_epoch,"native_id":native});
+                match result{Ok(reply)=>{value["native_success"]=json!(reply.success);if !reply.success{value["error"]=json!({"message":native_message(&reply).chars().take(300).collect::<String>()});}if vqro::limits::encoded_bytes(&reply.data)<=48*1024{value["result"]=reply.data;}else{value["incomplete"]=json!(["result"]);}},Err(error)=>{value["outcome"]=json!(if error.may_have_acted{"unknown"}else{"rejected"});value["error"]=json!({"kind":error.kind,"message":error.message.chars().take(300).collect::<String>()});}}
                 shared.agent.lock().unwrap().control_result(&op,value);shared.wake();
             }});
             // A command's prompt has no core-bound sender: its response must not resolve anyone's origin.
@@ -591,7 +600,10 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
 async fn dispatch_mutation(shared:&Arc<Shared>,provider:&Provider,mut change:Mutation,deadline:Instant,queued:bool)->Result<Outcome,ProviderError>{
     let id=change.id().to_string();let operation=change.operation().map(str::to_string);let (command,args)=change.request();
     let native=shared.native.get().unwrap();
-    let mut ticket=match native.submit(command,args,deadline){Ok(ticket)=>ticket,Err(error)=>{let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return native_failure(error);}};
+    if let Mutation::Command{name,operation,epoch,..}=&change{shared.agent.lock().unwrap().begin_command(name,operation,epoch);shared.wake();}
+    let mut ticket=match native.submit(command,args,deadline){Ok(ticket)=>ticket,Err(error)=>{let mut agent=shared.agent.lock().unwrap();
+        if let Some(operation)=change.operation(){agent.finish_command(operation);agent.control_result(operation,json!({"command":change.command_name(),"source_epoch":change.source_epoch(),"outcome":"rejected","error":{"kind":error.kind,"message":error.message}}));}
+        change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return native_failure(error);}};
     if queued {
         let (s,p)=(shared.clone(),provider.clone());
         tokio::spawn(async move{let reply=ticket.reply().await;let _=finish_mutation(s,p,change,reply).await;});

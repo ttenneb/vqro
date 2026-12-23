@@ -27,7 +27,7 @@ RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
 DISMISS_STATES = {'failed': frozenset(('rejected',)), 'not_sent': frozenset(('rejected', 'cancelled')),
                   'unconfirmed': frozenset(('unknown',))}
-CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending',
+CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending', 'running': 'Running',
             'admitted': 'Accepted', 'accepted': 'Accepted',
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
             'supplied': 'Provided as context', 'unknown': 'Not confirmed',
@@ -40,7 +40,8 @@ def queue_columns(rows):
     return columns
 
 
-MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision'))
+MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
+                     'command', 'command_final', 'command_phase'))
 
 
 def size(value):
@@ -52,7 +53,9 @@ def control_stage(value):
     if value.get('outcome') in ('unknown', 'indeterminate') or value.get('value_evidence') == 'unknown':
         return 'unknown'
     return ('handled' if value.get('native_success') is True else
-            'rejected' if value.get('native_success') is False or value.get('outcome') == 'rejected' else 'unknown')
+            'rejected' if value.get('native_success') is False or value.get('outcome') == 'rejected' else
+            'running' if value.get('phase') in ('running', 'finishing') else
+            'dispatched' if value.get('phase') == 'dispatched' else 'unknown')
 
 
 class SendQueue:
@@ -125,7 +128,7 @@ class SendQueue:
     def status(record):
         stage = record['stage']
         outcome = ('observed' if stage in ('inserted', 'read', 'completed', 'handled', 'supplied') else
-                   'accepted' if stage in ('admitted', 'accepted', 'queued') else
+                   'accepted' if stage in ('admitted', 'accepted', 'queued', 'running') else
                    'rejected' if stage in ('rejected', 'cancelled') else
                    'recorded' if stage in ('recorded', 'choosing') else
                    'dispatched' if stage == 'dispatched' else 'indeterminate')
@@ -196,11 +199,11 @@ class SendQueue:
         before = (record['stage'], record.get('error'), record.get('native_outcome'))
         if stage in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             self.note_outcome(record, 'observed')
-        elif stage in ('admitted', 'accepted', 'queued'):
+        elif stage in ('admitted', 'accepted', 'queued', 'running'):
             self.note_outcome(record, 'accepted')
         if record['stage'] in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             return
-        if stage in ('recorded', 'dispatched') and record['stage'] in ('unknown', 'admitted', 'accepted', 'queued', 'rejected'):
+        if stage in ('recorded', 'dispatched') and record['stage'] in ('unknown', 'admitted', 'accepted', 'queued', 'rejected', 'running'):
             return
         if stage in ('admitted', 'accepted') and record['stage'] == 'queued':
             return
@@ -219,16 +222,37 @@ class SendQueue:
             self.touch(record)
         assert self.storage_bytes() <= MAX_BYTES
 
+    def command_result(self, record, control):
+        """Correlated native command reporting, not a retry instruction or permission."""
+        name = control.get('command')
+        if isinstance(name, str) and name and len(name.encode()) <= 128:
+            record['command'] = plain(name)
+        stage = control_stage(control)
+        if record.get('command_final') and stage not in ('handled', 'rejected'):
+            return
+        if control.get('phase') in ('dispatched', 'running', 'finishing'):
+            record['command_phase'] = control['phase']
+        error = control.get('error')
+        detail = error.get('message') if isinstance(error, dict) else error if isinstance(error, str) else None
+        if stage == 'rejected' and not detail:
+            detail = record.get('error') or 'Pi reported that the command failed.'
+        if record.get('command') and type(control.get('native_success')) is bool:
+            record['command_final'] = True
+        self.update(record, stage, detail)
+
     def reconcile(self, resource, entities, ready):
         for record in list(self.records.values()):
             if record['resource'] != resource['id']:
                 continue
             operation = record.get('operation')
-            control = entities.get(('_control', operation), (None, None))[1] if operation and ready else None
+            control = entities.get(('_control', operation), (None, None))[1] if operation else None
+            if isinstance(control, dict) and 'source_epoch' in control and control['source_epoch'] != record.get('epoch'):
+                control = None
             if (isinstance(control, dict) and isinstance(record.get('epoch'), str)
                     and control.get('source_epoch') == record['epoch']
-                    and record.get('incarnation') in (None, resource.get('incarnation'))):
-                self.update(record, control_stage(control))
+                    and record.get('incarnation') in (None, resource.get('incarnation'))
+                    and (ready or type(control.get('native_success')) is bool or control.get('outcome') == 'rejected')):
+                self.command_result(record, control)
             if not self.matches(record, resource) or resource.get('available') is False:
                 if record['stage'] == 'choosing' and not self.matches(record, resource):
                     self.update(record, 'cancelled', 'target session changed; nothing sent')
@@ -251,7 +275,7 @@ class SendQueue:
             if record.get('echoed'):
                 self.update(record, 'inserted')  # Exact adapter-proved linkage, never text resemblance.
             if isinstance(control, dict):
-                self.update(record, control_stage(control))
+                self.command_result(record, control)
 
     def export(self, rid):
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]
@@ -263,7 +287,7 @@ class SendQueue:
         for stage, words, short, style in (
                 ('unknown', 'not confirmed', 'Send unconfirmed', 'warn'),
                 ('rejected', 'failed', '⚠ Send failed', 'error')):
-            count = sum(record['resource'] == rid and not record.get('echoed') and record['stage'] == stage
+            count = sum(record['resource'] == rid and not record.get('echoed') and not record.get('command') and record['stage'] == stage
                         for record in self.records.values())
             if count:
                 rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
@@ -285,10 +309,16 @@ class SendQueue:
                 rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
                              'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
         elif section == 'pinned':
-            records = [r for r in records if r['stage'] not in ('cancelled', 'handled', 'supplied')]
+            records = [r for r in records if r['stage'] not in ('cancelled', 'handled', 'supplied') or r.get('command')]
         for record in records:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
+            command = record.get('command')
+            if command:
+                caption = ('Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
+                           'Compacting…' if command == 'compact' and stage == 'running' else
+                           'Compacted' if command == 'compact' and stage == 'handled' else
+                           'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
             args = {'resource': rid, 'delivery': delivery}
             delivered = stage in ('inserted', 'read', 'completed')
             actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}] if self.editable(record) else []
@@ -302,6 +332,11 @@ class SendQueue:
                             'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
                 actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
             preview = plain(record['text']).replace('\n', ' ')[:300]
+            if command and stage == 'rejected':
+                reason = plain(record.get('error') or 'Pi reported that the command failed.').replace('\n', ' ')[:100]
+                preview = '/' + command + ': ' + reason + ' — next: review Details.'
+            elif command and stage == 'unknown':
+                preview = '/' + command + ' not confirmed — next: check Pi before trying again.'
             style = ('ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
@@ -323,6 +358,8 @@ class SendQueue:
             if actions:
                 detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
+            if command:
+                detail = [{'text': 'Details', 'expanded': False, 'children': detail}]
             rows.append({'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],

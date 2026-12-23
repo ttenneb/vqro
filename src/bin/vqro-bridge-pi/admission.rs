@@ -42,8 +42,8 @@ impl Signals {
                 }
                 Some("agent_start") => { current.starts+=1;current.run_active=true;current.streaming=Some(true); }
                 Some("agent_settled") => { current.run_active=false;current.streaming=Some(false); }
-                Some("auto_compaction_start") => current.compacting=Some(true),
-                Some("auto_compaction_end") => current.compacting=Some(false),
+                Some("compaction_start"|"auto_compaction_start") => current.compacting=Some(true),
+                Some("compaction_end"|"auto_compaction_end") => current.compacting=Some(false),
                 Some("response") if record["command"]=="get_state" && record["success"]==true => {
                     if record["data"].is_object() {
                         current.metadata=Arc::new(record["data"].clone());

@@ -72,6 +72,35 @@ class SendQueueTests(unittest.TestCase):
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
         self.assertEqual(record['stage'], 'rejected', 'late progress cannot erase a native command failure')
 
+    def test_relay126_exact_final_result_settles_even_when_other_control_inventory_is_partial(self):
+        record = self.command_record()
+        values = {('task', 'task-' + str(i)): {'title': 'Native task', 'status': 'completed'} for i in range(40)}
+        values[('_control', 'command-compact')] = self.command_control(native_success=True)
+        self.feed(pane.snapshot(values))
+        conversation = self.agents.conversations['r2']
+        self.assertFalse(self.agents.view_ready(conversation, self.resource))
+        self.assertIn(('_control', 'command-compact'), conversation.view.entities, 'the result itself is retained')
+        self.assertEqual(record['stage'], 'handled', 'a matching retained result must not remain Sending behind unrelated inventory limits')
+        self.assertEqual(len(self.queue()), 1)
+
+    def test_relay126_broken_stream_does_not_refresh_stale_progress_but_can_keep_exact_result(self):
+        record = self.command_record()
+        self.agents.send_queue.reconcile(self.resource, {('_control', 'command-compact'):
+            (1, self.command_control(phase='running'))}, False)
+        self.assertEqual(record['stage'], 'dispatched')
+        self.agents.send_queue.reconcile(self.resource, {('_control', 'command-compact'):
+            (2, self.command_control(native_success=True))}, False)
+        self.assertEqual(record['stage'], 'handled', 'a witnessed exact result remains historical fact, not control authority')
+
+    def test_relay126_unconfirmed_command_does_not_claim_success_or_automatically_replay(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            outcome='unknown', error={'message': 'Native connection failed before result'})}))
+        self.assertEqual(record['stage'], 'unknown')
+        self.assertIn('not confirmed', self.queue()[0]['text'])
+        self.assertIn('— next: check Pi', self.queue()[0]['text'])
+        self.assertNotIn('Compacted', self.queue()[0]['text'])
+
     def test_relay126_wrong_epoch_command_progress_does_not_claim_native_work(self):
         record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): {

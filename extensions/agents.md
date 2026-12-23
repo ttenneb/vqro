@@ -74,6 +74,12 @@
   without an advertised invocation key remains visible but is not callable.
   `agents.compose` is explicit invocation intent, not an authentication boundary: callers wanting literal data must
   use `agents.send`, which never promotes slash text to commands. No new core/client primitive is involved.
+  A supported command keeps one reporting row: requested is not completion; Pi's native compaction start
+  shows **Compacting…**, its end shows **Finishing…**, and its actual response settles the same row as
+  **Compacted** or **Failed** with the reason and a next step. Details stay collapsed. Unconfirmed transport
+  or result evidence says to check Pi before trying again; no command is automatically resent. Settled
+  command rows remain visible until the existing bounded ledger prunes them, rather than disappearing
+  as if they were ordinary text consumed by a hook.
 - Prefix `P` (Shift-p) opens Agent settings for the agent in the focused pane (`binding/agents.config`, same `when`).
 - Prefix `p` prompts the agent in the focused pane (`binding/agents.prompt`, `when: {"resource_kind": "agent"}`): on any other pane the key does nothing and says so, before asking for text. A keymap profile's `p` still wins when selected.
 - Prompt-like actions use input. Answer opens a pending-request picker: confirm/select choices, input/editor text, explicit cancellation. Editor uses existing single-line input, not a new multiline editor.
