@@ -1,6 +1,7 @@
 """A2: requested typed-finish authority never opens the parent's general gate."""
 import copy
 import unittest
+from unittest import mock
 import test_coordination_launch_notices as fixture
 
 
@@ -67,6 +68,15 @@ class RequestedFinishPermission(unittest.TestCase):
     def test_missing_permit_is_not_proof_of_default_pause(self):
         self.engine._close_admission(['r1'])
         registered = self.requested()
+        self.assertEqual(registered['notice_permission']['state'],'blocked')
+        self.notice(registered)
+        self.engine.dispatch_one('r1')
+        self.assertFalse(self.effects())
+
+    def test_unknown_control_is_not_treated_as_default_closed(self):
+        get = self.engine.store.get
+        with mock.patch.object(self.engine.store,'get',side_effect=lambda key:None if key=='control' else get(key)):
+            registered = self.requested()
         self.assertEqual(registered['notice_permission']['state'],'blocked')
         self.notice(registered)
         self.engine.dispatch_one('r1')
