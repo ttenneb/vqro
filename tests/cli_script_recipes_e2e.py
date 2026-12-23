@@ -41,6 +41,13 @@ def recipe_inventory():
     return result
 
 
+def pending_ack_args(epoch, delivery, address):
+    # Two intentional messages to this paused target: reply_to alone must not bypass pending protection.
+    return {'op':epoch+':recipe-ack','submission':epoch+':recipe-ack','to':address,
+        'mode':'start','priority':'low','reply_to':delivery,'send_new':True,
+        'content':[{'type':'text','text':'ACK private fixture'}]}
+
+
 class Recipes(E2E):
     def set(self, key, value):
         entry = self.call('workspace.get', {'key':key})
@@ -149,8 +156,7 @@ class Recipes(E2E):
         self.run_command('coordination.inbox.list',{'target':rid})
         self.run_command('coordination.inbox.edit',{'op':epoch+':recipe-edit','delivery':delivery,
             'expect':record['revision'],'content':[{'type':'text','text':'REPORT corrected private fixture'}]})
-        self.run_command('coordination.inbox.send',{'op':epoch+':recipe-ack','submission':epoch+':recipe-ack',
-            'to':address,'mode':'start','priority':'low','reply_to':delivery,'content':[{'type':'text','text':'ACK private fixture'}]})
+        self.run_command('coordination.inbox.send',pending_ack_args(epoch,delivery,address))
 
         # Recreate observed layout versions for each independent documentation example.
         self.set('layout/main',{'split':'h','children':[{'view':'one'},{'view':'two'}]})
