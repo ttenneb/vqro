@@ -1,0 +1,86 @@
+"""Arm consent and current delivery gates are independent, read-only observations."""
+import copy
+import json
+import unittest
+from unittest import mock
+
+import test_coordination_launch_notices as protected
+from test_agent_notices_auto import AutoExt
+from agent_notices import AgentNotices
+from agent_notices_setup import describe_notices, require_notice_result
+from vqro_ext import VqroError
+
+
+class DeliveryGateTests(unittest.TestCase):
+    def test_protected_parent_and_receipt_report_current_gate_without_writes(self):
+        f = protected.LaunchNoticeTests(); f.setUp()
+        receipt = f.launch()['receipt']; f.arm(receipt)
+        before = copy.deepcopy(f.ext.vqro.store.snapshot())
+        parent = f.command('notice.parent', {})
+        row = f.command('notice.list', {'children':['r2']})['receipts'][0]
+        expected = {'state':'paused','reason':'default_closed','scope':'agent:r1'}
+        self.assertEqual(parent['delivery_gate'],expected)
+        self.assertEqual(row['delivery_gate'],expected)
+        self.assertEqual(f.ext.vqro.store.snapshot(),before)
+        self.assertNotIn('delivery_gate',f.service.engine.launch_notices.get(receipt))
+        preview = f.service.engine.scope_preview('agent:r1')
+        f.command('scope',f.fresh(action='resume',scope='agent:r1',expect=preview['expect']),'p:owner')
+        before = copy.deepcopy(f.ext.vqro.store.snapshot())
+        self.assertEqual(f.command('notice.parent', {})['delivery_gate']['state'],'open')
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'open')
+        self.assertEqual(f.ext.vqro.store.snapshot(),before)
+
+    def test_owner_workspace_notice_is_not_subject_to_an_agent_gate(self):
+        f = protected.LaunchNoticeTests(); f.setUp()
+        f.command('notice.launch',f.fresh(child='r2',spawn='r10',effect='e:owner'),'p:owner')
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'workspace')
+
+    def test_status_refreshes_gate_only_without_rearm_or_offer_loss(self):
+        ext = AutoExt(); service = AgentNotices(ext)
+        ext.receipt_rows[0]['delivery_gate'] = {'state':'paused','reason':'default_closed','scope':'agent:r2'}
+        service.auto.reconcile('fixture',force=True,refresh=True)
+        service.queue.append(('keep','offer'))
+        before = copy.deepcopy((service.arms,service.queue))
+        ext.calls.clear()
+        status = service.status({'agent':'r1'})
+        self.assertEqual(status['agents']['r1']['state'],'armed')
+        self.assertEqual(status['agents']['r1']['delivery_gate']['state'],'paused')
+        self.assertEqual(status['arms'][0]['delivery_gate']['state'],'paused')
+        ext.receipt_rows[0]['delivery_gate'] = {'state':'open','reason':'resume','scope':'agent:r2'}
+        self.assertEqual(service.status({'agent':'r1'})['agents']['r1']['delivery_gate']['state'],'open')
+        self.assertEqual((service.arms,service.queue),before)
+        self.assertTrue(ext.calls)
+        self.assertTrue(all(name=='coordination.notice.list' for name,_ in ext.calls))
+        original = ext.invoke
+        def unavailable(name,args):
+            if name=='coordination.notice.list': raise VqroError('read unavailable','timeout')
+            return original(name,args)
+        ext.invoke = unavailable
+        self.assertEqual(service.status({'agent':'r1'})['agents']['r1']['delivery_gate']['state'],'unknown')
+        self.assertEqual((service.arms,service.queue),before)
+
+    def test_paused_is_loud_but_required_still_means_arm_readiness(self):
+        gate = {'state':'paused','reason':'default_closed','scope':'agent:r2'}
+        old_next = {'text':'inspect partial placement','argv':['vqro','run','agents.show','{}']}
+        answer = describe_notices({'agent':'r1','setup_confirmed':True,'next':old_next,
+            'notices':{'state':'armed','parent':'r2','delivery_gate':gate}},required=True)
+        self.assertEqual(answer['finish_notice']['state'],'armed')
+        self.assertEqual(answer['finish_notice']['delivery_gate'],gate)
+        self.assertIn('finish notice armed but delivery is paused',answer['notice'])
+        self.assertIn('ask the owner to resume agent:r2',answer['notice'])
+        self.assertEqual(answer['next']['argv'][:3],['vqro','run','coordination.scope'])
+        self.assertEqual(json.loads(answer['next']['argv'][3]),{'action':'inspect','scope':'agent:r2'})
+        self.assertEqual(answer['setup_next'],old_next)
+        self.assertEqual(answer['notice'].count('next:'),1)
+        self.assertIs(require_notice_result(mock.Mock(),answer),answer)
+
+    def test_unknown_gate_is_not_reported_open_or_definitely_paused(self):
+        answer = describe_notices({'agent':'r1','notices':{'state':'armed','parent':'r2',
+            'delivery_gate':{'state':'unknown'}}})
+        self.assertEqual(answer['finish_notice']['state'],'armed')
+        self.assertEqual(answer['finish_notice']['delivery_gate']['state'],'unknown')
+        self.assertIn('delivery gate unconfirmed',answer['notice'])
+        self.assertNotIn('delivery is paused',answer['notice'])
+
+
+if __name__ == '__main__': unittest.main()
