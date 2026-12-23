@@ -58,9 +58,6 @@ class ToolNoticeProbe(base.Probe):
         self.wait(lambda: {'pi.new','agents.send','agent-notices.prepare','agent-notices.status','coordination.notice.parent'} <=
             {row['name'] for row in self.call('command.list')['commands'] if row.get('available')}, 'notice launch commands')
         self.wait(lambda:self.interactive('coord.status')['state']=='ready','coord ready')
-        window = self.interactive('coord.inbox.window')['epoch']
-        preview = self.interactive('coord.scope', {'action':'inspect','scope':'workspace'})
-        self.interactive('coord.scope', {'op':window+':fixture-resume','action':'resume','scope':'workspace','expect':preview['expect']})
         grants_before = {key:entry for key,entry in self.snapshot()['entries'].items() if key.startswith('doc/agents/grants/')}
         child_args = {'runtime':'child','account':'normal','notify_parent':True,'cwd':str(self.root/'work')}
         invoke = 'vqro run --json pi.new ' + shlex.quote(json.dumps(child_args))
@@ -78,6 +75,13 @@ class ToolNoticeProbe(base.Probe):
         (self.root/'launch-command.sh').write_text(command)
         parent_reply = self.script('pi.new', {'runtime':'parent','account':'normal','cwd':str(self.root/'work')})
         parent = parent_reply['agent']
+        # Scope consent is for current agents, not future launches. Explicitly
+        # resume only this private parent after it exists; never mint a grant.
+        scope = 'agent:' + parent
+        preview = self.interactive('coord.scope', {'action':'inspect','scope':scope})
+        window = self.interactive('coord.inbox.window')['epoch']
+        resumed = self.interactive('coord.scope', {'op':window+':fixture-resume','action':'resume','scope':scope,'expect':preview['expect']})
+        assert resumed['targets'] == [parent], resumed
         self.script('agents.send', {'resource':parent,'mode':'start','text':'Run the private native bash launch fixture.'})
         self.wait(lambda:(self.root/'child-launch.exit').exists(), 'actual parent bash runs CLI child launch', timeout=55)
         assert (self.root/'unbound.exit').read_text() != '0'
@@ -117,6 +121,7 @@ class ToolNoticeProbe(base.Probe):
         events = self.events()
         child_prompts = [row for row in events if row.get('role')=='child' and row.get('kind')=='local_model']
         assert len(child_prompts)==2 and all(row['system_prompt_bytes']>0 for row in child_prompts)
+        assert all(row['system_prompt_source']=='normalized_system_messages' and row['system_messages']>0 for row in child_prompts)
         assert all(row['setup_testing_free'] is True and row['setup_testing_markers']==[] for row in child_prompts), child_prompts
         assert any(row.get('role')=='parent' and row.get('kind')=='tool_execution_start' and row.get('tool')=='bash' for row in events)
         assert sum(row.get('role')=='parent' and row.get('kind')=='local_model' for row in events)==3, events
@@ -128,7 +133,7 @@ class ToolNoticeProbe(base.Probe):
         for row in self.boots(): self.tracked.append(identity(row['pid']))
         source_files = ('extensions/pi.py','extensions/agent_notices_setup.py','extensions/agent_notices.py',
             'extensions/agent_launch.py','extensions/agent_launch_wait.py','extensions/coordination_launch_notices.py',
-            'extensions/agent_context.py','tests/fixtures/pi_tool_launch_provider.ts')
+            'extensions/agent_context.py','tests/fixtures/pi_tool_launch_provider.ts','tests/fixtures/pi_tool_launch_prompt.mjs')
         self.log.append({'changed_path':'real Pi native bash -> strict CLI pi.new required notices -> real child settlement -> parent native turn',
             'parent':parent,'child':child,'best_effort_child':orphan,'tool_principal':original,'native_bash':True,
             'unbound_required_refused_before_spawn':True,'unbound_best_effort_loud_without_receipt':True,

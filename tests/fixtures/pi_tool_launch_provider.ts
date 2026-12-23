@@ -1,22 +1,15 @@
 // Private real-Pi fixture: deterministic local provider, actual built-in bash, no network/model spend.
 import {appendFileSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {createHash} from 'node:crypto';
-import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
+import {createAssistantMessageEventStream, getSystemMessageText} from '@earendil-works/pi-ai';
+import {promptFacts, requestPromptFacts} from './pi_tool_launch_prompt.mjs';
 
 export default function(pi: any) {
   const root = process.env.PI_TOOL_LAUNCH_TEST_ROOT;
   const role = process.env.PI_TOOL_LAUNCH_TEST_ROLE;
   if (!root || !['parent','child'].includes(role ?? '')) throw new Error('private tool-launch fixture context required');
   const trace = (row: any) => appendFileSync(join(root, 'native-events.jsonl'), JSON.stringify({role, pid:process.pid, ...row})+'\n');
-  const prompt = (value: unknown) => {
-    const text = typeof value === 'string' ? value : '';
-    const lower = text.toLowerCase();
-    const markers = ['setup-testing','vqro-testing','current authoritative testing policy'].filter(word => lower.includes(word));
-    return {system_prompt_bytes:Buffer.byteLength(text), system_prompt_sha256:createHash('sha256').update(text).digest('hex'),
-      setup_testing_markers:markers, setup_testing_free:text.length > 0 && markers.length === 0};
-  };
-  pi.on('before_agent_start', (event: any) => trace({kind:'before_agent_start', ...prompt(event.systemPrompt)}));
+  pi.on('before_agent_start', (event: any) => trace({kind:'before_agent_start', ...promptFacts(event.systemPrompt)}));
   pi.on('tool_execution_start', (event: any) => trace({kind:'tool_execution_start', tool:event.toolName}));
   for (const kind of ['agent_start','agent_end','agent_settled']) pi.on(kind, () => trace({kind}));
   let calls = 0;
@@ -30,7 +23,7 @@ export default function(pi: any) {
       let child = '';
       try { child = JSON.parse(readFileSync(join(root, 'child-launch.stdout'),'utf8')).agent ?? ''; } catch { /* not launched yet */ }
       const contentText = JSON.stringify(context.messages ?? []);
-      trace({kind:'local_model', call:calls, model:model.id, ...prompt(context.systemPrompt),
+      trace({kind:'local_model', call:calls, model:model.id, ...requestPromptFacts(context, getSystemMessageText),
         child, finish_notice_seen:!!child && contentText.includes('agent-notices: '+child+' settled after')});
       const tool = role === 'parent' && calls === 1;
       const content: any[] = [{type:'text', text:tool ? 'Launch fixture child using native bash.' : 'Private fixture turn complete.'}];
