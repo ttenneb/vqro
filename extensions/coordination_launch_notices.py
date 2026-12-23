@@ -435,7 +435,7 @@ class LaunchNotices:
                             'receipts':len(retained),'limit':MAX_RECEIPTS,'caller_receipts':count,'caller_limit':MAX_PER_LAUNCHER,
                             'arms':arms,'arm_limit':MAX_NOTICE_ARMS}}
 
-    def _repair_proof(self, work, policy, origin, context):
+    def _repair_proof(self, work, policy, origin, context, resources):
         """Serialized proof of a retained original, never an owner's adoption claim."""
         required = {'core_epoch','manager','original_principal','original_initiator','spawn','parent','parent_pin',
                     'child','child_pin','registration'}
@@ -457,7 +457,6 @@ class LaunchNotices:
         if not isinstance(spawn['host'],dict) or set(spawn['host'])!=set(host_keys):
             fail('invalid','repair host witness is incomplete')
         for key in ('id','provider','instance','incarnation'): text(spawn['host'][key],'host '+key)
-        resources = self.engine.resources()
         host = resources.get(spawn['host']['id'],{})
         if ({key:host.get(key) for key in host_keys}!=spawn['host'] or host.get('available') is not True
                 or host.get('state')=='finished' or host.get('kind')!='terminal' or host.get('bridge') is not True):
@@ -537,10 +536,13 @@ class LaunchNotices:
         text(args.get('effect'), 'spawn effect')
         self.sweep()
         def write(work, policy):
-            if _repair:
-                existing = self._repair_proof(work,policy,origin,context)
-                if existing is not None: return existing
+            # One immutable current resource cut for proof AND construction.
+            # A second read must never turn original provenance into adoption
+            # of a replacement child. Later changes only invalidate this old pin.
             resources = self.engine.resources()
+            if _repair:
+                existing = self._repair_proof(work,policy,origin,context,resources)
+                if existing is not None: return existing
             child = binding(resources, args['child'])
             if self.engine.restart_continuity.source_held(child, work):
                 fail('busy', 'child has an exact restart-continuity hold')
