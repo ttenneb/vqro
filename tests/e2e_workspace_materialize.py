@@ -24,6 +24,17 @@ REPO = Path(__file__).resolve().parents[1]
 PACKAGE = Path.home() / '.local/share/pi1/node_modules/@earendil-works/pi-coding-agent'
 
 
+def native_boot(boots, children):
+    """One RPC exec belongs to the live bridge child; metadata probes may also still be alive."""
+    probes = [row for row in boots if row['argv'][-1] == '--version']
+    rpc = [row for row in boots if row['argv'][-1] != '--version']
+    assert len(rpc) == 1, (boots, children)
+    argv = rpc[0]['argv']
+    assert any(argv[i:i + 2] == ['--mode', 'rpc'] for i in range(len(argv) - 1)), rpc[0]
+    assert str(rpc[0]['pid']) in children, (rpc[0], children)
+    return rpc[0], probes
+
+
 class Materialize(E2E):
     def set_entries(self, values):
         return self.call('workspace.apply', {'ops': [
@@ -57,10 +68,12 @@ class Materialize(E2E):
         # bridge's child and its live Node executable/private environment; never guess from a name.
         boot_file = self.root / 'native-boots.jsonl'
         wrapper = self.root / 'native-exec.py'
+        (self.root / 'tmp').mkdir(exist_ok=True)
         wrapper.write_text('import json,os,sys\n'
             'argv=["/usr/bin/node",' + repr(str(cli)) + ']+sys.argv[1:]\n'
             'with open(' + repr(str(boot_file)) + ',"a") as out: out.write(json.dumps({"pid":os.getpid(),"argv":argv})+"\\n")\n'
-            'os.execve("/usr/bin/node",argv,os.environ)\n')
+            'os.execve("/usr/bin/node",argv,dict(os.environ,NODE_COMPILE_CACHE=' + repr(str(self.root / 'node-cache')) +
+            ',TMPDIR=' + repr(str(self.root / 'tmp')) + '))\n')
         native = [sys.executable, str(wrapper), '--mode', 'rpc', '--session-dir', str(self.root / 'sessions'),
                   '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-tools']
         values = {
@@ -117,18 +130,15 @@ class Materialize(E2E):
         bridge = identity(terminal['pid'])
         children = Path(f'/proc/{terminal["pid"]}/task/{terminal["pid"]}/children').read_text().split()
         boots = [json.loads(line) for line in boot_file.read_text().splitlines()]
-        running = [row for row in boots if str(row['pid']) in children]
-        assert len(running) == 1, (boots, children)
-        boot = running[0]
+        boot, probes = native_boot(boots, children)
         pid = boot['pid']
-        # Runtime metadata may execute --version separately; it is not a second RPC launch.
-        probes = [row for row in boots if row['pid'] != pid]
-        assert all(row['argv'][-1] == '--version' for row in probes), probes
         assert boot['argv'][:2] == ['/usr/bin/node', str(cli)], boot
         assert Path(f'/proc/{pid}/exe').resolve() == Path('/usr/bin/node').resolve()
         self.tracked.extend([bridge, identity(pid)])
         environment = dict(row.split('=', 1) for row in Path(f'/proc/{pid}/environ').read_bytes().decode().split('\0') if '=' in row)
         assert environment['PI_CODING_AGENT_DIR'] == str(self.root / 'agent')
+        assert environment['NODE_COMPILE_CACHE'] == str(self.root / 'node-cache')
+        assert environment['TMPDIR'] == str(self.root / 'tmp')
         assert not any(k.startswith('HERDR_') or k in ('AWS_PROFILE', 'AWS_BEARER_TOKEN_BEDROCK') for k in environment)
         repeat_before = self.snapshot()['entries']
         repeat = self.call('command.invoke', {'name': 'workspaces.open', 'args': {'path': str(worktree), 'materialize': True}})
