@@ -12,6 +12,17 @@ The former workspace worker refreshed every saved repository and registered work
 
 **Presentation is not authority.** Membership and removal still read live membership/ownership and retain CAS fencing. Cached `changed_only` facts for hidden rows are deliberately allowed to be stale: showing a row or explicit full refresh updates it. No cached badge authorizes an effect.
 
+## Add/open change-event correction
+
+An unchanged full-gate sidebar-tree test exposed a catalog-only first publication after Add with no client.
+New membership is now observed with its default-visible fact scope before that first publication; opening an
+entry schedules the same scope even without a sidebar consumer. The existing filter/cut selector is shared
+with the sidebar. Rows explicitly publish `checked: false` until applicable last-good observations exist;
+`true` is not a freshness promise. See [the data contract](../spec/workspaces-data.md).
+
+The measurements below describe the initial implementation. The correction leaves idle scheduling unchanged;
+its startup/action counts are historical, not claims for the corrected change-event path.
+
 ## Evidence
 
 Private fake-backend core; three repositories, 170 linked worktrees (173 initial checkouts), same restored fixture for both sides. Only workspaces/sidebar extensions enabled, no model/Pi, real sessions or network access. The qualified relay-120 core image is reused; this change is Python-only. The extension-source digests and image/harness digests are recorded with the receipts.

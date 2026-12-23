@@ -17,24 +17,80 @@ class WorkspaceScan(unittest.TestCase):
         self.q = self.ws['requests']
         self.q.take()
 
-    def calls_during(self, visible):
+    def calls_during(self, visible, **options):
         calls = []
         original = self.ws['git']
         def git(path, *args):
             calls.append((os.path.realpath(path), args))
             return original(path, *args)
         with mock.patch.dict(self.ws['scan'].__globals__, {'git': git}):
-            self.ws['scan'](visible=visible)
+            self.ws['scan'](visible=visible, **options)
         return calls
 
     def test_start_publishes_topology_without_hidden_status_or_ahead(self):
         self.seed()
         self.ws['last_data'][0] = []
         self.core.live.pop('workspaces', None)  # true cold start, not a restart with a last-good projection
-        calls = self.calls_during(set())
+        calls = self.calls_during(set(), initial=True)
         self.assertTrue(any(args[:2] == ('worktree', 'list') for _, args in calls))
         self.assertFalse(any(args[0] in ('status', 'rev-list') for _, args in calls))
-        self.assertEqual(len(self.core.live['workspaces']['data'][0]['worktrees']), 2)
+        group = self.core.live['workspaces']['data'][0]
+        self.assertEqual(len(group['worktrees']), 2)
+        self.assertTrue(all(row['checked'] is False for row in [group, *group['worktrees']]))
+
+    def test_add_without_sidebar_first_publishes_checked_default_rows(self):
+        self.seed()
+        self.core.entries[self.ws['LIST']] = {'value': {'items': []}, 'version': 2}
+        self.ws['scan'](visible=set())
+        (self.node / 'dirty.txt').write_text('fixture change')
+        self.git('-C', str(self.models), 'commit', '-q', '--allow-empty', '-m', 'ahead')
+        self.core.entries[self.ws['LIST']] = {'value': {'items': [{'path': str(self.repo)}]}, 'version': 3}
+        calls = self.calls_during(set(), live_visibility=True)
+        group = self.core.live['workspaces']['data'][0]
+        children = {row['path']: row for row in group['worktrees']}
+        self.assertTrue(all(row['checked'] for row in [group, *group['worktrees']]))
+        self.assertEqual(children[str(self.node)]['dirty'], 1)
+        self.assertEqual(children[str(self.models)]['ahead'], 1)
+        self.assertEqual(len([1 for _, args in calls if args[0] == 'status']), 3)
+        self.assertFalse(self.q.visible, 'no published sidebar was needed for the change scan')
+
+    def test_add_default_cut_keeps_unobserved_rows_explicitly_unchecked(self):
+        self.seed()
+        self.core.entries[self.ws['LIST']] = {'value': {'items': []}, 'version': 2}
+        self.ws['scan'](visible=set())
+        self.core.entries['doc/settings/sidebar'] = {'value': {'worktrees': {'limit': 1}}, 'version': 1}
+        self.core.entries[self.ws['LIST']] = {'value': {'items': [{'path': str(self.repo)}]}, 'version': 3}
+        calls = self.calls_during(set(), live_visibility=True)
+        group = self.core.live['workspaces']['data'][0]
+        self.assertEqual(len([1 for _, args in calls if args[0] == 'status']), 2)
+        hidden = [row for row in group['worktrees'] if row['checked'] is False]
+        self.assertEqual(len(hidden), 1)
+        self.assertNotIn('dirty', hidden[0], 'unchecked is not a fabricated clean observation')
+        self.assertNotIn('ahead', hidden[0])
+
+    def test_open_without_sidebar_refreshes_entry_default_scope_once(self):
+        self.seed()
+        (self.node / 'dirty.txt').write_text('fixture change')
+        self.ws['shown_in_window']({}, self.ws['layout_name'](str(self.repo)))
+        self.assertEqual(self.q.take(), set())
+        calls = self.calls_during(set(), live_visibility=True)
+        group = self.core.live['workspaces']['data'][0]
+        self.assertEqual(next(row for row in group['worktrees'] if row['path'] == str(self.node))['dirty'], 1)
+        self.assertEqual(len([1 for _, args in calls if args[0] == 'status']), 3)
+        self.assertFalse(self.q.changed_layouts)
+        self.assertIsNone(self.q.take())
+
+    def test_first_failed_status_does_not_claim_checked(self):
+        self.seed()
+        self.ws['last_data'][0] = []
+        self.core.live.pop('workspaces', None)
+        original = self.ws['git']
+        def git(path, *args):
+            return None if args[0] == 'status' else original(path, *args)
+        with mock.patch.dict(self.ws['scan'].__globals__, {'git': git}):
+            self.ws['scan']()
+        group = self.core.live['workspaces']['data'][0]
+        self.assertTrue(all(row['checked'] is False for row in [group, *group['worktrees']]))
 
     def test_visible_facts_deduplicate_saved_worktree_graphs_and_skip_hidden(self):
         self.seed()

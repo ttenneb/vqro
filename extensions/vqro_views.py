@@ -5,6 +5,25 @@ from vqro_ext import VqroError, views_in
 from vqro_display import label
 
 
+WORKTREES_DEFAULT = {"limit": 10, "changed_only": False, "hide_detached": False}
+
+
+def listed_worktrees(workspace, prefs, *, limited=True, expanded=False):
+    """Sidebar's existing filter/cut policy, also used for entry-change fact scopes."""
+    rows = [row for row in workspace.get("worktrees", [])
+            if row.get("open") or (not (prefs["hide_detached"] and row.get("branch") == "(detached)")
+            and not (prefs["changed_only"] and not (row.get("dirty") or row.get("ahead"))))]
+    limit = prefs["limit"]
+    if limited and type(limit) is int and limit > 0 and not expanded and len(rows) > limit:
+        opened = [row for row in rows if row.get("open")]
+        ordinary = [row for row in rows if not row.get("open")]
+        changed = [row for row in ordinary if row.get("dirty") or row.get("ahead")]
+        ordinary = changed + [row for row in ordinary if not (row.get("dirty") or row.get("ahead"))]
+        kept = opened + ordinary[:max(0, limit - len(opened))]
+        return kept, len(rows) - len(kept)
+    return rows, 0
+
+
 def redeclare_view(ext, view, declaration):
     """A same-resource writer replaces its fields, not another extension's metadata.
 

@@ -46,7 +46,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, views_in  # noqa: E402
-from vqro_views import ended, title, unknown_since, view_resource
+from vqro_views import WORKTREES_DEFAULT, ended, listed_worktrees, title, unknown_since, view_resource
 
 # `provider` keeps the registry cache current: an unavailable agent shows when its provider disconnected.
 ext = Extension("sidebar", event_types=["entries", "resource", "resource.removed", "provider", "view.content"],
@@ -75,7 +75,6 @@ SHORT = {"everything": "all", "panes under workspaces": "no tabs", "tabs only": 
 # A workspace lists its first 10 worktrees (changed ones first) and a "+N more" row that opens the rest by hand: a
 # repository with 185 worktrees (each a ~460-byte row) otherwise fills two sidebar pages that a collapsed ▸ only hides
 # (collapse is the window's own; the published tree still holds them). 0 means no limit.
-WORKTREES_DEFAULT = {"limit": 10, "changed_only": False, "hide_detached": False}
 LIMITS = [0, 3, 5, 10, 20]
 expanded_worktrees = set()  # workspaces whose "+N more" was clicked this run (derived view state, not history)
 # Meaning roles (core-protocol.md, Themes): working is in progress (`info`), blocked needs you, done succeeded.
@@ -457,19 +456,7 @@ def worktree_prefs():
 def visible_worktrees(w, prefs, limited=True):
     """The worktrees this workspace lists (settings: hide detached, only changed, limit) and how many are cut.
     Without `limited` the limit (a display cut) is not applied: search lists every worktree the filters keep."""
-    wts = [t for t in w.get("worktrees", [])
-           if t.get("open") or (not (prefs["hide_detached"] and t.get("branch") == "(detached)")
-           and not (prefs["changed_only"] and not (t.get("dirty") or t.get("ahead"))))]
-    limit = prefs["limit"]
-    if limited and type(limit) is int and limit > 0 and w["path"] not in expanded_worktrees and len(wts) > limit:
-        # Cut to the ones with changes (uncommitted or unpushed) first, the rest in their own order.
-        opened = [t for t in wts if t.get("open")]
-        ordinary = [t for t in wts if not t.get("open")]
-        changed = [t for t in ordinary if t.get("dirty") or t.get("ahead")]
-        ordinary = changed + [t for t in ordinary if not (t.get("dirty") or t.get("ahead"))]
-        kept = opened + ordinary[:max(0, limit - len(opened))]
-        return kept, len(wts) - len(kept)
-    return wts, 0
+    return listed_worktrees(w, prefs, limited=limited, expanded=w["path"] in expanded_worktrees)
 
 
 def skip_hidden(rows, sh):

@@ -3,7 +3,9 @@
 
 Owns the list (`doc/workspaces/list`) and the git facts. It publishes them as live data under the name
 `workspaces` (`{"data": [...]}`) for any extension to draw; the sidebar turns them into a tree. Git is
-read on changes and on a slow timer, never continuously.
+read on changes and on a slow timer, never continuously. Rows publish `checked: false` until applicable
+facts have a last-good observation; absent dirty/ahead is not clean. `checked: true` is not a freshness
+promise. See docs/spec/workspaces-data.md.
 
 Add workspace uses one prompt for a folder path or a new folder name. Bare names go under the Project
 folder in Settings → Workspaces (`doc/settings/workspaces.project_dir`), defaulting to ~/Projects when
@@ -36,7 +38,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, is_stack, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import required_string
-from vqro_views import title  # noqa: E402
+from vqro_views import WORKTREES_DEFAULT, listed_worktrees, title  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
 from vqro_scratch import CLAIM, FirstShell, clear_moot_claim, empty as scratch_empty, new_shell_hint, shell_tree, unconfirmed_notice
 
@@ -61,6 +63,7 @@ class ScanRequests:
         self.visible = set()
         self.expanded = {}
         self.pending = set()
+        self.changed_layouts = set()
         self.all_visible = False
         self.stamps = {}
         self.deadline = time.monotonic() + REFRESH_SECS
@@ -71,6 +74,11 @@ class ScanRequests:
                 self.all_visible = True
             else:
                 self.pending.update(os.path.realpath(path) for path in paths)
+            self.wake.set()
+
+    def changed(self, layout):
+        with self.lock:
+            self.changed_layouts.add(layout)
             self.wake.set()
 
     def show(self, paths, expanded=None):
@@ -269,8 +277,8 @@ def worktrees_stamp(repo):
         return None
 
 
-def scan(visible=None, *, live_visibility=False):
-    """None is the explicit full refresh. Automatic scans check facts only for published rows.
+def scan(visible=None, *, live_visibility=False, initial=False):
+    """None is the explicit full refresh. Otherwise scan published rows and add/open change scopes.
 
     Topology is required once to present names/counts; thereafter an invisible repository reuses its
     catalog. Git failures retain last good fields. This cache is never used by membership decisions.
@@ -299,9 +307,14 @@ def scan(visible=None, *, live_visibility=False):
                         cached[field] = group[field]
                 cached["worktrees"] = [copy.deepcopy(other) for other in flat if os.path.realpath(other["path"]) != key]
                 previous[key] = cached
+        with requests.lock:
+            changed_layouts = set(requests.changed_layouts)
+        changed_paths = {path for path in saved_paths - previous.keys() if not initial}
+        changed_paths.update(os.path.realpath(row["path"]) for item in previous.values()
+                             for row in [item, *item.get("worktrees", [])] if row.get("layout") in changed_layouts)
         visible = None if visible is None else {os.path.realpath(path) for path in visible}
         eligible = {item["repo"] for item in previous.values() if item.get("repo") and (visible is None or
-                    any(os.path.realpath(row["path"]) in visible for row in [item, *item.get("worktrees", [])]))}
+                    any(os.path.realpath(row["path"]) in visible | changed_paths for row in [item, *item.get("worktrees", [])]))}
         old_facts = {}
         for item in previous.values():
             for row in [item, *item.get("worktrees", [])]:
@@ -358,13 +371,23 @@ def scan(visible=None, *, live_visibility=False):
             data.append(item)
         # The presentation owner defines ahead-of, even when several saved entries share a repo.
         # Compute each visible checkout/reference once, not once per saved worktree graph.
-        comparisons, owners = {}, set()
+        comparisons, owners, changed_scope = {}, set(), set()
+        prefs = dict(WORKTREES_DEFAULT, **((ext.value("doc/settings/sidebar") or {}).get("worktrees") or {}))
         for group in workspace_tree(data):
-            owners.add(os.path.realpath(group["path"]))
+            owner = os.path.realpath(group["path"])
+            owners.add(owner)
+            group_rows = [group, *group.get("worktrees", [])]
+            touched = {os.path.realpath(row["path"]) for row in group_rows
+                       if os.path.realpath(row["path"]) in changed_paths or row.get("layout") in changed_layouts}
+            if touched:
+                listed, _ = listed_worktrees(group, prefs)
+                changed_scope.update([owner, *touched, *(os.path.realpath(row["path"]) for row in listed)])
             for child in group.get("worktrees", []):
                 comparisons[os.path.realpath(child["path"])] = group.get("branch")
         def wanted(path):
             if visible is None:
+                return True
+            if path in changed_scope:
                 return True
             if path not in visible:
                 return False
@@ -395,10 +418,18 @@ def scan(visible=None, *, live_visibility=False):
                     if compare not in ahead:
                         ahead[compare] = ahead_of(row, comparisons[key])
                     row.update(ahead[compare])
+                reference = comparisons.get(key)
+                row["checked"] = row.get("dirty") is not None and (key in owners or not reference
+                    or reference == "(detached)" or row.get("ahead") is not None)
+        for item in data:
+            for row in [item, *item.get("worktrees", [])]:
+                row.setdefault("checked", False)
         if membership_snapshot()[1] != version:
             requests.request()  # discard a stale presentation plan, without restamping its membership version
             return
         last_data[0] = data
+        with requests.lock:
+            requests.changed_layouts.difference_update(changed_layouts)
         ext.publish("workspaces", {"data": workspace_tree(data), "at": time.time()})
 
 
@@ -440,6 +471,7 @@ def select(name):
 
 
 def shown_in_window(result, name):
+    requests.changed(name)
     requests.request()  # activation/reselection can leave workspace/active unchanged
     """Ask the invoking window to show layout `name` (other windows keep theirs)."""
     return dict(result or {}, client=dict((result or {}).get("client") or {}, layout=name))
@@ -967,7 +999,7 @@ ext.contribute({
     "menu/workspaces.current": {"where": "status", "label": "", "label_context": "layout_title",
                                 "icon": {"name": "folder", "text": "▫"}, "command": "workspaces.switch", "order": 1},
 })
-scan(visible=set())  # topology before the sidebar can publish its visibility set; no hidden status reads
+scan(visible=set(), initial=True)  # topology before the sidebar can publish its visibility set; no hidden status reads
 initial_rows = visible_rows(ext.live.get("sidebar"))
 requests.show(initial_rows, expanded=initial_rows)
 bootstrap()
