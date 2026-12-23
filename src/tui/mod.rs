@@ -297,7 +297,15 @@ impl Paint<'_> {
 struct ResizePreview {
     generation: u64,
     layout: String,
-    path: Vec<usize>,
+    target: ResizeTarget,
+    /// Raw applies retain geometry until their committed layout event (or a no-op reply).
+    await_layout: bool,
+}
+
+#[derive(Debug, Clone)]
+enum ResizeTarget {
+    Split(Vec<usize>),
+    Collection(String, String),
 }
 
 struct Drag {
@@ -375,6 +383,7 @@ struct App {
     spinner: crate::ui_model::spinner::Clock,
     drag: Option<Drag>,
     resize_generation: u64,
+    collection_overrides: HashMap<(String, String), u16>,
     stacks: HashMap<String, stack::State>,
     occurrences: HashMap<String, stack::Occurrence>,
     occurrence_generations: HashMap<String,u64>,
@@ -489,6 +498,24 @@ fn wheel_batch(first: Event, keys: &mut mpsc::UnboundedReceiver<Event>, pending:
         batch.push(event);
     }
     batch
+}
+
+/// A captured resize needs the latest pending pointer, not a full frame for every packet.
+/// Drain only the queue snapshot and stop before any release/key/gesture boundary.
+fn resize_drag_latest(mut latest: Event, keys: &mut mpsc::UnboundedReceiver<Event>, pending: &mut Option<Event>) -> Event {
+    let modifiers = match latest {
+        Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => m.modifiers,
+        _ => return latest,
+    };
+    for _ in 0..keys.len() {
+        let Ok(next) = keys.try_recv() else { break };
+        if !matches!(next, Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) && m.modifiers == modifiers) {
+            *pending = Some(next);
+            break;
+        }
+        latest = next;
+    }
+    latest
 }
 
 /// In particular, a pending reconnect must never take the key receiver out of this select.
@@ -627,7 +654,7 @@ pub async fn run(socket: &Path) -> Result<()> {
         let mut frames = frame_budget::FrameBudget::new();
         loop {
             let now = std::time::Instant::now();
-            if frames.ready(dirty, interactive, now) {
+            if frames.ready(dirty, interactive && app.drag.is_none() && app.stack_drag.is_none(), now) {
                 let frame = probe.draw(interactive, || terminal.draw(|f| {
                     if let Some((buffer, frame)) = previous_frame.as_ref().filter(|_| animation_only) {
                         app.draw_spinner_frame(f, buffer, *frame);
@@ -668,8 +695,13 @@ pub async fn run(socket: &Path) -> Result<()> {
                     true
                 },
                 UiInput::Message(m) => { app.on_queued_message(m, &mut incoming, &mut probe); true }
-                UiInput::Key(ev) => wheel_batch(ev, &mut keys, &mut pending_key).into_iter()
-                    .fold(false, |changed, event| app.on_event(event) || changed),
+                UiInput::Key(ev) => {
+                    let ev = if app.drag.is_some() || app.stack_drag.is_some() {
+                        resize_drag_latest(ev, &mut keys, &mut pending_key)
+                    } else { ev };
+                    wheel_batch(ev, &mut keys, &mut pending_key).into_iter()
+                        .fold(false, |changed, event| app.on_event(event) || changed)
+                },
                 UiInput::Tick => { app.retry_snapshot_if_due(); true },
                 UiInput::Spinner => false, // the due timer is dispatched once at the batch boundary below
                 UiInput::Frame => false,
@@ -794,7 +826,7 @@ impl App {
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
-            drag: None, resize_generation: 0, stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
+            drag: None, resize_generation: 0, collection_overrides: HashMap::new(), stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), input_fences: HashMap::new(), terminal_sizes: HashMap::new(), next_terminal_resize:0, next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, pending_view_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
             quit: false, connected: true, connection: 0,
@@ -805,7 +837,7 @@ impl App {
     fn disconnected(&mut self) {
         let captured=self.child_capture();self.cancel_child_capture("core disconnected");
         self.drag = None;
-        self.overrides.clear(); // Unconfirmed geometry belongs to the lost connection, not the saved layout.
+        self.clear_resize_previews(); // Unconfirmed geometry belongs to the lost connection, not the saved layout.
         fn end_sends(st: &mut panel::State) -> bool {
             let mut pending = false;
             for retired in &st.retired_composers{let mut c=retired.input.lock().unwrap();for recovery in &mut c.recoveries{recovery.pending=false;}let queued=c.sending.as_ref().is_some_and(|row|row["clear_on_submit"]==true);if c.sending.take().is_some(){c.notice=if queued{None}else{Some(COMPOSER_UNKNOWN.into())};pending |= !queued;}}
@@ -1061,7 +1093,7 @@ impl App {
                     if self.pending_popup_reveal.as_ref().is_some_and(|p| affected.contains(&p.0)) { self.settle_popup_reveal(); }
                 }
                 // The committed layout replaces any local drag preview.
-                Change::Layout => {self.invalidate_all_inputs("layout changed",true);self.overrides.clear();self.cancel_child_capture("layout changed");for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}self.collect_occurrences();},
+                Change::Layout => {self.invalidate_all_inputs("layout changed",true);self.clear_resize_previews();self.cancel_child_capture("layout changed");for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}self.collect_occurrences();},
                 Change::ChangedBy { author, .. } => {
                     if self.actual_author.as_deref() != Some(author.as_str()) {
                         // Every connection (CLI and extensions too) has a client:* actual author. Only
@@ -1164,15 +1196,14 @@ impl App {
                     }
                 }
             }
-            Msg::ClearOverrides => {self.overrides.clear();self.pending_focus=None;},
+            Msg::ClearOverrides => {self.clear_resize_previews();self.pending_focus=None;},
             Msg::CommandReply { connection, name, ctx, composer, resize, result } => {
                 if connection != self.connection { return; }
                 let resized = resize.is_some();
                 if let Some(preview) = resize {
-                    // A late reply owns only its released gesture, never a newer drag/window.
-                    if preview.generation == self.resize_generation
-                        && self.window.shown(&self.ws).as_deref() == Some(preview.layout.as_str()) {
-                        self.overrides.remove(&preview.path);
+                    let no_op = result.as_ref().ok().is_some_and(|r| r["changes"].as_array().is_some_and(Vec::is_empty));
+                    if !preview.await_layout || result.is_err() || no_op {
+                        self.finish_resize_preview(&preview);
                     }
                 }
                 if !self.connected { return; }
@@ -1341,7 +1372,7 @@ impl App {
                 if !self.paste_text(&text) { self.paste(&text); }
                 true
             }
-            Event::Resize(..) => {self.invalidate_all_inputs("window resized",true);self.cancel_child_capture("window resized");self.stack_drag=None;self.drag=None;self.overrides.clear();for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}for hits in self.hit.panels.values_mut(){hits.invalidate_input();}self.hit.terminals_ready.clear();true},
+            Event::Resize(..) => {self.invalidate_all_inputs("window resized",true);self.cancel_child_capture("window resized");self.stack_drag=None;self.drag=None;self.clear_resize_previews();for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}for hits in self.hit.panels.values_mut(){hits.invalidate_input();}self.hit.terminals_ready.clear();true},
             _ => false,
         }
     }
@@ -3634,7 +3665,7 @@ impl App {
                         if self.child_capture(){self.message="Finish the current mouse gesture before resizing".into();return true;}
                         let sizes = div.children.iter().map(|r| if div.side_by_side { r.width } else { r.height }).collect();
                         self.invalidate_all_inputs("viewport resize preview began",true);
-                        self.resize_generation = self.resize_generation.wrapping_add(1);
+                        self.begin_resize();
                         self.drag = Some(Drag { div, sizes, moved: false, source: self.hit.source.clone() });
                         return true;
                     }
@@ -4145,14 +4176,43 @@ impl App {
             .filter(|name| self.ws.commands.get(name).is_some_and(|c| c["available"] == true));
         let key = format!("layout/{name}");
         let expect = d.source.1;
+        let preview = ResizePreview { generation: self.resize_generation, layout: name.clone(),
+            target: ResizeTarget::Split(d.div.path.clone()), await_layout: command.is_none() };
         if let Some(command) = command {
-            let preview = ResizePreview { generation: self.resize_generation, layout: name.clone(), path: d.div.path.clone() };
             self.invoke_with_preview(&command, json!({"sizes": sizes, "divider_index": d.div.index,
                 "context": {"layout": name, "layout_version": expect, "path": d.div.path}}), None, Some(preview));
         } else {
             node["sizes"] = json!(sizes);
-            self.apply("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), crate::store::Durability::Durable);
+            self.apply_resize("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), preview);
         }
+    }
+
+    fn clear_resize_previews(&mut self) {
+        self.overrides.clear();
+        self.collection_overrides.clear();
+    }
+
+    fn begin_resize(&mut self) {
+        self.resize_generation = self.resize_generation.wrapping_add(1);
+        self.clear_resize_previews();
+    }
+
+    fn finish_resize_preview(&mut self, preview: &ResizePreview) {
+        // A late reply owns only its gesture, never a newer drag/window or connection.
+        if preview.generation != self.resize_generation
+            || self.window.shown(&self.ws).as_deref() != Some(preview.layout.as_str()) { return; }
+        match &preview.target {
+            ResizeTarget::Split(path) => { self.overrides.remove(path); }
+            ResizeTarget::Collection(stack, entry) => { self.collection_overrides.remove(&(stack.clone(), entry.clone())); }
+        }
+    }
+
+    fn apply_resize(&mut self, note: &str, ops: Value, preview: ResizePreview) {
+        let (peer, tx, connection, name) = (self.peer.clone(), self.tx.clone(), self.connection, note.to_string());
+        tokio::spawn(async move {
+            let result = peer.call("workspace.apply", json!({"ops":ops,"note":name,"durability":crate::store::Durability::Durable})).await;
+            let _ = tx.send(Msg::CommandReply { connection, name, ctx:Value::Null, composer:None, resize:Some(preview), result });
+        });
     }
 
     // ---- actions (all through public primitives) ---------------------------------------------
@@ -4214,7 +4274,7 @@ impl App {
         self.cancel_child_capture("workspace changed");
         self.unzoom();
         self.pending_focus=None;
-        self.overrides.clear();
+        self.clear_resize_previews();
         self.stack_title=None;
         self.stack_drag=None;
         for state in self.pstate.values_mut() { state.end_current_navigation(); }
@@ -4619,14 +4679,18 @@ impl App {
                     actions.retain(|a|a["command"]!="client.zoom");
                     actions.insert(0,json!({"text":"Unzoom","style":"control","command":"client.zoom","args":{"enabled":false}}));
                 }
-                let state = self.pstate.get(view).cloned().unwrap_or_default();
-                let tiny = panel::rows(&v,&state).iter().any(|r|panel::kind(&r.item)=="composer"&&r.item["_tui_tiny"]==true);
+                // Reuse only the content/state projection, never painted geometry or selection.
+                // Body wrapping remains width-keyed and all hit/style placement is recomputed below.
+                let mut st = self.pstate.remove(view).unwrap_or_default();
+                st.spinner_frame = self.spinner.frame;
+                let prepared = st.prepare_for(&v, panel::SUPPORTED);
+                let tiny = prepared.rows.iter().any(|r|panel::kind(&r.item)=="composer"&&r.item["_tui_tiny"]==true);
                 let tiny_title = tiny && !unframed && frame_title_visible && rect.width >= 32 + icons::width(v["title_right"].as_str().unwrap_or(""));
                 if tiny_title {
                     if !zoomed {actions.insert(0,json!({"text":"Zoom","style":"control","command":"client.zoom","args":{"view":view,"enabled":true}}));}
                     actions.push(json!({"text":"Details","style":"control","command":"client.panel","args":{"action":"size_details"}}));
                 }
-                let status = panel::status_items(&v, &state);
+                let status = &prepared.statuses;
                 let reserved = unicode_width::UnicodeWidthStr::width(v["title_right"].as_str().unwrap_or("")) + 10
                     + actions.iter().map(|a|unicode_width::UnicodeWidthStr::width(a["text"].as_str().unwrap_or(""))+3).sum::<usize>();
                 if let Some(control)=panel::status_control(&status,(rect.width as usize).saturating_sub(reserved),rect.width<60,icons) {actions.push(control);}
@@ -4671,9 +4735,9 @@ impl App {
                 if let Some((_,_,hit_inner))=self.hit.leaves.iter_mut().find(|(id,_,_)|id==view){*hit_inner=inner;}
                 let (block,frame_rect)=clip_frame(block,rect,f.buffer_mut().area,unframed);
                 f.render_widget(block, frame_rect);
-                let mut st = self.pstate.remove(view).unwrap_or_default();
-                st.spinner_frame = self.spinner.frame;
-                let v = self.status_projection(view,v);
+                let v = if prepared.statuses.is_empty() && v["pages"].as_array().is_none_or(|p| p.len() <= 1) {
+                    v
+                } else { self.status_projection(view,v) };
                 let v = if tiny_title_drawn {Arc::new(panel::title_recovery(&v))}else{v};
                 let hits = self.render_panel(view, f.buffer_mut(), inner, &v, &mut st, focused, pal, icons);
                 if !self.hit.viewports.contains_key(view) {self.highlight_panel(view, &hits, f.buffer_mut());}

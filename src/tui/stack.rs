@@ -604,12 +604,11 @@ impl App {
                 if let Some(expanded) = state.expanded.get(entry["id"].as_str().unwrap_or("")) {
                     entry["expanded"] = json!(expanded);
                 }
-                if let Some(d) = self
-                    .stack_drag
-                    .as_ref()
-                    .filter(|d| d.hit.stack == key && entry["id"] == d.hit.entry)
-                {
-                    entry["size"] = json!({"cells":d.rows});
+                let rows = self.stack_drag.as_ref()
+                    .filter(|d| d.hit.stack == key && entry["id"] == d.hit.entry).map(|d| d.rows)
+                    .or_else(|| self.collection_overrides.get(&(key.clone(), entry["id"].as_str().unwrap_or("").to_string())).copied());
+                if let Some(rows) = rows {
+                    entry["size"] = json!({"cells":rows});
                 }
             }
             let inputs: Vec<_> = entries
@@ -2214,6 +2213,7 @@ impl App {
                 if let Some(entry) = entry {
                     if entry.handle.contains(pos) {
                         self.invalidate_all_inputs("viewport resize preview began", true);
+                        self.begin_resize();
                         self.stack_drag = Some(Resize {
                             rows: entry.body_rows,
                             hit: entry,
@@ -2382,10 +2382,14 @@ impl App {
             return;
         };
         entry["size"] = json!({"cells":d.rows});
-        if let Some(command) = node["resize"]["command"].as_str().map(String::from) {
-            self.invoke(&command,json!({"size":{"cells":d.rows},"entry_id":d.hit.entry,"context":{"layout":layout,"layout_version":d.source.1,"path":d.hit.path}}));
+        let command = node["resize"]["command"].as_str().map(String::from);
+        self.collection_overrides.insert((d.hit.stack.clone(), d.hit.entry.clone()), d.rows);
+        let preview = ResizePreview { generation:self.resize_generation, layout:layout.clone(),
+            target:ResizeTarget::Collection(d.hit.stack.clone(), d.hit.entry.clone()), await_layout:command.is_none() };
+        if let Some(command) = command {
+            self.invoke_with_preview(&command,json!({"size":{"cells":d.rows},"entry_id":d.hit.entry,"context":{"layout":layout,"layout_version":d.source.1,"path":d.hit.path}}),None,Some(preview));
         } else {
-            self.apply("resize Stack child",json!([{"op":"set","key":format!("layout/{layout}"),"expect":d.source.1,"value":root}]),crate::store::Durability::Durable);
+            self.apply_resize("resize Stack child",json!([{"op":"set","key":format!("layout/{layout}"),"expect":d.source.1,"value":root}]),preview);
         }
     }
 

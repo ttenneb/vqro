@@ -70,7 +70,7 @@ pub struct State {
 
 /// Only fields that affect flattening belong to this cache key. Selection/scroll/chips do not.
 pub(crate) struct Prepared {
-    value: Arc<Value>, features: &'static [&'static str], page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) total:usize,
+    value: Arc<Value>, features: &'static [&'static str], page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) statuses: Vec<Value>, pub(crate) total:usize,
     current_declared: bool, current_paths: Vec<Vec<String>>, current_filtered: bool,
 }
 impl State {
@@ -243,7 +243,7 @@ impl State {
         let total=if self.filter.is_empty()&&self.facets.is_empty(){shown.iter().filter(|r|selectable(&r.item)).count()}else{let mut unfiltered=self.clone();unfiltered.filter.clear();unfiltered.facets.clear();rows_for(value,&unfiltered,features).iter().filter(|r|selectable(&r.item)).count()};
         let (current_declared, current_paths) = current_paths_for(value, self, features);
         let current_filtered = !self.filter.is_empty() || !chosen_facets(value, self, features).is_empty();
-        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),rows:shown,total,current_declared,current_paths,current_filtered });
+        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),statuses:status_items_for(value,self,features),rows:shown,total,current_declared,current_paths,current_filtered });
         self.prepared=Some(prepared.clone()); prepared
     }
 }
