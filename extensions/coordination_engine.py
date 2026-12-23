@@ -282,9 +282,31 @@ class Coordinator:
                 self.permits.difference_update(agents)
             self._fence_notice_pairs(agents)
 
-    def _rpc_admitted(self, record):
-        return self.current and (record['to']['agent'] in self.permits
-                                 or self.launch_notices.pair_admitted(record))
+    @staticmethod
+    def _pair_heads(records):
+        heads = {}
+        for record in records:
+            if record.get('state') not in OPEN or record.get('mode') is None or not (record.get('from') or {}).get('principal'):
+                continue
+            lane = (record['to']['agent'],record['from']['principal'],record['mode'])
+            candidate = (record['order'],record['delivery'])
+            if lane not in heads or candidate < heads[lane]:
+                heads[lane] = candidate
+        return heads
+
+    def _rpc_admitted(self, record, *, pair_heads=None):
+        if not self.current:
+            self._fence_notice_pairs()
+            return False
+        if record['to']['agent'] in self.permits:
+            return True
+        notices = getattr(self,'launch_notices',None)
+        if notices is None or not notices.pair_admitted(record):
+            return False
+        # This exception cannot jump ANY held predecessor in its exact lane.
+        heads = self._pair_heads(self.records()) if pair_heads is None else pair_heads
+        head = heads.get((record['to']['agent'],record['from']['principal'],record['mode']))
+        return not head or head[0] >= record['order']
 
     def fence(self):
         with self.lock:
@@ -1056,10 +1078,12 @@ class Coordinator:
         if not self.current:
             return
         wanted = set(agents)
+        records = self.records()
+        pair_heads = self._pair_heads(records)
         counts = {}
-        for record in self.records():
+        for record in records:
             agent = record["to"]["agent"]
-            if agent in wanted and record["state"] in PENDING and self._rpc_admitted(record):
+            if agent in wanted and record["state"] in PENDING and self._rpc_admitted(record, pair_heads=pair_heads):
                 counts[agent] = counts.get(agent, 0) + 1
         for agent in agents:
             if counts.get(agent):
@@ -1076,7 +1100,7 @@ class Coordinator:
     def _caps(self, resource, native):
         return native.get("caps") or {}
 
-    def _eligibility(self, record, policy, *, at=None, ordering_heads=None, frozen=None, resource_cut=None):
+    def _eligibility(self, record, policy, *, at=None, ordering_heads=None, frozen=None, resource_cut=None, pair_heads=None):
         agent = record["to"]["agent"]
         archived = (self._archive_frozen("message/" + record["delivery"]) if frozen is None
                     else "message/" + record["delivery"] in frozen)
@@ -1094,7 +1118,7 @@ class Coordinator:
         if lifecycle == "ended":
             return "agent_ended"
         if ((agent not in self.permits or not self.current) if at is not None
-                else not self._rpc_admitted(record)):
+                else not self._rpc_admitted(record, pair_heads=pair_heads)):
             return "paused"
         if stone.get("identity_incomplete"):
             return "identity_unavailable"
@@ -1222,7 +1246,8 @@ class Coordinator:
             # Scan-local derived facts only: never reused across claims, writes
             # or native calls. Current rights/facts still follow their old path.
             heads, frozen = self._ordering_heads(records), self._frozen_records(work.rows)
-            head_ids = {head[1] for head in heads.values()}
+            pair_heads = self._pair_heads(records)
+            head_ids = {head[1] for head in heads.values()} | {head[1] for head in pair_heads.values()}
             head_departed = False
             in_flight = {r["to"]["agent"] for r in records if r["state"] == "claimed"} | set(self.native_inflight)
             eligible = []
@@ -1231,7 +1256,7 @@ class Coordinator:
                     continue
                 if agent is not None and record["to"]["agent"] != agent:
                     continue
-                reason = self._eligibility(record, policy, ordering_heads=heads, frozen=frozen)
+                reason = self._eligibility(record, policy, ordering_heads=heads, frozen=frozen, pair_heads=pair_heads)
                 if reason == "archive_pending":
                     continue  # a dispatch hold must not invalidate frozen archive evidence
                 if (reason in ("integration_unavailable", "unsupported_mode", "origin_unsupported")
