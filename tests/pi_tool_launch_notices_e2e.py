@@ -61,6 +61,7 @@ class ToolNoticeProbe(base.Probe):
         window = self.interactive('coord.inbox.window')['epoch']
         preview = self.interactive('coord.scope', {'action':'inspect','scope':'workspace'})
         self.interactive('coord.scope', {'op':window+':fixture-resume','action':'resume','scope':'workspace','expect':preview['expect']})
+        grants_before = {key:entry for key,entry in self.snapshot()['entries'].items() if key.startswith('doc/agents/grants/')}
         child_args = {'runtime':'child','account':'normal','notify_parent':True,'cwd':str(self.root/'work')}
         invoke = 'vqro run --json pi.new ' + shlex.quote(json.dumps(child_args))
         best_effort = 'vqro run --json pi.new ' + shlex.quote(json.dumps({key:value for key,value in child_args.items() if key!='notify_parent'}))
@@ -120,6 +121,10 @@ class ToolNoticeProbe(base.Probe):
         assert any(row.get('role')=='parent' and row.get('kind')=='tool_execution_start' and row.get('tool')=='bash' for row in events)
         assert sum(row.get('role')=='parent' and row.get('kind')=='local_model' for row in events)==3, events
         assert len([row for row in self.boots() if '--version' not in row['argv']])==3, self.boots()
+        final_cut = self.snapshot()
+        assert {key:entry for key,entry in final_cut['entries'].items() if key.startswith('doc/agents/grants/')} == grants_before
+        bridge_hosts = {row['id'] for row in final_cut['resources'] if row.get('kind')=='terminal' and row.get('bridge') is True}
+        assert bridge_hosts == {parent_reply['host'], orphan_reply['host'], child_reply['host']}, bridge_hosts
         for row in self.boots(): self.tracked.append(identity(row['pid']))
         source_files = ('extensions/pi.py','extensions/agent_notices_setup.py','extensions/agent_notices.py',
             'extensions/agent_launch.py','extensions/agent_launch_wait.py','extensions/coordination_launch_notices.py',
@@ -127,6 +132,7 @@ class ToolNoticeProbe(base.Probe):
         self.log.append({'changed_path':'real Pi native bash -> strict CLI pi.new required notices -> real child settlement -> parent native turn',
             'parent':parent,'child':child,'best_effort_child':orphan,'tool_principal':original,'native_bash':True,
             'unbound_required_refused_before_spawn':True,'unbound_best_effort_loud_without_receipt':True,
+            'no_general_grants_created':True,'observed_bridge_hosts':sorted(bridge_hosts),
             'child_finish_notice':child_reply['finish_notice'],'child_setup_confirmed':child_reply.get('setup_confirmed'),
             'child_system_prompt_setup_testing_free':True,'system_prompt_sha256':[row['system_prompt_sha256'] for row in child_prompts],
             'native_agents':3,'paid_or_network_model_calls':0,'local_provider_calls':5,
