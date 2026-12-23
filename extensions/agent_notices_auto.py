@@ -176,6 +176,10 @@ class AutomaticNotices:
         if self.receipts_error or not isinstance(gate, dict) or gate.get('state') not in ('open','paused','workspace','unknown'):
             gate = {'state':'unknown','reason':'current delivery gate unavailable'}
         result['delivery_gate'] = copy.deepcopy(gate)
+        permission = (self.receipts.get(rid) or {}).get('notice_permission')
+        if isinstance(permission,dict):
+            result['notice_permission'] = (copy.deepcopy(permission) if not self.receipts_error else
+                {'requested':True,'state':'unavailable','scope':'typed_child_parent','reason':'current_projection_unavailable'})
         return result
 
     def publish(self):
@@ -184,6 +188,7 @@ class AutomaticNotices:
         agents = {rid: self.detail(rid) for rid in self.states}
         for detail in agents.values():
             detail.pop('delivery_gate', None)  # cached live view is not a current control read
+            detail.pop('notice_permission', None)
         content = {'data': {'default': True, 'agents': agents},
                    'items': [{'type': 'text', 'text': 'Runtime settlement observations; never work completion. Armed is not delivery permission; read agent-notices.status for the current gate.'}]}
         if content == self.last_publication: return

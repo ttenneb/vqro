@@ -116,11 +116,19 @@ def describe_notices(answer, *, required=False):
     if gate['state'] in ('open','paused') and (not isinstance(gate.get('scope'), str) or not gate['scope'].startswith('agent:')):
         gate = {'state':'unknown'}
     answer['finish_notice'] = {'required':required,'state':state,'recipient':recipient,'observation':'launch_setup','delivery_gate':gate}
+    permission = notices.get('notice_permission')
+    if isinstance(permission,dict):
+        answer['finish_notice']['notice_permission'] = copy.deepcopy(permission)
+    pair_eligible = (isinstance(permission,dict) and permission.get('state') == 'eligible'
+                     and permission.get('scope') == 'typed_child_parent')
     rid = answer['agent']
     if state == 'unknown':
         message, action = 'finish notice unconfirmed', 'inspect the original operation; do not resend'
     elif state != 'armed':
         message, action = 'no finish notice will reach you', 'inspect notices for ' + rid
+    elif gate['state'] == 'paused' and pair_eligible:
+        message = ('setup incomplete; ' if not answer.get('setup_confirmed', True) else '') + 'finish notice armed; this child has typed-notice permission (general inbox paused)'
+        action = 'end your turn; the owner can still pause this notice'
     elif gate['state'] == 'paused':
         message = ('setup incomplete; ' if not answer.get('setup_confirmed', True) else '') + 'finish notice armed but delivery is paused'
         action = 'ask the owner to resume ' + gate['scope']
@@ -166,7 +174,7 @@ def effect_unknown(error):
     return getattr(error, 'kind', 'unknown') not in ('no_grant','forbidden','invalid','unsupported','quota','overloaded','not_found')
 
 
-def finish_launch(ext, resource, spawn_result):
+def finish_launch(ext, resource, spawn_result, *, requested_finish=None):
     """Called ONLY with launch()'s local observed resource.spawn reply, in that callback.
 
     Child and host come from the local return values, never a parent/receipt/spawn
@@ -182,7 +190,8 @@ def finish_launch(ext, resource, spawn_result):
             raise VqroError('observed spawn result does not bind this child', 'indeterminate')
         window = ext.invoke('coordination.inbox.window', {})
         op = window['epoch'] + ':launch-notice:' + uuid.uuid4().hex
-        registered = ext.invoke('coordination.notice.launch', {'op': op, 'child': resource['id'], 'spawn': host, 'effect': effect})
+        registered = ext.invoke('coordination.notice.launch', {'op': op, 'child': resource['id'], 'spawn': host, 'effect': effect,
+            **({'requested_finish':copy.deepcopy(requested_finish)} if requested_finish is not None else {})})
         if not isinstance(registered, dict) or registered.get('state') != 'recorded':
             raise VqroError('protected launch receipt unconfirmed', 'indeterminate')
         receipt = registered['receipt']

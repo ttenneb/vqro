@@ -358,6 +358,7 @@ class CoordinationService:
         agents_reconnected = (event_type == 'extension' and isinstance(data, dict)
                               and data.get('name') == 'agents' and (data.get('state') or {}).get('status') == 'running')
         admission_opened = False
+        admission_replaced = False
         if (event_type == 'view.content' and isinstance(data, dict)
                 and data.get('view') == 'agents.restart.admission'):
             content = data.get('content')
@@ -365,9 +366,24 @@ class CoordinationService:
                     and type(content.get('revision')) is int and content['revision'] >= 0):
                 signal = (content['instance'], content['revision'])
                 previous = self.admission_signal
+                admission_replaced = previous is not None and signal[0] != previous[0]
                 if previous is None or signal[0] != previous[0] or signal[1] > previous[1]:
                     self.admission_signal = signal
                     admission_opened = True
+        gate_lost = (event_type == 'command' and isinstance(data,dict)
+                     and data.get('name') == 'agents.restart.admission' and data.get('available') is False)
+        agents_lost = (event_type == 'extension' and isinstance(data,dict) and data.get('name') == 'agents'
+                       and (data.get('state') or {}).get('status') in ('failed','stopped','backoff','disabled'))
+        if self.engine is not None:
+            if (event_type == 'missed' or gate_lost or agents_lost or admission_replaced
+                    or agents_reconnected and self.admission_signal is not None):
+                self.engine._fence_notice_pairs()  # uncertainty never revives after cache recovery
+            if event_type in ('resource','resource.removed') and isinstance(data,dict):
+                rid = data.get('id')
+                state = (data.get('data') or {}).get('agent') or {}
+                if (rid in self.engine.launch_notices.tracked and (event_type == 'resource.removed'
+                        or data.get('available') is False or state.get('lifecycle') in ('ended','disconnected','unknown'))):
+                    self.engine._fence_notice_pairs([rid])
         if gate_returned or agents_reconnected or admission_opened or event_type == 'missed':
             if self.engine is not None:
                 self.engine.dispatch_dependency_changed()

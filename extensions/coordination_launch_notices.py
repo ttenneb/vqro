@@ -98,9 +98,105 @@ class LaunchNotices:
         self.inventory = lambda: (self.engine.resources(), self.engine.providers())
         self.removed = {}
         self.cleanup_degraded = None
+        self.requested_pairs = {}  # bounded by immutable receipt quota; NEVER restored
         # Track retained identities before publication, without claiming an
         # initially absent endpoint was observed alive or positively retired.
         self.tracked = self.referenced()
+
+    def revoke_pairs(self, agents=None):
+        selected = None if agents is None else set(agents)
+        for receipt, pair in list(self.requested_pairs.items()):
+            if selected is None or selected.intersection(pair['endpoints']):
+                self.requested_pairs.pop(receipt, None)
+
+    def _pair_blocker(self, receipt, pair):
+        engine = self.engine
+        if not engine.current or engine.notice_admission_closed:
+            return 'admission_fenced'
+        if not self.current_inventory():
+            engine._fence_notice_pairs()
+            return 'inventory_uncertain'
+        parent = receipt['launcher'].get('agent')
+        if receipt['launcher']['kind'] != 'agent' or not parent:
+            return 'no_agent_parent'
+        ids = {receipt['child']['id'], parent['id']}
+        ids.update(descriptor['host']['id'] for descriptor in (receipt['child'],parent) if descriptor.get('host'))
+        if ids.intersection(engine.notice_admission_fences):
+            return 'admission_fenced'
+        control = (engine.store.get('control') or {}).get('value') or {}
+        # The marker, NOT its free-text reason, distinguishes explicit owner intent.
+        if parent['id'] in control.get('gate_marks', {}) or control.get('gates', {}).get(parent['id'], False):
+            return 'explicit_owner_gate'
+        if any(control.get('reconciling', {}).get(rid) for rid in ids):
+            return 'reconciling'
+        if engine.restart_continuity.holding(receipt['receipt']) or receipt.get('continuity') or receipt.get('restart_parent'):
+            return 'restart_continuity'
+        if pair['control_epoch'] != engine.control_epoch or pair['owner'] != engine.policy().owner:
+            return 'control_epoch_changed'
+        resources = engine.resources()
+        for descriptor, key in ((receipt['child'],'child'),(parent,'parent')):
+            row = resources.get(descriptor['id'], {})
+            state = native(row)
+            if row.get('available') is False or state.get('lifecycle','live') != 'live':
+                return 'endpoint_uncertain'
+            # Per-turn native state (including temporarily unknown metadata) is
+            # NOT endpoint loss; the unchanged busy/idle checks still hold input.
+            if pin(resources, descriptor, engine.core_epoch) != pair[key]:
+                return 'native_pin_changed'
+        if self.preference_stamp(receipt) != pair['preference'] or not pair['preference']['enabled']:
+            return 'preference_changed'
+        return None
+
+    def install_pair(self, record, requested):
+        """Only the first confirmed local registration callback reaches this method."""
+        receipt = self.effective(record['receipt'])
+        resources = self.engine.resources()
+        pair = {'child':pin(resources, receipt['child'], self.engine.core_epoch),
+                'parent':copy.deepcopy(requested['pin']), 'control_epoch':self.engine.control_epoch,
+                'owner':self.engine.policy().owner,
+                'endpoints':[descriptor[key]['id'] if key == 'host' else descriptor['id']
+                             for descriptor in (receipt['child'],receipt['launcher']['agent'])
+                             for key in ('self','host') if key == 'self' or descriptor.get('host')],
+                'preference':self.preference_stamp(receipt)}
+        reason = self._pair_blocker(receipt, pair)
+        if reason is None:
+            self.requested_pairs[receipt['receipt']] = pair
+        return {'requested':True,'state':'blocked' if reason else 'eligible','scope':'typed_child_parent',
+                'observation':'launch_setup', **({'reason':reason} if reason else {})}
+
+    def pair_status(self, receipt):
+        if not receipt.get('requested_finish'):
+            return None
+        pair = self.requested_pairs.get(receipt['receipt'])
+        reason = 'volatile_permission_absent'
+        if pair is not None:
+            try:
+                reason = self._pair_blocker(receipt, pair)
+            except (PolicyError, KeyError, TypeError):
+                reason = 'current_evidence_unconfirmed'
+            if reason:
+                self.requested_pairs.pop(receipt['receipt'], None)
+        return {'requested':True,'scope':'typed_child_parent','state':'blocked' if reason else 'eligible',
+                'observation':'current', **({'reason':reason} if reason else {})}
+
+    def pair_admitted(self, record):
+        try:
+            notice = record.get('launch_notice') or {}
+            if not notice or notice.get('continuity'):
+                return False
+            pair = self.requested_pairs.get(notice['receipt'])
+            if pair is None:
+                return False
+            receipt = self.effective(notice['receipt'])
+            if self._pair_blocker(receipt, pair):
+                self.requested_pairs.pop(notice['receipt'], None)
+                return False
+            # Gate consent supplements, never replaces, exact typed-envelope authorization.
+            return self.dispatch_allowed(record)
+        except (PolicyError, KeyError, TypeError):
+            if (record.get('launch_notice') or {}).get('receipt'):
+                self.requested_pairs.pop(record['launch_notice']['receipt'], None)
+            return False
 
     def referenced(self):
         referenced = set()
@@ -161,8 +257,14 @@ class LaunchNotices:
 
     def sweep(self):
         if not self.current_inventory():
+            self.engine._fence_notice_pairs()
             return
         with self.engine.lock:
+            for receipt in list(self.requested_pairs):
+                try:
+                    self.pair_status(self.effective(receipt))
+                except (PolicyError, KeyError, TypeError):
+                    self.requested_pairs.pop(receipt, None)
             resources, providers = self.inventory()
             work = Working(self.engine)
             for key, row in list(work.rows.items()):
@@ -238,10 +340,14 @@ class LaunchNotices:
             except PolicyError:
                 continue
             projected = copy.deepcopy(record)
+            projected.pop('requested_finish', None)  # permission audit is not a public receipt hint
             # Receipt visibility is pre-existing; the NEW gate diagnostic is
             # restricted to its original launcher/owner or verified consumer.
             if notifier or known and caller in (owner, record.get('initiator')):
                 projected['delivery_gate'] = self.delivery_gate(record['launcher'])
+                permission = self.pair_status(record)
+                if permission is not None:
+                    projected['notice_permission'] = permission
             result.append(projected)
         if len(result) > 32:
             fail('too_large', 'select at most 32 current launch children')
@@ -324,8 +430,12 @@ class LaunchNotices:
                             'arms':arms,'arm_limit':MAX_NOTICE_ARMS}}
 
     def register(self, args, context):
-        if set(args) != {'op', 'child', 'spawn', 'effect'}:
-            fail('invalid', 'launch receipt accepts only the local child/spawn result and effect')
+        if set(args) not in ({'op','child','spawn','effect'}, {'op','child','spawn','effect','requested_finish'}):
+            fail('invalid', 'launch receipt accepts only the local child/spawn result, effect and internal finish request')
+        requested = args.get('requested_finish')
+        if 'requested_finish' in args and (not isinstance(requested,dict) or set(requested) != {'parent','pin'}
+                or context.get('verified_extension') != 'pi'):
+            fail('no_grant', 'only the original verified Pi launch callback may request typed finish consent')
         if context.get('verified_extension') not in LAUNCHERS:
             fail('no_grant', 'only a verified launcher callback may register a launch')
         initiator = context.get('initiator')
@@ -371,6 +481,10 @@ class LaunchNotices:
                         fail('invalid', 'launch notice cycle refused')
                     seen.add(cursor)
                     cursor = parents[cursor]
+            if requested is not None:
+                if (launcher['kind'] != 'agent' or requested['parent'] != launcher['agent']
+                        or requested['pin'] != pin(resources, launcher['agent'], self.engine.core_epoch)):
+                    fail('conflict', 'prepared parent differs from the protected original launch relation')
             receipt = 'l:' + digest([child['id'], child['incarnation']])
             if work.get(RECEIPTS + receipt) is not None or work.get(RETIRED + receipt) is not None:
                 fail('conflict', 'launch receipt is immutable or retired for this child incarnation')
@@ -387,8 +501,22 @@ class LaunchNotices:
             record = {'v': 0, 'receipt': receipt, 'child': child, 'launcher': launcher,
                       'writer': context['author'], 'extension': context['verified_extension'], 'initiator': initiator,
                       'core_epoch': self.engine.core_epoch, 'effect': args['effect']}
+            if requested is not None:
+                record['requested_finish'] = copy.deepcopy(requested)  # audit intent, NEVER live authority
             work.put(RECEIPTS + receipt, record)
-            return {'state': 'recorded', 'receipt': receipt}
+            result = {'state':'recorded','receipt':receipt}
+            if requested is not None:
+                first = {}
+                def activate():
+                    try:
+                        first['notice_permission'] = self.install_pair(record, requested)
+                    except (PolicyError, KeyError, TypeError):
+                        self.requested_pairs.pop(receipt, None)
+                        first['notice_permission'] = {'requested':True,'state':'unavailable','scope':'typed_child_parent',
+                            'observation':'launch_setup','reason':'current_evidence_unconfirmed'}
+                result.update(notice_permission={'requested':True,'state':'requested','scope':'typed_child_parent',
+                              'observation':'launch_setup'}, _after=activate, _first=first)
+            return result
         try:
             return self.engine._mutate('coord.notice.launch', args, context, write)
         finally:
@@ -446,6 +574,7 @@ class LaunchNotices:
         def write(work, policy):
             receipt = self.effective(args['receipt'])
             if args.get('off') is True:
+                self.requested_pairs.pop(receipt['receipt'], None)  # uncertain Off also revokes; never reconstitute
                 if work.get(ARMS + receipt['receipt']) is not None:
                     work.delete(ARMS + receipt['receipt'])
                 return {'state': 'off', 'receipt': receipt['receipt']}

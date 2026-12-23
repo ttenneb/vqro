@@ -109,6 +109,9 @@ class Coordinator:
         self.control_epoch = core_epoch + ":" + (owner_incarnation or nonce("owner:"))
         self.lock = threading.RLock()
         self.permits = set()
+        # Volatile uncertainty cuts, NEVER rebuilt from receipt history.
+        self.notice_admission_closed = False
+        self.notice_admission_fences = set()
         self.attention = {}
         self.native_inflight = {}
         self.dispatch_generation = nonce("dispatch:")
@@ -256,10 +259,37 @@ class Coordinator:
         work.commit(control=True)
         self.refusal_epoch = meta["window_epoch"]
 
+    def _fence_notice_pairs(self, agents=None):
+        """Revocation is separate from general permits; absence is not default consent."""
+        with self.lock:
+            if agents is None:
+                self.notice_admission_closed = True
+            else:
+                self.notice_admission_fences.update(agents)
+                if len(self.notice_admission_fences) > SCOPE_CAPACITY:
+                    self.notice_admission_closed = True
+                    self.notice_admission_fences.clear()  # global denial replaces, never forgets, cuts
+            notices = getattr(self, 'launch_notices', None)
+            if notices is not None:
+                notices.revoke_pairs(agents)
+
+    def _close_admission(self, agents=None):
+        with self.lock:
+            if agents is None:
+                self.permits.clear()
+            else:
+                agents = tuple(agents)
+                self.permits.difference_update(agents)
+            self._fence_notice_pairs(agents)
+
+    def _rpc_admitted(self, record):
+        return self.current and (record['to']['agent'] in self.permits
+                                 or self.launch_notices.pair_admitted(record))
+
     def fence(self):
         with self.lock:
             self.current = False
-            self.permits.clear()
+            self._close_admission()
 
     def _fence_count(self, epoch):
         return len(self.refused_ops) if self.refusal_epoch == epoch else 0
@@ -435,7 +465,7 @@ class Coordinator:
             except (PolicyError, StoreError) as error:
                 if error.kind != "quota":
                     self.current = False
-                    self.permits.clear()
+                    self._close_admission()
                     raise
         # Fence only this refused ID: an ungranted flood cannot invalidate an
         # unrelated owner's freshly fetched epoch. No eviction within an epoch;
@@ -454,7 +484,7 @@ class Coordinator:
                 work.commit(control=True)
             except (PolicyError, StoreError):
                 self.current = False
-                self.permits.clear()
+                self._close_admission()
                 raise
             self._sync_refusals(meta)
         return dict(failure, data=dict(failure["data"], uncached=True, fenced=True, window=self.window()))
@@ -958,7 +988,7 @@ class Coordinator:
                     self.permits.update(targets)
                     self._wake_many(targets)  # one records() pass for all targets, not one per target
                 else:
-                    self.permits.difference_update(targets)
+                    self._close_admission(targets)
             retained = sorted((key for key in work.rows if key.startswith("scope/")),
                               key=lambda key: work.rows[key]["value"]["control_revision"])
             for key in retained[:-15] if len(retained) >= 16 else []:
@@ -975,7 +1005,7 @@ class Coordinator:
                     **(self._skipped_page(skipped, receipt) if narrowed else {}),
                     **({"outstanding": outstanding, "outstanding_count": summary["count"],
                         "outstanding_hash": summary["sha256"], "outstanding_incomplete": False} if action == "pause" else {}),
-                    "_uncertain": lambda: self.permits.difference_update(targets) if action == "pause" else None}
+                    "_uncertain": lambda: self._close_admission(targets) if action == "pause" else None}
         return self._mutate("inbox.scope", args, context, apply, control=True)
 
     @staticmethod
@@ -1025,23 +1055,18 @@ class Coordinator:
         targets must not deep-copy every message once per target while holding the engine lock)."""
         if not self.current:
             return
-        wanted = {agent for agent in agents if agent in self.permits}
-        if not wanted:
-            return
+        wanted = set(agents)
         counts = {}
         for record in self.records():
             agent = record["to"]["agent"]
-            if agent in wanted and record["state"] in PENDING:
+            if agent in wanted and record["state"] in PENDING and self._rpc_admitted(record):
                 counts[agent] = counts.get(agent, 0) + 1
         for agent in agents:
             if counts.get(agent):
                 self.wake(agent, counts[agent])  # count only; never content
 
     def _wake(self, agent):
-        if agent in self.permits and self.current:
-            count = sum(r["to"]["agent"] == agent and r["state"] in PENDING for r in self.records())
-            if count:
-                self.wake(agent, count)  # count only; never content
+        self._wake_many([agent])  # schedule a scan, never authorize a native attempt
 
     def _facts(self, agent, *, resource_cut=None):
         resource = (self.resources() if resource_cut is None else resource_cut).get(agent)
@@ -1068,7 +1093,8 @@ class Coordinator:
         lifecycle = native.get("lifecycle", "live")
         if lifecycle == "ended":
             return "agent_ended"
-        if agent not in self.permits or not self.current:
+        if ((agent not in self.permits or not self.current) if at is not None
+                else not self._rpc_admitted(record)):
             return "paused"
         if stone.get("identity_incomplete"):
             return "identity_unavailable"
@@ -1251,7 +1277,7 @@ class Coordinator:
                     try:
                         recovery.commit(control=True)
                     except StoreError:
-                        self.permits.discard(record["to"]["agent"])
+                        self._close_admission([record["to"]["agent"]])
                 raise
             self.native_inflight[selected["to"]["agent"]] = selected["attempt"]["id"]
             return selected
@@ -1295,7 +1321,7 @@ class Coordinator:
                 reason = None
                 if not valid:
                     return {"state": "unknown", "reason": "owner_or_attempt_changed"}
-                if target not in self.permits:
+                if not self._rpc_admitted(record):
                     reason = "paused"
                 elif time.monotonic() >= deadline:
                     reason = "deadline"
@@ -1325,7 +1351,11 @@ class Coordinator:
                 now = self._record(work, record["delivery"])
                 now["attempt"]["steps"] = self._compact_steps(outcomes) + [{"op": op, "outcome": "unknown"}]
                 work.put("message/" + record["delivery"], now)
-                work.commit(control=True)
+                try:
+                    work.commit(control=True)
+                except (StoreError, PolicyError):
+                    self._fence_notice_pairs([target])
+                    raise
             reported = None
             try:
                 result = self.invoke(target, op, args, max(1, int((deadline - time.monotonic()) * 1000)))
@@ -1370,6 +1400,8 @@ class Coordinator:
                     (record.get("attempt") or {}).get("id") != original["attempt"]["id"]):
                 return {"state": record["state"], "reason": "attempt_changed"}
             producer = error.dependency == 'producer'
+            if not producer:
+                self._fence_notice_pairs([original['to']['agent']])  # unavailable shared admission is not default pause
             reason = 'waiting_for_coordination_dispatch' if producer else 'waiting_for_agents_extension'
             result = {"state": "held", "reason": reason, "native": None,
                       "status": "waiting for a new coordination dispatch event" if producer else "waiting for the agents extension",
@@ -1452,6 +1484,7 @@ class Coordinator:
             outcome = native.get("outcome")
             kind = (native.get("error") or {}).get("kind")
             if outcome == "indeterminate" or partial:
+                self._fence_notice_pairs([record['to']['agent']])
                 record.update(state="unknown" if outcome == "indeterminate" else "partial", reason="partial_recipe" if partial else "native_unknown")
             elif record.get('launch_notice') is not None and outcome == 'rejected' and not observed_receipt:
                 # Typed observations have one native attempt, NEVER the generic
@@ -1485,7 +1518,7 @@ class Coordinator:
                 work.commit(control=True)
             except (StoreError, PolicyError):
                 self.attention[record["delivery"]] = "outcome_persistence_failed"
-                self.permits.discard(record["to"]["agent"])
+                self._close_admission([record["to"]["agent"]])
                 raise
             self.attention.pop(record["delivery"], None)
             return copy.deepcopy(result)
@@ -1750,7 +1783,7 @@ class Coordinator:
                            "control_epoch": self.control_epoch, "attempt": {"id": nonce("a:"), "steps": []}})
             def close():
                 gates = intent.get("close_gates") or ([intent["close_gate"]] if intent.get("close_gate") else [])
-                self.permits.difference_update(gates)
+                self._close_admission(gates)
             return {"state": "claimed", "result_ref": key, "_after": close, "_uncertain": close}
         result = self._mutate(command, args, context, begin, control=True,
                               normal=command != "coord.inbox.archive.export")
@@ -1880,7 +1913,7 @@ class Coordinator:
                 self._mark_gate(control, agent, False, context, action, digest([context['principal'], args['op']]))
                 control["revision"] += 1
                 work.put("control", control)
-                close = lambda: self.permits.discard(agent)
+                close = lambda: self._close_admission([agent])
                 return {"state": "retired", "execution": "unknown", "native": None, "_after": close, "_uncertain": close}
             return self._mutate("coord.control", args, context, administrative, control=True)
         right, operation = actions.get(action, (None, None))
@@ -2073,8 +2106,8 @@ class Coordinator:
                 raise CoordinationError("too_large", "handover plan exceeds 4 KiB; inspect a smaller plan")
             work.put("plan/" + plan_id, plan)
             return {"state": "held", "reason": "handover_pending", "plan": plan_id,
-                    "_after": lambda: self.permits.discard(source["agent"]),
-                    "_uncertain": lambda: self.permits.discard(source["agent"])}
+                    "_after": lambda: self._close_admission([source["agent"]]),
+                    "_uncertain": lambda: self._close_admission([source["agent"]])}
         return self._mutate("coord.handover", args, context, transfer, control=True)
 
     def _handover_stage(self, args, context):
@@ -2124,7 +2157,7 @@ class Coordinator:
                 stone = copy.deepcopy(old)
                 if native.get("lifecycle") == "ended" or stone.get("lifecycle") == "ended":
                     stone.update(lifecycle="ended", last_evidence="native_ended")
-                    self.permits.discard(agent)
+                    self._close_admission([agent])
                 elif stone.get("lifecycle") == "retired":
                     continue
                 elif not resource or resource.get("available") is False:

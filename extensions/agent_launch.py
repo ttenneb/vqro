@@ -245,7 +245,7 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
            show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None,
-           launch_context=None, launch_label=None):
+           launch_context=None, launch_label=None, notice_request=None):
     import agent_launch_wait as waiting
     deadline = waiting.command_deadline(ext)
     if deadline - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
@@ -256,16 +256,18 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                        expected_agents=expected_agents, restore=restore, show_agent=show_agent,
                        placement_args=placement_args, setup_fields=setup_fields, deadline=deadline,
                        restart_witness=restart_witness, before_spawn=before_spawn,
-                       launch_context=launch_context, launch_label=launch_label)
+                       launch_context=launch_context, launch_label=launch_label, notice_request=notice_request)
 
 
 def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=None, expected_agents=None, restore=None,
             show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None,
-            launch_context=None, launch_label=None):
+            launch_context=None, launch_label=None, notice_request=None):
     if restart_witness is not None and not callable(restart_witness):
         raise VqroError('Restart witness must be a trusted internal callable; nothing spawned.', 'invalid')
     if before_spawn is not None and not callable(before_spawn):
         raise VqroError('Spawn guard must be a trusted internal callable; nothing spawned.', 'invalid')
+    if notice_request is not None and not callable(notice_request):
+        raise VqroError('Finish consent must be a trusted internal callable; nothing spawned.', 'invalid')
     from collections_state import prepare_launch
     choices = prepare_launch(ext, placement_args or {}) if show_agent is None else placement_args or {}
     prepared = prepare_placement(ext, choices)
@@ -383,7 +385,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             notice_setup = {'notices': {'state': 'not set up', 'reason': 'original launch callback ended; no launch-receipt replay'}}
         else:
             from agent_notices_setup import finish_launch
-            notice_setup = finish_launch(ext, resource, result)
+            notice_setup = finish_launch(ext, resource, result,
+                **({'requested_finish':notice_request()} if notice_request is not None else {}))
         record['progress']['notices'] = copy.deepcopy(notice_setup['notices'])
         membership = None
         if helpers:

@@ -301,7 +301,9 @@ class Pi:
                         show_terminal=self.terminal,
                         restore=dict(launch_metadata(self.ext, runtime, account), testing_enabled=bool(testing)),
                         placement_args=args, before_spawn=before_spawn,
-                        launch_context={'launch_selection': selection}, launch_label=label(runtime['name'], 64))
+                        launch_context={'launch_selection': selection}, launch_label=label(runtime['name'], 64),
+                        notice_request=(lambda: copy.deepcopy({key:notice_parent[key] for key in ('parent','pin')}))
+                            if required_notice else None)
         require_notice_result(self.ext, answer)
         try:
             return self._observe_new_launch(answer, requested, testing)
