@@ -279,7 +279,7 @@ class Pi:
                         show_terminal=self.terminal,
                         restore=dict(launch_metadata(self.ext, runtime, account), testing_enabled=bool(testing)),
                         placement_args=args, before_spawn=lambda: final_testing_check(self.ext, bool(testing)),
-                        launch_context={'launch_selection': selection}, launch_label='runtime ' + json.dumps(label(runtime['name'], 64)))
+                        launch_context={'launch_selection': selection}, launch_label=label(runtime['name'], 64))
         if not answer.get('agent') or answer.get('ready') is False:
             # The shared launcher has already budgeted its reply. Do not spend
             # the exhausted callback on readback/notifications after starting.

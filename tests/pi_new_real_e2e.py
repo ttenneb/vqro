@@ -155,7 +155,8 @@ class Probe(E2E):
             while True:
                 event = self.routing_observer.next_event(deadline)
                 notice = event.get('params', {}).get('data', {}).get('text', '')
-                if runtime in notice and result['agent'] in notice and 'started' in notice:
+                leading = result['agent'] + ' started'
+                if notice == leading or notice.startswith(leading + ' · '):
                     break
             # The reply/notice text is qualification evidence, not an auth/entitlement claim.
             self.log.append({'changed_path': 'pi.new model-only actual Pi + real bridge', 'args': args,

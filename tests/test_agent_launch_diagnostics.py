@@ -180,16 +180,16 @@ class AdopterConflictTests(unittest.TestCase):
                 self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
 
     def test_final_notification_failure_is_attributed_without_new_effects(self):
-        for launch_label in (None, 'runtime "fake"'):
+        for launch_label in (None, 'fake'):
             with self.subTest(launch_label=launch_label):
                 ext=self.core()
                 original=ext.notify
                 def notify(text,style=None):
-                    if text.partition(' [')[0].endswith(' started.'):raise VqroError('PRIVATE','unavailable')
+                    if text.partition(' · ')[0].endswith(' started'):raise VqroError('PRIVATE','unavailable')
                     return original(text,style)
                 with patch.object(ext,'notify',side_effect=notify):
                     answer=self.start(ext,launch_label=launch_label)
-                self.assertEqual(answer['notice'],NOTICE + (' [' + launch_label + ']' if launch_label else ''))
+                self.assertEqual(answer['notice'],NOTICE + (' · ' + launch_label if launch_label else ''))
                 self.assertEqual(answer['setup_diagnostic'],{'step':'notify','category':'rpc_unavailable'})
                 self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
                 self.assertIsNotNone(ext.value(PREFIX+'agents-r2'))

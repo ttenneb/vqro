@@ -412,11 +412,13 @@ class E2E:
                     prefix, text = f"Pi agent {agent['id']}", data.get('text', '')
                     if text.startswith(prefix + ' exists;'):
                         reasons[agent['id']] = text
-                    # Runtime labels are presentation context, not the completion state.
-                    # Match the stable status before bracketed context, never any "started" text.
-                    text = text.partition(' [')[0]
-                    confirmed = text == agent['id'] + ' started.'
-                    unconfirmed = text == agent['id'] + ' started; setup unconfirmed.'
+                    # Match the leading completion state, never the opaque display label.
+                    # Retain the recorded pre-plain-notice shapes as compatibility controls.
+                    leading = agent['id'] + ' started'
+                    status = text.partition(' · ')[0].partition(' [')[0]
+                    unconfirmed = (text.startswith(leading + ' · setup unconfirmed · ')
+                                   or status == leading + '; setup unconfirmed.')
+                    confirmed = not unconfirmed and status in (leading, leading + '.')
                     if agent.get('available') and (confirmed or unconfirmed):
                         reason = reasons.get(agent['id'])
                         assert confirmed or reason, 'unconfirmed launcher completion has no reason'

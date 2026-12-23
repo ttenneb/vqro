@@ -72,8 +72,11 @@ particular host. No installed agent/model was started for that check.
 
 Every post-spawn outcome includes selection intent, for example
 `launch_selection:{runtime:"pi",source:"provider_neutral",provider:"anthropic"}`.
-The runtime label is also in the launch notice and retained through starting,
-partial setup and explicit finish. It is not native authentication/readiness evidence.
+The selected name is plain display text in the notice, for example
+`r2 started · Pi (Opus 5.5)` or `r2 started · setup unconfirmed · fake`, and is
+retained through starting, partial setup and explicit finish. Scripts use
+`launch_selection` and `setup_confirmed`, or the leading `<id> started` completion
+state, never the display label. Selection intent is not native authentication/readiness evidence.
 
 With overrides, the result also includes:
 

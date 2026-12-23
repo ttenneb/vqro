@@ -424,8 +424,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         if record.get('setup_deadline', deadline) - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
             setup_step(record, 'notify')
             # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
-            ext.notify(resource['id'] + (' started.' if answer['setup_confirmed']
-                       else ' started; setup unconfirmed.') + (' [' + launch_label + ']' if launch_label else ''),
+            ext.notify(resource['id'] + (' started' if answer['setup_confirmed']
+                       else ' started · setup unconfirmed') + (' · ' + launch_label if launch_label else ''),
                        'ok' if answer['setup_confirmed'] else 'warn')
         setup_step(record, 'record_confirm')
         return answer
@@ -455,7 +455,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             notice = 'Pi could not finish starting. Nothing was sent.'
             notice_fields = {'headline': notice, 'details': details}
         if launch_label:
-            notice += ' [' + launch_label + ']'
+            notice += ' · ' + launch_label
         shown = None
         if report:
             try:

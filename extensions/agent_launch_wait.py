@@ -295,7 +295,7 @@ class Launches:
     def describe(record, answer):
         """Carry immutable launcher display facts through every post-spawn outcome."""
         answer = dict(copy.deepcopy(record.get('launch_context') or {}), **answer)
-        suffix = ' [' + record['launch_label'] + ']' if record.get('launch_label') else ''
+        suffix = ' · ' + record['launch_label'] if record.get('launch_label') else ''
         if suffix and isinstance(answer.get('notice'), str) and not answer['notice'].endswith(suffix):
             answer['notice'] += suffix
         return answer
