@@ -3,6 +3,11 @@
 import { aliasProvider } from './provider.mjs';
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Pi1.5.2 was observed publishing configured auth ~13 ms after refresh resolved.
+// This local settle cap never extends the bridge's authoritative 5 s startup
+// deadline (src/bin/vqro-bridge-pi/main.rs:168); it is not a fixed startup sleep.
+const ACCOUNT_AUTH_SETTLE_MS = 500;
+const ACCOUNT_AUTH_POLL_MS = 5;
 
 export function accountMetadata(raw) {
   if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > 2048) throw new Error('Invalid account metadata');
@@ -97,7 +102,18 @@ export default function accountExtension(pi) {
       }
       const model = ctx.modelRegistry.getModelOfType('chat', account.native_provider, current.id);
       const thinking = pi.getThinkingLevel();
-      if (!model || !await pi.setModel(model)) throw new Error('Native account sign-in required');
+      if (!model) throw new Error('Native account sign-in required');
+      const authDeadline = performance.now() + ACCOUNT_AUTH_SETTLE_MS;
+      while (ctx.modelRegistry.hasConfiguredAuth(model) !== true) {
+        const remaining = authDeadline - performance.now();
+        if (remaining <= 0) throw new Error('Native account sign-in required');
+        await new Promise(resolve => setTimeout(resolve, Math.min(ACCOUNT_AUTH_POLL_MS, remaining)));
+      }
+      // No await between the final positive native snapshot and the ONE native
+      // selection call: pi.setModel checks this same snapshot synchronously.
+      // Never retry selection or refresh; an expired/absent auth stays refused.
+      if (performance.now() >= authDeadline || ctx.modelRegistry.hasConfiguredAuth(model) !== true
+          || !await pi.setModel(model)) throw new Error('Native account sign-in required');
       // Native Pi model selection applies per-model/shared defaults first.
       // Preserve this conversation's current level, not the alias's default.
       pi.setThinkingLevel(thinking);

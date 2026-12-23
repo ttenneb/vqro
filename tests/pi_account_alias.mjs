@@ -5,7 +5,7 @@ const record = {id:'b',label:'B',provider:'fake-base',native_provider:'vqro-acco
 const session = '01234567-89ab-4cde-8fab-0123456789ab';
 const physical = {id:'custom',provider:record.provider,api:'fake-api',headers:{custom:'retained'}};
 const nativeOAuth = {login:()=>{throw Error('no login')},refresh:()=>{throw Error('no refresh')}};
-function fixture({raw=JSON.stringify(record),login=false,configured=true,configuredAfterMs=null,model=physical,notifyFails=false,restoreThinking=true}={}) {
+function fixture({raw=JSON.stringify(record),login=false,configured=true,configuredAfterMs=null,model=physical,notifyFails=false,restoreThinking=true,selectionFails=false}={}) {
   const handlers={},commands={},providers=new Map();const notices=[];let stops=0;let selections=0;let attempts=0;let authReads=0;let idle=true;let pending=false;
   let thinking='high';let authReady=configured && configuredAfterMs===null;
   if(configured && configuredAfterMs!==null)setTimeout(()=>{authReady=true},configuredAfterMs);
@@ -23,7 +23,7 @@ function fixture({raw=JSON.stringify(record),login=false,configured=true,configu
     getThinkingLevel:()=>thinking,setThinkingLevel:value=>{if(restoreThinking)thinking=value},
     // Pi1.5.2 applies the shared/per-model default during model selection,
     // before falling back to the old current thinking level.
-    setModel:async model=>{attempts++;if(!authReady)return false;selections++;context.model=model;thinking='medium';return true}};
+    setModel:async model=>{attempts++;if(!authReady || selectionFails)return false;selections++;context.model=model;thinking='medium';return true}};
   extension(pi);
   return {context,handlers,commands,providers,notices,get thinking(){return thinking},get stops(){return stops},get selections(){return selections},get attempts(){return attempts},get authReads(){return authReads},setIdle:value=>{idle=value},setPending:value=>{pending=value}};
 }
@@ -47,6 +47,9 @@ const effortFailure=fixture({restoreThinking:false});await effortFailure.handler
 assert.equal(effortFailure.stops,1);assert.equal(effortFailure.handlers.input({},effortFailure.context).action,'handled');
 const missing=fixture({configured:false});await missing.handlers.session_start({},missing.context);
 assert.equal(missing.stops,1);assert.equal(missing.handlers.input({},missing.context).action,'handled');
+assert.equal(missing.attempts,0,'permanent absence refuses without attempting native model selection');
+assert.ok(missing.authReads>1);
+assert.ok(missing.notices.includes('Native account setup unavailable; use Accounts sign-in. No turn submitted.'));
 const broken=fixture({configured:false,notifyFails:true});await broken.handlers.session_start({},broken.context);
 assert.equal(broken.stops,1);assert.equal(broken.handlers.input({},broken.context).action,'handled');
 const malformed=fixture({raw:'{"token":"not-a-real-secret"}'});await malformed.handlers.session_start({},malformed.context);
@@ -109,4 +112,21 @@ assert.equal(delayedAuth.attempts,1,'exactly one native model selection, never a
 assert.equal(delayedAuth.selections,1);assert.equal(delayedAuth.thinking,'high');
 assert.ok(delayedAuth.authReads>1,'wait only on the public native auth snapshot');
 assert.equal(delayedAuth.handlers.input({},delayedAuth.context).action,'continue');
+const nativeRefusal=fixture({selectionFails:true});await nativeRefusal.handlers.session_start({},nativeRefusal.context);
+assert.equal(nativeRefusal.attempts,1,'a native false result is never retried');
+assert.equal(nativeRefusal.selections,0);assert.equal(nativeRefusal.stops,1);
+assert.equal(nativeRefusal.handlers.input({},nativeRefusal.context).action,'handled');
+const revokedAuth=fixture();let authChecks=0;
+revokedAuth.context.modelRegistry.hasConfiguredAuth=()=>++authChecks===1;
+await revokedAuth.handlers.session_start({},revokedAuth.context);
+assert.equal(revokedAuth.attempts,0,'final positive check is mandatory even after a positive loop observation');
+assert.equal(revokedAuth.stops,1);
+const unknownAuth=fixture();unknownAuth.context.modelRegistry.hasConfiguredAuth=()=>undefined;
+await unknownAuth.handlers.session_start({},unknownAuth.context);
+assert.equal(unknownAuth.stops,1);assert.equal(unknownAuth.attempts,0,'unknown auth is not a positive native snapshot');
+const tooLate=fixture({configuredAfterMs:525});await tooLate.handlers.session_start({},tooLate.context);
+assert.equal(tooLate.stops,1);assert.equal(tooLate.attempts,0,'the 500 ms local cap must not admit late auth');
+await new Promise(resolve=>setTimeout(resolve,30));
+assert.equal(tooLate.attempts,0,'later auth does not replay a refused selection');
+assert.equal(tooLate.handlers.input({},tooLate.context).action,'handled');
 console.log('PASS native account extension API fakes: alias startup, delayed auth readiness, no-auth failure, broken UI, login-only, virtual unavailable, restored metadata, input fence, quiescent exact-session shutdown, strict metadata');

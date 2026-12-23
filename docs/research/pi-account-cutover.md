@@ -35,6 +35,34 @@ even if the UI is broken. The bridge requires native alias/model readback before
 registering an endpoint. Native sign-in uses a separate login-only registration;
 the human runs `/login` and chooses the labelled native alias. No prompt is sent.
 
+### Native account auth-snapshot readiness
+
+Pi 1.5.2 can resolve the alias's no-network registry refresh before its synchronous
+configured-auth snapshot is ready. Private NEW-agent diagnostics reproduced a
+present alias model with that bit false at selection, then true in the first
+post-failure read-only observation about 13 ms later, with no extra refresh,
+selection or credential action. This is not a sign-in check or a latency bound;
+the swallowed error in that reproduction was the extension's own sign-in-required
+error after native `setModel` returned false.
+
+After the initial refresh and model lookup, `pi_accounts/index.mjs` polls only the
+public `modelRegistry.hasConfiguredAuth(model)` snapshot at short intervals, for
+at most a **500 ms local monotonic settle budget**. It does not sleep a fixed 13 ms
+or retry refresh/model selection. The existing bridge **5 s startup deadline stays
+unchanged and authoritative** (`src/bin/vqro-bridge-pi/main.rs` startup `get_state`);
+the local budget neither exposes nor renews that outer deadline. Already-ready
+auth takes the immediate path. Input remains not-ready/fenced during the wait.
+
+A final positive snapshot check and the ONE intended native `pi.setModel` call
+occur in the same event-loop turn, without an intervening await. Native Pi still
+performs its own auth check. Permanent absence, unknown auth, local expiry, a
+revoked final snapshot or native false result retains the plain setup-unavailable refusal and
+shutdown/input guards; later readiness never replays a refused selection. The
+original model/effort readback and login-only/virtual-model boundaries remain.
+`tests/pi_account_alias.mjs` covers timed publication, permanent absence, the final
+check, native refusal without retry, local expiry and input fencing. API-fake and
+diagnostic evidence alone is not a product/native-bridge qualification receipt.
+
 ## Explicit human-approved Pi-only inference exception
 
 Pi 1.5.2's public assistant-error DTO does not retain an authoritative quota type.
