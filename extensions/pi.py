@@ -158,8 +158,10 @@ def check_model_provider(argv, requested, options, runtime, *, script=False, rec
         else:
             message = 'model provider conflicts with runtime ' + json.dumps(runtime['name'])
             alternative = {'runtime': runtime['name']}  # keep its configured model, do not guess a new provider
-        if recovery_args is not None and 'notify_parent' in recovery_args:
-            alternative['notify_parent'] = recovery_args['notify_parent']
+        if recovery_args is not None:
+            alternative = dict(forwarded(recovery_args), **alternative)
+            if not offers:
+                alternative.pop('model', None)  # only the conflicting model choice must change
         raise VqroError(message + ('; nothing launched.' if script else ' — next: ' + json.dumps(alternative)), 'conflict',
             data={'kind': 'conflict', 'outcome': 'rejected', 'runtimes': runtime_choices(options), 'model': model, 'provider': provider,
                   'next': {'text': json.dumps(alternative), 'argv': ['vqro', 'run', 'pi.new', json.dumps(alternative)]}})
@@ -232,9 +234,7 @@ class Pi:
         cwd = launch_cwd(self.ext, args)
         if runtime is None and selection_source is None:
             if self.ext.script_mode():
-                alternative = {'runtime': options[0]['name']}
-                if 'notify_parent' in args:
-                    alternative['notify_parent'] = args['notify_parent']
+                alternative = dict(forwarded(args), runtime=options[0]['name'])
                 self.ext.refuse('pi.new: runtime required; nothing launched.', json.dumps(alternative),
                                 argv=['vqro', 'run', 'pi.new', json.dumps(alternative)],
                                 runtimes=runtime_choices(options))
@@ -306,8 +306,19 @@ class Pi:
         try:
             return self._observe_new_launch(answer, requested, testing)
         except Exception as error:
-            from agent_launch_wait import raise_observed_launch_error
-            raise_observed_launch_error(error, answer, phase='configuration')
+            # The child/setup already happened. A display/readback failure must
+            # not replace those facts with a bare error or invite a new spawn.
+            result = copy.deepcopy(answer)
+            result.update(ready=False, state='partial', setup_confirmed=False)
+            data = getattr(error, 'data', None)
+            result['post_launch_observation'] = {'state':'unconfirmed', 'error':{
+                'kind':getattr(error, 'kind', 'extension'),
+                'outcome':data.get('outcome', 'unknown') if isinstance(data, dict) else 'unknown'}}
+            if requested and 'configuration' not in result:
+                result['configuration'] = {'requested':requested,'observed':{},
+                    'comparison':{key:'unknown' for key in requested},'state':'unconfirmed','source':'runtime-session'}
+            result['notice'] = 'Post-launch settings/testing observation unconfirmed; the child already exists, do not repeat launch. ' + result.get('notice','')
+            return result
 
     def _observe_new_launch(self, answer, requested, testing):
         if not answer.get('agent') or answer.get('ready') is False:

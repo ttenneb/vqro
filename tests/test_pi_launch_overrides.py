@@ -134,7 +134,7 @@ class PiOverrideTests(unittest.TestCase):
             self.assertEqual(error.exception.kind, 'invalid')
             self.assertEqual(str(error.exception), 'pi.new: runtime required; nothing launched.')
             self.assertEqual(error.exception.data['outcome'], 'rejected')
-            self.assertEqual(json.loads(error.exception.data['next']['text']), {'runtime':'opus'})
+            self.assertEqual(json.loads(error.exception.data['next']['text']), dict(args, runtime='opus'))
             self.assertEqual(error.exception.data['runtimes'], [
                 {'name':'opus','provider':'anthropic','model':'opus'},
                 {'name':'cheap test','provider':'openai-codex','model':'gpt-6-luna'},
@@ -154,7 +154,7 @@ class PiOverrideTests(unittest.TestCase):
             message = str(error.exception)
             self.assertEqual(len(message.splitlines()), 1)
             alternative = json.loads(error.exception.data['next']['argv'][-1])
-            self.assertEqual(alternative, {'runtime':'cheap test','model':model, **({'account':'normal'} if '/' in model else {})})
+            self.assertEqual(alternative, {'runtime':'cheap test','model':model,'account':'normal'})
             if '/' in model:
                 self.assertIn('conflicts with runtime "opus"', message)
             else:

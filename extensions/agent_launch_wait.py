@@ -127,21 +127,6 @@ def finish(ext, args):
         return ext.invoke(command, {'host': host}, owner='ext:' + launcher)
 
 
-def raise_observed_launch_error(error, answer, *, phase='setup'):
-    """Attach observed child facts without changing the original error disposition."""
-    original_data = copy.deepcopy(getattr(error, 'data', None))
-    data = dict(original_data) if isinstance(original_data, dict) else {}
-    outcome = 'indeterminate' if data.get('outcome') in ('unknown','indeterminate') else answer.get('outcome')
-    data.update(outcome=outcome, phase=phase, result=copy.deepcopy(answer),
-                finish_notice=copy.deepcopy(answer.get('finish_notice')),
-                next=copy.deepcopy(answer.get('next')),
-                setup_error={'kind':getattr(error, 'kind', 'extension'), 'data':original_data})
-    if isinstance(error, VqroError):
-        error.data = data
-        raise error
-    raise VqroError(str(error), 'extension', data=data) from error
-
-
 class Launches:
     def __init__(self, ext):
         install_timing(ext)
@@ -604,7 +589,17 @@ class Launches:
             if not isinstance(error, VqroError) or error.kind not in ('timeout', 'unavailable', 'disconnected'):
                 # The original invocation needs the same evidence as its archive,
                 # even when the underlying setup error must still escape.
-                raise_observed_launch_error(error, answer)
+                original_data = copy.deepcopy(getattr(error, 'data', None))
+                data = dict(original_data) if isinstance(original_data, dict) else {}
+                outcome = 'indeterminate' if data.get('outcome') in ('unknown','indeterminate') else answer['outcome']
+                data.update(outcome=outcome, phase='setup', result=copy.deepcopy(answer),
+                            finish_notice=copy.deepcopy(answer.get('finish_notice')),
+                            next=copy.deepcopy(answer.get('next')),
+                            setup_error={'kind':getattr(error, 'kind', 'extension'), 'data':original_data})
+                if isinstance(error, VqroError):
+                    error.data = data
+                    raise
+                raise VqroError(str(error), 'extension', data=data) from error
             return answer
         with self.changed:
             self._archive(record, answer)
