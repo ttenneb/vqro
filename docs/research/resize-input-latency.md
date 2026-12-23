@@ -10,11 +10,11 @@ packet. Collection heights also lost their only temporary geometry at release, b
 relay-120 already protected delegated split/sidebar release previews.
 
 The client now consumes the newest consecutive queued point of a captured resize, preserving release, key and
-modifier boundaries (`src/tui/mod.rs:504`). Captured resize frames use the existing 60 Hz budget
-(`src/tui/mod.rs:656`); this is a ceiling, not a claim of 60 FPS. Shared `ResizePreview` generations and target
+modifier boundaries (`src/tui/mod.rs:505`). Captured resize frames use the existing 60 Hz budget
+(`src/tui/mod.rs:657`); this is a ceiling, not a claim of 60 FPS. Shared `ResizePreview` generations and target
 variants retain split or collection geometry through raw/delegated settlement, rejecting stale window,
 connection and gesture replies. Raw success adopts committed layout events; refusal/no-op restores saved geometry.
-Collection release remains one durable workspace transaction (`src/tui/stack.rs:2287`).
+Collection release remains one durable workspace transaction (`src/tui/stack.rs:2359`).
 
 Paint-time inspection reuses the existing immutable content/flattening projection
 (`src/ui_model/panel.rs:177`), not cached pixels, geometry or selection. Every frame still reads current selection
@@ -51,6 +51,10 @@ existing ignored tests; all six new regression functions were listed and ran suc
 The patch was subsequently restacked onto installed relay-124 `d95e176d`. Two manual `Prepared` conflict unions
 retain all upstream current-row fields/computation and add the status projection. This is **not** an all-equal
 carry: original comparison receipts stay pinned to the earlier base, and installed-base qualification is separate.
+A later live install moved to relay-121/128 `535862a1`; its superseded d95-based Gate C was stopped, not passed.
+Replaying both resize commits onto that installed base was conflict-free, with both range-diff entries equal and no
+manual resolution. Collection framing/folding and upstream upgrade-harness changes are retained. Qualification
+of that newer pin is separate from the historical d95 and b600 evidence.
 Earlier harness transport/window-selection failures, build-environment and test-compilation failures, and a
 recovered baseline quota-reset spelling failure remain recorded; none is relabelled as a pass. The successful
 native wrapper reset quota with an empty `CPUQuota=` assignment, restored production source hashes and exited zero.
@@ -65,5 +69,5 @@ A read-only trace identifies all-retained-row height measurement at actual width
 one (`src/tui/panel.rs:694`). This is a concrete linear work site, not a measured attribution of the remaining
 milliseconds. The existing body cache already retains two widths per row under a 32 MiB process-wide budget
 (`src/ui_model/panel_body.rs:1–8`); do not invent a single-width-thrashing cause. Published panel source is also
-cached (`src/tui/mod.rs:1709`). Stage-level measurement is needed before choosing further rendering changes.
+cached (`src/tui/mod.rs:1710`). Stage-level measurement is needed before choosing further rendering changes.
 Frame throughput is the separate relay-136b follow-up, not silently declared fixed by this release.
