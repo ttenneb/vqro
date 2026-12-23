@@ -3,6 +3,7 @@ import copy
 import unittest
 from coordination_launch_notices import binding,pin,RECEIPTS
 from coordination_engine import Working,digest
+from unittest import mock
 import test_coordination_launch_notices as fixture
 
 
@@ -90,6 +91,17 @@ class ProtectedNoticeRepair(unittest.TestCase):
                 else: origin[field]['session'] = 'replacement'
                 with self.assertRaises(fixture.fixture.PolicyError): self.repair(origin)
                 self.assertFalse(self.receipts())
+
+    def test_no_mixed_cut_adoption_when_child_changes_after_origin_validation(self):
+        origin = self.origin(); validate = self.engine.launch_notices._repair_proof
+        def replace_after_proof(*args,**kwargs):
+            result = validate(*args,**kwargs)
+            self.base.ext.resources['r2']['incarnation'] = 'new-child-incarnation'
+            self.base.ext.resources['r10']['incarnation'] = 'new-host-incarnation'
+            return result
+        with mock.patch.object(self.engine.launch_notices,'_repair_proof',side_effect=replace_after_proof):
+            self.repair(origin)
+        self.assertTrue(all(row['child']==origin['child'] for row in self.receipts()),self.receipts())
 
     def test_existing_exact_receipt_is_read_not_recreated(self):
         origin = self.origin()
