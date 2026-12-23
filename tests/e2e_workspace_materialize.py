@@ -117,10 +117,13 @@ class Materialize(E2E):
         bridge = identity(terminal['pid'])
         children = Path(f'/proc/{terminal["pid"]}/task/{terminal["pid"]}/children').read_text().split()
         boots = [json.loads(line) for line in boot_file.read_text().splitlines()]
-        assert len(boots) == 1, boots
-        boot = boots[0]
+        running = [row for row in boots if str(row['pid']) in children]
+        assert len(running) == 1, (boots, children)
+        boot = running[0]
         pid = boot['pid']
-        assert str(pid) in children, (boot, children)
+        # Runtime metadata may execute --version separately; it is not a second RPC launch.
+        probes = [row for row in boots if row['pid'] != pid]
+        assert all(row['argv'][-1] == '--version' for row in probes), probes
         assert boot['argv'][:2] == ['/usr/bin/node', str(cli)], boot
         assert Path(f'/proc/{pid}/exe').resolve() == Path('/usr/bin/node').resolve()
         self.tracked.extend([bridge, identity(pid)])
@@ -134,7 +137,7 @@ class Materialize(E2E):
         for key in ('layout/' + target_name, 'doc/layout/' + target_name):
             assert repeat_before[key] == repeat_after[key], key
         self.log.append({'real_pi_version': version, 'real_pi_cli': str(cli), 'native_pid': pid,
-            'native_argv': boot['argv'], 'runtime_argv': native,
+            'native_argv': boot['argv'], 'runtime_argv': native, 'version_probe_execs': probes,
             'native_cmdline_after_title_change': Path(f'/proc/{pid}/cmdline').read_bytes().decode().split('\0'),
             'bridge_image': str(Path(f'/proc/{terminal["pid"]}/exe').resolve()),
             'materialized': materialized, 'agent': rid, 'host': host, 'placement_layout': target_name,
