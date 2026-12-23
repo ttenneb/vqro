@@ -108,6 +108,7 @@ OPEN_RECENT = 8  # Places last shown as the default stay open when the tree must
 recent_places, expanded_places, collapsed_places = [], set(), set()  # derived view state of this run, not history
 expanded_ended = set()  # "N ended" rows opened by hand (derived view state of this run, not history)
 last_active = [None]  # the default layout when `recent_places` was last updated
+workspace_focus = [0]  # transient activation/reselection signal on the existing live projection
 page_state = [0, 1]  # Shared sidebar page and current page count; derived, never history.
 
 
@@ -875,7 +876,8 @@ def publish_snapshot():
             items, total = fit(all_items)
             page_state[0], page_state[1] = 0, 1
         content = {"requires": ["tree", "badges", "menu", "toolbar", "chips", "icon", "icon_names"], "toolbar": toolbar(), "items": items,
-                   "page": {"number": page_state[0]+1, "count": page_state[1], "rows": total}}
+                   "page": {"number": page_state[0]+1, "count": page_state[1], "rows": total},
+                   "workspace_focus": workspace_focus[0]}
         view = view_panel()
         page = settings_page()
         c = status_counts()
@@ -1156,6 +1158,11 @@ def switch(note, *target):
         ops = select_ops(*target)
         return ext.apply(ops, note, durability="deferred") if ops else {}
     result = ext.retrying(attempt, attempts=8)
+    # Reselecting the same layout/tab can have no transaction. Tell the facts provider without
+    # another RPC on the navigation path; consumers/clients that do not need this field ignore it.
+    with ext.cache_lock:
+        workspace_focus[0] += 1
+    refresh_pending.set()
     return dict(result or {}, client={"layout": target[0]})
 
 

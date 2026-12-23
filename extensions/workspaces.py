@@ -40,15 +40,112 @@ from vqro_views import title  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
 from vqro_scratch import CLAIM, FirstShell, clear_moot_claim, empty as scratch_empty, new_shell_hint, shell_tree, unconfirmed_notice
 
-ext = Extension("workspaces", event_types=["entries", "provider"])  # no resource events: not used here
+ext = Extension("workspaces", event_types=["entries", "provider", "view.content"],
+                view_content={"names": ["sidebar"]})  # only the published visibility projection, not agent panels
 LIST = "doc/workspaces/list"
 MAIN = "main"
 PREFS = "doc/settings/workspaces"
 bootstrap_lock = threading.Lock()
 decorate_pending = [False]
-REFRESH_SECS = 20
+REFRESH_SECS = 300
+POLL_SECS = 1
 lock = threading.Lock()
-last_data = [[]]  # what scan() last published (this extension doesn't receive its own live data)
+last_data = [[]]  # raw saved membership's last good presentation facts; never removal authority
+
+
+class ScanRequests:
+    """One coalescing presentation worker. Visibility and cheap stats never authorize membership."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.visible = set()
+        self.expanded = {}
+        self.pending = set()
+        self.all_visible = False
+        self.stamps = {}
+        self.deadline = time.monotonic() + REFRESH_SECS
+
+    def request(self, paths=None):
+        with self.lock:
+            if paths is None:
+                self.all_visible = True
+            else:
+                self.pending.update(os.path.realpath(path) for path in paths)
+            self.wake.set()
+
+    def show(self, paths, expanded=None):
+        paths = {os.path.realpath(path) for path in paths}
+        with self.lock:
+            added = paths - self.visible
+            if expanded is not None:
+                states = {os.path.realpath(path): state for path, state in expanded.items()}
+                added |= {path for path in paths if states.get(path) and self.expanded.get(path) is False}
+                self.expanded = states
+            self.visible = paths
+            if added:
+                self.pending.update(added)
+                self.wake.set()
+
+    def take(self):
+        with self.lock:
+            if not self.wake.is_set():
+                return None
+            paths = set(self.visible) if self.all_visible else self.pending & self.visible
+            self.pending.clear()
+            self.all_visible = False
+            self.wake.clear()
+            return paths
+
+    def tick(self, now=None):
+        if not lock.acquire(blocking=False):
+            return  # a synchronous full refresh already owns the scanner
+        try:
+            self.check(now)
+        finally:
+            lock.release()
+
+    def check(self, now=None):
+        now = time.monotonic() if now is None else now
+        # Snapshot raw publications without holding the SDK listener/cache lock across stat or Git.
+        repos = {item["repo"] for item in last_data[0] if item.get("repo")}
+        marks = {}
+        for repo in repos:
+            try:
+                stat = os.stat(os.path.join(repo, "worktrees"))
+                marks[repo] = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+            except OSError:
+                marks[repo] = None
+        changed = any(repo in self.stamps and self.stamps[repo] != mark for repo, mark in marks.items())
+        self.stamps = marks
+        if changed or now >= self.deadline:
+            self.request()
+        if now >= self.deadline:
+            self.deadline = now + REFRESH_SECS
+
+
+requests = ScanRequests()
+last_focus = [None]
+
+
+def visible_rows(content):
+    """Published page/tree rows and expansion state, after cuts; no pixel-viewport policy."""
+    paths = {}
+    def walk(rows):
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            args = row.get("args") or {}
+            path = args.get("path") if isinstance(args, dict) else None
+            if row.get("command") == "workspaces.open" and isinstance(path, str):
+                paths[os.path.realpath(path)] = row.get("expanded") is not False
+            if row.get("expanded") is not False:
+                walk(row.get("children", []))
+    walk(content.get("items", []) if isinstance(content, dict) else [])
+    return paths
+
+
+def visible_paths(content):
+    return set(visible_rows(content))
 
 
 def git(path, *args):
@@ -62,10 +159,11 @@ def git(path, *args):
     return r.stdout if r.returncode == 0 else None
 
 
-def worktrees(repo):
+def worktree_listing(repo):
+    """Topology/branch names only. Hidden checkouts must not be status/ahead-scanned."""
     out = git(repo, "worktree", "list", "--porcelain")
     if out is None:
-        return []
+        return None
     wts, cur = [], {}
     for line in out.splitlines() + [""]:
         if not line:
@@ -80,6 +178,12 @@ def worktrees(repo):
             cur["branch"] = "(detached)"
         elif line == "bare":
             cur["bare"] = True
+    return wts
+
+
+def worktrees(repo):
+    # Membership/removal callers deliberately keep fresh Git reads, independent of UI caches.
+    wts = worktree_listing(repo) or []
     for w in wts:
         if not w.get("bare"):
             status = git(w["path"], "status", "--porcelain")
@@ -157,41 +261,159 @@ def workspace_tree(data):
     return result
 
 
-def scan():
+def worktrees_stamp(repo):
+    try:
+        stat = os.stat(os.path.join(repo, "worktrees"))
+        return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+    except OSError:
+        return None
+
+
+def scan(visible=None, *, live_visibility=False):
+    """None is the explicit full refresh. Automatic scans check facts only for published rows.
+
+    Topology is required once to present names/counts; thereafter an invisible repository reuses its
+    catalog. Git failures retain last good fields. This cache is never used by membership decisions.
+    """
     with lock:
-        data = []
-        for e in entries():
-            path = os.path.expanduser(e["path"])
-            item = {"path": path, "name": e.get("name") or os.path.basename(path.rstrip("/" + os.sep)) or path}
+        saved, version = membership_snapshot()
+        prior = last_data[0] or (ext.live.get("workspaces") or {}).get("data", [])
+        previous = {os.path.realpath(item["path"]): item for item in prior}
+        saved_paths = {os.path.realpath(os.path.expanduser(entry["path"])) for entry in saved}
+        # A restarted extension may have only its last public projection. Reconstitute cache rows,
+        # not saved membership: the authoritative `saved` snapshot above still drives every output.
+        for group in prior if saved_paths - previous.keys() else []:
+            flat = [{key: value for key, value in row.items() if key not in ("worktrees", "repo", "primary")}
+                    for row in [group, *group.get("worktrees", [])]]
+            if not group.get("git"):
+                continue
+            for row in flat:
+                key = os.path.realpath(row["path"])
+                if key in previous or key not in saved_paths:
+                    continue
+                cached = copy.deepcopy(row)
+                cached.pop("open", None)
+                cached["git"] = True
+                for field in ("repo", "primary"):
+                    if field in group:
+                        cached[field] = group[field]
+                cached["worktrees"] = [copy.deepcopy(other) for other in flat if os.path.realpath(other["path"]) != key]
+                previous[key] = cached
+        visible = None if visible is None else {os.path.realpath(path) for path in visible}
+        eligible = {item["repo"] for item in previous.values() if item.get("repo") and (visible is None or
+                    any(os.path.realpath(row["path"]) in visible for row in [item, *item.get("worktrees", [])]))}
+        old_facts = {}
+        for item in previous.values():
+            for row in [item, *item.get("worktrees", [])]:
+                old_facts.setdefault(os.path.realpath(row["path"]), {}).update(
+                    {key: row[key] for key in ("dirty", "ahead") if row.get(key) is not None})
+        catalogs, statuses, ahead, data = {}, {}, {}, []
+        for entry in saved:
+            path = os.path.expanduser(entry["path"])
+            real = os.path.realpath(path)
+            old = previous.get(real, {})
+            item = copy.deepcopy(old)
+            item.update(path=path, name=entry.get("name") or os.path.basename(path.rstrip("/" + os.sep)) or path,
+                        layout=layout_name(path))
             if not os.path.isdir(path):
                 item["missing"] = True
-            elif os.path.realpath((git(path, "rev-parse", "--show-toplevel") or "").strip() or "/nonexistent") == os.path.realpath(path):
-                # Only a repo's own root counts as a repo; a folder inside one stays a plain folder.
-                item["git"] = True
-                top = path
-                wts = worktrees(top)
-                common = (git(top, "rev-parse", "--git-common-dir") or "").strip()
-                if common:
-                    item["repo"] = os.path.realpath(os.path.join(top, common))
-                if wts:
-                    item["primary"] = os.path.realpath(wts[0]["path"])
-                main = next((w for w in wts if os.path.realpath(w["path"]) == os.path.realpath(top)), None)
-                item["path"] = top
-                item["branch"] = (main or {}).get("branch")
-                item["dirty"] = (main or {}).get("dirty")
-                item["worktrees"] = [dict(w, layout=layout_name(w["path"]), **ahead_of(w, item["branch"]))
-                                     for w in wts if w is not main and not w.get("bare")]
-            # The layout this workspace's tabs live in (it may not exist until first opened).
-            item["layout"] = layout_name(item["path"])
+            elif old and visible is not None and real not in visible and old.get("repo") not in eligible:
+                pass
+            else:
+                item.pop("missing", None)
+                top = git(path, "rev-parse", "--show-toplevel")
+                if top is not None and os.path.realpath(top.strip()) == real:
+                    common = git(path, "rev-parse", "--git-common-dir")
+                    repo = os.path.realpath(os.path.join(path, common.strip())) if common and common.strip() else old.get("repo")
+                    catalog_key = repo or ("path", real)
+                    if catalog_key not in catalogs:
+                        # Capture BEFORE listing: an add during listing remains detectable on the next tick.
+                        if repo:
+                            requests.stamps[repo] = worktrees_stamp(repo)
+                        catalogs[catalog_key] = worktree_listing(path)
+                    listing = catalogs[catalog_key]
+                    if listing is not None:
+                        old_children = {os.path.realpath(row["path"]): row for row in old.get("worktrees", [])}
+                        own = next((row for row in listing if os.path.realpath(row["path"]) == real), {})
+                        item.update(git=True, branch=own.get("branch"), worktrees=[])
+                        if repo:
+                            item["repo"] = repo
+                        if listing:
+                            item["primary"] = os.path.realpath(listing[0]["path"])
+                        for row in listing:
+                            if os.path.realpath(row["path"]) != real and not row.get("bare"):
+                                child = dict(old_children.get(os.path.realpath(row["path"]), {}), **row,
+                                             layout=layout_name(row["path"]))
+                                item["worktrees"].append(child)
+                elif top is not None:
+                    # A successful observation identifies a plain folder, not a failed Git read.
+                    item = {key: item[key] for key in ("path", "name", "layout")}
+                elif old.get("git"):
+                    try:
+                        os.stat(os.path.join(path, ".git"))
+                    except FileNotFoundError:
+                        item = {key: item[key] for key in ("path", "name", "layout")}
+                    except OSError:
+                        pass  # inaccessible is not evidence that its Git identity vanished
             data.append(item)
+        # The presentation owner defines ahead-of, even when several saved entries share a repo.
+        # Compute each visible checkout/reference once, not once per saved worktree graph.
+        comparisons, owners = {}, set()
+        for group in workspace_tree(data):
+            owners.add(os.path.realpath(group["path"]))
+            for child in group.get("worktrees", []):
+                comparisons[os.path.realpath(child["path"])] = group.get("branch")
+        def wanted(path):
+            if visible is None:
+                return True
+            if path not in visible:
+                return False
+            with requests.lock:
+                return not live_visibility or path in requests.visible
+        for item in data:
+            if not item.get("git") or item.get("missing"):
+                continue
+            for row in [item, *item.get("worktrees", [])]:
+                key = os.path.realpath(row["path"])
+                for field, value in old_facts.get(key, {}).items():
+                    if row.get(field) is None:
+                        row[field] = value
+                if wanted(key):
+                    if key not in statuses:
+                        value = git(row["path"], "status", "--porcelain")
+                        statuses[key] = len(value.splitlines()) if value is not None else None
+                    if statuses[key] is not None:
+                        row["dirty"] = statuses[key]
+                    elif key in old_facts:
+                        row.update(old_facts[key])
+                elif key in old_facts:
+                    row.update(old_facts[key])
+                if key in owners:
+                    row.pop("ahead", None)
+                elif key in comparisons and wanted(key):
+                    compare = key, comparisons[key]
+                    if compare not in ahead:
+                        ahead[compare] = ahead_of(row, comparisons[key])
+                    row.update(ahead[compare])
+        if membership_snapshot()[1] != version:
+            requests.request()  # discard a stale presentation plan, without restamping its membership version
+            return
         last_data[0] = data
         ext.publish("workspaces", {"data": workspace_tree(data), "at": time.time()})
 
 
 @ext.on_event
 def on_event(t, d):
-    if t == "missed" or t == "entries" and any(c["key"] == LIST for c in d["changes"]):
-        threading.Thread(target=scan, daemon=True).start()
+    if t == "view.content" and d.get("view") == "sidebar":
+        content = ext.live.get("sidebar") or {}
+        shown = visible_rows(content)
+        requests.show(shown, expanded=shown)
+        focus = content.get("workspace_focus")
+        if type(focus) is int and focus != last_focus[0]:
+            last_focus[0] = focus
+            requests.request()
+    if t == "missed" or t == "entries" and any(c["key"] in (LIST, "workspace/active") for c in d["changes"]):
+        requests.request()
     if t in ("provider", "missed") or t == "entries" and any(c["key"] in (PREFS, "layout/main") for c in d["changes"]):
         # Do not perform effects on the SDK listener: it must keep caches moving, and layout-only
         # CAS retries after an observed spawn must not be reduced to a deferred listener replay.
@@ -218,6 +440,7 @@ def select(name):
 
 
 def shown_in_window(result, name):
+    requests.request()  # activation/reselection can leave workspace/active unchanged
     """Ask the invoking window to show layout `name` (other windows keep theirs)."""
     return dict(result or {}, client=dict((result or {}).get("client") or {}, layout=name))
 
@@ -696,6 +919,7 @@ def switcher():
              args_schema={"type": "object", "description": "No arguments required; UI context may also be supplied."},
              examples=[{"description": "Open the workspace picker.", "args": {}}])
 def switch_cmd(args):
+    requests.request()
     ext.publish("workspaces.switch", switcher())
     return {"client": {"popup": {"view": "workspaces.switch", "width": 52}}}
 
@@ -712,21 +936,26 @@ def new_worktree(args):
     if r.returncode != 0:
         ext.notify(f"worktree failed: {r.stderr.strip().splitlines()[-1] if r.stderr.strip() else r.returncode}", "error")
         raise VqroError(r.stderr.strip() or "git worktree add failed", "backend")
-    scan()
+    requests.request()
     ext.notify(f"worktree {branch} at {dest}", "ok")
 
 
 @ext.command("workspaces.refresh", "Re-read git state for all workspaces")
 def refresh(args):
-    scan()
+    scan()  # explicit full refresh, including hidden rows
 
 
 def timer():
     while True:
-        time.sleep(REFRESH_SECS)
+        requests.wake.wait(POLL_SECS)
+        if requests.wake.is_set():
+            time.sleep(0.025)  # coalesce activation + the resulting visibility publication
         try:
-            scan()
-        except Exception as e:  # keep the timer alive
+            requests.tick()
+            paths = requests.take()
+            if paths is not None:
+                scan(visible=paths, live_visibility=True)
+        except Exception as e:  # keep the worker alive; retain the last published facts
             ext.log("scan failed:", e)
 
 
@@ -738,7 +967,9 @@ ext.contribute({
     "menu/workspaces.current": {"where": "status", "label": "", "label_context": "layout_title",
                                 "icon": {"name": "folder", "text": "▫"}, "command": "workspaces.switch", "order": 1},
 })
-scan()
+scan(visible=set())  # topology before the sidebar can publish its visibility set; no hidden status reads
+initial_rows = visible_rows(ext.live.get("sidebar"))
+requests.show(initial_rows, expanded=initial_rows)
 bootstrap()
 publish_settings()
 threading.Thread(target=timer, daemon=True).start()
