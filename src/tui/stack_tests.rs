@@ -30,13 +30,165 @@ fn line(buf: &Buffer, y: u16) -> String {
 }
 
 #[tokio::test]
-async fn collection_heading_insets_text_without_moving_child_geometry() {
-    for width in [40,80] {
-        let mut app=setup();let buf=paint(&mut app,width,24);
-        assert!(line(&buf,0).starts_with(" Helpers"),"{}",line(&buf,0));
-        let hit=&app.hit.stacks[0];assert_eq!(hit.heading,Rect::new(0,0,width,1));
-        assert_eq!(hit.list.y,1);assert_eq!(hit.entries[0].title.x,0);assert_eq!(hit.entries[0].title.y,1);
+async fn relay121_outer_frame_matches_an_ordinary_pane_without_an_extra_heading_row() {
+    for (width, height) in [(48, 10), (40, 24), (80, 24)] {
+        let mut ordinary = setup();
+        ordinary.ws.entries.insert("layout/main".into(), json!({"view":"p"}));
+        let reference = paint(&mut ordinary, width, height);
+        let rect = ordinary.hit.leaves[0].1;
+        let mut app = setup();
+        let buf = paint(&mut app, width, height);
+        for (x, y) in [(rect.x, rect.y), (rect.right()-1, rect.y),
+                       (rect.x, rect.bottom()-1), (rect.right()-1, rect.bottom()-1)] {
+            assert_eq!(buf[(x,y)], reference[(x,y)], "ordinary pane corner at {x},{y}");
+        }
+        assert!(line(&buf, rect.y).contains(" Helpers "), "{}", line(&buf, rect.y));
+        let hit = app.hit.stacks.iter().find(|s| s.id == "helpers").unwrap();
+        let inner = Block::bordered().inner(rect);
+        assert_eq!(hit.heading.y, rect.y);
+        assert_eq!(hit.list, inner);
+        assert_eq!(hit.entries[0].title.x, inner.x);
+        assert_eq!(hit.entries[0].title.y, inner.y, "first title immediately below top border");
     }
+}
+
+#[tokio::test]
+async fn relay121_nested_stacks_and_child_bodies_remain_line_free() {
+    let mut ordinary = setup();
+    ordinary.ws.entries.insert("layout/main".into(), json!({"view":"p"}));
+    let reference = paint(&mut ordinary, 48, 24);
+    let forbidden = [reference[(0,0)].symbol().to_owned(),
+                     reference[(47,0)].symbol().to_owned(),
+                     reference[(0,1)].symbol().to_owned()];
+    let mut app = setup();
+    app.ws.entries.insert("layout/main".into(), json!({
+        "presentation":"stack","id":"helpers","title":"Helpers","tabs":[
+            {"id":"a","title":"Nested slot","size":{"cells":14},"node":{
+                "presentation":"stack","id":"inner","title":"Nested","tabs":[
+                    {"id":"p","title":"First","size":{"cells":3},"node":{"view":"p"}},
+                    {"id":"q","title":"Second","expanded":false,"node":{"view":"q"}}
+                ]}}
+        ]
+    }));
+    let buf = paint(&mut app, 48, 24);
+    let outer = app.hit.stacks.iter().find(|s| s.id == "helpers").unwrap();
+    assert_eq!(app.hit.stacks.len(), 2);
+    for y in outer.list.y..outer.list.bottom() {
+        for x in outer.list.x..outer.list.right() {
+            assert!(!forbidden.iter().any(|s| s == buf[(x,y)].symbol()),
+                    "no nested frame at {x},{y}; resize corner marks remain allowed");
+        }
+    }
+}
+
+#[tokio::test]
+async fn relay121_fixed_body_sizes_and_hit_regions_use_the_pane_inner_rect() {
+    for body_rows in [14, 28] {
+        let mut ordinary = setup();
+        ordinary.ws.entries.insert("layout/main".into(), json!({"view":"p"}));
+        paint(&mut ordinary, 80, 60);
+        let inner = Block::bordered().inner(ordinary.hit.leaves[0].1);
+        let mut app = setup();
+        app.ws.entries.insert("layout/main".into(), json!({
+            "presentation":"stack","id":"helpers","title":"Helpers","tabs":[
+                {"id":"a","title":"First","size":{"cells":body_rows},"min_rows":6,"node":{"view":"p"}}
+            ]
+        }));
+        paint(&mut app, 80, 60);
+        let hit = &app.hit.stacks[0];
+        assert_eq!(hit.entries[0].body_rows, body_rows);
+        assert_eq!(hit.list, inner);
+        for rect in [hit.entries[0].title, hit.entries[0].handle] {
+            assert_eq!(rect.intersection(inner), rect);
+            assert_eq!(rect.x, inner.x);
+            assert_eq!(rect.width, inner.width);
+        }
+        let viewport = &app.hit.viewports[&app.leaves[0]];
+        assert_eq!(viewport.screen, Rect::new(inner.x, inner.y+1, inner.width, body_rows));
+        assert_eq!(viewport.logical.height, body_rows);
+        assert!(!viewport.screen.contains(Position::new(0, inner.y+1)), "frame is not body input");
+    }
+}
+
+#[tokio::test]
+async fn relay121_declared_18_rows_stay_full_density_while_weighted_space_uses_the_inner_cutoff() {
+    for (size, rows, compact) in [(json!({"cells":18}), 18, false), (json!(1), 17, true)] {
+        let mut app = setup();
+        let root = json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":[
+            {"id":"a","title":"Agent","size":size,"min_rows":6,"node":{"view":"p"}}
+        ]});
+        app.ws.entries.insert("layout/main".into(), root.clone());
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","adaptive":{"below_rows":18},"items":[
+            {"text":"Short reply"},
+            {"id":"draft","type":"composer","essential":true,"autofocus":true,
+             "pin":"bottom","command":"fixture.send","send_button":false}
+        ]}));
+        paint(&mut app, 80, 22);
+        let key = app.leaves[0].clone();
+        assert_eq!(app.hit.stacks[0].entries[0].body_rows, rows);
+        let effective = app.panel_effective.lock().unwrap().get(&key)
+            .map(|effective| (effective.dimensions.1, effective.presentation.compact)).unwrap();
+        assert_eq!(effective, (rows, compact));
+        assert!(app.panel_context_visible(&key));
+        app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "x");
+        assert_eq!(app.ws.entries["layout/main"], root, "no size/minimum rewriting");
+        assert!(app.command_submissions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn relay121_narrow_frame_never_bypasses_the_required_composer_control_width() {
+    let mut app = setup();
+    app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":[
+        {"id":"a","title":"Agent","size":{"cells":28},"node":{"view":"p"}}
+    ]}));
+    app.ws.entries.insert("view/p".into(), json!({"kind":"panel","follow":true,"adaptive":{"below_cols":72,"below_rows":18},"items":[
+        {"id":"reply","text":"An ordinary short reply"},
+        {"id":"draft","type":"composer","essential":true,"autofocus":true,"pin":"bottom","rows":8,"text":"Message",
+         "prefill":"keep","command":"fixture.send","send_button":false,
+         "controls":[{"type":"select","arg":"mode","text":"Send option","value":"auto",
+                      "options":[{"label":"Auto","value":"auto"}]}]}
+    ]}));
+    paint(&mut app, 24, 52);
+    let key = app.leaves[0].clone();
+    assert_eq!(app.hit.viewports[&key].logical.width, 22);
+    assert!(!app.panel_context_visible(&key));
+    app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.paste_text("not admitted");
+    assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "keep");
+    assert!(app.command_submissions.is_empty());
+}
+
+#[tokio::test]
+async fn relay121_pane_side_borders_are_not_child_resize_handles() {
+    for x in [0, 39] {
+        let mut app = setup();
+        let before = app.ws.entries["layout/main"].clone();
+        paint(&mut app, 40, 24);
+        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 6);
+        assert!(app.stack_drag.is_none());
+        assert_eq!(app.ws.entries["layout/main"], before);
+        assert!(app.command_submissions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn relay121_outer_frame_uses_the_same_unfocused_and_title_focus_palette() {
+    let mut app = setup();
+    let root = app.ws.entries["layout/main"].clone();
+    app.ws.entries.insert("layout/main".into(), json!({"split":"h","children":[{"view":"other"},root]}));
+    app.ws.entries.insert("view/other".into(), json!({"kind":"panel","items":[]}));
+    let buf = paint(&mut app, 100, 30);
+    let stack = &app.hit.stacks[0];
+    let rect = stack.frame.as_ref().unwrap().0;
+    let key = stack.key.clone();
+    assert_eq!(buf[(rect.x,rect.y)].fg, Palette::default().border(false).fg.unwrap());
+    app.stack_title = Some((key, "b".into()));
+    let buf = paint(&mut app, 100, 30);
+    assert_eq!(buf[(rect.x,rect.y)].fg, Palette::default().border(true).fg.unwrap());
+    assert_eq!(buf[(rect.x,rect.y)].bg, ratatui::style::Color::Reset);
 }
 
 #[tokio::test]
@@ -50,8 +202,10 @@ async fn stack_status_composer_typing_keeps_optional_pinned_siblings() {
         items.push(json!({"id":"draft","type":"composer","essential":true,"pin":"bottom","autofocus":true,"rows":8,"text":"Message","command":"fixture.send","send_button":false,
             "controls":[{"type":"select","arg":"mode","text":"Send option","value":"auto","options":[{"label":"Auto","value":"auto"}]}]}));
         app.ws.entries.insert("view/p".into(), json!({"kind":"panel","follow":true,"adaptive":{"below_cols":72,"below_rows":18},"items":items}));
-        let screen = paint(&mut app, width, 52);
+        // Keep the original assigned body widths; the pane adds two border columns.
+        let screen = paint(&mut app, width + 2, 52);
         let key = app.leaves[0].clone();
+        assert_eq!(app.hit.viewports[&key].logical.width, width);
         let visible = app.panel_context_visible(&key);
         eprintln!("stack status typing width={width} status={with_status} pinned={with_pinned} context_visible={visible}");
         assert!(visible, "width={width} status={with_status} pinned={with_pinned}: {}", screen.content.iter().map(|c|c.symbol()).collect::<String>());
@@ -125,11 +279,14 @@ async fn stack_full_viewport_heading_vectors_match_c_fixture() {
             entry["node"] = json!({"view":"p"});
         }
         app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":entries}));
-        let buf = paint(&mut app, case["columns"].as_u64().unwrap() as u16, case["viewport_rows"].as_u64().unwrap() as u16 + 1);
+        // The common vectors describe the unframed list/heading. Add pane side columns
+        // and the new bottom row, plus the existing application status row.
+        let buf = paint(&mut app, case["columns"].as_u64().unwrap() as u16 + 2, case["viewport_rows"].as_u64().unwrap() as u16 + 2);
         let stack = &app.hit.stacks[0];
         assert_eq!(stack.heading.height, 1);
         assert_eq!(stack.list.y, 1, "{}: no blank row after Helpers", case["name"]);
         assert_eq!(stack.list.height, case["rows"].as_u64().unwrap() as u16);
+        assert_eq!(stack.list.width, case["columns"].as_u64().unwrap() as u16);
         assert_eq!(stack.entries[0].title.y, 1);
         assert!(line(&buf, 1).contains("Child 0"));
         assert_eq!(stack.entries[0].body_rows as u64, case["expected"]["body_rows"][0].as_u64().unwrap());
@@ -149,16 +306,16 @@ async fn stack_real_children_plain_titles_and_adjacent_handle() {
     );
     assert!(line(&buf, 15).contains("Collapsed"));
     assert_eq!(
-        buf[(0, 6)].symbol(),
+        buf[(1, 6)].symbol(),
         ratatui::symbols::border::PLAIN.bottom_left
     );
     assert_eq!(
-        buf[(39, 6)].symbol(),
+        buf[(38, 6)].symbol(),
         ratatui::symbols::border::PLAIN.bottom_right
     );
-    assert!(!buf[(6, 1)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(7, 1)].modifier.contains(Modifier::BOLD));
     assert_eq!(
-        buf[(0, 5)].symbol(),
+        buf[(1, 5)].symbol(),
         " ",
         "last body row is directly above corner row"
     );
@@ -239,13 +396,16 @@ async fn stack_collapse_is_not_composer_deletion() {
 
 #[tokio::test]
 async fn stack_whole_handle_row_hover_and_cancel_have_no_effects() {
-    for x in [0, 8, 20, 38, 39] {
+    for offset in [0, 8, 19, 36, 37] {
         let mut app = setup();
         let before = app.ws.entries["layout/main"].clone();
         paint(&mut app, 40, 24);
+        let handle = app.hit.stacks[0].entries[0].handle;
+        assert_eq!(handle, Rect::new(1, 6, 38, 1));
+        let x = handle.x + offset;
         tests::panel_mouse(&mut app, MouseEventKind::Moved, x, 6);
         let buf = paint(&mut app, 40, 24);
-        assert_eq!(buf[(0, 6)].fg, Palette::default().accent);
+        assert_eq!(buf[(handle.x, handle.y)].fg, Palette::default().accent);
         assert_eq!(line(&buf, 6).chars().position(|c| c == 'd'), Some((40 - "drag to resize".len()) / 2), "hover hint is centred between the corners");
         tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 6);
         assert!(app.stack_drag.is_some(), "all handle cells capture, x={x}");
@@ -501,10 +661,10 @@ async fn stack_status_uses_one_dot_and_plain_text() {
         let title = line(&buf, 1);
         assert_eq!(title.matches('●').count(), 1);
         assert_eq!(
-            buf[(3, 1)].fg,
+            buf[(4, 1)].fg,
             Palette::default().style(Some(role)).fg.unwrap()
         );
-        assert_eq!(buf[(5, 1)].fg, Palette::default().text);
-        assert_eq!(buf[(13, 1)].fg, Palette::default().dim);
+        assert_eq!(buf[(6, 1)].fg, Palette::default().text);
+        assert_eq!(buf[(14, 1)].fg, Palette::default().dim);
     }
 }

@@ -4358,6 +4358,7 @@ impl App {
             self.focus_last = std::mem::replace(&mut self.focus_now, now);
         }
         if self.stack_title.is_none() { self.autofocus(); }
+        self.paint_stack_frames(f.buffer_mut(), &pal);
         // Drop terminals no longer shown.
         let gone: Vec<String> = self.terms.keys().filter(|v| !self.leaves.contains(v) && !self.occurrences.contains_key(*v)).cloned().collect();
         for v in gone { self.retire_terminal(&v); }

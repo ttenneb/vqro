@@ -542,7 +542,7 @@ async fn terminal_window_resize_is_deduplicated_and_collapse_never_sends_zero_si
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, "stream.resize");
     assert_eq!(events[0].1["rows"], 4);
-    assert_eq!(events[0].1["cols"], 41);
+    assert_eq!(events[0].1["cols"], 39); // 42 - pane borders - overflow rail.
     paint(&mut app, 42, 12);
     assert!(barrier(&app, &mut incoming).await.is_empty());
     app.stack_command(
@@ -636,7 +636,7 @@ async fn virtual_extent_and_local_expansion_do_not_allocate_or_paint_hidden_chil
     let mut b = setup(root);
     paint(&mut a, 80, 44);
     paint(&mut b, 80, 44);
-    assert_eq!(a.hit.stacks[0].max_scroll, 8_388_863 - 42);
+    assert_eq!(a.hit.stacks[0].max_scroll, 8_388_863 - 41); // 44 - status - two pane borders.
     assert_eq!(a.hit.panels.len(), 1);
     assert_eq!(a.pstate.len(), 1);
     a.stack_command(

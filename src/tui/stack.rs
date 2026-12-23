@@ -1,5 +1,6 @@
 //! Window-local real Stack viewports. Virtual offsets are never framebuffer dimensions.
 use super::*;
+use ratatui::widgets::Widget;
 
 pub(super) struct Effective {
     pub source: Arc<Value>,
@@ -65,6 +66,7 @@ pub(super) struct ContainerHit {
     pub path: Vec<usize>,
     pub list: Rect,
     pub heading: Rect,
+    pub frame: Option<(Rect, String)>,
     pub rail: Rect,
     pub max_scroll: u64,
     pub entries: Vec<EntryHit>,
@@ -581,7 +583,17 @@ impl App {
                 chain,
                 id,
             );
-            let rows = height.saturating_sub(1);
+            let heading = visible(x, y, width, 1, clip);
+            // The pane title replaces the heading, rather than adding a second row.
+            // Nested Stacks keep their existing plain heading and line-free children.
+            let frame = chain.is_empty().then(|| (
+                screen, format!(" {} ", node["title"].as_str().unwrap_or(id))
+            ));
+            let (x, width, rows) = if frame.is_some() {
+                (x + 1, width.saturating_sub(2), height.saturating_sub(2))
+            } else {
+                (x, width, height.saturating_sub(1))
+            };
             let list_y = y + 1;
             let mut entries = tabs.clone();
             let state = self.stacks.entry(key.clone()).or_default();
@@ -660,8 +672,7 @@ impl App {
             } else {
                 Rect::default()
             };
-            let heading = visible(x, y, width, 1, clip);
-            if heading.height > 0 && heading.width > 1 {
+            if frame.is_none() && heading.height > 0 && heading.width > 1 {
                 buf.set_stringn(
                     heading.x + 1,
                     heading.y,
@@ -693,6 +704,7 @@ impl App {
                 path: path.clone(),
                 list,
                 heading,
+                frame,
                 rail,
                 max_scroll,
                 entries: vec![],
@@ -976,6 +988,23 @@ impl App {
                 leaf.pop();
                 path.pop();
             }
+        }
+    }
+
+    /// Paint only after the normal leaf/title focus reconciliation, including the first frame.
+    pub(super) fn paint_stack_frames(&self, buf: &mut Buffer, pal: &Palette) {
+        let title = self.stack_title.as_ref().and_then(|(key, _)|
+            self.hit.stacks.iter().find(|stack| &stack.key == key));
+        let body = self.leaves.get(self.focus).and_then(|key| self.occurrences.get(key));
+        for stack in &self.hit.stacks {
+            let Some((rect, title_text)) = &stack.frame else { continue; };
+            let focused = if self.stack_title.is_some() {
+                title.is_some_and(|selected| selected.path.starts_with(&stack.path))
+            } else {
+                body.is_some_and(|occurrence| occurrence.stacks.iter().any(|(id, ..)| id == &stack.id))
+            };
+            // Same ordinary-pane Block and palette style; no background fill.
+            Block::bordered().title(title_text.as_str()).border_style(pal.border(focused)).render(*rect, buf);
         }
     }
 

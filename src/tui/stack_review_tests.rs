@@ -43,7 +43,7 @@ async fn a_late_attach_at_an_old_size_dispatches_current_resize_and_waits_for_pa
         panic!("attach")
     };
     assert_eq!(method, "resource.attach");
-    assert_eq!(params["cols"], 39);
+    assert_eq!(params["cols"], 37); // 40 - two pane borders - the overflow rail.
     paint(&mut app, 42, 12);
     assert!(barrier(&app, &mut incoming).await.is_empty());
     server.respond(id, Ok(json!({"stream":23})));
@@ -54,7 +54,7 @@ async fn a_late_attach_at_an_old_size_dispatches_current_resize_and_waits_for_pa
     app.on_msg(reply);
     let resize = super::round2::resize_request(&mut incoming).await;
     assert_eq!(resize["params"]["stream"], 23);
-    assert_eq!(resize["params"]["cols"], 41);
+    assert_eq!(resize["params"]["cols"], 39); // 42 - two pane borders - the overflow rail.
     server.respond(resize["id"].clone(), Ok(json!({"outcome":"dispatched"})));
     super::round2::message(&mut app, &mut messages).await;
     app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
@@ -256,8 +256,11 @@ async fn a_narrow_long_name_preserves_the_fixed_dot_and_textual_status() {
         "view/p".into(),
         json!({"kind":"panel","title_right":"1 question","title_right_style":"warn","items":[]}),
     );
-    let screen = paint(&mut app, 18, 12);
-    let row: String = (0..18).map(|x| screen[(x, 1)].symbol()).collect();
+    // Preserve the original 18-cell title allocation inside the new pane frame.
+    let screen = paint(&mut app, 20, 12);
+    let title = app.hit.stacks[0].entries[0].title;
+    assert_eq!(title.width, 18);
+    let row: String = (title.x..title.right()).map(|x| screen[(x, title.y)].symbol()).collect();
     assert!(row.contains("●") && row.contains("1 question"), "{row}");
 }
 

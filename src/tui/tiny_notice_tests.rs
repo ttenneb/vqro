@@ -65,7 +65,8 @@ async fn tiny_refused_key_enter_and_paste_paint_the_same_warn_headline_at_50_col
     for (action,safe) in [("key",false),("enter",false),("paste",false),("key",true),("enter",true),("paste",true)] {
         let mut app=setup();app.ws.safe_mode=safe;let buf=paint(&mut app);
         let headline_row=(0..11).find(|y|line(&buf,*y).contains(HEADLINE)).expect("body headline");
-        assert_eq!(buf[(0,headline_row)].fg,Palette::default().warn);
+        let headline_x=(0..50).find(|x|buf[(*x,headline_row)].symbol()=="P").unwrap();
+        assert_eq!(buf[(headline_x,headline_row)].fg,Palette::default().warn);
         let key=app.leaves[0].clone();
         match action {
             "key"=>app.on_key(KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE)),
@@ -120,10 +121,11 @@ async fn tiny_history_command_keeps_the_draft_and_cursor_without_sending() {
 }
 #[tokio::test]
 async fn tiny_zoom_recovery_hit_targets_the_clicked_unfocused_pane() {
-    for width in [3u16,4,5,6,24] {
+    // These are body widths, not pane widths; also retain the new 1/2-cell edge cases.
+    for width in [1u16,2,3,4,5,6,24] {
         let mut app=setup();
         let tiny=app.ws.entries["layout/main"].clone();
-        app.ws.entries.insert("layout/main".into(),json!({"split":"h","sizes":[1,{"cells":width}],"children":[{"view":"other"},tiny]}));
+        app.ws.entries.insert("layout/main".into(),json!({"split":"h","sizes":[1,{"cells":width+2}],"children":[{"view":"other"},tiny]}));
         app.ws.entries.insert("view/other".into(),json!({"kind":"panel","items":[{"text":"Focused other pane"}]}));
         let buf=paint(&mut app);
         app.focus=0;

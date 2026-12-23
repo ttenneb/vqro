@@ -405,10 +405,19 @@ includes ALL children, including collapsed, archived and inactive descendants; h
 **Round-5 allocation.** Sizes/minima count BODY rows only, excluding chrome. One plain child title row;
 expanded children add their body, ONE bottom corner-handle row immediately after its last content row, then
 one gap row if another child follows. Collapsed children occupy only the title, with no rule/footer/gap.
-There are no inner vertical frames or title rules and no extra blank row above the handle. The pinned
-container heading occupies ONE row, subtracted BEFORE allocation; the first child title is on the immediately
-following row, without a blank separator. Allocation fixture `rows` excludes that one-row heading; optional
-`viewport_rows` includes it (`rows = max(0, viewport_rows - 1)`). Let H be remaining list rows. Reserve
+There are no inner vertical frames or title rules and no extra blank row above the handle. In the Rust
+client, an outermost Stack occupying a pane has the SAME ordinary pane frame and focus palette treatment;
+its title replaces the separate heading in the top border. The top border remains the Stack-header menu
+hit region (including Agent view and other contributed actions); there is no extra heading row or opaque
+background fill. Subtract one column per side and the top/bottom frame rows BEFORE allocation. Nested
+Stacks keep a one-row plain pinned heading, without a second frame. In either case, the first child title
+immediately follows the top border/heading, with no blank separator. Geometry, input and resize hits share
+this inset list rectangle; adaptive density uses the assigned inner body size, not the outer pane size.
+The frame never reduces saved `{cells:N}` body requests or `min_rows`: fixed bodies keep their declared
+rows and overflow outer-scrolls instead. Weighted bodies share the remaining inner rows; an allocation
+that was 18 rows can become 17 and compact under the unchanged below-18 rule, without rewriting its weight.
+Allocation fixture `rows` is the list viewport after chrome; legacy optional `viewport_rows` describes the
+unframed one-row-heading form (`rows = max(0, viewport_rows - 1)`). Let H be remaining list rows. Reserve
 one title per child, one handle per expanded child and the above gaps. Fixed expanded bodies receive
 `max(cells,min_rows)`. Weighted expanded bodies start at `min_rows` and share positive remaining rows by
 weight, cumulative-floor rounding in child order: share i is `floor(R*cumulative_weight_i/W)` minus the previous
