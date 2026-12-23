@@ -72,7 +72,7 @@ def rows(resource, facts, pager, can_clear=False):
     if state.get('snapshot') != stamp:
         # Native lists start at the front, unlike transcript history's default latest page.
         state.update(snapshot=stamp, anchor=items[min(PAGE_ITEMS, len(items)) - 1]['id'])
-    children = pager.window(key, items, PAGE_BYTES, 'native items', max_items=PAGE_ITEMS)
+    children = pager.window(key, items, PAGE_BYTES, 'items', max_items=PAGE_ITEMS)
     return [{'id': key, 'pin': 'bottom', 'text': f'Queue · {name} reports {len(queue)}', 'expanded': True,
              **({'menu': [{'label': "Clear agent's queue", 'command': 'agents.clear_queue',
                           'args': {'resource': resource['id']}}]} if can_clear else {}), 'children': children}]

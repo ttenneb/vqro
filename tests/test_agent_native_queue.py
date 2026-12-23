@@ -56,6 +56,18 @@ class NativeQueueRows(unittest.TestCase):
         self.assertNotIn('Queued at', rendered, 'native enqueue time was not reported')
         self.assertFalse(any(item.get('actions') or item.get('menu') or item.get('command') for item in walk(items)))
 
+    def test_compact_native_pager_leaves_room_for_the_40_column_report(self):
+        # Actual Pi/TUI R2 at40x32 wrapped the redundant "native items" label,
+        # clipping the separate sent-history hint. This model guard is not pixel proof.
+        self.make_v0(queue=[])
+        self.report()
+        rows = self.bottom([{'mode': 'settle', 'preview': str(i)} for i in range(5)])
+        pager = next(row for row in walk(rows) if row.get('id') == 'pager:send-native-queue')
+        self.assertEqual(pager['text'], '1–2 of 5 items')
+        self.assertLessEqual(len('   '.join(chip['text'] for chip in pager['chips'])), 38)
+        self.assertEqual(len(self.native_items(rows)), 2)
+        self.assertTrue(any(row.get('id') == 'send-reports' for row in rows))
+
     def test_identical_native_occurrences_and_local_ack_never_merge(self):
         self.make_v0(queue=[])
         record = self.report()
