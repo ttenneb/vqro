@@ -30,6 +30,41 @@ class DeliveryGateTests(unittest.TestCase):
         self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'open')
         self.assertEqual(f.ext.vqro.store.snapshot(),before)
 
+    def test_public_gate_projection_follows_original_initiator_owner_or_verified_notifier(self):
+        f = protected.LaunchNoticeTests(); f.setUp(); f.launch()
+        args = {'children':['r2']}
+        for principal, author, visible in (
+                ('p:lead','client:boot:pi',True), ('p:owner','client:boot:pi',True),
+                ('p:other','client:boot:other',False), ('p:child','client:boot:child',False),
+                ('extension:agent-notices','client:boot:notices',True)):
+            with self.subTest(principal=principal):
+                row = f.command('notice.list',args,principal,author)['receipts'][0]
+                self.assertEqual('delivery_gate' in row,visible)
+
+    def test_fenced_owner_or_volatile_admission_loss_never_reports_open(self):
+        f = protected.LaunchNoticeTests(); f.setUp(); f.launch()
+        preview = f.service.engine.scope_preview('agent:r1')
+        f.command('scope',f.fresh(action='resume',scope='agent:r1',expect=preview['expect']),'p:owner')
+        engine = f.service.engine
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'open')
+        before = copy.deepcopy(f.ext.vqro.store.snapshot())
+        engine.current = False; engine.permits.clear()
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'unknown')
+        with self.assertRaises(protected.fixture.PolicyError): f.command('notice.parent',{})
+        engine.current = True  # stored gate is still open; volatile permission is NOT restored
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'unknown')
+        self.assertEqual(f.ext.vqro.store.snapshot(),before)
+
+    def test_cached_live_view_does_not_present_a_current_gate(self):
+        ext = AutoExt(); service = AgentNotices(ext)
+        ext.receipt_rows[0]['delivery_gate'] = {'state':'open','reason':'resume','scope':'agent:r2'}
+        service.auto.reconcile('fixture',force=True,refresh=True)
+        self.assertNotIn('delivery_gate',ext.live['agent-notices']['data']['agents']['r1'])
+        ext.receipt_rows[0]['delivery_gate'] = {'state':'paused','reason':'pause','scope':'agent:r2'}
+        service.on_event('operational',{'domain':'coord','changes':[{'key':'operational/coord/control','value':{}}]})
+        self.assertNotIn('delivery_gate',ext.live['agent-notices']['data']['agents']['r1'])
+        self.assertEqual(service.status({'agent':'r1'})['agents']['r1']['delivery_gate']['state'],'paused')
+
     def test_projection_does_not_open_or_bypass_the_paused_parent(self):
         f = protected.LaunchNoticeTests(); f.setUp()
         receipt = f.launch()['receipt']; arm = f.arm(receipt)
