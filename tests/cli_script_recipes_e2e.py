@@ -19,7 +19,7 @@ from python_interpreter import python
 from pi_provider_e2e import E2E, REPO, identity
 
 RECIPE_COMMANDS = {
-    'tasking.open', 'tasking.status', 'claude-code.new', 'agent-notices.status',
+    'tasking.open', 'tasking.status', 'claude-code.new', 'agent-notices.status', 'agent-notices.setup',
     'pi.new', 'agents.configure', 'agents.context', 'coordination.inbox.list',
     'coordination.inbox.get', 'coordination.inbox.op', 'coordination.inbox.window',
     'coordination.inbox.send', 'coordination.inbox.edit', 'panes.make_group',
@@ -137,6 +137,7 @@ class Recipes(E2E):
             value = option['choices'][-1]['value']
             self.run_command('agents.configure',{'resource':rid,'id':setting,'value':value})
         self.run_command('agent-notices.status',{'agent':rid})
+        self.run_command('agent-notices.setup',{'resource':rid})
         self.run_command('agents.send',{'resource':rid,'text':'must not send without a mode'},chooser='rejected')
         self.run_command('agents.send',{'resource':rid,'mode':'start','text':'private non-TTY fake prompt'})
         self.run_command('agents.stop',{'resource':rid},chooser='indeterminate')  # Stop requires consent.
