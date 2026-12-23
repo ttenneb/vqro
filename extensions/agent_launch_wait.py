@@ -265,10 +265,10 @@ class Launches:
             self.changed.notify_all()
         self.wake.set()
 
-    def await_notice_marker(self,record):
+    def await_notice_marker(self,record,*,deadline=None):
         from agent_notice_continuity import birth_marker
         from agent_notice_repair import _view_continuous
-        end = command_deadline(self.ext)-REPLY_MARGIN
+        end = (command_deadline(self.ext) if deadline is None else deadline)-REPLY_MARGIN
         with self.changed:
             while True:
                 origin = record.get('notice_origin')
@@ -758,7 +758,22 @@ class Launches:
                 return self.starting(record, unknown=record['uncertain'])
         if completed is not None:
             return self.completed_reply(completed, host, deadline)
+        if record.get('notice_origin'):
+            try:
+                with rpc_budget(self.ext,deadline):
+                    self.await_notice_marker(record,deadline=deadline)
+            except VqroError as error:
+                if error.kind!='timeout': raise
+                with self.changed:
+                    if self.records.get(host) is not record or record['stage']!='waiting': raise
+                    answer = self.starting(record)
+                    answer.update(marker_pending=True,notice='starting: Core spawn completion marker is still pending; '
+                        'setup remains unclaimed. Finish only this original host; never relaunch.')
+                    record['notification'] = answer['notice']
+                    return answer
         with self.changed:
+            if self.records.get(host) is not record or record['stage']!='waiting' or record['callback_active']:
+                return {'host':host,'ready':False,'state':record['stage'],'notice':'Setup already claimed; nothing repeated.'}
             read_snapshot, read_floor = self.snapshot_generation, self.journal_floor
         with rpc_budget(self.ext, deadline):
             rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
