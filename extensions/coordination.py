@@ -375,8 +375,7 @@ class CoordinationService:
         agents_lost = (event_type == 'extension' and isinstance(data,dict) and data.get('name') == 'agents'
                        and (data.get('state') or {}).get('status') in ('failed','stopped','backoff','disabled'))
         if self.engine is not None:
-            if (event_type == 'missed' or gate_lost or agents_lost or admission_replaced
-                    or agents_reconnected and self.admission_signal is not None):
+            if event_type == 'missed' or gate_lost or agents_lost or admission_replaced:
                 self.engine._fence_notice_pairs()  # uncertainty never revives after cache recovery
             if event_type in ('resource','resource.removed') and isinstance(data,dict):
                 rid = data.get('id')

@@ -124,6 +124,11 @@ class LaunchNotices:
         if ids.intersection(engine.notice_admission_fences):
             return 'admission_fenced'
         control = (engine.store.get('control') or {}).get('value') or {}
+        if (control.get('epoch') != engine.control_epoch or type(control.get('revision')) is not int
+                or not isinstance(control.get('gates'),dict) or not isinstance(control.get('gate_marks'),dict)
+                or parent['id'] in control.get('gates',{}) and parent['id'] not in control.get('gate_marks',{})):
+            engine._fence_notice_pairs([parent['id']])
+            return 'gate_provenance_unknown'
         # The marker, NOT its free-text reason, distinguishes explicit owner intent.
         if parent['id'] in control.get('gate_marks', {}) or control.get('gates', {}).get(parent['id'], False):
             return 'explicit_owner_gate'
