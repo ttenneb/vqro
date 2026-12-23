@@ -245,8 +245,6 @@ class Launches:
                     observe_child(self,record)
                     state, resource = self.state(record)
                     if state=='ready': seal_child(self,record,resource)
-                    elif origin['child'] is not None and state not in ('unknown',):
-                        origin['invalid'] = 'observed_child_disappeared_or_ambiguous'
                 # Completed records retain authority too; disappearance must
                 # fence them before an identical pin can reappear later.
                 for record in self.completed.values():
@@ -283,15 +281,17 @@ class Launches:
                     for key, entry in self.ext.entries.items() if key.startswith(PREFIX)
                     and isinstance(entry.get('value'), dict) and entry['value'].get('launcher') == self.ext.name}
 
-    def reserve(self):
+    def reserve(self, *, notice_parent=None):
         with self.changed:
             durable = set(self.addresses())
             if len(durable | set(self.records) | self.retiring) + len(self.tickets) >= LIMIT:
                 raise VqroError('unfinished launch/index capacity; wait for lifecycle cleanup; nothing spawned', 'overloaded')
             caller = self.ext.caller() or {}
             with self.ext.cache_lock:
+                from agent_notice_continuity import reservation_baseline
+                baseline = reservation_baseline(self.ext,notice_parent) if notice_parent is not None else None
                 ticket = (self.serial, self.snapshot_generation, object(), caller.get('principal'), caller.get('initiator'),
-                          self.notice_snapshot_generation)
+                          self.notice_snapshot_generation,baseline)
             self.tickets.add(ticket)
             return ticket
 
@@ -309,7 +309,7 @@ class Launches:
                       'callback_active': True, 'complete': complete, 'failure': failure, 'deadline': deadline,
                       'outcome': outcome, 'cancel': threading.Event(), 'terminal': None, 'notification': None,
                       'ticket_serial': ticket[0], 'snapshot_generation': ticket[1], 'probed_generation': -1,
-                      'notice_snapshot_generation': ticket[5],
+                      'notice_snapshot_generation': ticket[5], 'notice_baseline':ticket[6],
                       'uncertain': ticket[0] < self.journal_floor or ticket[1] != self.snapshot_generation,
                       'observation_error': None, 'observed_host': copy.deepcopy(spawned), 'progress': {}}
             if any(rid == host for _, rid in self.removals):

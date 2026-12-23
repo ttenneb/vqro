@@ -276,7 +276,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     helpers_note = prepared.get('_helpers_note') if show_agent is None else None
     from agent_launch_wait import install
     launches = install(ext)
-    ticket = launches.reserve()
+    notice_parent = notice_request() if notice_request is not None else None
+    ticket = launches.reserve(notice_parent=notice_parent) if notice_request is not None else launches.reserve()
     try:
         from agent_launch_timing import phase
         with phase(ext, 'spawn'):
@@ -500,7 +501,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     if notice_request is not None:
         from agent_notice_repair import capture
         try:
-            record['notice_origin'] = capture(launches,record,result,notice_request())
+            record['notice_origin'] = capture(launches,record,result,notice_parent)
         except Exception:
             record['notice_origin'] = None  # observed launch remains; missing origin is never reconstructed
     record['starting_fields'] = lambda observed: {'launch_error': known_error(observed)} if brand == 'Pi' else {}

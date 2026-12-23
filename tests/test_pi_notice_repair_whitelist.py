@@ -5,7 +5,7 @@ from unittest import mock
 import pi
 from vqro_ext import VqroError
 from test_pi_notice_repair import RepairCore
-from test_pi_notice_repair_continuity import SourceContinuity,protected_policy,sdk_event
+from test_pi_notice_repair_continuity import protected_policy,sdk_event
 from coordination_launch_notices import RECEIPTS
 
 
@@ -58,6 +58,33 @@ class WhitelistContinuity(unittest.TestCase):
             for row in (original,moved,original): sdk_event(core,'resource',row)
         core,app,launched = self.starting(observations)
         self.finish(core,launched); self.refuse(core,app,launched)
+
+    def test_all_watched_lifetimes_use_the_same_whitelist_in_active_and_archive(self):
+        fields = [(('available',),False),(('available',),None),(('state',),'unknown'),
+                  (('incarnation',),'changed'),(('provider',),'changed'),(('instance',),'changed'),
+                  (('provider_generation',),77),(('principal',),'changed')]
+        native = [(('data','agent','epoch'),'changed'),(('data','agent','session','id'),'changed'),
+                  (('data','agent','session','id'),None),(('data','agent','lifecycle'),'unknown'),(('host',),'changed')]
+        for rid in ('r3','r13','r2','r1'):
+            for archived in (False,True):
+                for path,value in fields+(native if rid in ('r2','r3') else []):
+                    with self.subTest(rid=rid,archived=archived,path=path,value=value):
+                        core,app,launched = self.starting()
+                        if archived: self.finish(core,launched)
+                        original = copy.deepcopy(core.resources[rid]); changed = copy.deepcopy(original); node = changed
+                        for key in path[:-1]: node = node[key]
+                        node[path[-1]] = value
+                        sdk_event(core,'resource',changed); sdk_event(core,'resource',original)
+                        if not archived: self.finish(core,launched)
+                        self.refuse(core,app,launched)
+
+    def test_journal_prefix_loss_after_archive_cannot_be_reconstructed(self):
+        from agent_launch_wait import JOURNAL_LIMIT
+        core,app,launched = self.starting(); self.finish(core,launched)
+        for ordinal in range(JOURNAL_LIMIT+1):
+            row = copy.deepcopy(core.resources['r13']); row['id'] = 'foreign-'+str(ordinal)
+            sdk_event(core,'resource',row)
+        self.refuse(core,app,launched)
 
     def test_removal_before_first_child_fact_is_not_empty_history(self):
         def observations(core):
