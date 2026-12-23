@@ -32,7 +32,8 @@ class OversizedPiNotice(unittest.TestCase):
         self.assertEqual(row['id'], 't:t7')
         self.assertIn('read', row['text'])
         self.assertFalse(any('record' in badge['text'] for badge in row.get('badges', [])))
-        self.assertIn('full output in Pi', group_row([('t7', value)])['children'][1]['columns'][-1])
+        self.assertEqual(group_row([('t7', value)])['children'][1]['columns'][-1], '1.0 MB')
+        self.assertIn('full output in Pi', str(row.get('children')))
         self.assertIn('Kept beginning', str(row.get('children')))
 
     def test_short_size_status_preserves_the_actual_record_count(self):
@@ -103,9 +104,26 @@ class RecordPlacement(unittest.TestCase):
                 self.assertNotIn(legacy, str(rendered))
         for row, output in ((group_row([('t1', value)])['children'][1], -1),
                             (tools_table([('t1', value)], 'Tool Use')['items'][0], 4)):
-            self.assertEqual(row['columns'][output], '1.1 MB · full output in Pi')
-            self.assertEqual(row['column_styles'][output], 'dim')
+            self.assertEqual(row['columns'][output], '1.1 MB')
+            self.assertEqual(row['column_styles'][output], 'warn')
             self.assertNotIn('badges', row)
+
+    def test_oversized_output_auto_column_and_details_keep_size_and_location_separate(self):
+        value = {'title': 'read', 'status': 'unknown', 'content': [{'type': 'text', 'text': 'Kept output'}],
+                 'native': {'record_bytes': 1153433}, 'incomplete': ['content']}
+        group = group_row([('large', value)])
+        popup = tools_table([('large', value)], 'Tool Use')
+        for column in (group['child_table']['columns'][-1], next(c for c in popup['columns'] if c['label'] == 'Output')):
+            self.assertNotIn('width', column)
+            self.assertEqual(column['min_width'], 6)
+            self.assertEqual(column['priority'], 4)
+        tool = group['children'][1]
+        self.assertEqual(tool['columns'][-1], '1.1 MB')
+        self.assertEqual(tool['column_styles'][-1], 'warn')
+        self.assertEqual(tool['children'][0]['text'], '1.1 MB · full output in Pi')
+        self.assertEqual(tool['children'][0]['style'], 'dim')
+        self.assertNotIn('full output in Pi', tool['text'])
+        self.assertEqual(tool['copy'], 'Kept output')
 
     def test_show_tool_keeps_size_inside_own_output_block_in_both_presentations(self):
         note = '1.1 MB · full output in Pi'

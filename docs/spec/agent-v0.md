@@ -914,7 +914,10 @@ its Thinking row, including when zero text bytes survived; no thinking-cut notic
 Other ordinary preview notes remain outside bounded folds exactly once (stripping suffixes only in render-time copies),
 and tools still render only from their separate Activity entities. Native record-cap omissions are more specific:
 a tool's optional `native.record_bytes` is a witnessed **record** size, not an exact output-body size. The bundled
-Tool Use Output cell shows the short size and native-output location. Show mode keeps that same dim indication
+Tool Use Output cell shows only the short size with `warn` style; the tool row's expanded Details carry the
+native-output location. The column is auto-sized (minimum 6 cells, priority 4), not fixed-width. At 80 columns it
+stays ahead of secondary Status/Duration columns; at 40 it may still be omitted, with the pane's counted chip and
+the row's Details providing the indication and location instead. Show mode keeps one dim size/location indication
 inside the tool's own output block in both presentation profiles. Generated display notes never become native
 tool output, a copied output suffix, or a separate conversation row. An oversized assistant record retains one short
 dim `_display_note` **inside its reply at the text cut**, including an empty prefix. A complete small text body

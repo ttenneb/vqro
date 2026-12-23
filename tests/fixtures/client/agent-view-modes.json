@@ -1284,10 +1284,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],
@@ -1969,10 +1968,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],
@@ -2417,10 +2415,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],
@@ -3720,10 +3717,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],
@@ -4405,10 +4401,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],
@@ -4853,10 +4848,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],
@@ -7439,10 +7433,9 @@
                   "sortable": true
                 },
                 {
-                  "width": 26,
                   "min_width": 6,
                   "align": "right",
-                  "priority": 2,
+                  "priority": 4,
                   "sortable": true
                 }
               ],

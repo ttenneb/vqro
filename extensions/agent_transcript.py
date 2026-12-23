@@ -791,18 +791,24 @@ def output_lines(output):
     return len(ANSI.sub("", output).rstrip("\n").split("\n")) if output else 0
 
 
-def tool_record_output(value):
+def tool_record_size(value):
     """Only witnessed native record size, not a guessed complete output size."""
     native = value.get('native') if isinstance(value.get('native'), dict) else {}
     size = native.get('record_bytes')
     if type(size) is not int or not 0 < size < 1 << 64:
         return None
-    amount = f'{size / (1024 * 1024):.1f} MB' if size >= 1024 * 1024 else f'{(size + 1023) // 1024} KB'
+    return f'{size / (1024 * 1024):.1f} MB' if size >= 1024 * 1024 else f'{(size + 1023) // 1024} KB'
+
+
+def tool_record_output(value):
+    amount = tool_record_size(value)
+    if amount is None:
+        return None
     destination = 'full details in Pi' if value.get('status') == 'running' and not value.get('content') else 'full output in Pi'
     return amount + ' · ' + destination
 
 
-def tool_row(eid, value, cwd=None, inline_output=True):
+def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
     """One line per tool call (redesign): icon, name, its main argument; size and time on the right. Opening it shows
     the other arguments as "name value" lines and the output, wrapped and cut."""
     status = value.get("status") if isinstance(value.get("status"), str) else "unknown"
@@ -832,6 +838,8 @@ def tool_row(eid, value, cwd=None, inline_output=True):
             places.append({"type": "text", "style": "link", "text": clip(plain(loc["path"] + line), 1024)})
     # Locations too get a bounded share before the output (24 long ones used to push it out: vqro-lead-secondary).
     children += bounded_children(places, LOCATION_BYTES, "locations")
+    if record_details and (note := tool_record_output(value)):
+        children.append({'type': 'text', 'text': note, 'style': 'dim', 'wrap': True})
     if output and inline_output:
         children += output_rows(output)
     children += [r for r in content_rows([b for b in value.get("content") or [] if isinstance(b, dict) and b.get("type") != "text"])]
@@ -1030,11 +1038,12 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
         row = tool_row(eid, value, cwd)
         output = text_of(value)
         state_style, target_style = row["column_styles"]
-        row["column_styles"] = [None, target_style, state_style, "dim", "dim"]
+        record_size = tool_record_size(value)
+        row["column_styles"] = [None, target_style, state_style, "dim", "warn" if record_size else "dim"]
         row["columns"] = [clip(plain(str(value.get("title") or "tool")), 40), row["columns"][1],
                           TOOL_ICON.get(value.get("status"), "?") + " " + str(value.get("status") or "unknown"),
                           tool_time(value) or "—",
-                          tool_record_output(value) or (f"{len(output.encode('utf-8'))} B" if output else "—")]
+                          record_size or (f"{len(output.encode('utf-8'))} B" if output else "—")]
         row["column_sort"] = [row["columns"][0], row["columns"][1],
                               value.get("status") if isinstance(value.get("status"), str) else None,
                               tool_elapsed_ms(value), len(output.encode('utf-8')) if output else None]
@@ -1092,7 +1101,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
 ACTIVITY_COLUMNS = [{"width": 7, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
                     {"width": "fill", "min_width": 16, "sortable": True}, {"width": 12, "priority": 3, "sortable": True},
                     {"width": 15, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
-                    {"width": 26, "min_width": 6, "align": "right", "priority": 2, "sortable": True}]
+                    {"min_width": 6, "align": "right", "priority": 4, "sortable": True}]
 
 # The conversation panel's column layout: only rows carrying `columns` (tool lines) use it; no header (no labels).
 TOOL_COLUMNS = [{"width": 12}, {"width": "fill"}]
@@ -1306,8 +1315,9 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
         for key in ("badges", "children", "actions", "expanded"):
             row.pop(key, None)
         state_style, target_style = row["column_styles"]
-        row["column_styles"] = [state_style, None, target_style, "dim", "dim"]
-        row.update(columns=[str(value.get("__step__", i + 1)), TOOL_ICON.get(status, "?"), name, row["columns"][1], tool_record_output(value) or (f"{lines_} {plural(lines_)}" if lines_ else "—"), took],
+        record_size = tool_record_size(value)
+        row["column_styles"] = [state_style, None, target_style, "warn" if record_size else "dim", "dim"]
+        row.update(columns=[str(value.get("__step__", i + 1)), TOOL_ICON.get(status, "?"), name, row["columns"][1], record_size or (f"{lines_} {plural(lines_)}" if lines_ else "—"), took],
                    facets={"status": status, "tool": name},
                    sort={"name": name.lower(), "output": lines_,
                          **({"time": value["duration_ms"]} if type(value.get("duration_ms")) is int and value["duration_ms"] >= 0
@@ -1333,7 +1343,7 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
     right = " · ".join([f"{len(run)} tool" + ("s" if len(run) != 1 else "")] + ([f"{failed} failed"] if failed else []) + ([took] if took else []))
     return {"title": title, "title_right": right, "search": True, "requires": ["menu"],
             "columns": [{"label": "Step", "width": 7, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
-                        {"label": "Output", "width": 26, "align": "right", "priority": 2, "min_width": 6},
+                        {"label": "Output", "align": "right", "priority": 4, "min_width": 6},
                         {"label": "Time", "width": 15},
                         {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4}],
             # Every status agent-v0 defines, so none counts only under All (review P3); labels as the tool lines show them.
@@ -2093,7 +2103,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         return framed(eid, value, body) if other else body
 
     def inline_tool(eid, value, shown, run):
-        row = tool_row(eid, value, cwd, inline_output=not presentation)
+        row = tool_row(eid, value, cwd, inline_output=not presentation, record_details=False)
         row["text"] = f"Step {shown['__step__']} · " + row["text"]
         link_actions(row, shown, names.agent, "tools", available)
         if presentation:
