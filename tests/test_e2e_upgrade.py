@@ -41,7 +41,7 @@ class UpgradeTests(unittest.TestCase):
                     before_entries, before_live = copy.deepcopy(entries), copy.deepcopy(live)
                     fixture = object.__new__(upgrade.Upgrade)
                     fixture.root = fixture.evidence = fixture.bin = Path(directory)
-                    fixture.env, fixture.tools = {}, {'tmux': '/unused/tmux'}
+                    fixture.env, fixture.tools = {'VQRO_SOCKET': '/private/fixture.sock'}, {'tmux': '/unused/tmux'}
                     fixture.snapshot = lambda: {'entries': copy.deepcopy(entries), 'live': copy.deepcopy(live)}
                     operations = []
                     def apply(ops):
@@ -64,9 +64,13 @@ class UpgradeTests(unittest.TestCase):
                             live.pop(name, None)
                         else:
                             live[name] = copy.deepcopy(params['content'])
-                    fixture.call = publish
+                    publisher = Mock()
+                    publisher.call.side_effect = publish
+                    fixture.call = Mock(side_effect=AssertionError('one-shot publication would disappear on disconnect'))
                     glyphs, current = iter(('X', 'Y', 'Z')), ['X']  # fake frame tokens, not native glyph evidence
                     def screen():
+                        self.assertIn(name, live, 'published content is retained while the publisher stays connected')
+                        self.assertEqual(publisher.close.call_count, 0)
                         current[0] = next(glyphs)
                         return 'Pi\nThinking\nTool Use\n' + current[0] + ' Working\nMessage'
                     fixture.screen = screen
@@ -76,7 +80,11 @@ class UpgradeTests(unittest.TestCase):
                         return SimpleNamespace(stdout='Pi\nThinking\nTool Use\n' + current[0] + ' Working\nMessage')
                     fixture.tmux = tmux
                     fixture.check = Mock()
-                    fixture.rust_working_animation()
+                    with patch.object(upgrade, 'SandboxClient', return_value=publisher) as connect:
+                        fixture.rust_working_animation()
+                    connect.assert_called_once_with('/private/fixture.sock', Path(directory))
+                    fixture.call.assert_not_called()
+                    publisher.close.assert_called_once()
                     self.assertEqual({op['key'] for op in operations[0]}, {view_key, layout_key})
                     self.assertEqual(entries, before_entries)
                     self.assertEqual(live, before_live)

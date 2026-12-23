@@ -28,6 +28,9 @@ from harness_evidence import Trace
 from python_interpreter import python
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'extensions'))
+from vqro_testing import SandboxClient
+
 FIXTURE = json.loads((REPO / 'tests/fixtures/upgrade_workspace.json').read_text())
 COLLECTIONS_MIGRATION = 'doc/collections/default-collapsed-migration'
 COLLECTIONS_MIGRATION_NOTE = 'collections: collapse children by default (undo restores)'
@@ -884,12 +887,16 @@ class Upgrade:
             {'id': 'input', 'type': 'composer', 'text': 'Message', 'command': 'example.send', 'pin': 'bottom'}]}
         self.harness = [self.tools['tmux'], '-S', str(self.root / 't-working'), '-f', '/dev/null']
         frames = []
+        publisher = None
         try:
             # Live content does not register a workspace view. Define the view and
             # its occurrence atomically before publishing or launching the client.
             self.apply([{'op': 'set', 'key': view_key, 'value': {'kind': 'panel', 'items': []}},
                         {'op': 'set', 'key': key, 'value': {'view': name}}])
-            self.call('view.publish', {'view': name, 'content': panel})
+            # Live content belongs to its publishing connection (D15): the ordinary
+            # one-shot rpc helper would clear it on disconnect before the TUI sees it.
+            publisher = SandboxClient(self.env['VQRO_SOCKET'], self.root)
+            publisher.call('view.publish', {'view': name, 'content': panel})
             env = dict(self.env, VQRO_TUI_LAYOUT=name)
             launch = '/usr/bin/env -i ' + shlex.join(
                 [f'{key}={value}' for key, value in env.items()] + [str(self.bin / 'vqro'), 'tui'])
@@ -898,7 +905,7 @@ class Upgrade:
             previous = None
             for frame in range(3):
                 if frame:
-                    self.call('view.publish', {'view': name, 'content': dict(panel, revision=frame)})
+                    publisher.call('view.publish', {'view': name, 'content': dict(panel, revision=frame)})
                 def changed_frame():
                     plain = self.screen()
                     lines = plain.splitlines()
@@ -929,9 +936,20 @@ class Upgrade:
                        len(frames) == 3 and all(a['glyph'] != b['glyph'] for a, b in zip(frames, frames[1:])), frames)
         except (AssertionError, RuntimeError) as error:
             self.check('rust working animation native proof', False, error)
+            # Retain the actual panel and last screen before teardown, including an
+            # empty view caused by publisher disconnect; never diagnose from timeout alone.
+            (self.evidence / 'rust-working-last.txt').write_text(
+                self.tmux('capture-pane', '-t', 'upgrade', '-p', check=False).stdout)
+            (self.evidence / 'rust-working-last.ansi').write_text(
+                self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N', check=False).stdout)
+            (self.evidence / 'rust-working-snapshot.json').write_text(json.dumps(self.snapshot(), indent=2))
         finally:
             self.tmux('kill-server', check=False)
-            self.call('view.publish', {'view': name, 'content': saved_live})
+            if publisher is not None:
+                try:
+                    publisher.call('view.publish', {'view': name, 'content': saved_live})
+                finally:
+                    publisher.close()
             self.apply([{'op': 'set', 'key': entry_key, 'value': entry['value']} if entry
                         else {'op': 'delete', 'key': entry_key}
                         for entry_key, entry in saved.items()])
