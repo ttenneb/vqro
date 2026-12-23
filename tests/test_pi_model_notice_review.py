@@ -18,6 +18,7 @@ class ReviewRegressions(unittest.TestCase):
         alternative = json.loads(caught.exception.data['next']['argv'][-1])
         self.assertIs(alternative['notify_parent'],True)
         self.assertEqual((alternative['runtime'],alternative['model']),('b','target'))
+        self.assertEqual(alternative['account'],'normal')
         self.assertFalse(any(name=='resource.spawn' for name,_ in core.calls))
 
     def test_runtime_required_next_retains_required_intent(self):
@@ -26,10 +27,11 @@ class ReviewRegressions(unittest.TestCase):
             app.new({'notify_parent':True,'account':'normal','thinking':'high'})
         alternative = json.loads(caught.exception.data['next']['argv'][-1])
         self.assertIs(alternative['notify_parent'],True)
-        self.assertEqual(alternative['runtime'],'a')  # existing runtime recovery semantics are unchanged
+        self.assertEqual(alternative['runtime'],'a')
+        self.assertEqual((alternative['account'],alternative['thinking']),('normal','high'))
         self.assertFalse(any(name=='resource.spawn' for name,_ in core.calls))
 
-    def test_late_configuration_display_error_retains_observed_result(self):
+    def test_late_configuration_display_returns_observed_partial(self):
         core,app = combined.ModelNotices().launched()
         app.initialize_request_route = mock.Mock(return_value={'confirmed':True})
         original = core.notify
@@ -38,12 +40,27 @@ class ReviewRegressions(unittest.TestCase):
                 raise VqroError('late configuration display failure','conflict')
             return original(text,style)
         with mock.patch.object(core,'notify',side_effect=fail):
-            with self.assertRaises(VqroError) as caught:
-                app.new({'model':'p/m','account':'normal','notify_parent':True})
-        error = caught.exception
-        self.assertEqual(error.kind,'conflict')
-        self.assertEqual(error.data['result']['launch_selection']['runtime'],'chosen')
-        self.assertEqual(error.data['result']['finish_notice']['state'],'armed')
+            answer = app.new({'model':'p/m','account':'normal','notify_parent':True})
+        self.assertFalse(answer['ready'])
+        self.assertEqual(answer['state'],'partial')
+        self.assertEqual(answer['launch_selection']['runtime'],'chosen')
+        self.assertEqual(answer['finish_notice']['state'],'armed')
+        self.assertEqual(answer['post_launch_observation']['error']['kind'],'conflict')
+        self.assertEqual(sum(name=='resource.spawn' for name,_ in core.calls),1)
+
+    def test_late_testing_display_returns_observed_partial(self):
+        core,app = combined.ModelNotices().launched()
+        app.initialize_request_route = mock.Mock(return_value={'confirmed':True})
+        with mock.patch('pi.testing_enabled',return_value=True), \
+             mock.patch('pi.rpc_testing_launch',return_value=(['--fixture-testing'],{})), \
+             mock.patch('pi.final_testing_check'), \
+             mock.patch('pi.testing_notice',side_effect=VqroError('display unconfirmed','indeterminate',data={'outcome':'unknown'})):
+            answer = app.new({'model':'p/m','account':'normal','notify_parent':True})
+        self.assertFalse(answer['ready'])
+        self.assertEqual(answer['launch_selection']['runtime'],'chosen')
+        self.assertEqual(answer['finish_notice']['state'],'armed')
+        self.assertEqual(answer['post_launch_observation']['error']['outcome'],'unknown')
+        self.assertEqual(answer['outcome'],'observed')  # observed spawn, NOT an inferred configuration effect
         self.assertEqual(sum(name=='resource.spawn' for name,_ in core.calls),1)
 
     def test_cached_paused_text_survives_budget_read_failure_and_nonlive_host(self):
