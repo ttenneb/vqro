@@ -77,6 +77,17 @@ class RequestedFinishPermission(unittest.TestCase):
         witness['pin']['session'] = 'replacement'
         with self.assertRaises(fixture.fixture.PolicyError): self.requested(witness)
 
+    def test_initial_dependency_publication_and_normal_settlement_do_not_revoke(self):
+        sent = self.notice(self.requested())
+        self.base.service.on_event('view.content',{'view':'agents.restart.admission',
+            'content':{'instance':'first-known','revision':0}})
+        self.base.service.on_event('extension',{'name':'agents','state':{'status':'running'}})
+        record = self.engine.get(sent['delivery'])
+        self.assertIsNone(self.engine._eligibility(record,self.engine.policy()))
+        self.base.ext.resources['r2']['data']['agent']['state'] = 'unknown'  # metadata, NOT endpoint departure
+        self.engine.launch_notices.sweep()
+        self.assertIsNone(self.engine._eligibility(record,self.engine.policy()))
+
     def test_forged_content_cannot_use_the_pair_gate(self):
         sent = self.notice(self.requested())
         record = self.engine.get(sent['delivery'])
