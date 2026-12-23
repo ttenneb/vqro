@@ -10,6 +10,9 @@ use super::native::{Event,Exit};
 #[path="draft.rs"] mod draft;
 #[path="custom_status.rs"] mod custom_status;
 
+/// One serialized RPC command; native start/end witnesses do not complete its request ticket.
+pub struct Pending {pub name:String,pub operation:String,pub epoch:String,pub phase:&'static str,pub settled:bool,pub reporting_expired:bool}
+
 pub const ENTITY_BYTES:usize=60*1024; // Room for the whole snapshot/put envelope within64KiB.
 pub const ENTITY_COUNT:usize=512;
 const TOOL_INPUT_BYTES:usize=8*1024; // Preserve small native arguments even when a large result is omitted.
@@ -64,7 +67,7 @@ pub struct Agent {
     pub testing_plugin:Option<super::testing::Plugin>,
     pub tool_principal_env:bool,pub view:Option<String>,pub view_error:Option<String>,
     pub configuration:super::configuration::Configuration,pub commands:super::commands::Commands,
-    pending_command:Option<super::commands::Pending>,
+    pending_command:Option<Pending>,
     // A correlated origin is bound to the one message entity its user message_start created (origins.rs): a later
     // entity, even one created by a standalone native message_end, never inherits it.
     // agent-v0 7 availability: blocked only between Pi's own auto_retry_start and auto_retry_end (its native clear).
@@ -315,7 +318,7 @@ impl Agent {
         self.store("_control",id,value,true);
     }
     pub fn begin_command(&mut self,name:&str,operation:&str,epoch:&str){
-        self.pending_command=Some(super::commands::Pending{name:name.into(),operation:operation.into(),epoch:epoch.into(),phase:"dispatched",settled:false,reporting_expired:false});
+        self.pending_command=Some(Pending{name:name.into(),operation:operation.into(),epoch:epoch.into(),phase:"dispatched",settled:false,reporting_expired:false});
         self.control_result(operation,json!({"command":name,"source_epoch":epoch,"phase":"dispatched"}));
     }
     pub fn finish_command(&mut self,operation:&str){

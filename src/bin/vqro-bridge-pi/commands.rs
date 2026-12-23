@@ -5,8 +5,6 @@ pub const MAX_COMMANDS:usize=64;
 #[derive(Default)]
 pub struct Commands {native:Vec<Value>,pub incomplete:bool,observed:bool,slash:Vec<String>}
 pub enum Prepared {NewSession,Rpc {name:String,command:&'static str,args:Value},Prompt {message:String}}
-/// One serialized RPC command; native start/end witnesses do not complete its request ticket.
-pub struct Pending {pub name:String,pub operation:String,pub epoch:String,pub phase:&'static str,pub settled:bool,pub reporting_expired:bool}
 pub fn observed_result(command:&str,data:&Value)->bool{match command{
     "cycle_model"=>data.is_null() || (data["model"]["provider"].is_string() && data["model"]["id"].is_string()),
     "compact"=>data["summary"].is_string() && data["firstKeptEntryId"].is_string() && data["tokensBefore"].as_u64().is_some(),
