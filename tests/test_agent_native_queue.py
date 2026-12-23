@@ -137,6 +137,34 @@ class NativeQueueRows(unittest.TestCase):
         self.assertIn('unavailable', str(oversized))
         self.assertFalse(self.native_items([oversized]))
 
+    def test_explicitly_incomplete_empty_observation_is_not_empty(self):
+        rows = self.bottom([], incomplete=['queue'])
+        group = self.native_group(rows)
+        self.assertIn('unavailable', group['text'])
+        self.assertFalse(self.native_items(rows))
+        self.assertFalse(group.get('menu'))
+
+    def test_explicitly_incomplete_subset_is_not_a_complete_observation(self):
+        rows = self.bottom([{'mode': 'settle', 'preview': 'retained subset'}], incomplete=['queue'])
+        group = self.native_group(rows)
+        self.assertIn('unavailable', group['text'])
+        self.assertNotIn('retained subset', str(group))
+        self.assertNotIn('reports 1', group['text'])
+        self.assertFalse(self.native_items(rows))
+        self.assertFalse(group.get('menu'))
+
+    def test_other_incomplete_fields_do_not_erase_a_known_queue_observation(self):
+        rows = self.bottom([{'mode': 'settle', 'preview': 'known queue'}], incomplete=['commands'])
+        self.assertEqual(len(self.native_items(rows)), 1)
+        self.assertIn('known queue', str(rows))
+
+    def test_explicit_queue_incompleteness_survives_missing_list_capability(self):
+        self.make_v0(queue=None, incomplete=['queue'])
+        self.resource()['data']['agent']['caps'].pop('agent.queue')
+        rows = self.agents.bottom_rows(self.resource())
+        self.assertIn('unavailable', self.native_group(rows)['text'])
+        self.assertFalse(self.native_items(rows))
+
     def test_locally_unsubmitted_choices_and_commands_are_not_accepted_reports(self):
         self.make_v0(queue=[])
         choosing = self.agents.send_queue.admit(self.resource(), 'choose', 'auto', principal='owner')

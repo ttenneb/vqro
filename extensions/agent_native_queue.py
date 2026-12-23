@@ -24,11 +24,13 @@ def rows(resource, facts, pager, can_clear=False):
     caps = facts.get('caps') if isinstance(facts.get('caps'), dict) else {}
     capability = caps.get('agent.queue') if isinstance(caps.get('agent.queue'), dict) else {}
     declared = capability.get('actions') if isinstance(capability.get('actions'), list) else []
-    if queue is None and 'list' not in declared:
+    incomplete = facts.get('incomplete')
+    queue_incomplete = isinstance(incomplete, list) and 'queue' in incomplete
+    if queue is None and 'list' not in declared and not queue_incomplete:
         return []
     stale = (resource.get('available') is False or resource.get('stale') is True
              or facts.get('lifecycle') == 'ended')
-    if stale or not isinstance(queue, list) or len(queue) > MAX_ITEMS:
+    if queue_incomplete or stale or not isinstance(queue, list) or len(queue) > MAX_ITEMS:
         return [{'id': 'send-native-queue', 'pin': 'bottom', 'text': f'Queue · {name} details unavailable',
                  'expanded': False, 'children': [{'text': 'Details', 'expanded': False, 'children': [
                      {'type': 'text', 'style': 'dim', 'wrap': True,
