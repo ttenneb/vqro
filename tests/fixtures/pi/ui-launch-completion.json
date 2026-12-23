@@ -1,9 +1,9 @@
 {
-  "sanitization": "Recorded startup notice text; resource ids and runtime labels standardized to the isolated UI fixture. No session, credential or private-path data.",
+  "sanitization": "Recorded startup notice text; resource ids standardized to the isolated UI fixture, runtime labels retained. No session, credential or private-path data.",
   "cases": [
     {
       "source": "Actual Pi 1.5.2 plus real bridge model-routing qualification, confirmed launch notification",
-      "completion": "started. [runtime \"fake\"]",
+      "completion": "started. [runtime \"Specific choice\"]",
       "setup_confirmed": true
     },
     {

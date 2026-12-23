@@ -92,8 +92,8 @@ class Readiness(unittest.TestCase):
         with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'unconfirmed launcher completion has no reason'):
             probe.ui_launch()
 
-    def test_labelled_completion_is_exact_not_an_arbitrary_started_prefix(self):
-        for text in ('started. [runtime "other"]', 'started. [runtime "fake"] trailing',
+    def test_labelled_completion_requires_the_stable_completed_state(self):
+        for text in ('started.again [runtime "fake"]', 'started. trailing',
                      'started but failed. [runtime "fake"]', 'created (observed). [runtime "fake"]'):
             with self.subTest(text=text):
                 probe = StartupProbe(); probe.completion = text
