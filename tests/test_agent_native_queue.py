@@ -42,6 +42,63 @@ class NativeQueueRows(unittest.TestCase):
         self.agents.send_queue.update(record, stage)
         return record
 
+    def test_idle_after_turn_with_unobserved_queue_and_no_local_context_has_no_section(self):
+        # The bridge invalidates queue on input. Settlement can report idle while
+        # the next queue_update has not arrived; absence is not an empty list.
+        self.bottom([])
+        rows = self.bottom(None, incomplete=['history', 'items'])
+        self.assertIsNone(self.resource()['data']['agent']['queue'])
+        self.assertFalse(any(row.get('id') == 'send-native-queue' for row in rows))
+        self.assertFalse(any('details unavailable' in str(row.get('text', '')) for row in rows))
+        self.assertTrue(any(row.get('type') == 'composer' for row in rows))
+
+    def test_unobserved_queue_with_a_send_report_has_one_plain_hint_and_hidden_details(self):
+        self.make_v0(queue=[])
+        self.report('admitted')
+        rows = self.bottom(None)
+        native = self.native_group(rows)
+        self.assertEqual(native.get('style'), 'dim')
+        self.assertIn('queue not visible', native['text'])
+        self.assertIn('1 sent earlier', native['text'])
+        self.assertNotIn('details unavailable', native['text'])
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in rows))
+        details = native['children'][0]
+        self.assertEqual(details['text'], 'Details')
+        self.assertIs(details['expanded'], False)
+        self.assertTrue(any(row.get('id') == 'send-reports' for row in details['children']))
+        self.assertFalse(self.native_items(rows))
+
+    def test_unobserved_queue_with_a_local_choice_keeps_one_plain_callout(self):
+        self.make_v0(queue=[])
+        record = self.agents.send_queue.admit(self.resource(), 'still local', 'auto', principal='owner')
+        self.agents.send_queue.update(record, 'choosing')
+        rows = self.bottom(None)
+        native = self.native_group(rows)
+        self.assertEqual(native['text'], "Pi's queue isn't visible right now")
+        self.assertEqual(native.get('style'), 'dim')
+        self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
+
+    def test_composer_default_stays_auto_but_explicit_native_labels_are_plain(self):
+        rows = self.bottom([])
+        composer = next(row for row in rows if row.get('type') == 'composer')
+        control = composer['controls'][0]
+        self.assertEqual(control['value'], 'auto')
+        self.assertEqual(control['text'], 'Send')
+        options = {row['value']: row['label'] for row in control['options']}
+        self.assertEqual(options, {'auto': 'Auto', 'boundary': 'While working', 'settle': 'After current work'})
+        self.assertNotIn('trigger=', str(control))
+        self.assertNotIn('idle=', str(control))
+
+    def test_busy_or_unknown_state_does_not_silently_claim_an_empty_queue(self):
+        for state in ('running', 'unknown'):
+            with self.subTest(state=state):
+                rows = self.bottom(None, state=state)
+                native = self.native_group(rows)
+                self.assertEqual(native['text'], "Pi's queue isn't visible right now")
+                self.assertIsNone(self.resource()['data']['agent']['queue'])
+                self.assertNotIn('_unobserved', str(rows))
+                self.assertFalse(native['children'][0]['expanded'])
+
     def test_real_native_preview_modes_and_quoted_sender_are_visible(self):
         rows = self.bottom([{'id': None, 'mode': 'boundary', 'preview': 'Message from Pi [r7]\n\nSteer body'},
                             {'id': None, 'mode': 'settle', 'preview': 'Follow-up body'}])
@@ -157,11 +214,10 @@ class NativeQueueRows(unittest.TestCase):
         self.assertIn('Preview not reported', rendered)
         self.assertFalse(any(item.get('command') or item.get('actions') for item in walk(items)))
 
-    def test_empty_unknown_stale_and_oversize_are_not_the_same_observation(self):
+    def test_idle_unknown_is_hidden_without_conflating_stale_and_oversize(self):
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.bottom([])))
-        unknown = self.native_group(self.bottom(None))
-        self.assertIn('unavailable', str(unknown))
-        self.assertEqual(self.native_items([unknown]), [])
+        self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.bottom(None)))
+        self.assertIsNone(self.resource()['data']['agent']['queue'], 'hidden does not mean observed empty')
         self.resource()['stale'] = True
         stale = self.native_group(self.bottom([{'mode': 'settle', 'preview': 'OLD PREVIEW'}]))
         self.assertNotIn('OLD PREVIEW', str(stale))

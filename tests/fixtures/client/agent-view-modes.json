@@ -278,26 +278,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -323,7 +303,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -331,11 +311,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -733,26 +713,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -778,7 +738,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -786,11 +746,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -1046,26 +1006,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -1091,7 +1031,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -1099,11 +1039,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -1582,26 +1522,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -1627,7 +1547,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -1635,11 +1555,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -2177,26 +2097,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -2222,7 +2122,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -2230,11 +2130,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -2630,26 +2530,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -2675,7 +2555,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -2683,11 +2563,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -2924,26 +2804,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -2969,7 +2829,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -2977,11 +2837,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -3277,26 +3137,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -3322,7 +3162,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -3330,11 +3170,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -3482,26 +3322,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -3527,7 +3347,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -3535,11 +3355,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -4015,26 +3835,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -4060,7 +3860,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -4068,11 +3868,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -4610,26 +4410,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -4655,7 +4435,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -4663,11 +4443,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -5063,26 +4843,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -5108,7 +4868,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -5116,11 +4876,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -5457,26 +5217,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -5502,7 +5242,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -5510,11 +5250,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -5912,26 +5652,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -5957,7 +5677,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -5965,11 +5685,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -6225,26 +5945,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -6270,7 +5970,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -6278,11 +5978,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -6405,26 +6105,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -6450,7 +6130,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -6458,11 +6138,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -6585,26 +6265,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -6630,7 +6290,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -6638,11 +6298,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]
@@ -8362,26 +8022,6 @@
             "group": "agent-output"
           },
           {
-            "id": "send-native-queue",
-            "pin": "bottom",
-            "text": "Queue · Pi details unavailable",
-            "expanded": false,
-            "children": [
-              {
-                "text": "Details",
-                "expanded": false,
-                "children": [
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -8407,7 +8047,7 @@
               {
                 "type": "select",
                 "arg": "mode",
-                "text": "Send option",
+                "text": "Send",
                 "value": "auto",
                 "options": [
                   {
@@ -8415,11 +8055,11 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "While working",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "After current work",
                     "value": "settle"
                   }
                 ]

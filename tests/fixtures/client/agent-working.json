@@ -102,10 +102,13 @@
     {
       "id": "send-native-queue",
       "pin": "bottom",
-      "text": "Queue · Pi details unavailable",
-      "expanded": false,
+      "style": "dim",
+      "wrap": true,
+      "text": "Pi's queue isn't visible right now",
+      "expanded": true,
       "children": [
         {
+          "id": "native-queue-observation-details",
           "text": "Details",
           "expanded": false,
           "children": [
@@ -113,7 +116,7 @@
               "type": "text",
               "style": "dim",
               "wrap": true,
-              "text": "A current bounded native queue observation is unavailable; this does not mean the queue is empty."
+              "text": "A current native queue observation is unavailable; this does not mean the queue is empty."
             }
           ]
         }
@@ -145,7 +148,7 @@
         {
           "type": "select",
           "arg": "mode",
-          "text": "Send option",
+          "text": "Send",
           "value": "auto",
           "options": [
             {
@@ -153,11 +156,11 @@
               "value": "auto"
             },
             {
-              "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+              "label": "While working",
               "value": "boundary"
             },
             {
-              "label": "Queue (settle) · trigger=unknown · idle=unknown",
+              "label": "After current work",
               "value": "settle"
             }
           ]

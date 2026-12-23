@@ -174,7 +174,7 @@ class ProducerStatusTests(unittest.TestCase):
     def test_same_family_labels_preserve_mode_and_summary_choices(self):
         composer = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
         control = composer['controls'][0]
-        self.assertEqual(control['text'], 'Send option')
+        self.assertEqual(control['text'], 'Send')
         self.assertEqual(control['value'], 'auto')
         self.assertEqual(control['options'][0], {'label': 'Auto', 'value': 'auto'})
         rows = self.agents.view_rows('r2', self.agents.view_of('r2'), {})
@@ -207,10 +207,9 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertTrue(all(not row['expanded'] for row in native), 'each native occurrence starts collapsed')
         self.resource['data']['agent']['caps']['agent.queue'] = {'actions': ['list']}
         self.resource['data']['agent']['queue'] = None
-        unknown = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-native-queue')
-        self.assertIn('unavailable', unknown['text'])
-        self.assertNotIn('reports 0', unknown['text'])
-        self.assertFalse(any(row.get('id', '').startswith('native-item:') for row in unknown['children']))
+        unknown = [row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-native-queue']
+        self.assertEqual(unknown, [], 'idle, no local context: suppress noise without inventing zero')
+        self.assertIsNone(self.resource['data']['agent']['queue'])
         self.resource['data']['agent']['queue'] = []
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.agents.bottom_rows(self.resource)))
 

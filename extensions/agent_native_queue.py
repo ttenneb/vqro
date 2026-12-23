@@ -30,6 +30,15 @@ def rows(resource, facts, pager, can_clear=False):
         return []
     stale = (resource.get('available') is False or resource.get('stale') is True
              or facts.get('lifecycle') == 'ended')
+    if queue is None and not queue_incomplete and not stale:
+        # Input invalidates queue knowledge; an idle settlement need not emit a
+        # queue_update. The caller hides this ordinary absence without local
+        # context. Never turn it into an empty queue fact or a recovery action.
+        return [{'id': 'send-native-queue', 'pin': 'bottom', 'style': 'dim', 'wrap': True,
+                 '_unobserved': name, 'text': f"{name}'s queue isn't visible right now", 'expanded': True,
+                 'children': [{'id': 'native-queue-observation-details', 'text': 'Details', 'expanded': False,
+                               'children': [{'type': 'text', 'style': 'dim', 'wrap': True,
+                                             'text': 'A current native queue observation is unavailable; this does not mean the queue is empty.'}]}]}]
     if queue_incomplete or stale or not isinstance(queue, list) or len(queue) > MAX_ITEMS:
         return [{'id': 'send-native-queue', 'pin': 'bottom', 'text': f'Queue · {name} details unavailable',
                  'expanded': False, 'children': [{'text': 'Details', 'expanded': False, 'children': [

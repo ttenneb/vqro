@@ -1690,8 +1690,8 @@ class AgentPane(unittest.TestCase):
                     self.assertEqual(summaries[0]['text'], 'Queue · Pi reports 2')
                     self.assertIn("In Pi's queue", str(summaries[0]))
                 elif queue is None:
-                    self.assertEqual(len(summaries), 1)
-                    self.assertIn('unavailable', summaries[0]['text'])
+                    self.assertEqual(summaries, [], 'idle with no local context has no noisy queue section')
+                    self.assertIsNone(self.core.resources['r2']['data']['agent']['queue'], 'not a claim of an empty queue')
                 else:
                     self.assertEqual(summaries, [])
 
