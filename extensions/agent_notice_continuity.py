@@ -50,6 +50,20 @@ def reservation_baseline(ext, prepared):
     except (AttributeError,KeyError,TypeError,ValueError): return None
 
 
+def birth_marker(manager,origin):
+    """Existing Core effect event: producer epoch/global seq, NOT callback time."""
+    retained = manager.notice_spawn_markers.get(origin['spawn']['effect'])
+    if retained is False: return False
+    marker = origin.get('birth_marker') or retained
+    if marker is None: return None
+    if (not isinstance(marker,dict) or marker.get('epoch')!=origin['core_epoch']
+            or type(marker.get('seq')) is not int or marker['seq']<0): return False
+    if getattr(manager.ext,'seq',-1)<marker['seq']: return None
+    origin['birth_marker'] = dict(marker)
+    origin['birth_cut'] = marker['seq']  # diagnostic only; explicitly Core-ordered
+    return marker
+
+
 def birth_stamp(origin, history, current):
     """Core::record_spawn's ONE terminal None -> managed principal stamp.
 
@@ -58,21 +72,25 @@ def birth_stamp(origin, history, current):
     """
     principal = origin.get('birth_principal')
     host = origin['spawn']['host']['id']
-    rows = [(serial,row['resource']) for serial,row in history if row.get('resource',{}).get('id')==host]
+    rows = []
+    for _callback_serial,row in history:
+        if row.get('resource',{}).get('id')!=host: continue
+        if row.get('core_epoch')!=origin['birth_marker']['epoch'] or type(row.get('core_seq')) is not int: return False
+        rows.append((row['core_seq'],row['resource']))
     if not isinstance(principal,str) or principal in ('','undeclared','owner-unset'):
         return [row for _,row in history]  # no exception without an actual known Core stamp
     canonical = next((fact for _,fact in rows if fact['principal']==principal),current.get(host))
     if canonical is None: return [row for _,row in history]
     if canonical['kind']!='terminal' or canonical['principal']!=principal: return False
     normalized = []; known = False; unstamped = False; stamp_in_birth = False
-    for serial,fact in rows:
+    for producer_seq,fact in rows:
         if any(value!=canonical[key] for key,value in fact.items() if key!='principal'): return False
         if fact['principal'] is None:
-            if known or serial>origin['birth_cut']: return False
+            if known or producer_seq>=origin['birth_marker']['seq']: return False
             unstamped = True
         elif fact['principal']==principal:
             known = True
-            stamp_in_birth |= serial<=origin['birth_cut']
+            stamp_in_birth |= producer_seq<origin['birth_marker']['seq']
         else: return False
     if unstamped and not stamp_in_birth: return False
     for _,row in history:
@@ -91,6 +109,9 @@ def prove(manager, origin):
     a removal before the first positive child observation cannot be forgotten.
     """
     if origin['ticket_serial']<manager.notice_observation_floor: return False
+    marker = birth_marker(manager,origin)
+    if marker is None: return None  # queued pre-reply notes have not reached the producer marker yet
+    if marker is False: return False
     raw_history = [(serial,row) for serial,row in manager.notice_observations if serial>origin['ticket_serial']]
     resources = manager.ext.resources
     host = origin['spawn']['host']['id']

@@ -54,7 +54,7 @@ def capture(manager, record, spawned, parent):
         return {'core_epoch':manager.ext.epoch,'manager':manager.notice_instance,
                 'original_principal':record['principal'],'original_initiator':record['initiator'],
                 'spawn':{'outcome':'observed','effect':spawned['effect'],'host':host},
-                'birth_principal':spawned['resource'].get('principal'),'birth_cut':record['notice_birth_cut'],
+                'birth_principal':spawned['resource'].get('principal'),'birth_cut':None,
                 'parent':copy.deepcopy(parent['parent']),'parent_pin':copy.deepcopy(parent['pin']),
                 'baseline':[dict(fact) for fact in record['notice_baseline']],
                 'child':None,'child_pin':None,'first_seen':None,'snapshot_generation':record['snapshot_generation'],

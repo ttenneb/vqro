@@ -8,15 +8,52 @@ from unittest import mock
 import pi
 from vqro_ext import Extension,Vqro,VqroError
 from test_pi_notice_repair import RepairCore
-from test_pi_notice_repair_continuity import protected_policy
+from test_pi_notice_repair_continuity import protected_policy,sdk_event
 
 
 class ProducerMarker(unittest.TestCase):
+    def test_missing_or_uncorrelated_marker_is_bounded_and_never_writes(self):
+        import time
+        for case in ('absent','wrong_effect','wrong_method','wrong_outcome'):
+            with self.subTest(case=case):
+                core = RepairCore(); core.emit_spawn_marker = False; app = pi.Pi(core)
+                with mock.patch('agent_launch_wait.SETUP_RESERVE',3600): launched = app.new({'account':'normal','notify_parent':True})
+                marker = {'effect':'e:actual-spawn','method':'resource.spawn','outcome':'observed'}
+                if case=='wrong_effect': marker['effect'] = 'unrelated-effect'
+                if case=='wrong_method': marker['method'] = 'resource.invoke'
+                if case=='wrong_outcome': marker['outcome'] = 'indeterminate'
+                if case!='absent': sdk_event(core,'effect',marker)
+                service = protected_policy(core)
+                with mock.patch('agent_launch_wait.command_deadline',return_value=time.monotonic()+0.03),self.assertRaises(VqroError) as error:
+                    app.repair_launch_notices({'host':launched['host']})
+                self.assertIs(error.exception.data['sent'],False)
+                self.assertFalse(core.guarded_writes)
+                self.assertFalse(any(name=='coordination.notice.repair' for name,_ in core.calls))
+                self.assertFalse(service.engine.launch_notices.requested_pairs)
+
+    def test_condition_wait_wakes_on_the_correlated_effect_without_polling(self):
+        core = RepairCore(); core.emit_spawn_marker = False; app = pi.Pi(core)
+        with mock.patch('agent_launch_wait.SETUP_RESERVE',3600): launched = app.new({'account':'normal','notify_parent':True})
+        manager = core._agent_launches; record = manager.records[launched['host']]
+        waiting,done = threading.Event(),threading.Event(); answers = []; wait = manager.changed.wait
+        def observe_wait(timeout=None): waiting.set(); return wait(timeout)
+        def await_marker():
+            try: manager.await_notice_marker(record); answers.append('ready')
+            except BaseException as error: answers.append(error)
+            finally: done.set()
+        with mock.patch.object(manager.changed,'wait',side_effect=observe_wait):
+            thread = threading.Thread(target=await_marker); thread.start()
+            self.assertTrue(waiting.wait(2)); self.assertFalse(done.is_set())
+            core.publish_spawn_marker()
+            self.assertTrue(done.wait(2)); thread.join(2)
+        self.assertEqual(answers,['ready']); self.assertFalse(thread.is_alive())
+        self.assertEqual(record['notice_origin']['birth_marker']['seq'],core.seq)
+
     def test_pre_reply_notes_processed_after_reply_remain_healthy(self):
         for owner in (False,True):
             for drained in (0,1,2,4,5):
                 with self.subTest(owner=owner,drained=drained):
-                    core = RepairCore(); app = pi.Pi(core); call = core.call; holder = {}
+                    core = RepairCore(); core.emit_spawn_marker = False; app = pi.Pi(core); call = core.call; holder = {}
                     def spawn(method,args):
                         result = call(method,args)
                         if method=='resource.spawn':

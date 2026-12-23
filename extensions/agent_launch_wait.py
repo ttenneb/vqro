@@ -142,6 +142,7 @@ class Launches:
         self.removals = collections.deque(maxlen=JOURNAL_LIMIT)
         self.notice_observations = collections.deque(maxlen=JOURNAL_LIMIT)
         self.notice_observation_floor = 0
+        self.notice_spawn_markers = collections.OrderedDict()
         self.work_generation = 0
         self.wake = threading.Event()
         self.snapshot_wake = threading.Event()
@@ -206,7 +207,10 @@ class Launches:
                 del manager
 
     def event(self, kind, data):
-        if kind not in ('resource', 'resource.removed', 'provider', 'entries', 'missed'):
+        if kind not in ('resource', 'resource.removed', 'provider', 'entries', 'missed', 'effect'):
+            return
+        if kind=='effect' and (data.get('method')!='resource.spawn' or data.get('outcome')!='observed'
+                or not isinstance(data.get('effect'),str) or not 0<len(data['effect'])<=4096):
             return
         if kind == 'entries' and not any(row.get('key', '').startswith(PREFIX) for row in data.get('changes', [])):
             return
@@ -214,6 +218,14 @@ class Launches:
         # durable cleanup stay on the worker, never the serial event thread.
         with self.changed:
             self.serial += 1
+            with self.ext.cache_lock:
+                core_epoch,core_seq = self.ext.epoch,getattr(self.ext,'seq',None)
+            if kind=='effect':
+                marker = {'epoch':core_epoch,'seq':core_seq}
+                prior = self.notice_spawn_markers.get(data['effect'])
+                self.notice_spawn_markers[data['effect']] = marker if prior in (None,marker) else False
+                self.notice_spawn_markers.move_to_end(data['effect'])
+                while len(self.notice_spawn_markers)>JOURNAL_LIMIT: self.notice_spawn_markers.popitem(last=False)
             observed = None
             if kind=='resource':
                 from agent_notice_repair import child_observation
@@ -222,6 +234,7 @@ class Launches:
                 rid = data.get('id')
                 observed = {'removed':rid} if isinstance(rid,str) and len(rid)<=4096 else {'unknown':True}
             if observed is not None:
+                observed.update(core_epoch=core_epoch,core_seq=core_seq)
                 if observed.get('unknown'): self.notice_observation_floor = self.serial
                 if len(self.notice_observations)==self.notice_observations.maxlen:
                     self.notice_observation_floor = max(self.notice_observation_floor,self.notice_observations[0][0])
@@ -251,6 +264,27 @@ class Launches:
                     if record.get('notice_origin'): observe_child(self,record)
             self.changed.notify_all()
         self.wake.set()
+
+    def await_notice_marker(self,record):
+        from agent_notice_continuity import birth_marker
+        from agent_notice_repair import _view_continuous
+        end = command_deadline(self.ext)-REPLY_MARGIN
+        with self.changed:
+            while True:
+                origin = record.get('notice_origin')
+                with self.ext.cache_lock:
+                    if not origin or not _view_continuous(self,record,origin) or origin['ticket_serial']<self.notice_observation_floor:
+                        raise VqroError('Original view is unavailable while waiting for Core spawn marker.','unavailable',
+                                       data={'outcome':'rejected','sent':False})
+                    marker = birth_marker(self,origin)
+                if marker is False:
+                    raise VqroError('Core spawn marker epoch/cut is unavailable.','unavailable',data={'outcome':'rejected','sent':False})
+                if marker is not None: return
+                left = end-time.monotonic()
+                if left<=0:
+                    raise VqroError('Core spawn marker not processed within this command deadline; never relaunch.','timeout',
+                                   data={'outcome':'rejected','sent':False})
+                self.changed.wait(left)  # effect listener signals; no polling/RPC/fresh/replay
 
     def wait_resource(self, predicate, *, timeout, deadline):
         """Observe publication in the SDK cache; never poll or replay an effect.
@@ -518,6 +552,9 @@ class Launches:
                 or record['ticket_serial'] < self.journal_floor):
             return 'unknown', None
         with self.ext.cache_lock:
+            if record.get('notice_origin'):
+                from agent_notice_continuity import birth_marker
+                if not isinstance(birth_marker(self,record['notice_origin']),dict): return 'unknown',None
             current = self.ext.resources.get(record['host']['id'], record['observed_host'])
             # A causal probe can prove absence after a recovered snapshot that
             # predates admission. Never resurrect it from the creation receipt.

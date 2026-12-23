@@ -14,7 +14,7 @@ from coordination_launch_notices import RECEIPTS
 
 class CoreBirthStamp(unittest.TestCase):
     def start(self,case='healthy',rid='r1'):
-        core = RepairCore(); app = pi.Pi(core); call = core.call
+        core = RepairCore(); core.emit_spawn_marker = False; app = pi.Pi(core); call = core.call
         def publications(method,args):
             result = call(method,args)
             if method=='resource.spawn':
@@ -30,6 +30,7 @@ class CoreBirthStamp(unittest.TestCase):
                 for row in (initial,stamped,final): sdk_event(core,'resource',row)
                 if case=='repeat':
                     sdk_event(core,'resource',initial); sdk_event(core,'resource',final)
+                core.publish_spawn_marker(result['effect'])  # actual Core order: stamps, then effect result
             return result
         core.call = publications
         with mock.patch('agent_launch_wait.SETUP_RESERVE',3600): launched = app.new({'account':'normal','notify_parent':True})

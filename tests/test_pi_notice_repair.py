@@ -16,6 +16,8 @@ class RepairCore(LaunchCore):
     def __init__(self):
         super().__init__()
         self.epoch = 'fixture-core'
+        self.seq = 0
+        self.emit_spawn_marker = True
         self.caller_record = dict.fromkeys(('principal','actor','initiator'),'p:parent')
         self.resources['r3'] = endpoint('r3','p:parent','r13')
         self.resources['r13'] = {'id':'r13','kind':'terminal','provider':'backend','instance':'backend',
@@ -34,7 +36,13 @@ class RepairCore(LaunchCore):
             child = next(row for row in self.resources.values() if row.get('host')==host and row.get('kind')=='agent')
             child.update(endpoint(child['id'],principal,host))
             result['resource'] = copy.deepcopy(self.resources[host])
+            if self.emit_spawn_marker: self.publish_spawn_marker(result['effect'])
         return result
+    def publish_spawn_marker(self,effect='e:actual-spawn'):
+        with self.cache_lock:
+            event = Extension._notification(self,'event',{'epoch':self.epoch,'seq':self.seq+1,'type':'effect',
+                'data':{'effect':effect,'method':'resource.spawn','outcome':'observed'}})
+        if event is not None: Extension._listen(self,self._agent_launches.event,event)
     def guarded_call(self,method,params,guard):
         # In-memory physical-write model: observer seam BEFORE guard; receiver
         # and receipt run AFTER guard release, just like the actual SDK writer.

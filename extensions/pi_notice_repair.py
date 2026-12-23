@@ -33,12 +33,18 @@ def repair(manager, args):
         if not record: refuse('Trusted original launch record is lost or evicted')
         origin = record.get('notice_origin')
         caller = (ext.caller() or {}).get('initiator')
-        if not origin or not continuous(manager,record,origin) or origin.get('invalid'):
+        if not origin:
             refuse('Retained launch provenance is missing, old or uncertain')
         if not isinstance(caller,str) or caller in ('','undeclared','owner-unset') or caller not in (origin['original_initiator'],ext.owner()):
             refuse('Only the original initiator or workspace owner may repair notices','forbidden')
         if record.get('callback_active') or record.get('stage')=='setting_up' or origin['repair'].get('busy'):
             refuse('Original setup or another repair callback is active','busy')
+        manager.await_notice_marker(record)
+        retained = manager.records.get(host) or manager.completed.get(host)
+        if retained is not record or record.get('callback_active') or record.get('stage')=='setting_up' or origin['repair'].get('busy'):
+            refuse('Original setup/record changed while waiting for the Core marker; inspect it','busy')
+        if not continuous(manager,record,origin):
+            refuse('Retained launch provenance is missing, old or uncertain')
         if origin['child'] is None: refuse('Finish this original host to observe its unique child before repair')
         origin['repair']['busy'] = True
     evidence = {'host':host,'agent':origin['child']['id'],'parent':copy.deepcopy(origin['parent']),
