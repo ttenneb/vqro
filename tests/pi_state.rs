@@ -26,6 +26,32 @@ fn entities(agent:&Agent,kind:&str)->Vec<Value> {String::from_utf8(agent.journal
 fn message(agent:&mut Agent,text:&str,reason:&str) {event(agent,json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":text}],"stopReason":reason}}));}
 
 #[test]
+fn command_reporting_deadline_retains_the_original_operation_and_cannot_erase_its_result() {
+    let mut a=make();
+    let epoch=a.facts("private","/private")["data"]["agent"]["epoch"].as_str().unwrap().to_string();
+    a.begin_command("compact","owned-command",&epoch);
+    assert_eq!(a.journal.entity("_control","owned-command").unwrap().1["phase"],"dispatched");
+    a.finish_command("other-command");
+    event(&mut a,json!({"type":"compaction_start","reason":"manual"}));
+    assert_eq!(a.journal.entity("_control","owned-command").unwrap().1["phase"],"running",
+        "unrelated cleanup cannot release the original reporting slot");
+    a.command_reporting_deadline("compact","owned-command",&epoch);
+    assert_eq!(a.journal.entity("_control","owned-command").unwrap().1["outcome"],"unknown");
+    assert_eq!(a.journal.entity("_control","owned-command").unwrap().1["reporting_deadline"],true);
+    a.control_result("owned-command",json!({"command":"compact","source_epoch":epoch,"native_success":true}));
+    let final_result=a.journal.entity("_control","owned-command").unwrap().1.clone();
+    a.command_reporting_deadline("compact","owned-command",&epoch);
+    assert_eq!(a.journal.entity("_control","owned-command").unwrap().1.clone(),final_result);
+    a.finish_command("owned-command");
+    assert_eq!(a.journal.entity("_control","owned-command").unwrap().1.clone(),final_result);
+    a.begin_command("compact","next-command",&epoch);
+    a.finish_command("next-command");
+    event(&mut a,json!({"type":"compaction_start","reason":"manual"}));
+    assert_eq!(a.journal.entity("_control","next-command").unwrap().1["phase"],"dispatched",
+        "exact cleanup removes pending progress without deleting its retained report");
+}
+
+#[test]
 fn settled_seam_is_once_per_observed_run_and_never_reconstructed() {
     let mut a=make();
     assert_eq!(a.facts("private","/private")["data"]["agent"]["caps"]["agent.settled"]["v"],0);
