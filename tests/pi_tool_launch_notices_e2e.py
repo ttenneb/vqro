@@ -21,6 +21,27 @@ class ToolNoticeProbe(base.Probe):
         file = self.root/'native-events.jsonl'
         return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
+    def launch_toasts(self, cursor, child, confirmed):
+        """Observe two distinct public notify events; never repeat a launch."""
+        found = {'id':child}
+        leading = child + ' started'
+        def ready(kind, data):
+            if kind != 'notify': return None
+            text = data.get('text', '')
+            captured = {key:data.get(key) for key in ('text','style','author')}
+            if text.partition(' · ')[0] == leading:
+                assert text.startswith(leading + ('' if confirmed else ' · setup unconfirmed')), data
+                assert data.get('style') == ('ok' if confirmed else 'warn'), data
+                assert 'finish notice' not in text and '[runtime ' not in text, data
+                found['plain_completion'] = captured
+            if text.startswith('Child ' + child + ' exists;') and 'finish notice armed but delivery is paused' in text:
+                assert data.get('style') == 'warn', data
+                found['paused_warning'] = captured
+            return dict(found) if 'plain_completion' in found and 'paused_warning' in found else None
+        _, observed = self.audit_error(cursor, 'observed', 'resource.spawn', ready=ready, timeout=15)
+        assert observed['plain_completion']['text'] != observed['paused_warning']['text'], observed
+        return observed
+
     def script(self, name, args):
         return self.command([str(self.args.vqro),'run',name,json.dumps(args)])
 
@@ -75,6 +96,8 @@ class ToolNoticeProbe(base.Probe):
         (self.root/'launch-command.sh').write_text(command)
         parent_reply = self.script('pi.new', {'runtime':'parent','account':'normal','cwd':str(self.root/'work')})
         parent = parent_reply['agent']
+        before = self.snapshot()
+        toast_cursor = {key:before[key] for key in ('epoch','seq')}
         self.script('agents.send', {'resource':parent,'mode':'start','text':'Run the private native bash launch fixture.'})
         self.wait(lambda:(self.root/'child-launch.exit').exists(), 'actual parent bash runs CLI child launch', timeout=55)
         assert (self.root/'unbound.exit').read_text() != '0'
@@ -98,6 +121,7 @@ class ToolNoticeProbe(base.Probe):
         assert 'finish notice armed but delivery is paused' in child_reply['notice'], child_reply
         if child_reply.get('setup_confirmed') is False:
             assert 'setup incomplete; finish notice armed' in child_reply['notice'], child_reply
+        toasts = self.launch_toasts(toast_cursor, child, child_reply.get('setup_confirmed') is True)
         context = json.loads((self.root/'tool-context.stdout').read_text())
         assert context['notice_binding']['state']=='bound' and context['notice_binding']['parent']['id']==parent, context
         original = self.resource(parent)['data']['agent']['tool_principal']
@@ -149,6 +173,7 @@ class ToolNoticeProbe(base.Probe):
             'no_general_grants_created':True,'observed_bridge_hosts':sorted(bridge_hosts),
             'child_finish_notice':child_reply['finish_notice'],'child_setup_confirmed':child_reply.get('setup_confirmed'),
             'child_launch_selection':child_reply['launch_selection'],'requested_model':child_args['model'],
+            'separate_toasts':toasts,
             'launch_delivery_paused':True,'owner_resumed_only_parent':scope,'delivery_gate_after_resume':'open',
             'child_system_prompt_setup_testing_free':True,'system_prompt_sha256':[row['system_prompt_sha256'] for row in child_prompts],
             'native_agents':3,'paid_or_network_model_calls':0,'local_provider_calls':5,

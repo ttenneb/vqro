@@ -22,7 +22,8 @@ class FixtureControls(unittest.TestCase):
             probe.args = SimpleNamespace(vqro=Path('/bin/false'),bin=root/'bin',pi_cli=root/'never-run.js')
             probe.hc = mock.Mock(return_value={'pid':os.getpid()})
             probe.start = probe.set = probe.wait = mock.Mock()
-            probe.snapshot = mock.Mock(return_value={'entries':{}})
+            probe.snapshot = mock.Mock(return_value={'entries':{},'epoch':'fixture','seq':0})
+            probe.launch_toasts = mock.Mock(return_value={'id':'child','plain_completion':{},'paused_warning':{}})
             probe.resource = mock.Mock(return_value={'data':{'agent':{'tool_principal':'fixture-principal'}}})
             timeline = []
             def resumed(): return any(name=='coord.scope' and args['action']=='resume' for name,args in timeline)
@@ -66,6 +67,33 @@ class FixtureControls(unittest.TestCase):
             prompts = [i for i,(name,_) in enumerate(timeline) if name=='agents.send']
             self.assertGreater(index,prompts[0])
             self.assertLess(index,prompts[1])
+
+    def test_public_toast_reader_requires_two_distinct_events(self):
+        for confirmed in (True,False):
+            with self.subTest(confirmed=confirmed):
+                probe = object.__new__(tool.ToolNoticeProbe)
+                completion = 'child started' + ('' if confirmed else ' · setup unconfirmed') + ' · child'
+                messages = [{'text':completion,'style':'ok' if confirmed else 'warn'},
+                            {'text':'Child child exists; finish notice armed but delivery is paused','style':'warn'}]
+                def audit(cursor,outcome,method,*,ready,timeout):
+                    self.assertEqual((cursor,outcome,method),({'epoch':'fixture','seq':1},'observed','resource.spawn'))
+                    self.assertIsNone(ready('notify',messages[0]))
+                    result = ready('notify',messages[1])
+                    self.assertIsNotNone(result)
+                    return {},result
+                probe.audit_error = audit
+                result = probe.launch_toasts({'epoch':'fixture','seq':1},'child',confirmed)
+                self.assertNotEqual(result['plain_completion']['text'],result['paused_warning']['text'])
+
+    def test_public_toast_reader_rejects_merged_or_wrong_style(self):
+        for text,style in (('child started · Child child exists; finish notice armed but delivery is paused','ok'),
+                           ('child started · child','warn')):
+            with self.subTest(text=text,style=style):
+                probe = object.__new__(tool.ToolNoticeProbe)
+                def audit(cursor,outcome,method,*,ready,timeout):
+                    return {},ready('notify',{'text':text,'style':style})
+                probe.audit_error = audit
+                with self.assertRaises(AssertionError): probe.launch_toasts({},'child',True)
 
     @unittest.skipUnless(shutil.which('node'),'Node needed for the private prompt helper')
     def test_provider_capture_uses_normalized_system_messages_and_sections(self):
