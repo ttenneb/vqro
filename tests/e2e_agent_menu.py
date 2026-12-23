@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,16 @@ PROVENANCE = probe_contract.PROVENANCE
 TAIL = 'R132-TAIL-65536'
 
 
+def wrapped_marker_visible(screen, marker):
+    """Keep actual cell text; join adjacent rows after trimming only panel gutters."""
+    return marker in ''.join(row.strip(' │┃') for row in screen.splitlines())
+
+
+def menu_options_visible(screen, labels):
+    """Require standalone bordered option rows, not values in the background gear."""
+    return all(re.search(r'[│┃][ \t]*' + re.escape(label) + r'[ \t]*[│┃]', screen) for label in labels)
+
+
 def native_boot(boots, children):
     """Same audit as the materialize proof; no dependency on that unmerged stream."""
     probes = [row for row in boots if row['argv'][-1] == '--version']
@@ -40,6 +51,20 @@ def native_boot(boots, children):
     assert any(argv[index:index + 2] == ['--mode', 'rpc'] for index in range(len(argv) - 1)), rpc[0]
     assert str(rpc[0]['pid']) in children, (rpc[0], children)
     return rpc[0], probes
+
+
+def product_manifest_guard(extensions):
+    """Fixture commands must never enter the staged/default product package."""
+    extensions = Path(extensions)
+    files = sorted((extensions / 'manifests').glob('*.json'))
+    if not any(path.name == 'agents.json' for path in files):
+        raise ValueError('staged agents manifest is missing')
+    for path in files:
+        if 'agents.fixture_' in json.dumps(json.loads(path.read_text())):
+            raise ValueError('private fixture command leaked into a product manifest')
+    if any((extensions / name).exists() for name in ('agent_menu_probe.py', 'agents-menu-probe.py')):
+        raise ValueError('private controller must remain outside installed extensions')
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
 
 def full_body():
@@ -82,6 +107,15 @@ def locate(screen, label):
     return matches[0]
 
 
+def locate_disclosure(screen, label):
+    x, y = locate(screen, label)
+    prefix = screen.splitlines()[y][:x]
+    markers = [index for index, value in enumerate(prefix) if value in ('▸', '▾')]
+    if len(markers) != 1:
+        raise ValueError('exactly one rendered disclosure caret before target required: ' + repr(label))
+    return markers[0], y
+
+
 def rows_in(rows):
     for row in rows:
         yield row
@@ -101,11 +135,21 @@ class MenuProof(E2E):
     def screen(self, target='ui'):
         return self.ui('capture-pane', '-p', '-t', target + ':0.0')
 
-    def frame(self, name, *texts, target='ui'):
+    def frame(self, name, *texts, target='ui', wrapped=()):
+        last_screen = None
         def rendered():
-            screen = self.screen(target)
-            return screen if all(text in screen for text in texts) else None
-        screen = self.wait(rendered, 'rendered ' + name, timeout=12)
+            nonlocal last_screen
+            last_screen = self.screen(target)
+            matches = all(text in last_screen for text in texts)
+            matches = matches and all(wrapped_marker_visible(last_screen, marker) for marker in wrapped)
+            return last_screen if matches else None
+        try:
+            screen = self.wait(rendered, 'rendered ' + name, timeout=12)
+        except AssertionError:
+            if last_screen is not None:
+                (self.root / (name + '-timeout.txt')).write_text(last_screen)
+            self.log.append({'capture_failed': name, 'target': target, 'last_frame': last_screen})
+            raise
         (self.root / (name + '.txt')).write_text(screen)
         (self.root / (name + '.ansi')).write_text(self.ui('capture-pane', '-p', '-e', '-N', '-t', target + ':0.0'))
         self.log.append({'capture': name, 'target': target, 'contains': texts})
@@ -123,10 +167,23 @@ class MenuProof(E2E):
         x, y = self.wait(unique_target, 'unique target ' + label)
         self.keys(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m', target=target, literal=True)
 
+    def open_disclosure(self, label, target='ui'):
+        def unique_target():
+            try:
+                return locate_disclosure(self.screen(target), label)
+            except ValueError:
+                return None
+        x, y = self.wait(unique_target, 'unique disclosure caret for ' + label)
+        self.keys(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m', target=target, literal=True)
+
     def open_command(self, name, target='ui'):
         self.keys('C-g', ':', target=target)
+        header = 'commands:' if target == 'opentui' else 'commands (type to filter)'
+        self.frame(target + '-palette-open-' + name, header, target=target)
+        title = next(row['title'] for row in self.call('command.list')['commands'] if row['name'] == name)
         self.keys(name, target=target, literal=True)
-        self.frame(target + '-palette-' + name, name, target=target)
+        # At40cols the command name leaves room for only a short declared-title prefix.
+        self.frame(target + '-palette-' + name, ' '.join(title.split()[:2]), target=target)
         self.keys('Enter', target=target)
 
     def guard_events(self):
@@ -141,6 +198,9 @@ class MenuProof(E2E):
         self.ui('set-option', '-g', 'status', 'off')
         for field in ('#{pid}', '#{pane_pid}'):
             self.tracked.append(identity(int(self.ui('display-message', '-p', '-t', name + ':0.0', field).strip())))
+        # Match E2E.ui_launch's rendered readiness barrier before any input;
+        # a freshly spawned pty can still echo keystrokes before the TUI starts.
+        self.frame(name + '-client-ready', 'vqro', self.rid, target=name)
 
     def boot(self):
         assert self.args.parent_net != os.readlink('/proc/self/ns/net'), 'private network namespace required'
@@ -156,6 +216,7 @@ class MenuProof(E2E):
         self.hc_process = identity(self.hc('server', 'start')['pid'])
         install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False,
             include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
+        self.log.append({'product_manifests_without_fixture_commands': product_manifest_guard(self.root / 'ext')})
         fixture = self.root / 'agents-menu-probe.py'
         shutil.copyfile(REPO / 'tests/fixtures/agent_menu_probe.py', fixture)
         profile = self.root / 'agent'
@@ -235,7 +296,9 @@ class MenuProof(E2E):
                 assert [option['value'] for option in tools['options']] == ['show', 'summary', 'hide']
                 before = self.snapshot()['entries']['layout/main']
                 self.click_label(tools['text'])
-                self.frame('rust-view-picker', 'show', 'summary', 'hide')
+                self.wait(lambda: menu_options_visible(self.screen(), ('Show', 'Summary', 'Hide')),
+                          'actual open View picker rows')
+                self.frame('rust-view-picker', 'Show', 'Summary', 'Hide')
                 self.keys('Home', 'Enter')
                 self.wait(lambda: self.snapshot()['entries'].get(VIEW_PANE + self.rid, {}).get('value', {}).get('tools') == 'show',
                           'actual public View pick')
@@ -246,13 +309,19 @@ class MenuProof(E2E):
     def capture_refusals(self):
         for slot, body in (('a', full_body()), ('b', 'R132B retained control record')):
             request = refusal_request(self.rid, body)
+            before = [row['delivery'] for row in self.effect('agents.fixture_record_status')['retained']]
             process = subprocess.run([str(self.args.vqro), 'run', '--json', 'agents.send', json.dumps(request)],
                 env=self.env, cwd=self.root / 'work', stdin=subprocess.DEVNULL,
                 capture_output=True, text=True, timeout=20)
             self.log.append({'live_api_refusal_capture': slot, 'code': process.returncode,
                              'stderr': process.stderr, 'request_sha256': hashlib.sha256(json.dumps(request).encode()).hexdigest()})
             assert process.returncode and not process.stdout.strip(), 'a real refusal, not an accepted send, is required'
-            value = {'provenance': PROVENANCE, 'request': request, 'error': json.loads(process.stderr)['error']}
+            after = [row['delivery'] for row in self.effect('agents.fixture_record_status')['retained']]
+            probe_contract.ledger_unchanged(before, after)
+            value = {'provenance': PROVENANCE, 'request': request, 'error': json.loads(process.stderr)['error'],
+                     'ledger_before': before, 'ledger_after': after}
+            self.log.append({'live_refusal_ledger_unchanged': True, 'before_count': len(before),
+                             'after_count': len(after), 'before': before, 'after': after})
             probe_contract.validate_capture(value)
             (self.root / ('captured-' + slot + '.json')).write_text(json.dumps(value, indent=2) + '\n')
             self.guard_events()
@@ -261,27 +330,39 @@ class MenuProof(E2E):
                              'provenance': PROVENANCE, 'native_runtime_rejection': False})
         return self.effect('agents.fixture_record_status')['replayed']
 
+    def focus_message_from_row(self, delivery, marker, target='ui'):
+        self.open_disclosure(marker, target=target)
+        self.frame(target + '-full-message-action-' + marker, marker, 'Full message…', target=target)
+        content = self.snapshot()['live']['agents-send-queue-' + self.rid]
+        actions = [row for row in rows_in(content['items'])
+                   if row.get('command') == 'agents.send_queue'
+                   and row.get('args', {}).get('delivery') == delivery]
+        assert len(actions) == 1, actions
+        action = actions[0]
+        assert action['text'] == 'Full message…', action
+        assert action['args']['resource'] == action['args']['selected_resource'] == self.rid, action
+        # Popup-returning commands belong to the real client's interaction, never a script invoke.
+        self.click_label(action['text'], target=target)
+        self.log.append({'focused_via_public_row_action': action})
+
     def message_proof(self, deliveries):
         self.ui('resize-window', '-t', 'ui', '-x', '80', '-y', '35')
         self.open_command('agents.send_queue')
         self.frame('rust-queue-two-failures', 'Clear failed', 'R132A')
-        # The already-open declared popup receives this real public command's
-        # live publication. No private popup/view mechanism or guessed row index.
-        result = self.effect('agents.send_queue', {'resource': self.rid, 'delivery': deliveries['a']})
-        assert result['client']['popup']['view'] == 'agents-send-queue-' + self.rid
-        self.log.append({'focused_via_public_command': {'resource': self.rid, 'delivery': deliveries['a']}})
+        self.focus_message_from_row(deliveries['a'], 'R132A')
         for width in (80, 40):
             self.ui('resize-window', '-t', 'ui', '-x', str(width), '-y', '35')
-            screen = self.frame(f'rust-{width}-focused-default', 'Dismiss', 'Details', 'R132A')
+            screen = self.frame(f'rust-{width}-focused-default', 'Dismiss', 'Details', 'R132A', 'options', 'changed')
             assert TAIL not in screen and 'ledger limit' not in screen
             assert sum(row.count('X') >= 20 for row in screen.splitlines()) <= 1, 'full body was visible before Details'
             content = self.snapshot()['live']['agents-send-queue-' + self.rid]
+            assert content['items'][1]['text'] == "The agent's send options changed. Choose again."
             details = next(row for row in content['items'] if row.get('text') == 'Details')
             assert details['expanded'] is False and details['children'][0]['text'] == full_body()
             assert not any(row.get('text', '').startswith('Clear failed') for row in rows_in(content['items']))
-        self.click_label('Details')
+        self.open_disclosure('Details')
         self.keys('End')
-        self.frame('rust-40-full-message-tail', TAIL)
+        self.frame('rust-40-full-message-tail', wrapped=(TAIL,))
         self.keys('Home')
         self.frame('rust-40-dismiss-target', 'Dismiss')
         content = self.snapshot()['live']['agents-send-queue-' + self.rid]

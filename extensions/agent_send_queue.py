@@ -510,7 +510,7 @@ class SendQueue:
                                           'Edit opens this row; sending again may duplicate an earlier attempt.'})
             elif not command and stage in ('recorded', 'dispatched', 'admitted', 'accepted', 'queued', 'running', 'unknown'):
                 detail.insert(1, {'type': 'text', 'style': 'dim', 'wrap': True,
-                                  'text': 'Waiting for delivery evidence.'})
+                                  'text': 'Waiting to confirm it arrived.'})
             if mode_words:
                 detail.append({'type': 'text', 'style': 'dim', 'text': mode_words['summary']})
             if choices:

@@ -96,7 +96,8 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertLess(items.index(group), next(i for i, row in enumerate(items) if row.get('type') == 'composer'))
         header, *children = group['children']
         rows = [row for row in children if row.get('type') == 'text']
-        self.assertTrue(any(row.get('id') == 'send-queue-clear' for row in children), 'base clients retain Clear failed')
+        self.assertFalse(any(row.get('id') == 'send-queue-clear' for row in children),
+                         'one failed row uses exact Dismiss; bulk Clear failed requires two eligible failures')
         self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
         self.assertEqual(header['detail'].strip(), 'Action')
         self.assertEqual(len(rows), 4, 'all still-local rows remain; a positive native handoff is history-only')
@@ -108,6 +109,10 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertRegex(row['columns'][2], r'^\d{2}:\d{2}$')
         self.assertEqual(rows[1]['columns'][0], 'Waiting')
         self.assertIn('Send again…', [action['text'] for action in rows[-1]['actions']])
+        dismiss = next(action for action in rows[-1]['actions'] if action['text'] == 'Dismiss')
+        self.assertEqual(dismiss['args']['states'], ['failed'])
+        self.assertEqual(dismiss['args']['selection'], [
+            {'delivery': record['delivery'], 'revision': self.agents.send_queue.revision(record)}])
         for row in rows:
             action = next((action for action in row['actions'] if action['text'] == 'Edit'), None)
             if action is None:

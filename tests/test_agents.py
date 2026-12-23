@@ -930,7 +930,11 @@ class AgentV0Tests(unittest.TestCase):
             self.core.resources[rid]['data']['agent']['queue'] = [{'mode': 'settle', 'preview': rid}]
             self.agents.event('resource', {'id': rid})
         self.command('bind', view='agents-list', resource='r8')
-        queue = next(row for row in self.agents.gear_panel(self.core.resources['r8'])['items'] if row.get('id') == 'queue')
+        items = self.agents.gear_panel(self.core.resources['r8'])['items']
+        delivery = next(row for row in items if row.get('id') == 'delivery-details')
+        self.assertFalse(delivery['expanded'])
+        self.assertFalse(any(row.get('id') == 'queue' for row in items))
+        queue = next(row for row in delivery['children'] if row.get('id') == 'queue')
         action = queue['menu'][0]
         context = {'view': 'agents-list', 'panel': 'agents-list', 'panel_view': 'agents-list',
                    'resource': 'r8', 'resource_kind': 'agent'}

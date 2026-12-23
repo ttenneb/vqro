@@ -1,5 +1,6 @@
 """Agent display policy shared by ordinary panes and Stack menus; no execution settings."""
 MODES = ('show', 'summary', 'hide')
+MODE_LABELS = {'show': 'Show', 'summary': 'Summary', 'hide': 'Hide'}
 KINDS = ('thinking', 'tools', 'system')
 # System remains a pane-local transcript filter, not a Stack profile axis.
 PROFILE_AXES = {axis: list(MODES) for axis in ('tools', 'thinking')}
@@ -17,9 +18,9 @@ def presentation_rows(values, axes, command, args, *, axis_arg='set'):
     Sender/summary filters remain pane-local; Stack-only settings follow this block.
     """
     order = list(KINDS) + [axis for axis in axes if axis not in KINDS]
-    return [{'text': f'{axis.capitalize()}: {values[axis]}', 'command': command,
+    return [{'text': f'{axis.capitalize()}: {MODE_LABELS.get(values[axis], values[axis])}', 'command': command,
              'args': dict(args, **{axis_arg: axis}),
-             'options': [{'label': mode, 'value': mode} for mode in axes[axis]]}
+             'options': [{'label': MODE_LABELS.get(mode, mode), 'value': mode} for mode in axes[axis]]}
             for axis in order if axis in axes]
 
 

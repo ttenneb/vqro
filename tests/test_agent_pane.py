@@ -1425,7 +1425,7 @@ class AgentPane(unittest.TestCase):
     def test_view_filters_in_the_gear_write_this_panes_settings_and_make_default_copies_them(self):
         self.feed(snapshot(CONVERSATION))
         toolbar = self.gear()
-        thinking = next(c for c in toolbar if c.get("text") == "Thinking: hide")
+        thinking = next(c for c in toolbar if c.get("text") == "Thinking: Hide")
         self.core.handlers["agents.view"](dict(thinking["args"], value="hide"))
         self.assertEqual(self.core.value("doc/agents/view/r2"), {"thinking": "hide",
                          "values": {"tools": "summary", "thinking": "hide"}})
@@ -1436,7 +1436,7 @@ class AgentPane(unittest.TestCase):
         self.agents.event("entries", {"changes": [{"key": "doc/agents/view/r2"}]})
         self.assertFalse(any(row.get('id') == 'th:m4' for row in self.core.live['agents-r2']['items']))
         self.assertIn(('message', 'm4'), self.agents.conversations['r2'].view.entities, 'Hide is not native retention loss')
-        self.assertIn("Thinking: hide", [r.get("text") for r in self.core.live["agents-pane-r2"]["items"]], "the open ⚙ follows")
+        self.assertIn("Thinking: Hide", [r.get("text") for r in self.core.live["agents-pane-r2"]["items"]], "the open ⚙ follows")
         self.core.handlers["agents.view"]({"resource": "r2", "set": "defaults"})
         self.assertEqual(self.core.value("doc/settings/agents")["view"]["thinking"], "hide")
         self.assertNotIn("hidden_senders", self.core.value("doc/settings/agents")["view"], "senders are per pane")
@@ -1503,7 +1503,7 @@ class AgentPane(unittest.TestCase):
         self.assertFalse(any(row.get('id') == 'gear' for row in items), 'one shared menu, no per-child settings row')
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
-        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
+        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: Hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'].capitalize(), "System: Show", "Senders: all",
                                                          "Summary…",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Message queue…", "Delivery details",

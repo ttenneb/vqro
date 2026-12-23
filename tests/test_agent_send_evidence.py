@@ -161,12 +161,16 @@ class SendEvidenceTests(unittest.TestCase):
                 self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
                 self.assertTrue(any(row.get('type') == 'composer' for row in bottom))
                 self.command('pane', resource='r2')
-                details = self.core.live['agents-pane-r2']['items']
+                items = self.core.live['agents-pane-r2']['items']
+                section = next(row for row in items if row.get('id') == 'delivery-details')
+                self.assertFalse(section['expanded'])
+                self.assertFalse(any(row.get('id', '').startswith('delivery-mode-') for row in items))
+                details = section['children']
                 for mode, descriptor in modes.items():
                     row = next(row for row in details if row.get('id') == 'delivery-mode-' + mode)
-                    from agent_wording import delivery_label, delivery_words
+                    from agent_wording import delivery_words
                     wording = delivery_words(mode, descriptor)
-                    self.assertEqual(row['text'], delivery_label(mode, descriptor))
+                    self.assertEqual(row['text'], wording['summary'])
                     self.assertNotIn('trigger=', row['text'])
                     self.assertFalse(row['expanded'])
                     self.assertIn('trigger=' + descriptor.get('point', 'unknown'), str(row['children']))

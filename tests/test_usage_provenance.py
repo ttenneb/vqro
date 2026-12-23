@@ -61,7 +61,10 @@ class PanelUsageTests(unittest.TestCase):
                     self.assertNotIn('Usage last observed', str(content))
                     self.core.handlers['agents.pane']({'resource': 'r2'})
                     options = self.core.live['agents-pane-r2']
-                    notes = [row for row in options['items'] if row.get('id') == 'usage-sample']
+                    section = next(row for row in options['items'] if row.get('id') == 'usage-details')
+                    self.assertFalse(section['expanded'])
+                    self.assertFalse(any(row.get('id') == 'usage-sample' for row in options['items']))
+                    notes = [row for row in section['children'] if row.get('id') == 'usage-sample']
                     self.assertEqual(len(notes), 1)
                     self.assertIn('source ' + usage.get('source', 'unknown'), str(notes[0]['children']))
                     self.assertIn('Usage is not an activity indicator.', str(notes[0]['children']))

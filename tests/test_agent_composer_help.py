@@ -58,7 +58,10 @@ class ComposerHelp(unittest.TestCase):
 
     def test_auto_help_explains_native_queue_and_steer_without_changing_the_placeholder(self):
         rows = self.agents.gear_panel(self.resource)['items']
-        help_row = next(row for row in rows if row.get('text') == agents.COMPOSER_AUTO_HELP)
+        delivery = next(row for row in rows if row.get('id') == 'delivery-details')
+        self.assertFalse(delivery['expanded'])
+        self.assertFalse(any(row.get('id') == 'auto-help' for row in rows))
+        help_row = next(row for row in delivery['children'] if row.get('text') == agents.COMPOSER_AUTO_HELP)
         self.assertEqual((help_row['type'], help_row['style']), ('text', 'dim'))
         self.assertTrue(help_row['wrap'])
         self.assertIn('Queue if available', help_row['text'])

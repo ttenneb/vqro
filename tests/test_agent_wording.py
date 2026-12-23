@@ -8,6 +8,16 @@ import agent_wording as words
 
 
 class WordingTests(unittest.TestCase):
+    def test_script_revision_refusal_is_send_options_changed_never_pi_busy(self):
+        message = 'agents.send: delivery modes changed; inspect the current declaration; nothing sent.'
+        record = {'stage': 'rejected', 'error': message, 'error_kind': 'invalid', 'error_outcome': 'rejected'}
+        wording = words.send_words(record, 'Pi')
+        self.assertEqual(wording['summary'], "The agent's send options changed. Choose again.")
+        self.assertIn(message, str(wording['technical']))
+        self.assertNotIn('busy', wording['summary'])
+        record.update(stage='unknown', error_outcome='indeterminate')
+        self.assertIn('could not be confirmed', words.send_words(record, 'Pi')['summary'])
+
     def test_queued_summary_reports_the_prior_ack_not_a_current_native_observation(self):
         generic = words.send_words({'stage': 'queued', 'mode': 'start'}, 'Pi')
         settle = words.send_words({'stage': 'queued', 'mode': 'settle'}, 'Pi')
@@ -195,7 +205,7 @@ class WordingTests(unittest.TestCase):
         for stage in ('recorded', 'dispatched'):
             queue.update(record, stage)
             self.assertFalse(queue.editable(record))
-            self.assertIn('Waiting for delivery evidence.',
+            self.assertIn('Waiting to confirm it arrived.',
                           [row.get('text', '') for row in queue.rows('agent', {})[0]['children']])
 
     def test_pending_command_does_not_acquire_message_delivery_guidance(self):
@@ -208,6 +218,7 @@ class WordingTests(unittest.TestCase):
         self.assertIn('compacting the conversation', str(row))
         self.assertFalse(any(action.get('command') == 'agents.send_edit' for action in row['actions']))
         self.assertNotIn('waiting for delivery evidence', str(row).lower())
+        self.assertNotIn('waiting to confirm it arrived', str(row).lower())
         self.assertNotIn('edit opens', str(row).lower())
 
     def test_diagnostics_are_control_safe_and_bounded(self):

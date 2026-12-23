@@ -13,9 +13,20 @@ PROVENANCE = 'API-refusal / local-record replay'
 REVISION_REFUSAL = ('agents.send: delivery modes changed; inspect the current declaration; nothing sent.')
 
 
+def ledger_unchanged(before, after):
+    for ids in (before, after):
+        if (not isinstance(ids, list) or len(ids) > 32
+                or any(not isinstance(value, str) or not 1 <= len(value) <= 128 for value in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError('bounded observed ledger identities required')
+    if set(before) != set(after):
+        raise ValueError('live refusal changed the ledger; do not insert a replayed row')
+
+
 def validate_capture(value):
     if not isinstance(value, dict) or value.get('provenance') != PROVENANCE:
         raise ValueError('explicit replay provenance required')
+    ledger_unchanged(value.get('ledger_before'), value.get('ledger_after'))
     request, error = value.get('request'), value.get('error')
     if not isinstance(request, dict) or not isinstance(error, dict):
         raise ValueError('actual request and structured refusal required')
@@ -88,6 +99,7 @@ def main():
             evidence = {'slot': slot, 'resource': resource['id'], 'delivery': record['delivery'],
                         'revision': controller.send_queue.revision(record), 'provenance': PROVENANCE,
                         'capture_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                        'live_ledger_before': capture['ledger_before'], 'live_ledger_after': capture['ledger_after'],
                         'native_runtime_rejection': False, 'native_send_executed': False}
             with (root / 'record-replays.jsonl').open('a') as output:
                 output.write(json.dumps(evidence) + '\n')

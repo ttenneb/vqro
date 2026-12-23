@@ -40,6 +40,12 @@ class ViewMenu(unittest.TestCase):
             self.assertEqual([option['value'] for option in row['options']], PROFILE_AXES[row['args']['set']])
         self.assertEqual([option['value'] for option in pickers[1]['options']], ['summary', 'show'])
         self.assertEqual([option['value'] for option in relevant[1]['options']], ['show', 'summary', 'hide'])
+        self.assertEqual([option['label'] for option in pickers[1]['options']], ['Summary', 'Show'])
+        self.assertEqual([option['label'] for option in relevant[1]['options']], ['Show', 'Summary', 'Hide'])
+        self.assertEqual([row['text'] for row in relevant], ['Thinking: Hide', 'Tools: Summary'])
+        system = next(row for row in agent_rows if row.get('args', {}).get('set') == 'system')
+        self.assertEqual(system['text'], 'System: Summary')
+        self.assertEqual([option['value'] for option in system['options']], ['show', 'summary', 'hide'])
         self.assertTrue(all('expect' in row['args'] and 'context' in row['args'] for row in pickers))
         self.assertEqual(stack_rows[-1]['command'], 'collections.settings')
 
@@ -80,6 +86,33 @@ class QueueUI(unittest.TestCase):
         self.assertFalse(any('ledger limit' in row.get('text', '') for row in content['items']))
         technical = next(row for row in delivery['children'] if row.get('text') == 'Technical details')
         self.assertTrue(any('ledger limit' in row.get('text', '') for row in technical['children']))
+
+    def test_delivery_section_preserves_summaries_and_exact_technical_for_every_state(self):
+        from agent_wording import delivery_words
+        modes = {'start': {'busy': 'reject'},
+                 'boundary': {'point': 'tool_boundary', 'idle': 'reject'},
+                 'settle': {'point': 'would_stop', 'idle': 'start'}, 'admit': {}}
+        self.agents.conversations = {}
+        self.agents.has_settings = lambda resource: False
+        self.agents.can_stop = lambda resource: False
+        self.agents.modes = lambda resource: modes
+        for state in ('idle', 'running', 'unknown'):
+            with self.subTest(state=state):
+                self.resource['data']['agent'] = {'state': state}
+                items = self.agents.gear_panel(self.resource)['items']
+                section = next(row for row in items if row.get('id') == 'delivery-details')
+                self.assertFalse(section['expanded'])
+                for mode, descriptor in modes.items():
+                    row = next(row for row in section['children'] if row.get('id') == 'delivery-mode-' + mode)
+                    expected = delivery_words(mode, descriptor)
+                    self.assertEqual(row['text'], expected['summary'])
+                    self.assertFalse(row['expanded'])
+                    self.assertNotIn('trigger=', row['text'])
+                    self.assertFalse(row['children'][0]['expanded'])
+                    self.assertEqual(row['children'][0]['children'], expected['technical'])
+                    self.assertIn('trigger=' + descriptor.get('point', 'unknown'), str(row['children']))
+                    self.assertIn('idle=' + descriptor.get('idle', 'unknown'), str(row['children']))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_single_failure_popup_has_full_message_only_behind_details(self):
         message = 'a' * (64 * 1024 - 4) + 'TAIL'
