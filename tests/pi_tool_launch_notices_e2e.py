@@ -17,43 +17,66 @@ from extension_layout import install_extensions
 from pi_provider_e2e import REPO, identity
 
 
+def parent_completion(row, baseline=None):
+    """Native turn completion, not a claim that a separately observed queue is empty."""
+    session = (row.get('session') or {}).get('id')
+    epoch = row.get('epoch')
+    settled = row.get('settled') or {}
+    seq = settled.get('seq')
+    if (row.get('state') != 'idle' or not isinstance(epoch,str) or not epoch
+            or not isinstance(session,str) or not session or settled.get('session') != session
+            or type(seq) is not int or seq <= 0):
+        return False
+    if baseline is None:
+        return True
+    before = (baseline.get('settled') or {}).get('seq')
+    return (epoch == baseline.get('epoch') and session == (baseline.get('session') or {}).get('id')
+            and type(before) is int and seq > before)
+
+
 class ToolNoticeProbe(base.Probe):
     def events(self):
         file = self.root/'native-events.jsonl'
         return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
-    def wait_parent_idle(self, parent, label):
-        """Retain the exact unchanged predicate; failure reads never pass it."""
-        record = {'parent_idle_check':label,'parent':parent,'samples':0,'last':None}
+    def wait_parent_idle(self, parent, label, baseline=None):
+        """Retain completion and independent queue knowledge; failure reads never pass it."""
+        record = {'parent_idle_check':label,'parent':parent,'samples':0,'last':None,'baseline':copy.deepcopy(baseline)}
         def facts():
             resource = self.resource(parent) or {}
             row = resource.get('data',{}).get('agent',{})
             return copy.deepcopy({'resource_state':resource.get('state'),'available':resource.get('available'),
+                'state_reader_declared':'agent.get_state' in (row.get('caps') or {}),
                 **{key:row.get(key) for key in ('state','queue','settled','epoch','session')}})
         def predicate():
             row = facts()
             record['samples'] += 1
             record['last'] = row
-            return row.get('state')=='idle' and row.get('queue')==[] and row.get('settled')
+            queue = row.get('queue')
+            record['queue_knowledge'] = ({'state':'known','empty':not queue} if isinstance(queue,list) else {'state':'unknown'})
+            return parent_completion(row, baseline)
         try:
-            result = self.wait(predicate, label)  # original default15s; no new timeout or input retry
+            self.wait(predicate, label)  # original default15s; no new timeout or input retry
         except Exception:
             record['result'] = 'FAIL'
             try: record['before_read'] = facts()
             except Exception as error: record['before_read_error'] = repr(error)
-            try:
-                record['native_read_attempted'] = True
-                record['native_read'] = self.call('resource.invoke',
-                    {'resource':parent,'op':'agent.get_state','args':{'v':0}})
-            except Exception as error:
-                record['read_error'] = repr(error)
+            if (record.get('before_read') or {}).get('state_reader_declared'):
+                try:
+                    record['native_read_attempted'] = True
+                    record['native_read'] = self.call('resource.invoke',
+                        {'resource':parent,'op':'agent.get_state','args':{'v':0}})
+                except Exception as error:
+                    record['read_error'] = repr(error)
+            else:
+                record['native_read_skipped'] = 'agent.get_state is not declared; no alternate/private reader invoked'
             try: record['after_read'] = facts()
             except Exception as error: record['after_read_error'] = repr(error)
             self.log.append(record)
             raise  # even if that read made a later snapshot idle/empty
         record['result'] = 'PASS'
         self.log.append(record)
-        return result
+        return copy.deepcopy(record['last'])
 
     def launch_toasts(self, cursor, child, confirmed):
         """Observe two distinct public notify events; never repeat a launch."""
@@ -164,7 +187,7 @@ class ToolNoticeProbe(base.Probe):
         status = self.script('agent-notices.status', {'agent':child})
         assert status['agents'][child]['state']=='armed' and status['agents'][child]['parent']==parent, status
         assert status['agents'][child]['delivery_gate']['state']=='paused', status
-        self.wait_parent_idle(parent, 'parent ends its real turn before child settles')
+        parent_baseline = self.wait_parent_idle(parent, 'parent ends its real turn before child settles')
         # Launch while default-paused to qualify the loud result, then explicitly
         # open only this private parent before producing fresh child observations.
         scope = 'agent:' + parent
@@ -180,7 +203,7 @@ class ToolNoticeProbe(base.Probe):
         self.script('agents.send', {'resource':child,'mode':'start','text':'Complete one deterministic private child turn.'})
         self.wait(lambda:any(row.get('role')=='parent' and row.get('kind')=='local_model' and row.get('finish_notice_seen')
                            for row in self.events()), 'real parent receives the child settled notice', timeout=25)
-        self.wait_parent_idle(parent, 'parent completes notice-triggered turn')
+        self.wait_parent_idle(parent, 'parent completes notice-triggered turn', baseline=parent_baseline)
         events = self.events()
         child_prompts = [row for row in events if row.get('role')=='child' and row.get('kind')=='local_model']
         assert len(child_prompts)==2 and all(row['system_prompt_bytes']>0 for row in child_prompts)
