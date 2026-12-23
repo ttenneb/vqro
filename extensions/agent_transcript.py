@@ -1407,11 +1407,13 @@ def oversized_status_item(value, agent):
     native = value.get('native') if isinstance(value.get('native'), dict) else {}
     count = native.get('count') if type(native.get('count')) is int and native['count'] > 0 else 1
     noun = 'record' if count == 1 else 'records'
+    short = (f'{count} large {noun}' if count < 100 else
+             f'{count} large recs' if count <= 999 else 'Many large recs')
     detail = f"Native record: {native.get('bytes', '?')} bytes; limit {native.get('limit', '?')} bytes. "
     detail += 'Type: ' + plain(str(native.get('record_type') or 'unknown'))[:64] + '. '
     detail += 'This record was not fully retained here; later metadata may be unknown. No input was replayed.'
     return {'id': f'agents:{agent}:oversized-record', 'text': f'{count} large {noun} · Details',
-            'short': '⚠ Large record', 'style': 'warn', 'display_hint': 'status',
+            'short': short, 'style': 'warn', 'display_hint': 'status',
             'children': [{'type': 'text', 'text': detail, 'style': 'dim', 'wrap': True}], 'expanded': False}
 
 

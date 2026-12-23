@@ -35,6 +35,28 @@ class OversizedPiNotice(unittest.TestCase):
         self.assertIn('full output in Pi', group_row([('t7', value)])['children'][1]['columns'][-1])
         self.assertIn('Kept beginning', str(row.get('children')))
 
+    def test_short_size_status_preserves_the_actual_record_count(self):
+        from agent_transcript import oversized_status_item
+        item = oversized_status_item({'native': {'count': 7}}, 'r2')
+        self.assertEqual(item['short'], '7 large records')
+        self.assertLessEqual(len(item['short']), 16)
+
+    def test_short_size_status_count_boundaries_fit_the_public_limit(self):
+        from agent_transcript import oversized_status_item
+        for count, expected in ((1, '1 large record'), (2, '2 large records'), (7, '7 large records'),
+                                (99, '99 large records'), (100, '100 large recs'), (999, '999 large recs'),
+                                (1000, 'Many large recs'), (2**64 - 1, 'Many large recs')):
+            with self.subTest(count=count):
+                item = oversized_status_item({'native': {'count': count}}, 'r2')
+                self.assertEqual(item['short'], expected)
+                self.assertLessEqual(len(item['short']), 16)
+                noun = 'record' if count == 1 else 'records'
+                self.assertEqual(item['text'], f'{count} large {noun} · Details')
+        for count in (None, True, 0, -1, 1.5, '7'):
+            with self.subTest(invalid=count):
+                item = oversized_status_item({'native': {'count': count}}, 'r2')
+                self.assertEqual(item['short'], '1 large record')
+
     def test_size_notice_is_one_top_status_item_with_collapsed_dim_details(self):
         resource = {'id': 'r2', 'kind': 'agent', 'name': 'Pi', 'data': {'agent': {'v': 0, 'state': 'idle'}}}
         names = Names({'r2': resource}, 'r2', 'owner')
