@@ -5,15 +5,17 @@ const record = {id:'b',label:'B',provider:'fake-base',native_provider:'vqro-acco
 const session = '01234567-89ab-4cde-8fab-0123456789ab';
 const physical = {id:'custom',provider:record.provider,api:'fake-api',headers:{custom:'retained'}};
 const nativeOAuth = {login:()=>{throw Error('no login')},refresh:()=>{throw Error('no refresh')}};
-function fixture({raw=JSON.stringify(record),login=false,configured=true,model=physical,notifyFails=false,restoreThinking=true}={}) {
-  const handlers={},commands={},providers=new Map();const notices=[];let stops=0;let selections=0;let idle=true;let pending=false;
-  let thinking='high';
+function fixture({raw=JSON.stringify(record),login=false,configured=true,configuredAfterMs=null,model=physical,notifyFails=false,restoreThinking=true}={}) {
+  const handlers={},commands={},providers=new Map();const notices=[];let stops=0;let selections=0;let attempts=0;let authReads=0;let idle=true;let pending=false;
+  let thinking='high';let authReady=configured && configuredAfterMs===null;
+  if(configured && configuredAfterMs!==null)setTimeout(()=>{authReady=true},configuredAfterMs);
   providers.set(record.provider,{id:record.provider,auth:{oauth:nativeOAuth},getModels:()=>[physical],
     stream:()=>{throw Error('no model calls')},streamSimple:()=>{throw Error('no model calls')}});
   const context={model,ui:{notify:(message)=>{if(notifyFails)throw Error('broken UI');notices.push(message)}},
     shutdown:()=>{stops++},isIdle:()=>idle,hasPendingMessages:()=>pending,
     sessionManager:{getSessionId:()=>session,getSessionFile:()=>'/synthetic/native-history.jsonl',buildSessionContext:()=>({model:{modelId:physical.id}})},
     modelRegistry:{getProvider:id=>providers.get(id),refresh:async options=>assert.equal(options.allowNetwork,false),
+      hasConfiguredAuth:model=>{authReads++;assert.equal(model.provider,record.native_provider);return authReady},
       getModelOfType:(_type,id,modelId)=>providers.get(id)?.getModels().find(row=>row.id===modelId)}};
   const pi={registerFlag:()=>{},getFlag:name=>name==='vqro-account'?(raw === null ? undefined : raw):login,
     getSettings:()=>({defaultModel:physical.id}),on:(event,callback)=>{handlers[event]=callback},
@@ -21,9 +23,9 @@ function fixture({raw=JSON.stringify(record),login=false,configured=true,model=p
     getThinkingLevel:()=>thinking,setThinkingLevel:value=>{if(restoreThinking)thinking=value},
     // Pi1.5.2 applies the shared/per-model default during model selection,
     // before falling back to the old current thinking level.
-    setModel:async model=>{if(!configured)return false;selections++;context.model=model;thinking='medium';return true}};
+    setModel:async model=>{attempts++;if(!authReady)return false;selections++;context.model=model;thinking='medium';return true}};
   extension(pi);
-  return {context,handlers,commands,providers,notices,get thinking(){return thinking},get stops(){return stops},get selections(){return selections},setIdle:value=>{idle=value},setPending:value=>{pending=value}};
+  return {context,handlers,commands,providers,notices,get thinking(){return thinking},get stops(){return stops},get selections(){return selections},get attempts(){return attempts},get authReads(){return authReads},setIdle:value=>{idle=value},setPending:value=>{pending=value}};
 }
 // An earlier configured extension may submit from its session_start before
 // our initializer. A declared alias must fence input even before metadata parses.
@@ -93,4 +95,18 @@ assert.equal(restart.handlers.input({},restart.context).action,'handled','quiesc
 await restartCommand.handler(JSON.stringify(restartRequest),restart.context);assert.equal(restart.stops,1,'one native shutdown request');
 assert.throws(()=>accountMetadata(JSON.stringify({...record,secret:'never allowed'})));
 assert.throws(()=>accountMetadata(JSON.stringify({...record,label:'\ud800'})));
-console.log('PASS native account extension API fakes: alias startup, no-auth failure, broken UI, login-only, virtual unavailable, restored metadata, input fence, quiescent exact-session shutdown, strict metadata');
+// Native refresh may resolve before its configured-auth snapshot is published.
+// A timer, not elapsed-time guessing, flips the public bit after startup begins.
+const delayedAuth=fixture({configuredAfterMs:25});
+const delayedStart=delayedAuth.handlers.session_start({},delayedAuth.context);
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.equal(delayedAuth.handlers.input({},delayedAuth.context).action,'handled','input stays fenced while native auth is not ready');
+assert.equal(delayedAuth.attempts,0,'do not attempt model selection against a false native auth snapshot');
+await delayedStart;
+assert.equal(delayedAuth.stops,0,'late native auth publication must not be mistaken for missing sign-in');
+assert.equal(delayedAuth.context.model.provider,record.native_provider);
+assert.equal(delayedAuth.attempts,1,'exactly one native model selection, never a selection retry');
+assert.equal(delayedAuth.selections,1);assert.equal(delayedAuth.thinking,'high');
+assert.ok(delayedAuth.authReads>1,'wait only on the public native auth snapshot');
+assert.equal(delayedAuth.handlers.input({},delayedAuth.context).action,'continue');
+console.log('PASS native account extension API fakes: alias startup, delayed auth readiness, no-auth failure, broken UI, login-only, virtual unavailable, restored metadata, input fence, quiescent exact-session shutdown, strict metadata');
