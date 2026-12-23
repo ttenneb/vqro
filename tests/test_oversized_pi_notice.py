@@ -112,6 +112,11 @@ class RecordPlacement(unittest.TestCase):
         value = {'title': 'read', 'status': 'unknown', 'content': [{'type': 'text', 'text': 'Kept output'}],
                  'native': {'record_bytes': 1153433}, 'incomplete': ['content']}
         group = group_row([('large', value)])
+        time_column = group['child_table']['columns'][4]
+        self.assertNotIn('width', time_column)
+        self.assertEqual(time_column['min_width'], 5)
+        self.assertNotIn('priority', time_column)
+        self.assertEqual(group['child_table']['columns'][2]['min_width'], 16)
         popup = tools_table([('large', value)], 'Tool Use')
         for column in (group['child_table']['columns'][-1], next(c for c in popup['columns'] if c['label'] == 'Output')):
             self.assertNotIn('width', column)

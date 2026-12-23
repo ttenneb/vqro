@@ -1100,7 +1100,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
 
 ACTIVITY_COLUMNS = [{"width": 7, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
                     {"width": "fill", "min_width": 16, "sortable": True}, {"width": 12, "priority": 3, "sortable": True},
-                    {"width": 15, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
+                    {"min_width": 5, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
                     {"min_width": 6, "align": "right", "priority": 4, "sortable": True}]
 
 # The conversation panel's column layout: only rows carrying `columns` (tool lines) use it; no header (no labels).

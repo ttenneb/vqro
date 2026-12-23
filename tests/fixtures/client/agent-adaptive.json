@@ -107,7 +107,7 @@
             "sortable": true
           },
           {
-            "width": 15,
+            "min_width": 5,
             "sortable": true
           },
           {
