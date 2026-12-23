@@ -882,10 +882,10 @@ class Upgrade:
         publisher = None
         root_panel = {'kind': 'panel', 'title': 'Composed tail proof', 'follow': True,
             'requires': ['embedded_views'], 'items': [
-                {'type': 'view', 'view': names[1], 'readonly': True},
+                {'type': 'view', 'view': names[1], 'readonly': True, 'text': 'Earlier output unavailable'},
                 {'id': 'queue', 'text': 'Queue', 'pin': 'bottom', 'expanded': True,
-                 'children': [{'type': 'view', 'view': names[2], 'readonly': True}]},
-                {'id': 'compose', 'type': 'composer', 'placeholder': 'Message', 'command': 'example.send',
+                 'children': [{'type': 'view', 'view': names[2], 'readonly': True, 'text': 'Queue unavailable'}]},
+                {'id': 'compose', 'type': 'composer', 'text': 'Message', 'placeholder': 'Message', 'command': 'example.send',
                  'pin': 'bottom', 'essential': True}]}
         history = [{'id': f'old-{i}', 'text': f'Earlier retained row {i}'} for i in range(2100)]
         history.append({'id': 'latest', 'text': 'NEWEST REPLY'})

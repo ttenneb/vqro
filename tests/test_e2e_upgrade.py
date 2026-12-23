@@ -103,11 +103,17 @@ class UpgradeTests(unittest.TestCase):
                 fixture.env, fixture.tools = {'VQRO_SOCKET': '/private/fixture.sock'}, {'tmux': '/unused/tmux'}
                 entries, live, operations, widths = {}, {}, [], []
                 fixture.snapshot = lambda: {'entries': copy.deepcopy(entries), 'live': copy.deepcopy(live)}
+                def validate_items(items):
+                    for row in items:
+                        self.assertIsInstance(row.get('text'), str, 'core requires text even on view references and composers')
+                        validate_items(row.get('children', []))
                 def apply(ops):
                     operations.append(copy.deepcopy(ops))
                     for op in ops:
                         self.assertIn(op['op'], ('set', 'delete'))
-                        if op['op'] == 'set': entries[op['key']] = {'value': copy.deepcopy(op['value'])}
+                        if op['op'] == 'set':
+                            if op['key'].startswith('view/'): validate_items(op['value'].get('items', []))
+                            entries[op['key']] = {'value': copy.deepcopy(op['value'])}
                         else: entries.pop(op['key'], None)
                     for key, entry in entries.items():
                         if key.startswith('layout/'): self.assertIn('view/' + entry['value']['view'], entries)
@@ -117,7 +123,9 @@ class UpgradeTests(unittest.TestCase):
                     self.assertEqual(method, 'view.publish')
                     self.assertIn('view/' + params['view'], entries)
                     if params['content'] is None: live.pop(params['view'], None)
-                    else: live[params['view']] = copy.deepcopy(params['content'])
+                    else:
+                        validate_items(params['content'].get('items', []))
+                        live[params['view']] = copy.deepcopy(params['content'])
                 publisher.call.side_effect = publish
                 text = 'NEWEST REPLY\n' + '\n'.join(f'Queued {i}' for i in range(1, 6)) + '\nMessage'
                 def screen():
