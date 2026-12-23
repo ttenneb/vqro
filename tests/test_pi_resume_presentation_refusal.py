@@ -42,7 +42,8 @@ class PresentationRefusal(unittest.TestCase):
         frontend.initialize_request_route=lambda _rid:{'confirmed':True}
         frontend.terminal=lambda _host:{}
         with patch('pi.launch',agent_launch.launch),patch('agent_launch_wait.install',return_value=ObservedLaunch(core)), \
-                patch('agent_notices_setup.finish_launch',return_value={}):
+                patch('agent_notices_setup.finish_launch',return_value={
+                    'notices':{'state':'not set up','reason':'fixture: no launch attestation'}}):
             return frontend.resume({'_claim':token})
 
     def assert_disclosed(self, core, result):
