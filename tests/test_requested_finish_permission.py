@@ -98,6 +98,26 @@ class RequestedFinishPermission(unittest.TestCase):
         self.engine.launch_notices.sweep()
         self.assertIsNone(self.engine._eligibility(record,self.engine.policy()))
 
+    def test_raw_foreign_and_malformed_requests_cannot_create_permission(self):
+        witness = self.base.command('notice.parent',{})
+        request = {key:witness[key] for key in ('parent','pin')}
+        for principal,author in (('p:child','client:boot:child'),('p:other','client:boot:other'),('p:owner','client:owner')):
+            with self.subTest(principal=principal), self.assertRaises(fixture.fixture.PolicyError):
+                self.base.command('notice.launch',self.base.fresh(child='r2',spawn='r10',effect='e:spawn',requested_finish=request),principal,author)
+        for value in (True,None,{'parent':witness['parent']},dict(request,untrusted=True)):
+            with self.subTest(value=value), self.assertRaises(fixture.fixture.PolicyError):
+                self.base.launch(requested_finish=value)
+        self.assertFalse(self.engine.launch_notices.requested_pairs)
+
+    def test_other_verified_launcher_is_not_pi_new_consent(self):
+        self.base.clients.append({'actual_author':'client:codex','actor':'extension:codex','author':'ext:codex'})
+        witness = self.base.command('notice.parent',{})
+        args = self.base.fresh(child='r2',spawn='r10',effect='e:spawn',requested_finish={key:witness[key] for key in ('parent','pin')})
+        with self.assertRaises(fixture.fixture.PolicyError):
+            self.base.service.handle('command.invoke',{'name':'coordination.notice.launch','args':args,
+                'principal':'p:lead','actor':'extension:codex','initiator':'p:lead','author':'client:codex','caller':'client:codex'})
+        self.assertFalse(self.engine.launch_notices.requested_pairs)
+
     def test_forged_content_cannot_use_the_pair_gate(self):
         sent = self.notice(self.requested())
         record = self.engine.get(sent['delivery'])

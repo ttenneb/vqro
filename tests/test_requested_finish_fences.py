@@ -130,6 +130,55 @@ class RequestedFinishFences(unittest.TestCase):
         work = Working(self.engine); work.put('message/earlier',earlier); work.commit()
         self.assertTrue(self.engine._rpc_admitted(record))
 
+    def test_cached_registration_never_recreates_executable_permission(self):
+        witness = self.base.command('notice.parent',{})
+        args = self.base.fresh(child='r2',spawn='r10',effect='e:spawn',requested_finish={key:witness[key] for key in ('parent','pin')})
+        registered = self.base.command('notice.launch',args)
+        self.assertIn(registered['receipt'],self.engine.launch_notices.requested_pairs)
+        self.engine._fence_notice_pairs(['r1'])
+        self.base.command('notice.launch',args)  # cached successful write is observation, not activation
+        self.assertNotIn(registered['receipt'],self.engine.launch_notices.requested_pairs)
+
+    def test_manager_restart_does_not_reconstitute_from_request_audit(self):
+        from test_coordination_service import CoordinationService
+        registered,record = self.queued()
+        self.assertIn(registered['receipt'],self.engine.launch_notices.requested_pairs)
+        restarted = CoordinationService(self.base.ext)
+        self.assertFalse(restarted.engine.launch_notices.requested_pairs)
+        self.assertFalse(restarted.engine._rpc_admitted(record))
+        # This fake does not publish a managed-owner replacement to the old
+        # object's cached store. Model its explicit owner-loss cut separately.
+        self.engine.fence()
+        self.assertFalse(self.engine._rpc_admitted(record))
+
+    def test_relation_retirement_does_not_adopt_old_consent(self):
+        registered,record = self.queued()
+        self.engine.launch_notices.departure('r2','closed')
+        before = self.base.ext.resources.pop('r2')
+        self.engine.launch_notices.sweep()
+        self.assertNotIn(registered['receipt'],self.engine.launch_notices.requested_pairs)
+        self.base.ext.resources['r2'] = before
+        self.assertFalse(self.engine._rpc_admitted(record))
+
+    def test_permission_details_are_not_projected_to_unrelated_callers(self):
+        self.queued()
+        for principal in ('p:owner','p:lead','p:other'):
+            rows = self.base.command('notice.list',{'children':['r2']},principal,'client:other')['receipts']
+            self.assertEqual(len(rows),1)
+            self.assertNotIn('requested_finish',rows[0])
+            self.assertEqual('notice_permission' in rows[0],principal!='p:other')
+
+    def test_pull_cut_and_owner_resume_never_recreate_pair_authority(self):
+        _,record = self.queued()
+        self.assertEqual(self.engine._eligibility(record,self.engine.policy(),at='idle'),'paused')
+        self.case.pause()
+        preview = self.engine.scope_preview('agent:r1')
+        self.base.command('scope',self.base.fresh(action='resume',scope='agent:r1',expect=preview['expect']),'p:owner')
+        self.assertFalse(self.engine.launch_notices.requested_pairs)
+        self.case.pause()
+        self.assertFalse(self.engine._rpc_admitted(record))
+        self.assertFalse(self.case.effects())
+
     def test_all_twelve_previous_permit_revocations_use_shared_close(self):
         path = Path(__file__).resolve().parents[1]/'extensions/coordination_engine.py'
         tree = ast.parse(path.read_text())
@@ -146,6 +195,17 @@ class RequestedFinishFences(unittest.TestCase):
         self.assertEqual(len(close_sites),12)
         for name in ('fence','_remember_refusal','scope','claim_one','_finish_attempt','_external','control','handover','lifecycle_sweep'):
             self.assertIn(name,close_sites)
+        # Execute the exact call expressions at all twelve old revocation
+        # sites with an affected parent; static route coverage is not a claim
+        # that every injected I/O failure handler was run end-to-end.
+        calls = [node for node in ast.walk(tree) if isinstance(node,ast.Call) and ast.unparse(node.func)=='self._close_admission']
+        for index,node in enumerate(calls):
+            with self.subTest(close_site=index):
+                self.setUp(); _,record = self.queued()
+                frame = {'self':self.engine,'targets':['r1'],'gates':['r1'],'record':record,
+                         'agent':'r1','source':{'agent':'r1'}}
+                eval(compile(ast.Expression(node),str(path),'eval'),frame)
+                self.assertFalse(self.engine._rpc_admitted(record))
         for targets in (None,['r1'],['r2'],['r11']):
             with self.subTest(targets=targets):
                 self.setUp(); _,record = self.queued()

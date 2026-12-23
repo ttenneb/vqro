@@ -34,6 +34,13 @@ class RequestedFinishRaces(unittest.TestCase):
         self.assertIsNone(self.engine.claim_one('r1'))
         self.assertFalse(self.case.effects())
 
+    def test_replaced_writer_step_persistence_fences_before_native(self):
+        claim = self.engine.claim_one('r1')
+        with mock.patch.object(self.engine.store,'apply',side_effect=StoreError('no_grant','owned injected replaced writer')):
+            with self.assertRaises(StoreError): self.engine.execute_claim(claim)
+        self.assertFalse(self.engine.launch_notices.requested_pairs)
+        self.assertFalse(self.case.effects())
+
     def test_pause_after_native_entry_reports_outstanding_and_allows_later_ack(self):
         entered,release = threading.Event(),threading.Event()
         calls,errors = [],[]

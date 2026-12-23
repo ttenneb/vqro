@@ -141,6 +141,9 @@ class RequiredPiTests(unittest.TestCase):
         self.assertEqual(answer['finish_notice']['state'], 'armed')
         self.assertTrue(answer['finish_notice']['required'])
         self.assertEqual(answer['finish_notice']['recipient'], 'caller')
+        registered = [args for name,args in core.calls if name=='coordination.notice.launch']
+        self.assertEqual(len(registered),1)
+        self.assertEqual(registered[0]['requested_finish'],{key:prepared()[key] for key in ('parent','pin')})
         before = copy.deepcopy(core.calls)
         again = core._agent_launches.finish({'host':answer['host']})
         self.assertEqual(again['finish_notice'], answer['finish_notice'])
