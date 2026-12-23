@@ -68,18 +68,18 @@ class ProtectedNoticeRepair(unittest.TestCase):
         self.assertFalse(self.engine.launch_notices.requested_pairs)
 
     def test_unknown_missing_mismatched_and_io_original_ops_fail_closed(self):
-        for case in ('missing','wrong_fingerprint','io','durability_unconfirmed'):
+        for case in ('missing','wrong_fingerprint','wrong_principal','io','durability_unconfirmed'):
             with self.subTest(case=case):
                 self.setUp(); origin = self.origin()
                 original = self.base.fresh(child='r2',spawn='r10',effect='e:spawn')
                 origin['registration'] = {'state':'attempted','op':original['op'],'args':original,'disposition':'refused','kind':'no_grant'}
                 if case!='missing':
                     work = Working(self.engine)
-                    self.engine._cache_operation(work,'coord.notice.launch','p:lead',original['op'],
+                    self.engine._cache_operation(work,'coord.notice.launch','p:owner' if case=='wrong_principal' else 'p:lead',original['op'],
                         'wrong' if case=='wrong_fingerprint' else digest(['coord.notice.launch',original]),
-                        {'refusal':case if case!='wrong_fingerprint' else 'no_grant'},compact=False)
+                        {'refusal':'no_grant' if case in ('wrong_fingerprint','wrong_principal') else case},compact=False)
                     work.commit(control=True)
-                with self.assertRaises(fixture.fixture.PolicyError): self.repair(origin)
+                with self.assertRaises(fixture.fixture.PolicyError): self.repair(origin,'p:owner' if case=='wrong_principal' else 'p:lead')
                 self.assertFalse(self.receipts())
 
     def test_old_epoch_or_changed_parent_child_host_is_not_repaired(self):
