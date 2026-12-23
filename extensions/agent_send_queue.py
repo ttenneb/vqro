@@ -365,11 +365,18 @@ class SendQueue:
                                  {'type': 'chips', 'chips': [dict(action)]}]}]})
         return rows
 
-    def rows(self, rid, modes, section='all', pager=None):
+    @staticmethod
+    def earlier_report(record):
+        """Local handoff evidence, never an association with a native queue occurrence."""
+        return (not record.get('command') and
+                (record.get('native_outcome') in ('accepted', 'observed') or
+                 record['stage'] in ('admitted', 'accepted', 'queued', 'inserted', 'read', 'completed')))
+
+    def rows(self, rid, modes, section='all', pager=None, manage_pager=True, native_items_visible=False):
         # Receipt delivery stays visible until exact native linkage supplies the conversation row.
         records = [r for r in self.records.values() if r['resource'] == rid and not r.get('echoed')
                    and not (r.get('command_cleared') and not self.command_settled(r))]
-        rows = []
+        rows, reports = [], []
         if section == 'settled':
             records = [r for r in records if r['stage'] in SETTLED]
             if self.pruned.get(rid):
@@ -383,6 +390,9 @@ class SendQueue:
         for record in records:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
+            earlier = self.earlier_report(record)
+            if earlier and stage == 'queued':
+                caption = 'Accepted'  # a retained ACK report, not another native waiting item
             command = record.get('command')
             no_change = self.no_change(record)
             if command:
@@ -458,35 +468,49 @@ class SendQueue:
                 if when(record.get('created_ms')):
                     command_details.append({'type': 'text', 'style': 'dim', 'text': 'Requested at ' + when(record['created_ms']) + ' (local time).'})
                 detail = [{'text': 'Details', 'expanded': False, 'children': command_details}]
-            rows.append({'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
+            if earlier:
+                detail = [{'text': 'Details', 'expanded': False, 'children': [
+                    {'type': 'text', 'style': 'dim', 'text': 'May also appear above'},
+                    {'type': 'text', 'style': 'dim', 'wrap': True,
+                     'text': 'Independent earlier send report; it is not a native queue occurrence or a second delivery.'},
+                    {'type': 'text', 'style': 'dim', 'text': 'Reported stage: ' + stage}, *detail]}]
+            row = {'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],
                          'column_styles': [style, None, 'dim'],
                          'column_sort': [caption, preview, record.get('created_ms')],
                          'style': style, 'actions': actions,
                          'menu': [{'label': action['text'], **action} for action in actions + choices],
-                         'expanded': False, 'children': detail})
-        if section != 'pinned' or not rows:
-            if section == 'pinned' and pager is not None:
-                pager.begin()
-                pager.finish()
+                         'expanded': False, 'children': detail}
+            (reports if earlier and section == 'pinned' else rows).append(row)
+        if section != 'pinned':
             return rows
         pager = pager or TablePager(rid)
-        pager.begin()
-        children = pager.window('send-queue', rows, QUEUE_TABLE_BYTES, 'messages')
-        pager.finish()
-        unconfirmed = sum(r['stage'] == 'unknown' for r in records)
-        clear = self.dismiss_action(rid)
-        has_actions = any(row.get('actions') for row in children)
-        header = {'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time' + (' · Action' if has_actions else ''),
-                  'columns': ['State', 'Message', 'Time'], 'style': 'heading', 'focusable': False, 'table_header': True}
-        if has_actions:
-            header['detail'] = 'Action'
-        return [{'id': 'send-queue', 'pin': 'bottom',
-                 **({'actions': [clear], 'menu': [dict(clear, text='Clear failed and unconfirmed…', label='Clear failed and unconfirmed…')]} if clear else {}),
-                 'text': f'Queue · {len(records)}' +
-                 (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
-                 'child_table': {'columns': queue_columns(children), 'max_width': 128},
-                 'children': [header]
-                             + ([{'id': 'send-queue-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else [])
-                             + children}]
+        if manage_pager:
+            pager.begin()
+        def group(key, title, data, clear=None):
+            children = pager.window(key, data, QUEUE_TABLE_BYTES, 'messages')
+            has_actions = any(row.get('actions') for row in children)
+            header = {'id': key + '-header', 'type': 'text', 'text': 'State · Message · Time' + (' · Action' if has_actions else ''),
+                      'columns': ['State', 'Message', 'Time'], 'style': 'heading', 'focusable': False, 'table_header': True}
+            if has_actions:
+                header['detail'] = 'Action'
+            return {'id': key, 'pin': 'bottom', 'text': title, 'expanded': False,
+                    **({'actions': [clear], 'menu': [dict(clear, text='Clear failed and unconfirmed…', label='Clear failed and unconfirmed…')]} if clear else {}),
+                    'child_table': {'columns': queue_columns(children), 'max_width': 128},
+                    'children': [header] + ([{'id': key + '-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else []) + children}
+        groups = []
+        if rows:
+            unconfirmed = sum(r['stage'] == 'unknown' and not self.earlier_report(r) for r in records)
+            title = f'Queue · {len(rows)}' + (f' · {unconfirmed} not confirmed' if unconfirmed else '')
+            groups.append(group('send-queue', title, rows, self.dismiss_action(rid)))
+        if reports:
+            # Speculative aggregate copy is not an association: every native occurrence and local
+            # report remains independent. Actual report rows are available only in sent history.
+            title = f'{len(reports)} sent earlier' + (' may be among these' if native_items_visible else '')
+            groups.append({'id': 'send-reports', 'type': 'text', 'pin': 'bottom', 'style': 'dim',
+                           'text': title, 'description': 'Sent history', 'focusable': True,
+                           'command': 'agents.send_queue', 'args': {'resource': rid}})
+        if manage_pager:
+            pager.finish()
+        return groups

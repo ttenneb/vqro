@@ -142,6 +142,10 @@
       "destination": "agent_send_queue.py"
     },
     {
+      "source": "extensions/agent_native_queue.py",
+      "destination": "agent_native_queue.py"
+    },
+    {
       "source": "extensions/agent_restart.py",
       "destination": "agent_restart.py"
     },

@@ -1,0 +1,237 @@
+"""Native queue observations are not the local send ledger; no processes or sleeps."""
+import copy
+import json
+import unittest
+
+import test_agent_pane as pane
+from vqro_ext import VqroError
+
+
+def walk(rows):
+    for row in rows:
+        yield row
+        yield from walk(row.get('children', []))
+
+
+class NativeQueueRows(unittest.TestCase):
+    setUp = pane.AgentPane.setUp
+    feed = pane.AgentPane.feed
+    make_v0 = pane.AgentPane.make_v0
+
+    def resource(self):
+        return self.core.resources['r2']
+
+    def bottom(self, queue, **facts):
+        self.make_v0(queue=queue, **facts)
+        self.core.calls.clear()
+        before = copy.deepcopy(self.agents.send_queue.records)
+        rows = self.agents.bottom_rows(self.resource())
+        self.assertEqual(before, self.agents.send_queue.records, 'projection never mutates retained send evidence')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        return rows
+
+    def native_group(self, rows):
+        return next(row for row in rows if row.get('id') == 'send-native-queue')
+
+    def native_items(self, rows):
+        return [row for row in walk(rows) if row.get('id', '').startswith('native-item:')]
+
+    def report(self, stage='queued', text='same native text'):
+        record = self.agents.send_queue.admit(self.resource(), text, 'settle', principal='owner')
+        self.agents.send_queue.note_outcome(record, 'accepted')
+        self.agents.send_queue.update(record, stage)
+        return record
+
+    def test_real_native_preview_modes_and_quoted_sender_are_visible(self):
+        rows = self.bottom([{'id': None, 'mode': 'boundary', 'preview': 'Message from Pi [r7]\n\nSteer body'},
+                            {'id': None, 'mode': 'settle', 'preview': 'Follow-up body'}])
+        native = self.native_group(rows)
+        self.assertEqual(native['pin'], 'bottom')
+        items = self.native_items(rows)
+        self.assertEqual(len(items), 2)
+        rendered = json.dumps(items, ensure_ascii=False)
+        for expected in ("In Pi's queue", 'Steer', 'Follow-up', 'Pi [r7]', 'Steer body', 'Follow-up body'):
+            self.assertIn(expected, rendered)
+        self.assertIn('Sender not reported', rendered)
+        self.assertNotIn('Queued at', rendered, 'native enqueue time was not reported')
+        self.assertFalse(any(item.get('actions') or item.get('menu') or item.get('command') for item in walk(items)))
+
+    def test_identical_native_occurrences_and_local_ack_never_merge(self):
+        self.make_v0(queue=[])
+        record = self.report()
+        entry = {'id': record['delivery'], 'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}
+        rows = self.bottom([copy.deepcopy(entry), copy.deepcopy(entry)])
+        self.assertEqual(len(self.native_items(rows)), 2, 'even guessed/shared-looking IDs confer no association here')
+        earlier = next(row for row in rows if row.get('id') == 'send-reports')
+        self.assertEqual(earlier['text'], '1 sent earlier may be among these')
+        self.assertFalse(earlier.get('children'))
+        self.assertEqual(earlier['command'], 'agents.send_queue')
+        self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
+        local = next(row for row in self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
+                     if row.get('id') == 'send:' + record['delivery'])
+        self.assertEqual(local['columns'][0], 'Accepted', 'queued ACK is a report, not a second waiting item')
+        self.assertFalse(local['actions'])
+        details = next(row for row in local['children'] if row.get('text') == 'Details')
+        self.assertFalse(details['expanded'])
+        self.assertIn('queued', str(details))
+        self.assertEqual(self.agents.send_queue.records[record['delivery']]['stage'], 'queued')
+
+    def test_local_positive_ack_report_is_separate_even_with_empty_or_unknown_native_queue(self):
+        self.make_v0(queue=[])
+        record = self.report('admitted')
+        for queue in ([], None):
+            with self.subTest(queue=queue):
+                rows = self.bottom(queue)
+                earlier = next(row for row in rows if row.get('id') == 'send-reports')
+                self.assertEqual(earlier['text'], '1 sent earlier')
+                self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
+                history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
+                self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in history))
+                self.assertFalse(any(row.get('id') == 'send-queue' for row in rows))
+
+    def test_aggregate_link_opens_retained_history_without_native_input_or_evidence_change(self):
+        self.make_v0(queue=[])
+        record = self.report()
+        rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
+        summary = next(row for row in rows if row.get('id') == 'send-reports')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        self.core.calls.clear()
+        result = self.core.handlers[summary['command']](summary['args'])
+        history = self.core.live[result['client']['popup']['view']]['items']
+        self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in walk(history)))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        self.assertEqual(before, self.agents.send_queue.records)
+
+    def test_same_sender_count_order_and_truncated_prefix_do_not_associate(self):
+        self.make_v0(queue=[])
+        record = self.report(text='a' * 256 + ' local suffix')
+        rows = self.bottom([{'mode': 'settle', 'preview': 'a' * 256},
+                            {'mode': 'settle', 'preview': 'a' * 256}])
+        self.assertEqual(len(self.native_items(rows)), 2)
+        self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
+        self.assertIn('1 sent earlier may be among these', str(rows))
+
+    def test_unknown_native_mode_and_controls_are_literal_bounded_observations(self):
+        rows = self.bottom([{'mode': 'future-mode', 'preview': 'Message from sender\x1b[31m\n\nbody\x07' + 'z' * 4096},
+                            {'preview': ''}])
+        items = self.native_items(rows)
+        self.assertEqual(len(items), 2)
+        rendered = json.dumps(items, ensure_ascii=False)
+        self.assertIn('future-mode', rendered)
+        self.assertNotIn('\x1b', str(items))
+        self.assertNotIn('\x07', str(items))
+        self.assertLess(len(rendered.encode()), 8192)
+        self.assertIn('Preview not reported', rendered)
+        self.assertFalse(any(item.get('command') or item.get('actions') for item in walk(items)))
+
+    def test_empty_unknown_stale_and_oversize_are_not_the_same_observation(self):
+        self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.bottom([])))
+        unknown = self.native_group(self.bottom(None))
+        self.assertIn('unavailable', str(unknown))
+        self.assertEqual(self.native_items([unknown]), [])
+        self.resource()['stale'] = True
+        stale = self.native_group(self.bottom([{'mode': 'settle', 'preview': 'OLD PREVIEW'}]))
+        self.assertNotIn('OLD PREVIEW', str(stale))
+        self.resource().pop('stale')
+        oversized = self.native_group(self.bottom([{'mode': 'settle', 'preview': 'x'}] * 33))
+        self.assertIn('unavailable', str(oversized))
+        self.assertFalse(self.native_items([oversized]))
+
+    def test_locally_unsubmitted_choices_and_commands_are_not_accepted_reports(self):
+        self.make_v0(queue=[])
+        choosing = self.agents.send_queue.admit(self.resource(), 'choose', 'auto', principal='owner')
+        self.agents.send_queue.update(choosing, 'choosing')
+        command = self.agents.send_queue.admit(self.resource(), '/compact', 'start', principal='owner')
+        command['command'] = 'compact'
+        self.agents.send_queue.update(command, 'dispatched')
+        rows = self.bottom([{'mode': 'settle', 'preview': 'independent'}])
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in rows))
+        self.assertTrue(any(row.get('id') == 'send:' + choosing['delivery'] for row in walk(rows)))
+        self.assertTrue(any(row.get('id') == 'send:' + command['delivery'] for row in walk(rows)))
+
+    def test_lost_placement_with_ack_keeps_no_retry_and_no_clear_authority(self):
+        self.make_v0(queue=[])
+        record = self.report('admitted')
+        self.agents.send_queue.update(record, 'unknown')
+        rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
+        earlier = next(row for row in rows if row.get('id') == 'send-reports')
+        self.assertEqual(earlier['text'], '1 sent earlier may be among these')
+        self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
+        local = next(row for row in self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
+                     if row.get('id') == 'send:' + record['delivery'])
+        self.assertFalse(local['actions'])
+        self.assertFalse(self.agents.send_queue.retryable(record))
+        self.assertFalse(self.agents.send_queue.dismissible(record))
+        self.assertEqual(record['native_outcome'], 'accepted')
+        self.assertEqual(record['stage'], 'unknown')
+
+    def test_native_clear_is_only_whole_queue_menu_not_a_native_item_action(self):
+        rows = self.bottom([{'mode': 'settle', 'preview': 'x'}])
+        group = self.native_group(rows)
+        self.assertEqual(group['menu'][0]['command'], 'agents.clear_queue')
+        self.assertIn('queue', group['menu'][0]['label'].lower())
+        self.resource()['data']['agent']['caps']['agent.queue']['actions'] = ['list']
+        rows = self.agents.bottom_rows(self.resource())
+        self.assertFalse(self.native_group(rows).get('menu'))
+
+    def test_small_native_pages_preserve_all_occurrences_and_do_not_invent_native_ids(self):
+        rows = self.bottom([{'id': None, 'mode': 'settle', 'preview': 'body ' + str(i)} for i in range(12)])
+        self.assertLessEqual(len(self.native_items(rows)), 2)
+        self.assertTrue(self.native_items(rows))
+        self.assertIn('agents.table_page', str(rows))
+        self.assertTrue(all('body ' + str(i) in str(self.resource()['data']['agent']['queue']) for i in range(12)))
+
+    def test_native_paging_visits_every_occurrence_once_and_is_not_a_send(self):
+        self.bottom([{'mode': 'settle', 'preview': 'body ' + str(i)} for i in range(8)])
+        seen = []
+        for _ in range(8):
+            rows = self.core.live['agents-r2']['items']
+            seen.extend(row['id'] for row in self.native_items(rows))
+            next_action = next((chip for row in walk(rows) for chip in row.get('chips', [])
+                                if chip.get('args', {}).get('group') == 'send-native-queue'
+                                and chip['args'].get('direction') == 'next'), None)
+            if next_action is None:
+                break
+            self.core.calls.clear()
+            self.core.handlers['agents.table_page'](next_action['args'])
+            self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        self.assertEqual(len(seen), 8)
+        self.assertEqual(len(set(seen)), 8)
+
+    def test_diagnostic_and_ownership_explanations_are_collapsed_not_visible_paragraphs(self):
+        self.make_v0(queue=[])
+        self.report()
+        rows = self.bottom([{'mode': 'settle', 'preview': 'Message from Pi [r7]\\n\\nbody'}])
+        def visible(items):
+            for row in items:
+                yield row.get('text', '')
+                yield row.get('description', '')
+                if row.get('expanded', True):
+                    yield from visible(row.get('children', []))
+        text = ' '.join(visible(rows)).lower()
+        for diagnostic in ('association not proved', 'not authority', 'independent send evidence', 'replay policy'):
+            self.assertNotIn(diagnostic, text)
+        for item in self.native_items(rows):
+            details = next(row for row in item['children'] if row.get('text') == 'Details')
+            self.assertFalse(details['expanded'])
+
+    def test_registration_help_uses_conditional_pi_settle_not_an_unqualified_start_example(self):
+        help_text = self.core.titles['agents.send']
+        self.assertIn('only if settle is declared', help_text)
+        self.assertIn('queues in Pi itself', help_text)
+        self.assertIn('start requires evidenced readiness and does not wait', help_text)
+        self.assertNotIn('"mode":"start"', help_text)
+        self.assertIn('without sending again', help_text)
+
+    def test_known_prewrite_refusal_is_distinct_from_unconfirmed_delivery(self):
+        self.make_v0(queue=[])
+        for error, expected in ((VqroError('not sent: endpoint is not evidenced idle', 'busy',
+                                         data={'outcome': 'rejected', 'sent': False}), 'rejected'),
+                                (VqroError('delivery not confirmed', 'timeout'), 'unknown')):
+            with self.subTest(expected=expected):
+                record = self.agents.send_queue.admit(self.resource(), 'separate attempt ' + expected, 'start', principal='owner')
+                self.agents.send_failure(record, error)
+                self.assertEqual(record['stage'], expected)
+                status = self.agents.send_queue.status(record)
+                self.assertEqual(status['outcome'], 'rejected' if expected == 'rejected' else 'indeterminate')
+                self.assertEqual(record['error'].startswith('not sent'), expected == 'rejected')

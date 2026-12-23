@@ -25,8 +25,15 @@ class SendQueueTests(unittest.TestCase):
         return dict(row['args'], text=text, mode='auto', **extra)
 
     def queue(self):
-        return [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
-                for row in group['children'] if row.get('id', '').startswith('send:')]
+        # Waiting/command rows remain pinned; positive handoffs are inspected in sent history,
+        # not counted as extra waiting items beside the native queue (relay134 liaison decision).
+        pinned = [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
+                  for row in group['children'] if row.get('id', '').startswith('send:')]
+        handed_off = {'send:' + r.get('row_id', r['delivery']) for r in self.agents.send_queue.records.values()
+                      if not r.get('command') and (r.get('native_outcome') in ('accepted', 'observed')
+                          or r['stage'] in ('admitted', 'accepted', 'queued', 'inserted', 'read', 'completed'))}
+        history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
+        return pinned + [row for row in history if row.get('id') in handed_off]
 
     def test_relay126_immediately_observed_command_is_done_without_waiting_for_an_operation(self):
         self.resource['data']['agent']['commands'] = [{'name': 'get_state'}]
@@ -452,6 +459,7 @@ class SendQueueTests(unittest.TestCase):
             old = self.agents.send_queue.get('r2', first['delivery'])
             self.agents.send_queue.update(old, 'unknown')
             old['native_outcome'] = 'indeterminate'
+            self.agents.publish_panel(self.resource)  # publish the deliberately changed fixture evidence
             row_id = self.queue()[0]['id']
             popup = self.agents.send_edit({'resource': 'r2', 'delivery': first['delivery']})
             editor = next(row for row in self.core.live[popup['client']['popup']['view']]['items'] if row.get('type') == 'composer')
@@ -571,11 +579,13 @@ class SendQueueTests(unittest.TestCase):
 
     def test_restart_discards_live_ledger_and_discloses_the_gap_without_replay(self):
         reply = self.agents.compose(self.args())
-        saved = copy.deepcopy(self.core.live)
+        saved = copy.deepcopy(self.agents.send_queue.export('r2'))
         from agents import Agents
         self.core.calls.clear()
         recovered = Agents(self.core)
+        self.agents = recovered
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
+        self.assertEqual(recovered.send_queue.records, {})
         self.assertEqual(self.queue(), [])
         self.assertIn(reply['delivery'], str(saved))
         self.assertFalse(any(row.get('text') == 'earlier sends before the restart are not shown'

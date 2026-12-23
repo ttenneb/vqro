@@ -25,6 +25,18 @@
   queue list/clear, not per-message move/replace. Its row offers no convert, resend or clear action; it says the
   message waits in the agent for after current work. Explicit delivery choices never fall back to another mode.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
+- **Queue** shows the runtime's reported items, not a reconstructed send ledger. Pi items show **In Pi's queue**,
+  Steer/Follow-up, a bounded preview and any sender wording reported in that text; sender wording is not authority.
+  Native items are read-only and paged two at a time; **Details** keeps canonical mode and provenance caveats.
+  Pi reports no item IDs: identical native occurrences remain distinct, and no text/count/order/ACK association
+  merges them with local reports. Positive handoff rows leave the pinned Queue and remain in sent history/Details,
+  including after placement becomes unknown. One line, **1 sent earlier may be among these**, discloses possible
+  overlap without another row or an inferred match (pluralized as needed). This presentation changes no receipt,
+  retry/clear permission or capacity. Unknown/stale queue details are not an empty queue.
+  **Clear agent's queue** remains the separate whole-native-queue action; there is no per-item edit/cancel/reorder.
+  For literal sends, inspect declared modes first: Pi's `settle`, when declared, queues in Pi itself while working
+  and follows its declared idle policy; `start` requires evidenced readiness and does not wait. No local idle-holding
+  outbox is added here. This help improvement alone does not complete the separate failed-message popup work.
 - **Clear** on the message-queue header (menu: **Clear failed and unconfirmed…**) removes failed/not-sent entries from
   vqro's list. Unconfirmed selections ask once, Cancel first. For **message rows**, delivered messages, locally Waiting
   drafts and every retained positive native handoff are unchanged, including after a disconnect changes its label.

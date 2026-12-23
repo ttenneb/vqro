@@ -138,7 +138,7 @@ class QueueReview(queue_tests.SendQueueTests):
         current = next(a for a in self.queue()[0]['menu'] if a.get('args', {}).get('mode') == 'boundary')
         self.assertEqual(current['args']['caps_rev'], self.resource['data']['agent']['caps']['rev'])
 
-    def test_all_unmatched_sends_are_in_one_folded_bounded_queue(self):
+    def test_all_unmatched_handoffs_stay_in_history_with_one_pinned_summary(self):
         for _ in range(12):
             reply = self.agents.compose(self.args())
             record = self.agents.send_queue.records[reply['delivery']]
@@ -146,20 +146,14 @@ class QueueReview(queue_tests.SendQueueTests):
         for _ in range(8):
             self.agents.compose(self.args())
         self.agents.publish_panel(self.resource)
-        seen = set()
-        for _ in range(20):
-            panel = self.core.live['agents-r2']
-            self.assertFalse(any(row.get('id', '').startswith('send:') for row in panel['items']))
-            group = next(row for row in panel['items'] if row.get('id') == 'send-queue')
-            self.assertFalse(group['expanded'])
-            self.assertEqual(group['text'], 'Queue · 20')
-            seen.update(row['id'] for row in group['children'] if row.get('id', '').startswith('send:'))
-            footer = next((row for row in group['children'] if row.get('id') == 'pager:send-queue'), {})
-            prev = next((action for action in footer.get('chips', []) if action.get('args', {}).get('direction') == 'prev'), None)
-            if prev is None:
-                break
-            self.agents.table_page(prev['args'])
-        self.assertEqual(seen, {'send:' + delivery for delivery in self.agents.send_queue.records})
+        panel = self.core.live['agents-r2']
+        self.assertFalse(any(row.get('id', '').startswith('send:') for row in panel['items']))
+        summary = next(row for row in panel['items'] if row.get('id') == 'send-reports')
+        self.assertEqual(summary['text'], '20 sent earlier')
+        self.assertFalse(summary.get('children'))
+        self.assertEqual(summary['command'], 'agents.send_queue')
+        history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
+        self.assertEqual({row['id'] for row in history}, {'send:' + delivery for delivery in self.agents.send_queue.records})
 
     def test_record_growth_and_pruning_metadata_stay_within_the_byte_budget(self):
         from agent_send_queue import SendQueue, MAX_BYTES

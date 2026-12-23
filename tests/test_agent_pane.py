@@ -1657,14 +1657,15 @@ class AgentPane(unittest.TestCase):
         self.assertIn("Run git push?", waiting["text"])
         self.assertEqual([a["text"] for a in waiting["actions"]], ["Answer…"], "a visible [Answer…] (mockup Screen D)")
         self.assertEqual(self.core.live["agents-r2"]["title_right_style"], "warn", "waiting for you: the frame's state warns")
-        summary = next(r for r in items if r.get('id') == 'send-queue')
+        summary = next(r for r in items if r.get('id') == 'send-native-queue')
         self.assertEqual(summary['text'], 'Queue · Pi reports 1')
         self.assertEqual(summary['pin'], 'bottom')
-        self.assertEqual(summary['children'][0]['menu'][0]['command'], 'agents.clear_queue')
-        self.assertFalse(summary['expanded'])
-        self.assertNotIn('settle', str(summary))
+        self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
+        self.assertTrue(summary['expanded'])
+        self.assertIn('Follow-up', str(summary))
         self.assertNotIn('trigger=', str(summary))
-        self.assertNotIn('bump the lockfile', str(summary))
+        self.assertIn('bump the lockfile', str(summary))
+        self.assertFalse(summary['children'][0]['children'][-1]['expanded'])
         self.core.handlers['agents.pane']({'resource': 'r2'})
         details = self.core.live['agents-pane-r2']['items']
         queue = next(r for r in details if r.get('id') == 'queue')
@@ -1673,15 +1674,18 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(queue["menu"][0]["command"], "agents.clear_queue")
         self.assertIn('Queue (settle)', queue['children'][0]['text'])
 
-    def test_native_queue_summary_has_plural_count_and_disappears_when_empty_or_unknown(self):
+    def test_native_queue_summary_separates_known_empty_from_unavailable(self):
         for queue in (None, [], [{'mode': 'settle'}, {'mode': 'boundary'}]):
             with self.subTest(queue=queue):
                 items = self.make_v0(queue=queue)
-                summaries = [row for row in items if row.get('id') == 'send-queue']
+                summaries = [row for row in items if row.get('id') == 'send-native-queue']
                 if queue:
                     self.assertEqual(len(summaries), 1)
                     self.assertEqual(summaries[0]['text'], 'Queue · Pi reports 2')
-                    self.assertEqual(summaries[0]['children'][0]['text'], 'Pi reports 2 queued')
+                    self.assertIn("In Pi's queue", str(summaries[0]))
+                elif queue is None:
+                    self.assertEqual(len(summaries), 1)
+                    self.assertIn('unavailable', summaries[0]['text'])
                 else:
                     self.assertEqual(summaries, [])
 

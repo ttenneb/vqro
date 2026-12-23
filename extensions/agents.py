@@ -29,6 +29,7 @@ import agent_context
 import agent_model_settings
 import agent_session
 from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES
+import agent_native_queue
 from coordination_store import OperationalStore
 import vqro_send_timing
 
@@ -814,7 +815,7 @@ class Agents:
                                 ("config", self.settings, "Agent settings and commands (popup)"),
                                 ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
-                                ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?, delivery?; delivery looks up an existing send, never resends; scripts require explicit mode; auto never opens a script chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
+                                ("send", self.send, 'Send literal data using a delivery mode declared by the recipient (args: resource, mode?, text?, delivery?). Inspect its capabilities first. Pi example, only if settle is declared: {"resource":"r2","mode":"settle","text":"Hello"}. While Pi is working, this queues in Pi itself; follow its declared idle policy. start requires evidenced readiness and does not wait. Scripts require explicit mode; auto may refuse and never opens a script chooser. Interactively, omit mode to choose how to send. Pass delivery to look up an existing send\'s status without sending again.'),
                                 ("delivery_status", self.delivery_status, "Read your own retained delivery status, or any as workspace owner, without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
@@ -838,8 +839,8 @@ class Agents:
                 description='Send literal data only in a mode declared by the target agent; delivery lookup never resends.' if name == 'send' else None,
                 args_schema={'type':'object','properties':{key:{'type':'string'} for key in
                     ('resource','mode','text','delivery')}} if name == 'send' else None,
-                examples=[{'args':{'resource':'r2','mode':'start','text':'Hello'},
-                           'description':'Illustrative: select an observed resource with declared start mode.'}] if name == 'send' else None,
+                examples=[{'args':{'resource':'r2','mode':'settle','text':'Hello'},
+                           'description':'Illustrative Pi recipient: inspect capabilities and use settle only if declared.'}] if name == 'send' else None,
                 careful='Requires an explicit mode in scripts; auto may refuse rather than open a chooser. Delivery lookup never resends.' if name == 'send' else None,
                 **({'execution': {'script': True}} if name in ('send', 'delivery_status', 'show') else {}))(self.guarded(fn))
         for op, title in EFFECTS.items():
@@ -1766,22 +1767,16 @@ class Agents:
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
         target = target or view(rid)
         pager = self.queue_pages.setdefault((rid, target), agent_transcript.TablePager(rid, target))
-        groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager)
+        pager.begin()
+        native = agent_native_queue.rows(r, agent_facts(r), pager, can_clear=self.supported(r, 'clear_queue'))
+        native_visible = any(child.get('id', '').startswith('native-item:')
+                             for group in native for child in group.get('children', []))
+        groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager,
+                                      manage_pager=False, native_items_visible=native_visible)
+        pager.finish()
         self.schedule_queue_retirement()
-        rows = self.send_queue.status_rows(rid) + groups
-        queue = agent_facts(r).get('queue')
-        if isinstance(queue, list) and queue:
-            # An independent native observation, never added to or deduplicated against the owned ledger.
-            count = len(queue)
-            observation = {'id': 'send-native-queue', 'type': 'text', 'style': 'dim',
-                           'text': f'{name} reports {count} queued',
-                           'menu': [{'label': 'Clear queue', 'command': 'agents.clear_queue', 'args': {'resource': rid}}]
-                                   if self.supported(r, 'clear_queue') else []}
-            if groups:
-                groups[0]['children'].append(observation)
-            else:
-                rows.append({'id': 'send-queue', 'pin': 'bottom', 'text': f'Queue · {name} reports {count}',
-                             'expanded': False, 'children': [observation]})
+        # Native occurrences and earlier local reports stay independent, including identical text/ACKs.
+        rows = self.send_queue.status_rows(rid) + native + groups
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
         # Exactly one waiting row; non-transcript panels also select it by id.
@@ -1835,7 +1830,7 @@ class Agents:
         if not isinstance(group, str) or not group or len(group) > 512 or direction not in ("prev", "next", "latest"):
             raise VqroError("table page needs a group and prev, next or latest direction", "invalid")
         with self.lock:
-            if group == 'send-queue':
+            if group in ('send-queue', 'send-native-queue'):
                 target = args.get('view', view(r['id']))
                 if not isinstance(target, str):
                     raise VqroError('the queue view is no longer available', 'invalid')

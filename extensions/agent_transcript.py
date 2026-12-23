@@ -937,7 +937,7 @@ class TablePager:
                 "menu": ([{"label": "Previous page", **before}] if prev else []) +
                         ([{"label": "Next page", **after}, {"label": "Latest page", **action("latest", "Latest")}] if next_ else [])}
 
-    def window(self, key, items, limit, label):
+    def window(self, key, items, limit, label, max_items=None):
         self.seen.add(key)
         state = self.state.setdefault(key, {"anchor": None})
         ids = [item.get("id") for item in items]
@@ -947,7 +947,7 @@ class TablePager:
             state["anchor"] = None
         notice = [{"type": "text", "style": "dim", "text": "Earlier page anchor is no longer identifiable; showing latest."}] if lost else []
         cost = lambda item: len(json.dumps(item, ensure_ascii=False).encode()) + 2
-        if sum(map(cost, items + notice)) + 2 <= limit:
+        if (max_items is None or len(items) <= max_items) and sum(map(cost, items + notice)) + 2 <= limit:
             state.update(anchor=None, prev=None, next=None, has_next=False,
                          first=ids[0] if ids else None, last=ids[-1] if ids else None)
             return items + notice
@@ -959,9 +959,11 @@ class TablePager:
         room = limit - reserve
         end = ids.index(anchor) if anchor is not None and not lost else len(items)-1
         start, used = end, 0
-        while start >= 0:
+        # Count-limited pages have fixed boundaries; do not backfill the final short page.
+        floor = end // max_items * max_items if max_items is not None else 0
+        while start >= floor:
             size = cost(items[start])
-            if used and used + size > room:
+            if used and (used + size > room or max_items is not None and end - start >= max_items):
                 break
             used += size
             start -= 1
@@ -971,7 +973,7 @@ class TablePager:
         next_end, used = end, 0
         while next_end + 1 < len(items):
             size = cost(items[next_end+1])
-            if used and used + size > room:
+            if used and (used + size > room or max_items is not None and next_end - end >= max_items):
                 break
             used += size
             next_end += 1
