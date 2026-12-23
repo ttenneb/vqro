@@ -882,13 +882,16 @@ class AgentV0Tests(unittest.TestCase):
         return [(m, p) for m, p in self.core.calls if m.startswith("resource.")]
 
     def test_registered_literal_send_example_uses_the_declared_mode(self):
-        args = json.loads(self.core.titles['agents.send'].split(' Example: ', 1)[1])
+        args = copy.deepcopy(self.core.command_metadata['agents.send']['examples'][0]['args'])
+        self.assertEqual(args['mode'], 'settle')
+        self.assertIn(args['mode'], self.agents.modes(self.core.resources[args['resource']]),
+                      'the conditional Pi example is used only for a declared recipient mode')
         self.core.handlers['agents.send'](args)
         sent = [p for m, p in self.native() if m == 'resource.invoke']
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]['op'], 'agent.send')
         self.assertEqual(sent[0]['args']['content'], [{'type': 'text', 'text': 'Hello'}])
-        self.assertEqual(sent[0]['args']['mode'], 'start')
+        self.assertEqual(sent[0]['args']['mode'], args['mode'], 'explicit example mode is never silently rewritten')
 
     def test_idle_prompt_sends_start_with_typed_content_and_steer_is_absent_when_undeclared(self):
         self.command("prompt", context={"view": "agents-r2"}, text="go")
@@ -936,8 +939,8 @@ class AgentV0Tests(unittest.TestCase):
         self.core.handlers[action['command']](dict(action['args'], context=context))
         self.assertEqual(action['args']['selected_resource'], 'r8')
         self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r8'])
-        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'send-queue')
-        inline = summary['children'][0]['menu'][0]
+        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'send-native-queue')
+        inline = summary['menu'][0]
         self.assertNotIn('selected_resource', inline['args'])
         self.core.calls.clear()
         self.core.handlers[inline['command']](dict(inline['args'], context=context))

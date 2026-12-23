@@ -50,12 +50,17 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertFalse(any('private live testing detail' in row.get('text', '') for row in rows))
         self.assertFalse(any(row.get('id', '').startswith('sys:') for row in rows))
 
-    def test_delivered_rows_linger_for_exact_echo_but_have_details_only(self):
+    def test_delivered_rows_linger_in_history_not_pinned_and_have_details_only(self):
         record = self.agents.send_queue.admit(self.resource, 'private delivered fixture', 'start')
         self.agents.send_queue.update(record, 'inserted')
         self.agents.publish_panel(self.resource)
-        group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        row = group['children'][1]
+        pinned = self.core.live['agents-r2']['items']
+        self.assertFalse(any(row.get('id') == 'send-queue' for row in pinned))
+        hint = next(row for row in pinned if row.get('id') == 'send-reports')
+        self.assertEqual(hint['text'], '1 sent earlier')
+        self.assertEqual(hint['command'], 'agents.send_queue')
+        row = next(row for row in self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
+                   if row.get('id') == 'send:' + record['delivery'])
         self.assertEqual(row['columns'][0], 'Delivered')
         self.assertEqual(row['actions'], [])
         self.assertIn('waiting for the conversation to show it', str(row['children']))
@@ -69,7 +74,7 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertFalse(any(row.get('display_hint') == 'status' for row in rows))
         self.assertTrue(any('[vqro-testing] Tests failed' in row.get('text', '') for row in rows))
 
-    def test_queue_is_one_folded_child_table_above_input_with_every_unmatched_message(self):
+    def test_unsettled_local_rows_are_folded_above_input_native_handoff_is_history_only(self):
         for stage in ('recorded', 'choosing', 'admitted', 'unknown', 'rejected'):
             record = self.agents.send_queue.admit(self.resource, 'private ' + stage, 'start')
             record['composer'] = self.agents.composer_row_id(self.resource, self.agents.invocation_inventory(self.resource)[3])
@@ -79,7 +84,12 @@ class ProducerStatusTests(unittest.TestCase):
         groups = [row for row in items if row.get('id') == 'send-queue']
         self.assertEqual(len(groups), 1)
         group = groups[0]
-        self.assertEqual(group['text'], 'Queue · 5 · 1 not confirmed')
+        self.assertEqual(group['text'], 'Queue · 4 · 1 not confirmed')
+        hint = next(row for row in items if row.get('id') == 'send-reports')
+        self.assertEqual(hint['text'], '1 sent earlier')
+        history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
+        self.assertEqual(len([row for row in history if row.get('id', '').startswith('send:')]), 5,
+                         'the native handoff body remains retained, not duplicated in the pin')
         self.assertFalse(group['expanded'])
         self.assertEqual(group['pin'], 'bottom')
         self.assertIn('child_table', group)
@@ -89,8 +99,8 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertTrue(any(row.get('id') == 'send-queue-clear' for row in children), 'base clients retain Clear failed')
         self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
         self.assertEqual(header['detail'].strip(), 'Action')
-        self.assertEqual(len(rows), 5, 'the previous two-row pin cap must not hide messages')
-        for stage, row in zip(('recorded', 'choosing', 'admitted', 'unknown', 'rejected'), rows):
+        self.assertEqual(len(rows), 4, 'all still-local rows remain; a positive native handoff is history-only')
+        for stage, row in zip(('recorded', 'choosing', 'unknown', 'rejected'), rows):
             self.assertEqual('Edit' in [action['text'] for action in row['actions']],
                              stage in ('choosing', 'unknown', 'rejected'), 'never offer Edit after handoff')
             self.assertFalse(row['expanded'])
@@ -112,7 +122,7 @@ class ProducerStatusTests(unittest.TestCase):
     def test_queue_pages_use_existing_pager_with_view_fences_and_no_hidden_rows(self):
         for index in range(24):
             record = self.agents.send_queue.admit(self.resource, f'private {index} ' + 'x' * 280, 'start')
-            self.agents.send_queue.update(record, 'admitted')
+            self.agents.send_queue.update(record, 'recorded')
         self.core.apply([{'op': 'set', 'key': 'view/queue-alias',
                           'value': {'owner': 'agents', 'kind': 'panel'}}], 'private queue alias')
         self.agents.bind({'view': 'queue-alias', 'resource': 'r2'})
@@ -174,25 +184,35 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertEqual([option['value'] for option in summary['options']],
                          ['time', 'tokens', 'tools', 'lines', 'words', 'files'])
 
-    def test_native_queue_count_stays_inside_the_one_group_without_merging_ledger(self):
+    def test_native_queue_and_local_counts_are_independent_without_merging_ledger(self):
         self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
         self.agents.send_queue.admit(self.resource, 'private local composer', 'start')
         items = self.agents.bottom_rows(self.resource)
-        group = next(row for row in items if row.get('id') == 'send-queue')
-        self.assertEqual(group['text'], 'Queue · 1', 'native and owned counts must not be added or deduplicated')
-        self.assertTrue(any(row.get('text') == 'Pi reports 2 queued' for row in group['children']))
+        local = next(row for row in items if row.get('id') == 'send-queue')
+        native = next(row for row in items if row.get('id') == 'send-native-queue')
+        self.assertEqual(local['text'], 'Queue · 1', 'native and owned counts must not be added or deduplicated')
+        self.assertEqual(native['text'], 'Queue · Pi reports 2')
+        self.assertEqual(len([row for row in native['children'] if row.get('id', '').startswith('native-item:')]), 2)
+        self.assertNotIn('Pi reports', str(local['children']))
+        self.assertEqual(len(self.agents.send_queue.records), 1)
         self.assertFalse(any(row.get('id') == 'queue' for row in items))
 
     def test_native_only_queue_remains_visible_and_unknown_is_never_zero(self):
         self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
-        group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
+        group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-native-queue')
         self.assertEqual(group['text'], 'Queue · Pi reports 2')
-        self.assertFalse(group['expanded'])
-        self.assertEqual(group['children'][0]['text'], 'Pi reports 2 queued')
+        self.assertTrue(group['expanded'])
+        native = [row for row in group['children'] if row.get('id', '').startswith('native-item:')]
+        self.assertEqual(len(native), 2)
+        self.assertTrue(all(not row['expanded'] for row in native), 'each native occurrence starts collapsed')
+        self.resource['data']['agent']['caps']['agent.queue'] = {'actions': ['list']}
         self.resource['data']['agent']['queue'] = None
-        self.assertFalse(any(row.get('id') == 'send-queue' for row in self.agents.bottom_rows(self.resource)))
+        unknown = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-native-queue')
+        self.assertIn('unavailable', unknown['text'])
+        self.assertNotIn('reports 0', unknown['text'])
+        self.assertFalse(any(row.get('id', '').startswith('native-item:') for row in unknown['children']))
         self.resource['data']['agent']['queue'] = []
-        self.assertFalse(any(row.get('id') == 'send-queue' for row in self.agents.bottom_rows(self.resource)))
+        self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.agents.bottom_rows(self.resource)))
 
     def test_queue_column_hints_keep_preview_readable_in_40_column_acceptance_budget(self):
         from clients import vqro_client_model as model

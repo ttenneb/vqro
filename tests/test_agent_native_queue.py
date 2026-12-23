@@ -116,7 +116,7 @@ class NativeQueueRows(unittest.TestCase):
             with self.subTest(queue=queue):
                 rows = self.bottom(queue)
                 earlier = next(row for row in rows if row.get('id') == 'send-reports')
-                self.assertEqual(earlier['text'], '1 sent earlier')
+                self.assertEqual(earlier['text'].strip(), '1 sent earlier')
                 self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
                 history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
                 self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in history))
@@ -185,6 +185,19 @@ class NativeQueueRows(unittest.TestCase):
         self.assertNotIn('reports 1', group['text'])
         self.assertFalse(self.native_items(rows))
         self.assertFalse(group.get('menu'))
+
+    def test_unavailable_queue_history_hint_is_indented_honest_and_clickable(self):
+        self.make_v0(queue=None)
+        self.report()
+        rows = self.bottom(None, incomplete=['queue'])
+        self.assertIn('unavailable', self.native_group(rows)['text'])
+        hint = next(row for row in rows if row.get('id') == 'send-reports')
+        self.assertEqual(hint['text'], '  1 sent earlier')
+        self.assertNotIn('among these', hint['text'], 'no visible native list to associate with')
+        self.assertEqual(hint['command'], 'agents.send_queue')
+        self.assertEqual(hint['args'], {'resource': 'r2'})
+        self.assertTrue(hint['wrap'])
+        self.assertFalse(self.native_items(rows))
 
     def test_other_incomplete_fields_do_not_erase_a_known_queue_observation(self):
         rows = self.bottom([{'mode': 'settle', 'preview': 'known queue'}], incomplete=['commands'])

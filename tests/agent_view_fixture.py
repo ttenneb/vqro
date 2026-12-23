@@ -69,8 +69,16 @@ def write_fixtures():
         panel = fixture.panel()
     finally:
         fixture.doCleanups()
+    from test_agent_history_context import HistoryContext
+    working = HistoryContext()
+    try:
+        working.setUp()
+        working_panel = working.working_panel()
+    finally:
+        working.doCleanups()
     root = Path(__file__).parent / 'fixtures/client'
     (root / 'agent-adaptive.json').write_text(json.dumps(panel, ensure_ascii=False, indent=2) + '\n')
+    (root / 'agent-working.json').write_text(json.dumps(working_panel, ensure_ascii=False, indent=2) + '\n')
     (root / 'agent-view-modes.json').write_text(json.dumps({'cases': cases()}, ensure_ascii=False, indent=2) + '\n')
 
 

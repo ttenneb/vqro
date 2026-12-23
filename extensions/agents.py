@@ -1781,6 +1781,12 @@ class Agents:
             reports = [row for row in groups if row.get('id') == 'send-reports']
             native[0]['children'] = reports + native[0]['children']
             groups = [row for row in groups if row.get('id') != 'send-reports']
+        elif native:
+            # No visible native items: retain honest "sent earlier" wording,
+            # aligned under the unavailable header without implying a match.
+            for report in groups:
+                if report.get('id') == 'send-reports':
+                    report['text'] = '  ' + report['text']
         rows = self.send_queue.status_rows(rid) + native + groups
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
