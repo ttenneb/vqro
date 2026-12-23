@@ -267,7 +267,7 @@ CLOSE_CONFIRM = "tabs.close-confirm"
 @ext.command("tabs.close", "Close a tab and stop its programs (asks first while something is running; args: keep = "
              'close only, they keep running; closing the last tab opens a new shell). Example: {"keep":true,"context":{"layout":"main","tab_path":[1],"tab_index":0}}',
              execution={'script': True},
-             careful='Stops unshared programs after confirmation; closing a last tab opens a replacement shell, even with keep:true.',
+             careful='Can stop unshared programs; closing a last tab opens a replacement shell, even with keep:true.',
              description='Select a current tab explicitly. keep:true leaves its programs running. Closing the last tab may open a new shell; do not run an example against real sessions unchanged.',
              args_schema={"type": "object", "description": "Ordinary close request; confirmation/cancellation has extension-owned UI fields.",
                           "properties": {"keep": {"type": "boolean"},
@@ -317,7 +317,11 @@ def close_tab(args):
         next_text = 'keep its programs running instead (keep:true)'
         next_argv = ['vqro', 'run', 'tabs.close', json.dumps({'keep': True,
             'context': dict(args.get('context') or {}, layout_version=ver)}, ensure_ascii=False)]
-    if (ending or replacement) and ext.script_mode():
+    script = ext.script_mode()
+    reasons = [why for why in (busy(ext, rid) for rid in ending) if why] if not args.get('stop') else []
+    # Preserve main's chooser-free script behavior, including an idle last-tab replacement,
+    # keep:true and an explicit stop:true. Refuse only where main would ask before stopping.
+    if script and reasons:
         ext.refuse(impact + '; nothing stopped or closed.', next_text, argv=next_argv, impact=impact)
     confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close",
                    args={'_close_targets': targets, 'context': dict(args.get('context') or {}, layout_version=ver)},
@@ -325,8 +329,7 @@ def close_tab(args):
                    stop_label=("Close and stop it" if len(ending) == 1 else "Close and stop them") if ending else None,
                    keep_label=("Keep programs running, close tab and open replacement shell" if replacement else
                                "Keep it running, close the tab" if len(ending) == 1 else "Keep them running, close the tab"))
-    if (ending or replacement) and not (args.get("stop") or args.get("keep")):
-        reasons = [why for why in (busy(ext, rid) for rid in ending) if why]
+    if not script and (ending or replacement) and not (args.get("stop") or args.get("keep")):
         return confirm_popup(ext, CLOSE_CONFIRM, reasons=reasons, **confirm)
     for rid in ending:
         try:

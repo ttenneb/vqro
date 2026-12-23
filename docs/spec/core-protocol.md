@@ -1703,10 +1703,13 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
 - `agents.send` requires an explicit mode in script interaction. `auto` may use its existing evidenced-idle
   start path, but cannot open a chooser; stale mode choices refuse without publication or native send.
 - `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement
-  shell for a last tab. Scripts may use `keep:true` for a non-last tab; required stops or a replacement shell
-  refuse before effects. Interactive default closes disclose every intended stop (including idle shells)
-  and last-tab replacement before confirmation. The same observed layout version fences the confirmation
-  and script alternative; a moved/replaced selection refuses instead of closing a different tab.
+  shell for a last tab. Scripts preserve main's chooser-free behavior: an idle-shell default close may stop
+  it and open a replacement; `keep:true` keeps programs running but still replaces a last tab; explicit
+  `stop:true` retains its existing action. Only a busy-program choice that main would ask refuses before
+  effects. These successful script calls are not dry runs. Interactive default closes still disclose every
+  intended stop (including idle shells) and last-tab replacement before confirmation, with safe Cancel.
+  The same observed layout version fences the confirmation and script alternative; a moved/replaced
+  selection refuses instead of closing a different tab.
 - `workspaces.add` reuses the current Git-worktree membership check before mkdir/list mutation. Its
   structured duplicate refusal points to `workspaces.open`, explicitly disclosing focus change
   and a shell if tabs are missing. A failed list write after an observed mkdir is indeterminate, with the

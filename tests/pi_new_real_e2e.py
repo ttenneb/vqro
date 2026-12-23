@@ -61,6 +61,36 @@ class Probe(E2E):
         path = self.root/'native-boots.jsonl'
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def last_tab_script_compatibility(self, rid):
+        # A real Pi/bridge view remains shown in main. Closing this last kept occurrence
+        # must still execute as on main, spawn one replacement shell, and leave Pi alive.
+        layout = 'cli-last-' + rid
+        key = 'layout/' + layout
+        self.set(key, {'tabs':[{'title':'Real Pi kept','node':{'view':'agents-' + rid}}], 'active':0})
+        def close(keep=False):
+            entry = self.call('workspace.get', {'key':key})
+            return self.command([str(self.args.vqro),'run','tabs.close',json.dumps({
+                **({'keep':True} if keep else {}), 'context':{'layout':layout,
+                'layout_version':entry['version'],'tab_path':[],'tab_index':0}})])
+        kept = close(keep=True)
+        assert not kept.get('client', {}).get('popup'), kept
+        entry = self.call('workspace.get', {'key':key})
+        view = entry['value']['tabs'][0]['node']['view']
+        shell = self.call('workspace.get', {'key':'view/' + view})['value']['resource']
+        assert self.resource(shell)['kind'] == 'terminal' and self.resource(rid)['available']
+        # Its replacement is a private idle shell: default script close, without keep/stop
+        # or legacy interaction, must stop it and create the next replacement as on main.
+        replaced = close()
+        assert not replaced.get('client', {}).get('popup'), replaced
+        after = self.call('workspace.get', {'key':key})['value']['tabs'][0]['node']['view']
+        assert after != view, (view, after)
+        self.wait(lambda: self.resource(shell) is None or self.resource(shell)['state'] != 'live',
+            'last idle shell stopped by ordinary script close')
+        assert self.resource(rid)['available'] is True
+        self.log.append({'changed_path':'tabs.close ordinary non-TTY last keep and idle-shell default',
+            'real_pi':rid,'keep_preserved_pi':True,'idle_shell_stopped':shell,
+            'replacement_view':after,'legacy_interaction':False,'model_turns':0})
+
     def run(self):
         install_extensions(REPO/'extensions', self.root/'ext', defaults=False,
             include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
@@ -202,19 +232,28 @@ class Probe(E2E):
             selections = [('tabs.close', {'context':{'layout':'main','layout_version':layout['version'],
                 'tab_path':[], 'tab_index':index}}), ('agents.restart', {'resource':rid})]
             for command, selection in selections:
-                reply = self.command([str(self.args.vqro),'run','--json',command,json.dumps(selection)], allow_error=True)
-                assert reply.returncode != 0 and not reply.stdout
-                rejected = json.loads(reply.stderr)['error']['data']
-                assert rejected['outcome'] == 'rejected' and rejected['impact'], rejected
+                rejected = None
+                if command == 'agents.restart':
+                    reply = self.command([str(self.args.vqro),'run','--json',command,json.dumps(selection)], allow_error=True)
+                    assert reply.returncode != 0 and not reply.stdout
+                    rejected = json.loads(reply.stderr)['error']['data']
+                    assert rejected['outcome'] == 'rejected' and rejected['impact'], rejected
+                # An idle tab close is intentionally NOT attempted as a script refusal: main
+                # already executes it. The interactive path must still disclose impact/Cancel.
                 confirmation = self.interactive(command, selection)['client']['popup']
                 items = self.snapshot()['live'][confirmation['view']]['items']
-                assert rejected['impact'] in items[0]['text'], items
+                if rejected is not None:
+                    assert rejected['impact'] in items[0]['text'], items
+                else:
+                    assert 'stop ' + rid in items[0]['text'], items
                 cancel = cancel_action(items, confirmation)
                 assert confirmation['reveal'] == cancel['id']
                 self.interactive(cancel['command'], cancel['args'])
                 assert self.resource(rid)['available'] is True
-                self.log.append({'changed_path':command + ' real-Pi script refusal / same-impact UI Cancel',
-                    'resource':rid,'impact':rejected['impact'],'cancel_selected':True,'native_stop_or_resume':False})
+                self.log.append({'changed_path':command + ' real-Pi impact / selected UI Cancel',
+                    'resource':rid,'impact':items[0]['text'],'script_refusal':rejected is not None,
+                    'cancel_selected':True,'native_stop_or_resume':False})
+            self.last_tab_script_compatibility(rid)
         assert len([row for row in self.boots() if '--version' not in row['argv']]) == 2, self.boots()
         for row in self.boots():
             self.tracked.append(identity(row['pid']))

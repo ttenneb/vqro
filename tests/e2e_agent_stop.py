@@ -150,14 +150,11 @@ class StopE2E(base.E2E):
             name, version, root = self.layout()
             tabs = node_at(root, path)['tabs']
             last = len(tabs) == 1
-            # Keep-only non-last tabs are ordinary script calls. The last-tab compatibility
-            # fixture explicitly accepts the interactive replacement-shell behavior.
+            # Main's chooser-free keep behavior also replaces the last tab with a shell;
+            # prove that this remains an ordinary non-TTY script call, without a legacy flag.
             selection = {'keep': True, 'context': {
                 'layout': name, 'layout_version': version, 'tab_path': path, 'tab_index': 0}}
-            if last:
-                self.interactive('tabs.close', selection)
-            else:
-                self.call('command.invoke', {'name': 'tabs.close', 'args': selection})
+            self.call('command.invoke', {'name': 'tabs.close', 'args': selection})
             closed += 1
             if last:
                 break

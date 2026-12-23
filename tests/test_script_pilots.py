@@ -1,4 +1,4 @@
-"""Strict pilots reject before popup publication, sends, stop/spawn or restart reservation."""
+"""Script-aware required-choice paths refuse before popup publication or choice-dependent effects."""
 import copy
 import unittest
 from unittest.mock import patch
@@ -109,7 +109,7 @@ class ScriptClose(unittest.TestCase):
         self.assertEqual(caught.exception.data['outcome'], 'rejected')
         self.assertEqual((core.live, core.transactions, core.calls), before)
 
-    def test_running_program_refuses_even_with_stop_true_before_popup_or_effect(self):
+    def test_running_program_refuses_a_required_choice_but_explicit_stop_executes_as_main(self):
         module, core = load('tabs')
         core.resources.pop('r2')
         core.resources['r1']['argv'] = ['cargo', 'test']
@@ -120,12 +120,16 @@ class ScriptClose(unittest.TestCase):
         ], 'fixture')
         core._command_context.interaction = 'script'
         before = copy.deepcopy((core.live, core.transactions, core.calls))
-        for extra in ({}, {'stop': True}):
-            with self.subTest(extra=extra), self.assertRaises(VqroError) as caught:
-                module['close_tab']({'context': {'layout': 'main', 'tab_path': [], 'tab_index': 0}, **extra})
-            self.assertEqual(caught.exception.data['outcome'], 'rejected')
-            self.assertIn('keep', str(caught.exception.data['next']))
-            self.assertEqual((core.live, core.transactions, core.calls), before)
+        selection = {'context': {'layout': 'main', 'tab_path': [], 'tab_index': 0}}
+        with self.assertRaises(VqroError) as caught:
+            module['close_tab'](selection)
+        self.assertEqual(caught.exception.data['outcome'], 'rejected')
+        self.assertIn('keep', str(caught.exception.data['next']))
+        self.assertEqual((core.live, core.transactions, core.calls), before)
+        result = module['close_tab'](dict(selection, stop=True))
+        self.assertFalse((result or {}).get('client', {}).get('popup'))
+        self.assertEqual(sum(method == 'resource.kill' for method, _ in core.calls), 1)
+        self.assertEqual(sum(method == 'resource.spawn' for method, _ in core.calls), 0)
 
 
 if __name__ == '__main__':

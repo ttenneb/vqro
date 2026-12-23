@@ -25,18 +25,36 @@ def close_fixture(count=1):
 
 
 class CloseImpact(unittest.TestCase):
-    def test_last_tab_keep_script_refuses_before_replacement_spawn_or_layout_write(self):
+    def test_last_idle_tab_default_and_keep_script_execute_as_on_main(self):
+        for extra in ({}, {'keep': True}):
+            with self.subTest(extra=extra):
+                module, core, args = close_fixture()
+                core._command_context.interaction = 'script'
+                core.shells = ['r9']
+                core.calls.clear()
+                result = module['close_tab'](dict(args, **extra))
+                self.assertFalse((result or {}).get('client', {}).get('popup'))
+                self.assertEqual(sum(method == 'resource.spawn' for method, _ in core.calls), 1)
+                self.assertEqual(sum(method == 'resource.kill' for method, _ in core.calls), 0 if extra.get('keep') else 1)
+                self.assertNotEqual(core.value('layout/main')['tabs'][0]['node']['view'], 'term-r1')
+
+    def test_last_idle_tab_interactive_keeps_impact_and_selected_cancel(self):
         module, core, args = close_fixture()
-        core._command_context.interaction = 'script'
-        before = copy.deepcopy((core.entries, core.live, core.transactions, core.calls))
-        with self.assertRaises(VqroError) as caught:
-            module['close_tab'](dict(args, keep=True))
-        self.assertEqual(caught.exception.data['outcome'], 'rejected')
-        self.assertIn('replacement shell', caught.exception.data['impact'])
-        self.assertEqual((core.entries, core.live, core.transactions, core.calls), before)
+        core._command_context.interaction = 'interactive'
+        before = copy.deepcopy((core.entries, core.calls))
+        popup = module['close_tab'](args)['client']['popup']
+        items = core.live[popup['view']]['items']
+        self.assertIn('stop r1', items[0]['text'])
+        self.assertIn('replacement shell', items[0]['text'])
+        cancel = next(item for item in items if item.get('command'))
+        self.assertEqual(cancel['text'], 'Cancel')
+        self.assertEqual(popup['reveal'], cancel['id'])
+        module['close_tab'](dict(args, **cancel['args']))
+        self.assertEqual((core.entries, core.calls), before)
 
     def test_keep_alternative_is_fenced_to_observed_layout_version(self):
         module, core, args = close_fixture(count=2)
+        core.resources['r1']['argv'] = ['cargo', 'test']
         core._command_context.interaction = 'script'
         with self.assertRaises(VqroError) as caught:
             module['close_tab'](args)
@@ -50,6 +68,7 @@ class CloseImpact(unittest.TestCase):
 
     def test_script_and_interactive_show_same_impact_and_cancel_keeps_everything(self):
         module, core, args = close_fixture()
+        core.resources['r1']['argv'] = ['cargo', 'test']
         core._command_context.interaction = 'script'
         with self.assertRaises(VqroError) as caught:
             module['close_tab'](args)
