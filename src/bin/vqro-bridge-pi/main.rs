@@ -623,7 +623,7 @@ async fn dispatch_mutation(shared:&Arc<Shared>,provider:&Provider,mut change:Mut
         tokio::spawn(async move{
             let reply=tokio::select!{biased;reply=ticket.reply()=>Some(reply),_=tokio::time::sleep_until(deadline)=>None};
             let reply=match reply{Some(reply)=>reply,None=>{
-                if ticket.cancel_before_write(){Err(native::Error::new("timeout","command deadline elapsed before native write"))}
+                if ticket.cancel_before_write(){Err(native::Error{kind:"timeout",message:"command deadline elapsed before native write".into(),may_have_acted:false})}
                 else{
                     if let (Some(operation),Some(epoch))=(change.operation(),change.source_epoch()){
                         s.agent.lock().unwrap().command_reporting_deadline(change.command_name(),operation,epoch);s.wake();
