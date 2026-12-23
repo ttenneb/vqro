@@ -37,10 +37,12 @@ class HistoryContext(unittest.TestCase):
         expected = pathlib.Path(__file__).parent / 'fixtures/client/agent-working.json'
         self.assertEqual(panel, json.loads(expected.read_text()))
         active = next(row for row in panel['items'] if row.get('spinner'))
-        self.assertEqual(active['id'], 't:running')
-        self.assertEqual(active['style'], 'plain')
+        self.assertEqual(active['id'], 'working:u')
+        self.assertEqual(active['style'], 'dim')
         self.assertFalse(active.get('essential'))
-        self.assertNotEqual(active.get('compact'), 'omit')
+        self.assertEqual(active.get('compact'), 'omit')
+        self.assertNotIn('pin', active)
+        self.assertEqual([row['id'] for row in panel['items'] if row.get('spinner')], ['working:u'])
         required = [row for row in panel['items'] if agent_transcript.contract_safety(row)]
         self.assertEqual([row['type'] for row in required], ['composer'],
                          'working output must not become must-see-before-sending context')

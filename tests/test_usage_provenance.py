@@ -73,10 +73,14 @@ class ActivityUsageTests(unittest.TestCase):
         self.feed(test_agent_pane.snapshot(test_agent_pane.CONVERSATION))
         content = self.agents.panel(self.core.resources['r2'])
         self.assertFalse(any(row.get('id') == 'usage-sample' for row in content['items']))
-        # Runtime state, not token count, drives activity on an existing row.
+        # Runtime state, not token count, drives the separate bottom activity row.
         text = str(content)
-        self.assertTrue(any(row.get('spinner') for row in content['items']))
-        self.assertNotIn('Working', text)
+        activity = [row for row in content['items'] if row.get('spinner')]
+        self.assertEqual(len(activity), 1)
+        self.assertTrue(activity[0]['id'].startswith('working:'))
+        self.assertEqual(activity[0]['text'], 'Working')
+        self.assertFalse(activity[0].get('essential'))
+        self.assertNotIn('pin', activity[0])
         self.assertIn('↑0 ↓0', text)
         base_text = str(test_agent_pane.base(content['items']))
         self.assertNotIn('last observed', base_text)

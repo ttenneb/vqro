@@ -259,7 +259,7 @@ class TextPanels(unittest.TestCase):
         self.assertIn('Working', lines)
         self.assertNotIn('⠋', lines)
 
-    def test_transcript_activity_uses_existing_heading_before_input(self):
+    def test_transcript_activity_is_a_selectable_bottom_row_before_input(self):
         import agent_transcript as transcript
         names = transcript.Names({'r': {'name': 'Pi', 'data': {'agent': {
             'lifecycle': 'live', 'state': 'running'}}}}, 'r')
@@ -270,12 +270,14 @@ class TextPanels(unittest.TestCase):
             {'id': 'compose', 'type': 'composer', 'pin': 'bottom', 'placeholder': 'Message Pi',
              'command': 'agents.send'}, *rows]})
         lines = '\n'.join(c.handle('view p'))
-        self.assertNotIn('Working', lines)
-        self.assertEqual(lines.count('Writing'), 1)
-        self.assertLess(lines.index('Writing'), lines.index('Newest output'))
-        self.assertLess(lines.index('Newest output'), lines.index('Message Pi'))
+        self.assertEqual(lines.count('Working'), 1)
+        self.assertNotIn('Writing', lines)
+        self.assertLess(lines.index('Newest output'), lines.index('Working'))
+        self.assertLess(lines.index('Working'), lines.index('Message Pi'))
         listed = [row for row in c.listed if not row.get('bottom')]
-        self.assertFalse(any(row.get('id', '').startswith('working:') for row in listed))
+        working = [row['item'] for row in listed if row.get('item', {}).get('id', '').startswith('working:')]
+        self.assertEqual(len(working), 1, 'the unpinned tail remains a selectable ordinary row')
+        self.assertFalse(working[0].get('essential'))
 
     def test_current_row_has_a_text_marker_without_a_current_badge(self):
         c = client({"items": [
