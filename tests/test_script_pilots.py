@@ -48,7 +48,7 @@ class ScriptDeclarations(unittest.TestCase):
             return original(method, params)
         with patch.object(ext.vqro, 'call', side_effect=call):
             service.register()
-        supported = {'inbox.window', 'request_route', 'notice.launch', 'notice.list', 'notice.arm', 'notice.parent'}
+        supported = {'inbox.window', 'request_route', 'notice.launch', 'notice.list', 'notice.arm', 'notice.parent', 'notice.repair'}
         for row in calls:
             local = row['name'].split('.', 1)[1]
             self.assertEqual(row.get('execution'), {'script': True} if local in supported else None, row['name'])
