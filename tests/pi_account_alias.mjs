@@ -124,6 +124,16 @@ assert.equal(revokedAuth.stops,1);
 const unknownAuth=fixture();unknownAuth.context.modelRegistry.hasConfiguredAuth=()=>undefined;
 await unknownAuth.handlers.session_start({},unknownAuth.context);
 assert.equal(unknownAuth.stops,1);assert.equal(unknownAuth.attempts,0,'unknown auth is not a positive native snapshot');
+for(const registryCase of ['missing','throwing']) {
+  const unavailable=fixture();
+  if(registryCase==='missing')delete unavailable.context.modelRegistry.hasConfiguredAuth;
+  else unavailable.context.modelRegistry.hasConfiguredAuth=()=>{throw Error('synthetic registry unavailable')};
+  await unavailable.handlers.session_start({},unavailable.context);
+  assert.equal(unavailable.stops,1,registryCase+' registry must refuse');
+  assert.equal(unavailable.attempts,0);
+  assert.deepEqual(unavailable.notices,['Native account setup unavailable; use Accounts sign-in. No turn submitted.']);
+  assert.equal(unavailable.handlers.input({},unavailable.context).action,'handled');
+}
 const tooLate=fixture({configuredAfterMs:525});await tooLate.handlers.session_start({},tooLate.context);
 assert.equal(tooLate.stops,1);assert.equal(tooLate.attempts,0,'the 500 ms local cap must not admit late auth');
 await new Promise(resolve=>setTimeout(resolve,30));
