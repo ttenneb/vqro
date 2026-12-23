@@ -3087,6 +3087,11 @@ class Agents:
                 with timing.stage("invoke"):
                     result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
             except VqroError as error:
+                # Keep an explicit ordinary command refusal at the input, as before.
+                # Startup refusals instead retain their one plain Not sent result row.
+                if error.kind != 'starting' and (error.data or {}).get('outcome') == 'rejected':
+                    raise VqroError('Not sent: /' + native['name'] + ' was refused — next: review the available commands.',
+                                    error.kind, data={'outcome': 'rejected', 'composer_refusal': True}) from error
                 # A command kind alone never proves no write; keep the same evidence rule as literal sends.
                 if record is not None:
                     with self.lock:

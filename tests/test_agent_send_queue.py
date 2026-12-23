@@ -371,6 +371,39 @@ class SendQueueTests(unittest.TestCase):
                     self.assertIn('Not confirmed', rows[0]['text'])
                     self.assertNotIn('Not sent', str(rows[0]))
 
+    def test_non_startup_command_refusal_keeps_input_only_with_explicit_rejection_proof(self):
+        for data, proven in ((None, False), ({'sent': False}, False),
+                             ({'outcome': 'rejected'}, True),
+                             ({'sent': False, 'outcome': 'rejected'}, True)):
+            with self.subTest(data=data):
+                case = pane.AgentPane()
+                case.setUp()
+                resource, args = case.invocation_fixture()
+                original = case.core.call
+                attempts = []
+                def call(method, params):
+                    if method != 'resource.invoke':
+                        return original(method, params)
+                    attempts.append(params)
+                    raise VqroError('command is no longer advertised', 'unsupported', data=data)
+                with mock.patch.object(case.core, 'call', side_effect=call):
+                    if proven:
+                        with self.assertRaises(VqroError) as caught:
+                            case.agents.compose(args)
+                        self.assertIn('Not sent:', str(caught.exception))
+                        self.assertIn('— next:', str(caught.exception))
+                    else:
+                        case.agents.compose(args)
+                self.assertEqual(len(attempts), 1, 'refusal or uncertainty never authorizes a replay')
+                self.assertEqual(attempts[0]['op'], 'agent.command')
+                self.assertEqual(case.agents.send_queue.status_rows(resource['id']), [])
+                if proven:
+                    self.assertFalse(case.agents.send_queue.records, 'ordinary no-effect refusal stays at input')
+                else:
+                    record = next(iter(case.agents.send_queue.records.values()))
+                    self.assertEqual(record['stage'], 'unknown')
+                    self.assertNotIn('error_kind', record)
+
     def test_starting_kind_without_explicit_no_write_proof_stays_unknown(self):
         record = self.agents.send_queue.admit(self.resource, 'unconfirmed message', 'start', principal='owner')
         self.agents.send_failure(record, VqroError('unconfirmed startup response', 'starting'))
