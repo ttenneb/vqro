@@ -46,7 +46,7 @@ def run(args):
     assert not any(key.startswith('HERDR_') for key in os.environ)
     assert json.loads((PACKAGE / 'package.json').read_text())['version'] == '1.5.2'
     sys.path[:0] = [str(REPO / 'tests'), str(REPO / 'extensions')]
-    from pi_provider_e2e import E2E, identity
+    from pi_provider_e2e import E2E, identity, live
     from extension_layout import install_extensions
     options = SimpleNamespace(isolated_root=args.inside, vqro=args.bin / 'vqro', hc=args.hc,
                               agents_extension=True, rust_bridge=True)
@@ -166,7 +166,9 @@ def run(args):
             test.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'binding/path-edit-' + key,
                 'value': {'key': key, 'label': menu_label, 'command': 'agents.send_edit', 'args': {'resource': rid, 'delivery': delivery}}}]})
             if test.ui_running:
+                previous_server = identity(int(test.ui('display-message', '-p', '-t', 'ui:0.0', '#{pid}').strip()))
                 test.stop_ui()
+                test.wait(lambda: not live(previous_server), 'previous private tmux server exited', timeout=10)
             if not test.ui_running:
                 test.ui('new-session', '-d', '-s', 'ui', '-x', '80', '-y', '24', '/usr/bin/env', '-i',
                         *[key + '=' + value for key, value in test.env.items()], str(args.bin / 'vqro'), 'tui')
