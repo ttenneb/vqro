@@ -30,6 +30,22 @@ class WordingTests(unittest.TestCase):
             self.assertEqual(words.delivery_label(mode, descriptor), expected)
             self.assertLessEqual(len(expected), 26)
 
+    def test_auto_words_match_native_queue_or_inline_choice_not_old_popup_policy(self):
+        value = words.auto_words()
+        self.assertIn('Prompt when ready', value['summary'])
+        self.assertIn('Queue if available', value['summary'])
+        self.assertIn('your choice', value['summary'])
+        self.assertNotIn('otherwise asks how to send', value['summary'])
+        self.assertIn('hold locally and choose inline', str(value['technical']))
+        self.assertIn('cannot move a queued message', str(value['technical']))
+
+    def test_queue_hint_uses_declared_short_label_and_keeps_old_hint_verbatim(self):
+        value = words.queue_mode_words('settle', {'point': 'would_stop', 'idle': 'start'})
+        self.assertEqual(value['summary'], 'Send option: Queue (before it stops)')
+        self.assertIn('Send option: Queue (when work finishes)', str(value['technical']))
+        self.assertIn('trigger=would_stop', str(value['technical']))
+        self.assertEqual(words.queue_mode_words('settle', {})['summary'], 'Send option: Queue (timing unknown)')
+
     def test_idle_policy_is_not_inferred_from_the_mode_name(self):
         for idle, expected in (('start', 'Starts new work when ready'), ('park', 'waits for later work'),
                                ('reject', 'Not sent when the agent is idle'), (None, 'not reported what happens when idle')):
@@ -99,6 +115,32 @@ class WordingTests(unittest.TestCase):
         record.update(stage='handled')
         self.assertEqual(words.send_words(record, 'Pi')['summary'], 'Pi compacted the conversation.')
 
+    def test_starting_rejection_preserves_explicit_no_send_copy(self):
+        record = {'command': 'compact', 'stage': 'rejected', 'error_kind': 'starting',
+                  'error_outcome': 'rejected', 'error': 'Not sent: Pi was still starting. Send again.'}
+        value = words.send_words(record, 'Pi')
+        self.assertEqual(value['summary'], 'Pi was still starting. Nothing was sent. Send again.')
+        self.assertIn(record['error'], str(value['technical']))
+        record.update(stage='unknown', error_outcome='indeterminate')
+        value = words.send_words(record, 'Pi')
+        self.assertIn('may still be running', value['summary'])
+        self.assertNotIn('Nothing was sent', value['summary'])
+        self.assertNotIn('Send again', value['summary'])
+
+    def test_kind_without_error_does_not_create_starting_evidence(self):
+        from agent_send_queue import SendQueue
+        queue = SendQueue({}, {})
+        record = queue.admit({'id': 'agent'}, 'private wording fixture', 'start')
+        queue.update(record, 'rejected', error_kind='starting')
+        self.assertNotIn('error_kind', record)
+
+    def test_queued_ack_remains_an_earlier_report_not_current_holdings(self):
+        record = {'stage': 'queued', 'mode': 'settle'}
+        value = words.send_words(record, 'Pi')['summary']
+        self.assertEqual(value, 'Pi queued it earlier, for after its current work. This row cannot move it to Steer or send it again.')
+        record['mode'] = 'start'
+        self.assertEqual(words.send_words(record, 'Pi')['summary'], 'Pi queued it earlier.')
+
     def test_failure_metadata_is_bounded_revised_and_cleared_with_the_error(self):
         from agent_send_queue import SendQueue
         queue = SendQueue({}, {})
@@ -115,6 +157,49 @@ class WordingTests(unittest.TestCase):
         for field in ('error', 'error_kind', 'error_outcome'):
             self.assertNotIn(field, record)
 
+    def test_edit_guidance_remains_plain_without_weakening_eligibility(self):
+        from agent_send_queue import SendQueue
+        for stage in ('rejected', 'unknown', 'choosing'):
+            queue = SendQueue({}, {})
+            record = queue.admit({'id': 'agent'}, 'light edit-guidance fixture', 'auto')
+            queue.update(record, stage)
+            rendered = queue.rows('agent', {})[0]
+            self.assertTrue(any(action.get('command') == 'agents.send_edit' for action in rendered['actions']))
+            children = rendered['children']
+            visible = [row.get('text', '') for row in children]
+            expected = ('Edit opens this locally held message.' if stage == 'choosing' else
+                        'Edit opens this row; sending again may duplicate an earlier attempt.')
+            self.assertIn(expected, visible)
+            if stage == 'unknown':
+                queue.note_outcome(record, 'accepted')
+                self.assertFalse(queue.editable(record))
+                readonly = queue.rows('agent', {})[0]
+                self.assertFalse(any(action.get('command') == 'agents.send_edit' for action in readonly['actions']))
+                self.assertNotIn('Edit opens this row', str(readonly))
+                self.assertNotIn('sending again may duplicate an earlier attempt.', str(readonly))
+
+    def test_inflight_guidance_waits_for_evidence_without_claiming_a_current_holding(self):
+        from agent_send_queue import SendQueue
+        queue = SendQueue({}, {})
+        record = queue.admit({'id': 'agent'}, 'light in-flight fixture', 'start')
+        for stage in ('recorded', 'dispatched'):
+            queue.update(record, stage)
+            self.assertFalse(queue.editable(record))
+            self.assertIn('Waiting for delivery evidence.',
+                          [row.get('text', '') for row in queue.rows('agent', {})[0]['children']])
+
+    def test_pending_command_does_not_acquire_message_delivery_guidance(self):
+        from agent_send_queue import SendQueue
+        queue = SendQueue({}, {})
+        record = queue.admit({'id': 'agent'}, '/compact', 'start')
+        record['command'] = 'compact'
+        queue.update(record, 'running')
+        row = queue.rows('agent', {})[0]
+        self.assertIn('compacting the conversation', str(row))
+        self.assertFalse(any(action.get('command') == 'agents.send_edit' for action in row['actions']))
+        self.assertNotIn('waiting for delivery evidence', str(row).lower())
+        self.assertNotIn('edit opens', str(row).lower())
+
     def test_diagnostics_are_control_safe_and_bounded(self):
         value = words.send_words({'stage': 'rejected', 'error': '\x1b[31m' + 'x' * 5000}, '\x1b[31mPi')
         self.assertNotIn('\x1b', str(value))
@@ -125,6 +210,33 @@ class WordingTests(unittest.TestCase):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_published_auto_and_queued_hints_split_plain_and_verbatim_technical(self):
+        import test_agent_send_queue as queue_tests
+        fixture = queue_tests.SendQueueTests('test_path_starting_send_rejection_is_failed_not_unconfirmed')
+        fixture.setUp()
+        modes = fixture.resource['data']['agent']['caps']['agent.send']['modes']
+        modes['settle'] = {'point': 'would_stop', 'idle': 'start'}
+        menu = fixture.agents.gear_panel(fixture.resource)
+        auto = next(row for row in menu['items'] if row.get('id') == 'auto-help')
+        self.assertIn('Queue if available', auto['text'])
+        self.assertIn('hold locally and choose inline', str(auto['children']))
+        composer = next(row for row in fixture.agents.bottom_rows(fixture.resource) if row.get('type') == 'composer')
+        self.assertNotIn('otherwise asks how to send', composer['controls'][0]['options_description'])
+        record = fixture.agents.send_queue.admit(fixture.resource, 'native-held private fixture', 'settle')
+        fixture.agents.send_queue.update(record, 'queued')
+        row = fixture.agents.send_queue.rows('r2', modes)[0]
+        self.assertEqual(row['columns'][1], 'Queue · native-held private fixture')
+        self.assertEqual(row['actions'], [])
+        details = next(child for child in row['children'] if child.get('text') == 'Details')
+        self.assertFalse(details['expanded'])  # Stage1 reports stay beneath their history disclosure.
+        visible = [child.get('text', '') for child in details['children']]
+        self.assertIn('Send option: Queue (before it stops)', visible)
+        self.assertNotIn('Send option: Queue (when work finishes)', visible)
+        technical = next(child for child in details['children'] if child.get('text') == 'Technical details')
+        self.assertIn('Queued in the agent for after its current work. This row cannot move it to Steer or send it again.', str(technical))
+        self.assertIn('The agent queued it earlier, for after its current work. This row cannot move it to Steer or send it again.', visible)
+        self.assertFalse(any('trigger=' in text for text in visible))
+
     def test_published_gear_policy_keeps_exact_raw_fields_reachable(self):
         import json
         import test_agent_send_queue as queue_tests
@@ -187,9 +299,13 @@ class ProducerTests(unittest.TestCase):
         record = fixture.agents.send_queue.get('r2', caught.exception.data['queue_entry'])
         self.assertEqual((record['error_kind'], record['error_outcome']), ('busy', 'rejected'))
         row = fixture.queue()[0]
-        self.assertIn('did not confirm it was ready', str(row))
-        self.assertIn('endpoint is not evidenced idle', str(row))
-        self.assertNotIn('Edit opens this row', str(row))
+        self.assertTrue(any(action.get('command') == 'agents.send_edit' for action in row['actions']))
+        self.assertIn('did not confirm it was ready', row['children'][0]['text'])
+        self.assertEqual(row['children'][1]['text'],
+                         'Edit opens this row; sending again may duplicate an earlier attempt.')
+        technical = next(child for child in row['children'] if child.get('text') == 'Technical details')
+        self.assertFalse(technical['expanded'])
+        self.assertIn('endpoint is not evidenced idle', str(technical['children']))
         self.assertFalse(any('trigger=' in text for text, _ in fixture.core.notices))
 
 

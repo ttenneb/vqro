@@ -914,7 +914,7 @@ class AgentV0Tests(unittest.TestCase):
         self.assertEqual(self.native(), [], "no silent fallback to another mode")
         rows = [row for row in self.core.live["agents-send-r2"]["items"] if row.get("command") == "agents.send"]
         self.assertEqual([row["args"]["mode"] for row in rows], ["start", "settle", "admit"])
-        self.assertIn("weaker", rows[2]["description"])
+        self.assertEqual(rows[2]["description"], "The agent decides when to read it.")
         self.command("send", **rows[1]["args"])
         sent = self.native()[-1][1]["args"]
         self.assertEqual((sent["mode"], sent["content"]), ("settle", [{"type": "text", "text": "careful"}]))

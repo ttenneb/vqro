@@ -22,7 +22,7 @@ from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
-from agent_wording import COMMAND_HELP, delivery_label, delivery_words, send_words
+from agent_wording import AUTO_DESCRIPTION, COMMAND_HELP, auto_words, delivery_label, delivery_words, send_words
 from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
@@ -317,7 +317,7 @@ PANE_KEYS = {
 # then scrolls; clients that can't grow draw it at this height.
 COMPOSER_ROWS = 8
 COMPOSER_COMMAND_HELP = COMMAND_HELP
-COMPOSER_AUTO_HELP = "Auto: start when idle; Queue after work when busy. Without native Queue, hold locally and choose inline. Steer sends new input; it cannot move a queued message."
+COMPOSER_AUTO_HELP = auto_words()['summary']
 # Public Pi TUI registry, inspected for these exact versions; UI guidance only.
 # Source/artifact citations: docs/research/pi-terminal-commands.md.
 PI_TERMINAL_COMMAND_VERSIONS = frozenset(("0.87.0", "1.5.2"))
@@ -1478,7 +1478,9 @@ class Agents:
         elif agent_session.reported(r):
             items.append(agent_session.settings_row(r))
         items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
-        items.append({"type": "text", "style": "dim", "wrap": True, "text": COMPOSER_AUTO_HELP})
+        items.append({"id": "auto-help", "type": "text", "style": "dim", "wrap": True,
+                      "text": COMPOSER_AUTO_HELP, "expanded": False,
+                      "children": [{"text": "Technical details", "expanded": False, "children": auto_words()['technical']}]})
         modes = self.modes(r)
         queue = agent_facts(r).get("queue")
         items.append({"type": "header", "text": "Delivery details", "style": "heading"})
@@ -1836,7 +1838,7 @@ class Agents:
                          "controls": [{"type": "select", "arg": "mode", "text": "Send option", "value": "auto", "options": options,
                                        "options_title": "When to send",
                                        "options_description": "\n".join([
-                                           "Auto: sends when ready; otherwise asks how to send.",
+                                           AUTO_DESCRIPTION,
                                            *[delivery_words(m, modes[m])['summary'] for m in modes if m not in ("start", "admit")]])},
                                       {"type": "button", **gear}],
                          "fallback": {"text": f"Message {name}…", "command": "agents.compose",

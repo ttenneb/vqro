@@ -61,8 +61,12 @@ class ComposerHelp(unittest.TestCase):
         help_row = next(row for row in rows if row.get('text') == agents.COMPOSER_AUTO_HELP)
         self.assertEqual((help_row['type'], help_row['style']), ('text', 'dim'))
         self.assertTrue(help_row['wrap'])
-        self.assertIn('Queue after work', help_row['text'])
+        self.assertIn('Queue if available', help_row['text'])
+        self.assertIn('your choice', help_row['text'])
         self.assertIn('cannot move a queued message', help_row['text'])
+        self.assertFalse(help_row['expanded'])
+        self.assertIn('Queue after work', str(help_row['children']))
+        self.assertIn('hold locally and choose inline', str(help_row['children']))
         self.assertNotIn(agents.COMPOSER_AUTO_HELP, self.composer()['placeholder'])
         self.assertFalse(any(key in help_row for key in ('command', 'actions', 'options')))
 

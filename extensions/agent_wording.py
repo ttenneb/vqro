@@ -12,10 +12,29 @@ MODE_NAMES = {'start': 'Prompt', 'boundary': 'Steer', 'settle': 'Queue',
 COMMAND_HELP = 'Use /command-name to run an agent command when it is ready, with Auto or Prompt selected.'
 RECEIPT_TEXT = {'admitted': 'admitted; where it landed is unknown', 'queued': 'held by the runtime',
                 'inserted': 'in the conversation', 'handled': 'handled without a model turn'}
+AUTO_DESCRIPTION = ('Auto: Prompt when ready, otherwise Queue if available. '
+                    'If neither can be used, keep it here for your choice.')
+AUTO_TECHNICAL = ('Auto: start when idle; Queue after work when busy. Without native Queue, hold locally and choose inline. '
+                  'Steer sends new input; it cannot move a queued message.')
+QUEUE_PREVIEW_PREFIX = 'Queue · '
+QUEUED_SETTLE_TECHNICAL = ('Queued in the agent for after its current work. '
+                           'This row cannot move it to Steer or send it again.')
 
 
 def text_row(text):
     return {'type': 'text', 'style': 'dim', 'wrap': True, 'text': text}
+
+
+def auto_words():
+    return {'summary': AUTO_DESCRIPTION + ' Steer sends new guidance; it cannot move a queued message.',
+            'technical': [text_row(AUTO_TECHNICAL)]}
+
+
+def queue_mode_words(mode, descriptor):
+    legacy = 'Queue (when work finishes)' if mode == 'settle' else MODE_NAMES.get(mode, str(mode))
+    return {'summary': 'Send option: ' + delivery_label(mode, descriptor),
+            'technical': [text_row('Send option: ' + label(legacy, 128)),
+                          *delivery_words(mode, descriptor)['technical']]}
 
 
 def delivery_label(mode, descriptor):
@@ -109,6 +128,8 @@ def send_words(record, name='The agent'):
     technical.append(text_row('; '.join(key + '=' + label(str(record[key]), 128)
                                        for key in fields if record.get(key) is not None)))
     command = record.get('command')
+    if not command and stage == 'queued' and record.get('mode') == 'settle':
+        technical.append(text_row(QUEUED_SETTLE_TECHNICAL))
     if command:
         if stage == 'rejected' and kind == 'starting':
             summary = name + ' was still starting. Nothing was sent. Send again.'
@@ -134,10 +155,14 @@ def send_words(record, name='The agent'):
         summary = ({'endpoint is not evidenced idle': name + ' did not confirm it was ready, so it was not sent.',
                     'native configuration change is unresolved': "The agent's settings were still changing, so it was not sent.",
                     'mode not in current capabilities': "The agent's send options changed. Choose again.",
+                    'agents.send: delivery modes changed; inspect the current declaration; nothing sent.':
+                        "The agent's send options changed. Choose again.",
                     'target session changed; nothing sent': "The agent's session changed, so it was not sent."}.get(error)
                    or 'The agent could not accept this message. See Details.')
+    elif stage == 'queued' and record.get('mode') == 'settle':
+        summary = name + ' queued it earlier, for after its current work. This row cannot move it to Steer or send it again.'
     else:
-        summary = {'queued': "Waiting in the agent's queue.",
+        summary = {'queued': name + ' queued it earlier.',
                    'inserted': 'Delivered; waiting for the conversation to show it.',
                    'read': 'Delivered; waiting for the conversation to show it.',
                    'completed': 'Delivered; waiting for the conversation to show it.',

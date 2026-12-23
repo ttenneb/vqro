@@ -10,7 +10,7 @@ import uuid
 
 from vqro_display import plain
 from vqro_ext import VqroError
-from agent_wording import send_words
+from agent_wording import QUEUE_PREVIEW_PREFIX, delivery_label, queue_mode_words, send_words
 from agent_transcript import TablePager, clip, when
 
 MAX_ENTRIES = 32
@@ -428,7 +428,7 @@ class SendQueue:
                 actions.insert(0, self.retry_action(record))
             choices = []
             if stage == 'choosing':
-                choices = [{'text': name.capitalize(), 'command': 'agents.send_choose',
+                choices = [{'text': delivery_label(name, modes.get(name, {}) if isinstance(modes, dict) else {}), 'command': 'agents.send_choose',
                             'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
                 actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
             preview = plain(record['text']).replace('\n', ' ')[:300]
@@ -437,11 +437,15 @@ class SendQueue:
             elif command and stage in ('rejected', 'unknown'):
                 preview = '/' + command + ': ' + send_words(record, 'Pi')['summary']
             elif not command and record['mode'] == 'settle':
-                preview = 'Queue · ' + preview  # Show the native mode without widening State at narrow widths.
+                preview = QUEUE_PREVIEW_PREFIX + preview  # Keep the native mode visible without widening State.
             style = ('dim' if no_change else 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             wording = send_words(record, 'Pi' if command else 'The agent')
             technical = wording['technical']
+            descriptor = modes.get(record['mode'], {}) if isinstance(modes, dict) else {}
+            mode_words = queue_mode_words(record['mode'], descriptor) if mode else None
+            if mode_words:
+                technical.extend(mode_words['technical'])
             if when(record.get('created_ms')):
                 technical.append({'type': 'text', 'style': 'dim', 'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
             message = plain(record['text'])
@@ -450,12 +454,15 @@ class SendQueue:
                       {'text': 'Message preview', 'expanded': False,
                        'children': [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': message}]},
                       {'text': 'Technical details', 'expanded': False, 'children': technical}]
-            if mode:
-                detail.append({'type': 'text', 'style': 'dim', 'text': 'Send option: ' +
-                               ('Queue (when work finishes)' if record['mode'] == 'settle' else mode)})
-            if not command and stage == 'queued' and record['mode'] == 'settle':
-                detail.append({'type': 'text', 'style': 'dim', 'wrap': True,
-                               'text': 'Queued in the agent for after its current work. This row cannot move it to Steer or send it again.'})
+            if self.editable(record):
+                detail.insert(1, {'type': 'text', 'style': 'dim', 'wrap': True,
+                                  'text': 'Edit opens this locally held message.' if stage == 'choosing' else
+                                          'Edit opens this row; sending again may duplicate an earlier attempt.'})
+            elif not command and stage in ('recorded', 'dispatched', 'admitted', 'accepted', 'queued', 'running', 'unknown'):
+                detail.insert(1, {'type': 'text', 'style': 'dim', 'wrap': True,
+                                  'text': 'Waiting for delivery evidence.'})
+            if mode_words:
+                detail.append({'type': 'text', 'style': 'dim', 'text': mode_words['summary']})
             if choices:
                 detail.append({'type': 'chips', 'text': 'Send option', 'chips': choices})
             if actions:

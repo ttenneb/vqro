@@ -162,8 +162,8 @@ class SendQueueTests(unittest.TestCase):
         row = self.queue()[0]
         shown = str(row['children'])
         self.assertIn('Pi is compacting the conversation.', shown)
-        self.assertNotIn('waiting for delivery', shown)
-        self.assertNotIn('Edit opens', shown)
+        self.assertNotIn('waiting for delivery', shown.lower())
+        self.assertNotIn('edit opens', shown.lower())
         self.assertFalse(self.agents.send_queue.editable(record))
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
             native_success=False, error={'message': 'private summarizer failed'})}))

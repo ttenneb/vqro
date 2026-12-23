@@ -296,14 +296,16 @@
               "value": "auto"
             },
             {
-              "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+              "label": "Steer (timing unknown)",
               "value": "boundary"
             },
             {
-              "label": "Queue (settle) · trigger=unknown · idle=unknown",
+              "label": "Queue (timing unknown)",
               "value": "settle"
             }
-          ]
+          ],
+          "options_title": "When to send",
+          "options_description": "Auto: Prompt when ready, otherwise Queue if available. If neither can be used, keep it here for your choice.\nSteer: the agent has not reported when it will read this. The agent has not reported what happens when idle.\nQueue: the agent has not reported when it will read this. The agent has not reported what happens when idle."
         }
       ],
       "fallback": {

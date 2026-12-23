@@ -87,7 +87,7 @@ class TextPanels(unittest.TestCase):
         from test_agent_send_queue import SendQueueTests
         fixture = SendQueueTests(); fixture.setUp()
         for stage, labels in [('rejected', ('Send again…', 'Edit')), ('unknown', ('Send again…', 'Edit')),
-                              ('choosing', ('Start', 'Boundary', 'Edit', 'Cancel'))]:
+                              ('choosing', ('Prompt', 'Steer (timing unknown)', 'Edit', 'Cancel'))]:
             with self.subTest(stage=stage):
                 record = fixture.agents.send_queue.admit(fixture.resource, 'text action fixture', 'auto')
                 fixture.agents.send_queue.update(record, stage)
