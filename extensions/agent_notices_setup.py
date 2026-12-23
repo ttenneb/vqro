@@ -175,7 +175,7 @@ def effect_unknown(error):
     return getattr(error, 'kind', 'unknown') not in ('no_grant','forbidden','invalid','unsupported','quota','overloaded','not_found')
 
 
-def finish_launch(ext, resource, spawn_result, *, requested_finish=None):
+def finish_launch(ext, resource, spawn_result, *, requested_finish=None, origin=None):
     """Called ONLY with launch()'s local observed resource.spawn reply, in that callback.
 
     Child and host come from the local return values, never a parent/receipt/spawn
@@ -193,11 +193,16 @@ def finish_launch(ext, resource, spawn_result, *, requested_finish=None):
             raise VqroError('observed spawn result does not bind this child', 'indeterminate')
         window = ext.invoke('coordination.inbox.window', {})
         op = window['epoch'] + ':launch-notice:' + uuid.uuid4().hex
-        registered = ext.invoke('coordination.notice.launch', {'op': op, 'child': resource['id'], 'spawn': host, 'effect': effect,
-            **({'requested_finish':copy.deepcopy(requested_finish)} if requested_finish is not None else {})})
+        registration_args = {'op':op,'child':resource['id'],'spawn':host,'effect':effect,
+            **({'requested_finish':copy.deepcopy(requested_finish)} if requested_finish is not None else {})}
+        if origin is not None:
+            origin['registration'].update(state='attempted',op=op,args=copy.deepcopy(registration_args),disposition='unknown')
+        registered = ext.invoke('coordination.notice.launch', registration_args)
         if not isinstance(registered, dict) or registered.get('state') != 'recorded':
             raise VqroError('protected launch receipt unconfirmed', 'indeterminate')
         receipt = registered['receipt']
+        if origin is not None:
+            origin['registration'].update(disposition='recorded',receipt=receipt)
         result = ext.invoke('agent-notices.setup', {'resource': resource['id']})
         if not isinstance(result, dict) or result.get('state') not in ('armed', 'off', 'not set up', 'skipped: gap'):
             raise VqroError('notifier baseline unconfirmed', 'indeterminate')
@@ -207,6 +212,8 @@ def finish_launch(ext, resource, spawn_result, *, requested_finish=None):
     except Exception as error:
         kind = getattr(error, 'kind', 'unknown')
         uncertain = op is not None and effect_unknown(error)
+        if origin is not None and origin['registration']['state']=='attempted' and origin['registration'].get('disposition')!='recorded':
+            origin['registration'].update(disposition='unknown' if effect_unknown(error) else 'refused',kind=kind)
         result = {'state': 'not set up', 'reason': kind + '; no automatic launch-receipt retry',
                   'outcome':'unknown' if uncertain else 'rejected',
                   **({'receipt':receipt} if receipt else {}), **({'op': op} if op else {})}

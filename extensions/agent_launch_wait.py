@@ -10,6 +10,7 @@ import json
 import threading
 import time
 import weakref
+import uuid
 
 from vqro_ext import VqroError
 from agent_launch_timing import phase, install as install_timing
@@ -130,6 +131,7 @@ def finish(ext, args):
 class Launches:
     def __init__(self, ext):
         install_timing(ext)
+        self.notice_instance = 'launch-manager:'+uuid.uuid4().hex
         self.ext, self.command = ext, ext.name + '.finish_launch'
         self.changed = threading.Condition()
         self.records, self.completed = collections.OrderedDict(), collections.OrderedDict()
@@ -302,11 +304,14 @@ class Launches:
 
     def _archive(self, record, answer):
         host = record['host']['id']
+        if record.get('notice_origin') and (record.get('uncertain') or record.get('observation_error')):
+            record['notice_origin']['invalid'] = 'observation_uncertain_at_archive'
         self.records.pop(host, None)
         self.retiring.add(host)
         self.completed[host] = {'host': copy.deepcopy(record['host']), 'principal': record['principal'], 'initiator': record['initiator'],
                                 'stage': record['stage'], 'terminal': record['terminal'], 'answer': copy.deepcopy(self.describe(record, answer)),
-                                'launch_context': copy.deepcopy(record.get('launch_context') or {}), 'launch_label': record.get('launch_label')}
+                                'launch_context': copy.deepcopy(record.get('launch_context') or {}), 'launch_label': record.get('launch_label'),
+                                **({'notice_origin':record['notice_origin']} if record.get('notice_origin') else {})}
         self.completed.move_to_end(host)
         while len(self.completed) > LIMIT:
             self.completed.popitem(last=False)

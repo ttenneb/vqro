@@ -5,6 +5,7 @@ may attest its local observed spawn result; only the notifier may arm/report it.
 No messaging grants are created and no arbitrary content enters this path.
 """
 import copy
+import json
 from coordination_policy import PolicyError
 from coordination_engine import Working, digest, nonce, OPEN
 
@@ -434,7 +435,93 @@ class LaunchNotices:
                             'receipts':len(retained),'limit':MAX_RECEIPTS,'caller_receipts':count,'caller_limit':MAX_PER_LAUNCHER,
                             'arms':arms,'arm_limit':MAX_NOTICE_ARMS}}
 
-    def register(self, args, context):
+    def _repair_proof(self, work, policy, origin, context):
+        """Serialized proof of a retained original, never an owner's adoption claim."""
+        required = {'core_epoch','manager','original_principal','original_initiator','spawn','parent','parent_pin',
+                    'child','child_pin','registration'}
+        if not isinstance(origin,dict) or set(origin)!=required or len(json.dumps(origin,sort_keys=True).encode())>16384:
+            fail('invalid','repair requires the bounded exact retained-origin shape')
+        for key in ('manager','original_principal','original_initiator'):
+            text(origin.get(key),key)
+        if origin['original_principal'] in ('undeclared','owner-unset') or origin['original_initiator'] in ('undeclared','owner-unset'):
+            fail('no_grant','unknown original identity cannot authorize repair')
+        if origin['core_epoch']!=self.engine.core_epoch or not self.current_inventory():
+            fail('unavailable','old core epoch or uncertain current inventory')
+        if context.get('initiator') not in (policy.owner,origin['original_initiator']):
+            fail('no_grant','repair requires original initiator or current owner')
+        spawn = origin['spawn']
+        if not isinstance(spawn,dict) or set(spawn)!={'outcome','effect','host'} or spawn['outcome']!='observed':
+            fail('no_grant','repair has no original observed spawn')
+        text(spawn['effect'],'spawn effect')
+        host_keys = ('id','provider','instance','backend_ref','incarnation')
+        if not isinstance(spawn['host'],dict) or set(spawn['host'])!=set(host_keys):
+            fail('invalid','repair host witness is incomplete')
+        for key in ('id','provider','instance','incarnation'): text(spawn['host'][key],'host '+key)
+        resources = self.engine.resources()
+        host = resources.get(spawn['host']['id'],{})
+        if ({key:host.get(key) for key in host_keys}!=spawn['host'] or host.get('available') is not True
+                or host.get('state')=='finished' or host.get('kind')!='terminal' or host.get('bridge') is not True):
+            fail('conflict','original physical host changed or disappeared')
+        child,parent = origin['child'],origin['parent']
+        if not isinstance(child,dict) or not isinstance(parent,dict): fail('invalid','missing retained endpoint witness')
+        if (binding(resources,child['id'])!=child or binding(resources,parent['id'])!=parent
+                or pin(resources,child,self.engine.core_epoch)!=origin['child_pin']
+                or pin(resources,parent,self.engine.core_epoch)!=origin['parent_pin']):
+            fail('conflict','original endpoint/native pin changed')
+        children = [row for row in resources.values() if row.get('kind')=='agent' and row.get('host')==host['id'] and row.get('available') is True]
+        if len(children)!=1 or children[0]['id']!=child['id'] or child.get('host',{}).get('id')!=host['id']:
+            fail('no_grant','original host no longer has the unique retained child')
+        if any(native(resources[rid]).get('lifecycle','live')!='live' for rid in (child['id'],parent['id'])):
+            fail('unavailable','retained endpoint is not live')
+        if any(self.engine.restart_continuity.source_held(descriptor,work) for descriptor in (child,parent)):
+            fail('busy','repair cannot pass a protected restart hold')
+        originals = [row['value'] for key,row in work.rows.items() if key.startswith(RECEIPTS)]
+        for row in originals:
+            if row.get('child')==child:
+                if (row.get('launcher')=={'kind':'agent','agent':parent} and row.get('initiator')==origin['original_initiator']
+                        and row.get('effect')==spawn['effect'] and row.get('core_epoch')==origin['core_epoch']):
+                    self.get(row['receipt'])  # protected provenance check, not ordinary copied data
+                    return {'state':'existing','receipt':row['receipt'],'parent':copy.deepcopy(parent)}
+                fail('conflict','existing immutable child relation differs from retained origin')
+        registration = origin['registration']
+        if not isinstance(registration,dict) or set(registration)-{'state','op','args','disposition','kind','receipt'}:
+            fail('invalid','invalid retained registration attempt evidence')
+        if registration.get('state')=='unattempted':
+            if any(registration.get(key) is not None for key in ('op','args','disposition','kind','receipt')):
+                fail('no_grant','contradictory never-attempted origin')
+            return None
+        if registration.get('state')!='attempted' or not isinstance(registration.get('args'),dict):
+            fail('no_grant','registration attempt is unknown')
+        original = registration['args']
+        if (set(original) not in ({'op','child','spawn','effect'},{'op','child','spawn','effect','requested_finish'})
+                or original.get('op')!=registration.get('op') or original.get('child')!=child['id']
+                or original.get('spawn')!=host['id'] or original.get('effect')!=spawn['effect']):
+            fail('no_grant','original operation intent differs from retained spawn')
+        if 'requested_finish' in original and original['requested_finish']!={'parent':parent,'pin':origin['parent_pin']}:
+            fail('no_grant','original requested parent differs')
+        text(registration.get('op'),'original operation')
+        saved = self.engine._cached(work,origin['original_principal'],registration['op'])
+        if not saved or saved.get('fingerprint')!=digest(['coord.notice.launch',original]):
+            fail('unavailable','original operation missing/evicted/unknown or fingerprint mismatch')
+        # No prose/coarse local outcome substitutes for exact protected refusal.
+        refusal = (saved.get('result') or {}).get('refusal')
+        if refusal not in ('no_grant','invalid','conflict','quota','too_large','busy','unsupported'):
+            fail('unavailable','original outcome is not a proven definite refusal; inspect only')
+        return None
+
+    def repair(self, args, context):
+        if set(args)!={'op','origin'} or context.get('verified_extension')!='pi':
+            fail('no_grant','only verified Pi may submit retained launch repair')
+        return self.register(args,context,_repair=True)
+
+    def register(self, args, context, *, _repair=False):
+        mutation_args = args
+        origin = args.get('origin') if _repair else None
+        if _repair:
+            try:
+                args = {'op':args['op'],'child':origin['child']['id'],'spawn':origin['spawn']['host']['id'],'effect':origin['spawn']['effect']}
+            except (KeyError,TypeError):
+                fail('invalid','incomplete retained origin')
         if set(args) not in ({'op','child','spawn','effect'}, {'op','child','spawn','effect','requested_finish'}):
             fail('invalid', 'launch receipt accepts only the local child/spawn result, effect and internal finish request')
         requested = args.get('requested_finish')
@@ -443,13 +530,16 @@ class LaunchNotices:
             fail('no_grant', 'only the original verified Pi launch callback may request typed finish consent')
         if context.get('verified_extension') not in LAUNCHERS:
             fail('no_grant', 'only a verified launcher callback may register a launch')
-        initiator = context.get('initiator')
+        initiator = origin.get('original_initiator') if _repair else context.get('initiator')
         if (not isinstance(initiator, str) or initiator in ('', 'undeclared', 'owner-unset')
                 or context.get('actor') != 'extension:' + context['verified_extension']):
             fail('no_grant', 'launch requires its verified extension actor and core-stamped original initiator')
         text(args.get('effect'), 'spawn effect')
         self.sweep()
         def write(work, policy):
+            if _repair:
+                existing = self._repair_proof(work,policy,origin,context)
+                if existing is not None: return existing
             resources = self.engine.resources()
             child = binding(resources, args['child'])
             if self.engine.restart_continuity.source_held(child, work):
@@ -506,10 +596,16 @@ class LaunchNotices:
             record = {'v': 0, 'receipt': receipt, 'child': child, 'launcher': launcher,
                       'writer': context['author'], 'extension': context['verified_extension'], 'initiator': initiator,
                       'core_epoch': self.engine.core_epoch, 'effect': args['effect']}
+            if _repair:
+                if launcher!={'kind':'agent','agent':origin['parent']}:
+                    fail('no_grant','original initiator no longer resolves to its retained parent')
+                record['repair'] = {'by':context.get('initiator'),'writer':context['author'],
+                    'original_principal':origin['original_principal'],'original_op':origin['registration'].get('op')}
             if requested is not None:
                 record['requested_finish'] = copy.deepcopy(requested)  # audit intent, NEVER live authority
             work.put(RECEIPTS + receipt, record)
             result = {'state':'recorded','receipt':receipt}
+            if _repair: result['parent'] = copy.deepcopy(origin['parent'])
             if requested is not None:
                 first = {}
                 def activate():
@@ -523,7 +619,7 @@ class LaunchNotices:
                               'observation':'launch_setup'}, _after=activate, _first=first)
             return result
         try:
-            return self.engine._mutate('coord.notice.launch', args, context, write)
+            return self.engine._mutate('coord.notice.repair' if _repair else 'coord.notice.launch', mutation_args, context, write)
         finally:
             self.sweep()  # prune temporary observations even after a refused/uncertain registration
 

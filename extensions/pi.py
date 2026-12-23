@@ -188,6 +188,9 @@ class Pi:
                     'From a protected RPC agent, use notify_parent:true to require notice preflight before spawn. Otherwise notices are best effort; inspect finish_notice and notices. '
                     'Armed is not delivery permission: paused delivery needs explicit owner resume. After that, end your turn: a fresh settled observation can wake you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
+        ext.command('pi.repair_launch_notices','Repair original retained Pi launch notices (no spawn or delivery permission)',
+            execution={'script':True}, args_schema={'type':'object','required':['host'],'additionalProperties':False,
+                'properties':{'host':{'type':'string'},'context':{'type':'object'}}})(self.guarded(self.repair_launch_notices))
         def initialize():
             if not ext.version(SETTINGS):
                 old = ext.value(LEGACY)
@@ -219,6 +222,13 @@ class Pi:
                     self.ext.notify(label(f"Pi: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
                 raise
         return command
+
+    def repair_launch_notices(self, args):
+        from agent_launch_wait import install, command_deadline, rpc_budget
+        from pi_notice_repair import repair
+        deadline = command_deadline(self.ext)
+        with rpc_budget(self.ext,deadline):
+            return repair(install(self.ext),args)
 
     def new(self, args):
         requested = pi_launch_settings(args)  # validate before chooser callbacks or any execution

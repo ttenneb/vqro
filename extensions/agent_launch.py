@@ -315,6 +315,9 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
 
     def complete(resource, *, deferred):
         from agent_launch_timing import setup_step, setup_problem, error_category
+        from agent_notice_repair import seal_child
+        with launches.changed:
+            seal_child(launches, record, resource)  # same observed child cut; never from public repair args
         setup_step(record, 'route')
         checkpoint()
         placement_result = {}
@@ -386,7 +389,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         else:
             from agent_notices_setup import finish_launch
             notice_setup = finish_launch(ext, resource, result,
-                **({'requested_finish':notice_request()} if notice_request is not None else {}))
+                **({'requested_finish':notice_request()} if notice_request is not None else {}),
+                **({'origin':record['notice_origin']} if record.get('notice_origin') else {}))
         record['progress']['notices'] = copy.deepcopy(notice_setup['notices'])
         membership = None
         if helpers:
@@ -487,6 +491,12 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     record['launch_context'] = copy.deepcopy(launch_context or {})
     record['launch_label'] = launch_label
     record['notice_required'] = (placement_args or {}).get('notify_parent') is True
+    if notice_request is not None:
+        from agent_notice_repair import capture
+        try:
+            record['notice_origin'] = capture(launches,record,result,notice_request())
+        except Exception:
+            record['notice_origin'] = None  # observed launch remains; missing origin is never reconstructed
     record['starting_fields'] = lambda observed: {'launch_error': known_error(observed)} if brand == 'Pi' else {}
     answer = launches.describe(record, launches.wait(record))
     if helpers_note:

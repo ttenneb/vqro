@@ -25,7 +25,7 @@ COMMANDS = (
     "inbox.window", "inbox.send", "inbox.edit", "inbox.withdraw", "inbox.take", "inbox.report",
     "inbox.reconcile", "inbox.peek", "inbox.resolve", "inbox.list", "inbox.get", "inbox.op",
     "inbox.archive", "handover", "scope", "control", "names", "grants", "membership.set", "request_route", "status",
-    "notice.launch", "notice.list", "notice.parent", "notice.arm", "notice.settled",
+    "notice.launch", "notice.repair", "notice.list", "notice.parent", "notice.arm", "notice.settled",
     "notice.restart.check", "notice.restart.prepare", "notice.restart.reserve", "notice.restart.stop_admitted",
     "notice.restart.spawn_observed", "notice.restart.attest", "notice.restart.cancel", "notice.restart.get",
 )
@@ -135,7 +135,7 @@ class CoordinationService:
         for name in COMMANDS:
             handler = lambda args: None  # handle() below serves both spellings with identical caller proof.
             # Existing machine APIs used by strict launches/notifier setup; none opens a chooser.
-            metadata = {'execution': {'script': True}} if name in ('inbox.window', 'request_route', 'notice.launch', 'notice.list', 'notice.parent', 'notice.arm') else {}
+            metadata = {'execution': {'script': True}} if name in ('inbox.window', 'request_route', 'notice.launch', 'notice.repair', 'notice.list', 'notice.parent', 'notice.arm') else {}
             ext.command("coord." + name, command_title(name), **metadata)(handler)
             ext.command("coordination." + name, command_title(name), **metadata)(handler)
         ext.on_event(self.on_event)
@@ -509,7 +509,7 @@ class CoordinationService:
         context = callback_context(params)
         if command == 'notice.parent':
             self.ext.fresh()  # read current evidence without registering or sweeping a relation
-        if (command in ('notice.launch', 'notice.arm', 'notice.settled') or command.startswith('notice.restart.')
+        if (command in ('notice.launch', 'notice.repair', 'notice.arm', 'notice.settled') or command.startswith('notice.restart.')
                 or command == 'notice.list' and context.get('actor') == 'extension:agent-notices'):
             # Labels are not proof. Join the core-stamped actual connection to
             # its authenticated supervision actor, never fields in command args.
@@ -601,6 +601,8 @@ class CoordinationService:
             return engine.restart_continuity.handle(command.removeprefix('notice.restart.'), args, context)
         if command == 'notice.launch':
             return engine.launch_notices.register(args, context)
+        if command == 'notice.repair':
+            return engine.launch_notices.repair(args, context)
         if command == 'notice.list':
             return engine.launch_notices.listing(args, context)
         if command == 'notice.parent':

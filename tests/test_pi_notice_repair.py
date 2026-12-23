@@ -19,6 +19,7 @@ class RepairCore(LaunchCore):
         self.resources['r13'] = {'id':'r13','kind':'terminal','provider':'backend','instance':'backend',
             'incarnation':'host-r13','available':True,'state':'live','bridge':True,'principal':'p:parent'}
         self.repair_failure = None
+        self.status_failure = False
     def call(self,method,params):
         result = super().call(method,params)
         if method=='resource.spawn':
@@ -34,11 +35,15 @@ class RepairCore(LaunchCore):
         if name=='agent-notices.prepare':
             parent = binding(self.resources,'r3')
             return {'state':'ready','parent':parent,'pin':pin(self.resources,parent,self.epoch)}
+        if name=='coordination.notice.list':
+            self.calls.append((name,copy.deepcopy(args)))
+            return {'receipts':[]}
         if name=='coordination.notice.repair':
             self.calls.append((name,copy.deepcopy(args)))
             if self.repair_failure: raise VqroError('owned repair uncertainty',self.repair_failure)
             return {'state':'recorded','receipt':'l:repaired','parent':{'id':'r3'}}
         if name=='agent-notices.status':
+            if self.status_failure: raise VqroError('owned post-repair status failure','unavailable')
             self.calls.append((name,copy.deepcopy(args)))
             return {'agents':{args['agent']:{'state':'not set up'}}}
         return super().invoke(name,args)
@@ -47,11 +52,14 @@ class RepairCore(LaunchCore):
 class NoticeRepair(unittest.TestCase):
     def deferred(self):
         core = RepairCore(); app = pi.Pi(core)
-        with mock.patch.object(Launches,'wait',lambda manager,record:manager.starting(record)):
+        with mock.patch('agent_launch_wait.SETUP_RESERVE',3600):
             launched = app.new({'account':'normal','notify_parent':True})
         self.assertEqual(launched['state'],'starting')
         self.assertFalse(any(name=='coordination.notice.launch' for name,_ in core.calls))
-        core._agent_launches.finish({'host':launched['host']})
+        with self.assertRaises(VqroError) as error:
+            core._agent_launches.finish({'host':launched['host']})
+        self.assertEqual(error.exception.kind,'notice_incomplete')
+        self.assertEqual(error.exception.data['result']['agent'],'r2')
         self.assertFalse(any(name=='coordination.notice.launch' for name,_ in core.calls))
         return core,app,launched
 
@@ -93,6 +101,24 @@ class NoticeRepair(unittest.TestCase):
         core.epoch = 'new-core'
         with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
         self.assertFalse(any(name=='coordination.notice.repair' for name,_ in core.calls))
+
+    def test_unknown_repair_is_consumed_and_keeps_original_effect_evidence(self):
+        core,app,launched = self.deferred()
+        core.repair_failure = 'timeout'
+        with self.assertRaises(VqroError) as error: app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(error.exception.data['result']['host'],launched['host'])
+        self.assertEqual(error.exception.data['outcome'],'unknown')
+        core.repair_failure = None
+        with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(sum(name=='coordination.notice.repair' for name,_ in core.calls),1)
+
+    def test_post_repair_status_failure_keeps_confirmed_relation(self):
+        core,app,launched = self.deferred()
+        core.status_failure = True
+        with self.assertRaises(VqroError) as error: app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(error.exception.data['result']['receipt'],'l:repaired')
+        self.assertEqual(error.exception.data['result']['parent']['id'],'r3')
+        self.assertEqual(error.exception.data['outcome'],'observed')
 
     def test_original_unknown_write_is_not_a_never_attempted_repair(self):
         core = RepairCore(); core.failure = 'timeout'; app = pi.Pi(core)
