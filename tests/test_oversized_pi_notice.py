@@ -24,14 +24,15 @@ class OversizedPiNotice(unittest.TestCase):
         self.assertNotIn('compact', published)
         self.assertNotIn('group', published)
 
-    def test_oversized_tool_retains_its_row_and_explicit_record_size_badge(self):
+    def test_oversized_tool_retains_its_row_and_structured_size(self):
         value = {'title': 'read', 'status': 'unknown', 'input': {'path': 'fixture'},
                  'content': [{'type': 'text', 'text': 'Kept beginning\n… more in Pi'}],
                  'native': {'toolCallId': 'call-7', 'record_bytes': 1067552}, 'incomplete': ['content', 'result_status']}
         row = tool_row('t7', value)
         self.assertEqual(row['id'], 't:t7')
         self.assertIn('read', row['text'])
-        self.assertTrue(any('1043 KB record' in badge['text'] for badge in row.get('badges', [])))
+        self.assertFalse(any('record' in badge['text'] for badge in row.get('badges', [])))
+        self.assertIn('full output in Pi', group_row([('t7', value)])['children'][1]['columns'][-1])
         self.assertIn('Kept beginning', str(row.get('children')))
 
     def test_size_notice_is_one_top_status_item_with_collapsed_dim_details(self):
@@ -41,7 +42,7 @@ class OversizedPiNotice(unittest.TestCase):
             ('message', 'm1'): (1, {'position': 1, 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Reply body'}], 'final': True}),
             ('notice', 'native-record-size'): (2, {'position': 99, 'display_hint': 'status', 'severity': 'warn',
                 'text': 'Native record omitted', 'native': {'kind': 'oversized_record', 'count': 2,
-                    'bytes': 1067552, 'limit': 1048576, 'record_type': 'agent_end'}}),
+                    'bytes': 1067552, 'limit': 1048576, 'record_type': 'tool_execution_end'}}),
         }
         result = rows(entities, names, 'tail', presentation=True)
         status = [row for row in result if row.get('display_hint') == 'status']
@@ -49,7 +50,7 @@ class OversizedPiNotice(unittest.TestCase):
         item = status[0]
         self.assertEqual(result[0], item)
         self.assertEqual(item['id'], 'agents:r2:oversized-record')
-        self.assertEqual(item['text'], '2 items too large · Details')
+        self.assertEqual(item['text'], '2 large records · Details')
         self.assertLessEqual(len(item['text']), 60)
         self.assertLessEqual(len(item['short']), 16)
         self.assertFalse(item['expanded'])
@@ -107,6 +108,21 @@ class RecordPlacement(unittest.TestCase):
         reply = next(row for row in rendered if row.get('id') == 'm:m1')
         self.assertEqual(reply['children'][-1]['text'], 'Reply continues in Pi')
         self.assertNotIn('Reply continues in Pi', [row.get('text') for row in rendered])
+
+    def test_other_native_message_roles_do_not_leak_generated_cut_notes(self):
+        for role in ('user', 'system', 'thought', 'custom'):
+            value = {'position': 1, 'role': role, 'final': True,
+                     'native': {'native_record_bytes': 1153433}, 'incomplete': ['content'],
+                     'content': [{'type': 'text', 'text': 'Kept prefix'},
+                                 {'type': 'text', '_display_note': True, 'text': 'LEGACY-GENERATED-NOTE'}]}
+            rendered = self.render({('message', 'm1'): (1, value)})
+            self.assertNotIn('LEGACY-GENERATED-NOTE', [row.get('text') for row in rendered], role)
+
+    def test_invalid_record_sizes_do_not_create_a_native_output_note(self):
+        for size in (None, True, -1, 0, [], {}, 'large'):
+            value = {'title': 'read', 'status': 'completed', 'content': [], 'native': {'record_bytes': size}}
+            row = group_row([('t1', value)])['children'][1]
+            self.assertNotIn('full output in Pi', row['columns'][-1])
 
     def test_legacy_aggregate_notice_is_not_a_conversation_or_status_note(self):
         notice = {'position': 1, 'display_hint': 'status', 'severity': 'warn', 'text': 'Old aggregate notice',

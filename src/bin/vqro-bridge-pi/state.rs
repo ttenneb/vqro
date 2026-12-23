@@ -743,16 +743,20 @@ impl Agent {
         if !known{self.run=None;self.lose_command("Native activity evidence was omitted; check Pi before trying again.");}
         self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
         let bytes=record["bytes"].as_u64().unwrap_or(0);
+        let kind=record["record_type"].as_str().unwrap_or("");
+        // The aggregate repeats messages already observed. Keep relay-114's
+        // activity/metadata recovery above, but it is not a missing view item.
+        if kind=="agent_end"{return;}
         if known {
             if let Some(mut retained)=record.get("retained").filter(|value|value.is_object()).cloned(){
                 retained["_record_omitted"]=json!(true);retained["_record_bytes"]=json!(bytes);
-                let note=json!({"type":"text","_display_note":true,"text":format!("{} KB in Pi (oversized native record)",bytes.div_ceil(1024))});
-                let kind=record["record_type"].as_str().unwrap_or("");
                 if kind.starts_with("message_") && matches!(retained["message"]["role"].as_str(),Some("user"|"assistant"|"system"|"thought"|"toolResult"|"custom")){
                     let message=&mut retained["message"];
                     if !message["content"].is_array(){message["content"]=json!([]);}
-                    message["content"].as_array_mut().unwrap().push(note);
-                    message["_stream_refused"]=json!(true);message["native_record_bytes"]=json!(bytes);
+                    if message["role"]=="assistant" && message["_record_body_complete"]!=true{
+                        message["content"].as_array_mut().unwrap().push(json!({"type":"text","_display_note":true,"text":"Reply continues in Pi"}));
+                    }
+                    message["_stream_refused"]=json!(message["_record_body_complete"]!=true);message["native_record_bytes"]=json!(bytes);
                     if message["role"]=="toolResult"{
                         if !self.annotate_retained_tool_message(message,bytes){
                             let mut tool=json!({"type":"tool_execution_end","toolCallId":message["toolCallId"],"toolName":message["toolName"],
@@ -765,14 +769,13 @@ impl Agent {
                 }else if kind.starts_with("tool_execution_"){
                     if !retained["result"].is_object(){retained["result"]=json!({});}
                     if !retained["result"]["content"].is_array(){retained["result"]["content"]=json!([]);}
-                    retained["result"]["content"].as_array_mut().unwrap().push(note);
                     let status=if kind!="tool_execution_end"{"running"}else{match retained["isError"].as_bool(){Some(true)=>"failed",Some(false)=>"completed",None=>"unknown"}};
                     self.tool(&retained,status);
                 }
             }
         }
         let count=self.journal.entity("notice","native-record-size").and_then(|(_,value)|value["native"]["count"].as_u64()).unwrap_or(0).saturating_add(1);
-        self.store("notice","native-record-size",json!({"display_hint":"status","severity":"warn","text":format!("{count} {} too large",if count==1{"item"}else{"items"}),
+        self.store("notice","native-record-size",json!({"display_hint":"status","severity":"warn","text":format!("{count} large {}",if count==1{"record"}else{"records"}),
             "native":{"kind":"oversized_record","count":count,"bytes":bytes,"limit":record["limit"],"record_type":record["record_type"]}}),true);
     }
     pub fn observe(&mut self,event:&Event) {

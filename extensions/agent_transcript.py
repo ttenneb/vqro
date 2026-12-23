@@ -260,8 +260,24 @@ def preview_body(block):
     return preview_parts(block)[0]
 
 
+def record_reply_notes(value):
+    """A native-record cut belongs to its assistant body, including an empty prefix."""
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    size = native.get('native_record_bytes')
+    if value.get('role') != 'assistant' or type(size) is not int or size <= 0:
+        return []
+    content = value.get('content') if isinstance(value.get('content'), list) else []
+    if not any(isinstance(part, dict) and part.get('_display_note') is True for part in content):
+        return []
+    return [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': 'Reply continues in Pi'}]
+
+
 def preview_notices(value):
-    """Non-thinking cut notes stay visible outside folds; thinking belongs only in its row."""
+    """Generic cuts stay outside folds; native tool/reply cuts are row/message-local."""
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    size = native.get('native_record_bytes')
+    if tool_record_output(value) or (type(size) is int and size > 0):
+        return []
     rows = []
     blocks = value.get("content", []) if isinstance(value.get("content"), list) else []
     for block in [value] + blocks:
@@ -592,6 +608,9 @@ def reply_block(eid, value, names, receipts, view):
     """One whole-text inline fold; preserve heterogeneous/native non-text rendering as a disclosure."""
     rendered = message_rows(eid, value, names, receipts, True, None, "hide", view["summary"])
     head, body = rendered[0], rendered[1:]
+    cut_notes = record_reply_notes(value)
+    if cut_notes:
+        body = [row for row in body if row.get('text') or row.get('children')] + cut_notes
     content = value.get("content") if isinstance(value.get("content"), list) else []
     source = next((preview_body(block) for block in content if isinstance(block, dict)
                    and block.get("type") == "text" and isinstance(block.get("text"), str) and preview_body(block).strip()), "")
@@ -599,7 +618,7 @@ def reply_block(eid, value, names, receipts, view):
                     (block.get("type") in THOUGHT_BLOCKS or block.get("type") in TOOL_CALL_BLOCKS or
                      block.get("type") == "text" and isinstance(block.get("text"), str)) for block in content)
     formats = {row.get("format") for row in body}
-    if source and text_only and not value.get("quoted") and len(formats) == 1:
+    if source and text_only and not value.get("quoted") and len(formats) == 1 and not cut_notes:
         whole = plain("\n".join(preview_body(block) for block in content if block.get("type") == "text"))
         text_row = {"id": "m:" + eid, "type": "text", "focusable": True, "text": whole, "wrap": True, "style": "plain",
                     **({"format": "markdown"} if formats == {"markdown"} else {}),
@@ -772,6 +791,17 @@ def output_lines(output):
     return len(ANSI.sub("", output).rstrip("\n").split("\n")) if output else 0
 
 
+def tool_record_output(value):
+    """Only witnessed native record size, not a guessed complete output size."""
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    size = native.get('record_bytes')
+    if type(size) is not int or not 0 < size < 1 << 64:
+        return None
+    amount = f'{size / (1024 * 1024):.1f} MB' if size >= 1024 * 1024 else f'{(size + 1023) // 1024} KB'
+    destination = 'full details in Pi' if value.get('status') == 'running' and not value.get('content') else 'full output in Pi'
+    return amount + ' · ' + destination
+
+
 def tool_row(eid, value, cwd=None, inline_output=True):
     """One line per tool call (redesign): icon, name, its main argument; size and time on the right. Opening it shows
     the other arguments as "name value" lines and the output, wrapped and cut."""
@@ -809,10 +839,6 @@ def tool_row(eid, value, cwd=None, inline_output=True):
     raw_input = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False, indent=1) if "input" in value else None
     copy = copyable(ANSI.sub("", output) or raw_input, TOOL_COPY_BYTES) if (output or raw_input) else None
     badges = [b for b in (f"{count} lines" if count > 1 else None, took) if b]
-    native = value.get('native') if isinstance(value.get('native'), dict) else {}
-    record_bytes = native.get('record_bytes')
-    if type(record_bytes) is int and 0 < record_bytes < 1 << 64:
-        badges.append(f'{(record_bytes + 1023) // 1024} KB record · preview')
     # Open a file it names in an editor beside the pane: links.open (links extension), only on the human's click (AS10e).
     menu = [{"label": "Open " + clip(plain(path.rsplit("/", 1)[-1]), 80) + (f":{line}" if line else "") + " in editor",
              "command": "links.open", "args": {"link": {"kind": "path", "text": path, **({"line": line} if line else {})}}}
@@ -1008,7 +1034,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
         row["columns"] = [clip(plain(str(value.get("title") or "tool")), 40), row["columns"][1],
                           TOOL_ICON.get(value.get("status"), "?") + " " + str(value.get("status") or "unknown"),
                           tool_time(value) or "—",
-                          f"{len(output.encode('utf-8'))} B" if output else "—"]
+                          tool_record_output(value) or (f"{len(output.encode('utf-8'))} B" if output else "—")]
         row["column_sort"] = [row["columns"][0], row["columns"][1],
                               value.get("status") if isinstance(value.get("status"), str) else None,
                               tool_elapsed_ms(value), len(output.encode('utf-8')) if output else None]
@@ -1066,7 +1092,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
 ACTIVITY_COLUMNS = [{"width": 7, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
                     {"width": "fill", "min_width": 16, "sortable": True}, {"width": 12, "priority": 3, "sortable": True},
                     {"width": 15, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
-                    {"width": 9, "align": "right", "priority": 2, "sortable": True}]
+                    {"width": 26, "min_width": 6, "align": "right", "priority": 2, "sortable": True}]
 
 # The conversation panel's column layout: only rows carrying `columns` (tool lines) use it; no header (no labels).
 TOOL_COLUMNS = [{"width": 12}, {"width": "fill"}]
@@ -1281,7 +1307,7 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
             row.pop(key, None)
         state_style, target_style = row["column_styles"]
         row["column_styles"] = [state_style, None, target_style, "dim", "dim"]
-        row.update(columns=[str(value.get("__step__", i + 1)), TOOL_ICON.get(status, "?"), name, row["columns"][1], f"{lines_} {plural(lines_)}" if lines_ else "—", took],
+        row.update(columns=[str(value.get("__step__", i + 1)), TOOL_ICON.get(status, "?"), name, row["columns"][1], tool_record_output(value) or (f"{lines_} {plural(lines_)}" if lines_ else "—"), took],
                    facets={"status": status, "tool": name},
                    sort={"name": name.lower(), "output": lines_,
                          **({"time": value["duration_ms"]} if type(value.get("duration_ms")) is int and value["duration_ms"] >= 0
@@ -1307,7 +1333,7 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
     right = " · ".join([f"{len(run)} tool" + ("s" if len(run) != 1 else "")] + ([f"{failed} failed"] if failed else []) + ([took] if took else []))
     return {"title": title, "title_right": right, "search": True, "requires": ["menu"],
             "columns": [{"label": "Step", "width": 7, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
-                        {"label": "Output", "width": 10, "align": "right", "priority": 2, "min_width": 6},
+                        {"label": "Output", "width": 26, "align": "right", "priority": 2, "min_width": 6},
                         {"label": "Time", "width": 15},
                         {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4}],
             # Every status agent-v0 defines, so none counts only under All (review P3); labels as the tool lines show them.
@@ -1380,12 +1406,12 @@ def oversized_status_item(value, agent):
     """One stable producer status item; old clients keep its dim Details collapsed inline."""
     native = value.get('native') if isinstance(value.get('native'), dict) else {}
     count = native.get('count') if type(native.get('count')) is int and native['count'] > 0 else 1
-    noun = 'item' if count == 1 else 'items'
+    noun = 'record' if count == 1 else 'records'
     detail = f"Native record: {native.get('bytes', '?')} bytes; limit {native.get('limit', '?')} bytes. "
     detail += 'Type: ' + plain(str(native.get('record_type') or 'unknown'))[:64] + '. '
-    detail += 'Only a bounded prefix is shown; later metadata may be unknown. No input was replayed.'
-    return {'id': f'agents:{agent}:oversized-record', 'text': f'{count} {noun} too large · Details',
-            'short': '⚠ Large item', 'style': 'warn', 'display_hint': 'status',
+    detail += 'This record was not fully retained here; later metadata may be unknown. No input was replayed.'
+    return {'id': f'agents:{agent}:oversized-record', 'text': f'{count} large {noun} · Details',
+            'short': '⚠ Large record', 'style': 'warn', 'display_hint': 'status',
             'children': [{'type': 'text', 'text': detail, 'style': 'dim', 'wrap': True}], 'expanded': False}
 
 
@@ -1527,7 +1553,8 @@ def tokens_of(value):
 
 def text_of(value):
     content = value.get("content") if isinstance(value.get("content"), list) else []
-    return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+    return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)
+                     and b.get('_display_note') is not True)
 
 
 def summary_text(title, values, fields, tools=None):
@@ -1989,7 +2016,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     size_notices = [value for (kind, _), (_, value) in entities.items() if kind == 'notice'
                     and isinstance(value, dict) and value.get('display_hint') == 'status'
                     and isinstance(value.get('native'), dict) and value['native'].get('kind') == 'oversized_record']
-    status_items = [oversized_status_item(size_notices[-1], names.agent)] if size_notices else []
+    content_notices = [value for value in size_notices if value['native'].get('record_type') != 'agent_end']
+    status_items = [oversized_status_item(content_notices[-1], names.agent)] if content_notices else []
     if size_notices:
         entities = {key: row for key, row in entities.items() if not (key[0] == 'notice'
                     and isinstance(row[1], dict) and row[1].get('display_hint') == 'status'
@@ -2211,7 +2239,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 if value.get("role") == "thought" or is_step(kind, value):
                     result.extend(preview_notices(value))
                     continue
-                if not content_rows(value.get("content")):
+                if not content_rows(value.get("content")) and not record_reply_notes(value):
                     if active:
                         begin()
                     result.extend(preview_notices(value))

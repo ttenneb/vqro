@@ -150,6 +150,18 @@ fn relay129_oversized_assistant_has_exactly_one_short_cut_marker(){
     assert!(!message["value"]["content"].to_string().contains("record bytes"));
 }
 #[test]
+fn relay129_metadata_only_record_loss_does_not_claim_reply_text_missing(){
+    use vqro::native_process::Codec;
+    let metadata="x".repeat(1100000);
+    let wire=format!(r#"{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"COMPLETE SMALL REPLY"}}],"extra":"{metadata}"}}}}"#).into_bytes();
+    let omission=native::PiCodec.oversized_record(&wire[..native::MAX_RECORD],wire.len() as u64).unwrap();
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());relay114_observe(&mut agent,omission.record);
+    let snapshot=String::from_utf8(agent.journal.snapshot()).unwrap();
+    let message=snapshot.lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).find(|row|row["kind"]=="message").unwrap();
+    assert_eq!(message["value"]["content"],json!([{"type":"text","text":"COMPLETE SMALL REPLY"}]));
+    assert!(!message["value"].to_string().contains("Reply continues in Pi"));
+}
+#[test]
 fn relay114_unknown_activity_has_no_coarse_working_status(){
     let agent=Agent::new("fixture".into(),admission::Signals::new());
     let facts=agent.facts("fixture",".");
@@ -223,7 +235,7 @@ fn relay114_oversized_tool_keeps_its_row_preview_size_and_unknown_result(){
     assert_eq!(tool["value"]["native"]["record_bytes"],1067552);
     assert_eq!(tool["value"]["status"],"unknown","unseen isError is not success");
     assert!(tool["value"]["content"].to_string().contains("BEGIN preview"));
-    assert!(tool["value"]["content"].to_string().contains("KB in Pi"));
+    assert!(!tool["value"]["content"].to_string().contains("_display_note"),"tool omission size is structured row metadata, not output prose");
     let notice=agent.journal.entity("notice","native-record-size").unwrap().1;
     assert_eq!(notice["display_hint"],"status");assert_eq!(notice["native"]["count"],1);
     relay114_observe(&mut agent,json!({"type":"agent_settled"}));assert_eq!(agent.state(),"idle");

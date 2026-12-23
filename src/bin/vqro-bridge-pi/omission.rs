@@ -21,7 +21,7 @@ impl<'de> Visitor<'de> for Scalar {
     fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->Result<Self::Value,A::Error>{while seq.next_element::<IgnoredAny>()?.is_some(){}Ok(None)}
     fn visit_map<M:MapAccess<'de>>(self,mut map:M)->Result<Self::Value,M::Error>{while map.next_key::<IgnoredAny>()?.is_some(){map.next_value::<IgnoredAny>()?;}Ok(None)}
 }
-struct Headers<'a>{value:&'a mut Value,nested:bool}
+struct Headers<'a>{value:&'a mut Value,nested:bool,content:bool}
 impl<'de> DeserializeSeed<'de> for Headers<'_> {
     type Value=();
     fn deserialize<D:serde::Deserializer<'de>>(self,de:D)->Result<(),D::Error>{de.deserialize_map(self)}
@@ -33,7 +33,12 @@ impl<'de> Visitor<'de> for Headers<'_> {
         while let Some(key)=map.next_key::<String>()? {
             if self.nested && matches!(key.as_str(),"message"|"assistantMessageEvent") {
                 self.value[&key]=json!({});
-                map.next_value_seed(Headers{value:&mut self.value[&key],nested:false})?;
+                map.next_value_seed(Headers{value:&mut self.value[&key],nested:false,content:self.content})?;
+            }else if self.content && key=="content"{
+                // Used only with the small display window: a complete small
+                // body is not missing merely because later metadata is huge.
+                let content=map.next_value::<Value>()?;
+                self.value[&key]=content;
             }else if matches!(key.as_str(),"type"|"id"|"role"|"toolCallId"|"toolName"|"messageId"|"turnId"|"timestamp"|"durationMs"|"stopReason"|"isError"|"aborted"|"willRetry"|"contentIndex") {
                 // Only complete, small scalar tokens become metadata. EOF during a token captures nothing.
                 if let Some(value)=map.next_value_seed(Scalar)?{self.value[&key]=value;}
@@ -43,7 +48,7 @@ impl<'de> Visitor<'de> for Headers<'_> {
     }
 }
 
-fn display_prefix(prefix:&[u8],record_bytes:u64)->Option<Value>{
+fn display_prefix(prefix:&[u8])->Option<Value>{
     // Closing a cut string is display-only: only content from this value is used,
     // never ids, flags, stop reasons or lifecycle evidence. All metadata above
     // comes from complete tokens parsed independently from the original prefix.
@@ -63,8 +68,9 @@ fn display_prefix(prefix:&[u8],record_bytes:u64)->Option<Value>{
         }
         if !quoted || escaped{continue;}
         let mut bytes=prefix[..cut].to_vec();
-        let marker=serde_json::to_vec(&format!("\n… {} KB more in Pi (record bytes)",record_bytes.saturating_sub(cut as u64).div_ceil(1024))).ok()?;
-        bytes.extend_from_slice(&marker[1..marker.len()-1]);bytes.push(b'"');
+        // Close only the display prefix. Role-specific omission metadata/notes
+        // are added by the adapter, never spliced into native tool output.
+        bytes.push(b'"');
         bytes.extend(stack.iter().rev());
         if let Ok(value)=serde_json::from_slice(&bytes){return Some(value);}
     }
@@ -85,11 +91,11 @@ fn text_preview(source:&Value)->Option<Value>{
 
 pub fn project(prefix:&[u8],kind:Option<&str>,bytes:u64)->Value{
     let mut retained=json!({});
-    let _=Headers{value:&mut retained,nested:true}.deserialize(&mut serde_json::Deserializer::from_slice(prefix));
+    let _=Headers{value:&mut retained,nested:true,content:false}.deserialize(&mut serde_json::Deserializer::from_slice(prefix));
     retained["_record_omitted"]=json!(true);retained["_record_bytes"]=json!(bytes);
     if let Some(kind)=kind{retained["type"]=json!(kind);}
     if matches!(kind,Some("message_start"|"message_update"|"message_end"|"tool_execution_update"|"tool_execution_end")) {
-        if let Some(display)=display_prefix(prefix,bytes){
+        if let Some(display)=display_prefix(prefix){
             let (source,destination)=if kind.is_some_and(|kind|kind.starts_with("message_")) {
                 (&display["message"]["content"],"message")
             }else{(display.get("result").or_else(||display.get("partialResult")).unwrap_or(&Value::Null).get("content").unwrap_or(&Value::Null),"result")};
@@ -97,6 +103,15 @@ pub fn project(prefix:&[u8],kind:Option<&str>,bytes:u64)->Value{
                 if !retained[destination].is_object(){retained[destination]=json!({});}
                 retained[destination]["content"]=content;
             }
+        }
+    }
+    if kind.is_some_and(|kind|kind.starts_with("message_")){
+        let mut complete=json!({});
+        let _=Headers{value:&mut complete,nested:true,content:true}.deserialize(&mut serde_json::Deserializer::from_slice(&prefix[..prefix.len().min(PREVIEW_BYTES)]));
+        if let Some(content)=complete["message"].get("content").filter(|content|content.is_string()
+            || content.as_array().is_some_and(|parts|parts.iter().all(|part|matches!(part["type"].as_str(),Some("text"|"thought"|"thinking"))))){
+            retained["message"]["content"]=text_preview(content).unwrap_or_else(||json!([]));
+            retained["message"]["_record_body_complete"]=json!(true);
         }
     }
     retained

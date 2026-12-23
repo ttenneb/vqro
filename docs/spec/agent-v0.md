@@ -911,9 +911,19 @@ A tool-argument preview has `arguments: null`, never invented parsed arguments. 
 `_preview_bytes` and `_preview_shown` count original/prefix UTF-8 bytes, not native token usage; a real cut note is
 also in `text` for viewers unaware of these fields. The bundled transcript puts actual thinking loss only inside
 its Thinking row, including when zero text bytes survived; no thinking-cut notice is emitted in the conversation.
-Other preview notes remain outside bounded folds exactly once (stripping suffixes only in render-time copies),
-and tools still render only from their separate Activity entities. Generated `_display_note` blocks similarly
-stay outside body folds. Hundreds of compact calls can
+Other ordinary preview notes remain outside bounded folds exactly once (stripping suffixes only in render-time copies),
+and tools still render only from their separate Activity entities. Native record-cap omissions are more specific:
+a tool's optional `native.record_bytes` is a witnessed **record** size, not an exact output-body size. The bundled
+Tool Use Output cell shows the short size and native-output location; generated display notes never become tool
+output, a copied output suffix, or a separate conversation row. An oversized assistant record retains one short
+dim `_display_note` **inside its reply at the text cut**, including an empty prefix. A complete small text body
+within the bounded display window is retained without that marker when only later metadata is oversized.
+Other roles do not receive a
+fabricated record-cut text block. The repaired wire prefix itself contains no generated prose. An oversized
+recognized `agent_end` repeats the run: it creates no display note and does not increment the collapsed size chip; relay-114
+activity/settlement and bounded metadata recovery remain unchanged. Non-aggregate omissions keep one collapsed
+`display_hint: "status"` notice counting **large records**, not distinct missing view items; repeated native
+observations may therefore increase this record count without duplicating a tool or message. Hundreds of compact calls can
 share a message; if even minimum representations cannot fit, a visible counted note identifies the excess calls.
 Custom/notify text and restored messages use the same fitter. Entity/journal/history limits and explicit tail
 coverage remain in force; no full native-history retention is claimed. See `../research/pi-content-previews.md`.
