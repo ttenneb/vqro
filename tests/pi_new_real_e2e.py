@@ -2,11 +2,13 @@
 
 Pass --run --bin <private staged binaries> --hc <herdr-core> --pi-cli <1.5.2 cli.js>
 --settings <read-only saved doc/settings/pi reply> --scratch-parent <short private root>.
+Use --model-routing instead of --settings for model-only/loopback/alias qualification.
 Uses the existing provider harness, private user/network namespace and HOME; never
-reads native credentials, starts a prompt, or executes saved fork runtimes.
+reads human credentials, starts a model turn, or executes saved fork runtimes.
 """
 import argparse
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -14,10 +16,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import traceback
 
 from extension_layout import install_extensions
 from pi_provider_e2e import E2E, REPO, identity
+from vqro_testing import SandboxClient
 
 
 def cancel_action(items, popup):
@@ -91,6 +96,144 @@ class Probe(E2E):
             'real_pi':rid,'keep_preserved_pi':True,'idle_shell_stopped':shell,
             'replacement_view':after,'legacy_interaction':False,'model_turns':0})
 
+    def routing_profiles(self, wrapper):
+        """Private synthetic catalogue/auth only, never a saved login/profile."""
+        self.loopback_requests = []
+        requests = self.loopback_requests
+        class Stub(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(500); self.end_headers()
+            do_POST = do_GET
+            def log_message(self, *_):
+                pass
+        self.loopback = HTTPServer(('127.0.0.1', 0), Stub)
+        self.loopback_thread = threading.Thread(target=self.loopback.serve_forever, daemon=True)
+        self.loopback_thread.start()
+        self.routing_trace = self.root/'routing-native.jsonl'
+        synthetic = {'type': 'oauth', 'access': 'private-fixture-not-a-credential',
+                     'refresh': 'private-fixture-not-a-credential', 'expires': int(time.time() * 1000) + 3600000}
+        (self.root/'agent/auth.json').write_text(json.dumps({key: synthetic for key in
+            ('vqro-fixture-p', 'vqro-fixture-q', 'vqro-account-routing-a', 'vqro-account-routing-b')}))
+        (self.root/'agent/auth.json').chmod(0o600)
+        (self.root/'agent/settings.json').write_text(json.dumps({'retry': {'enabled': False}, 'compaction': {'enabled': False}}))
+        def profile(name, provider=None):
+            argv = [str(wrapper), '--mode', 'rpc', '--model', 'route-model', '--thinking', 'medium']
+            if provider: argv += ['--provider', provider]
+            return {'name': name, 'argv': argv,
+                    'bridge_argv': [str(self.args.bin/'vqro-bridge-pi'), '--account-extension', str(self.root/'ext/pi_accounts/index.mjs')],
+                    'bridge_env': {'A131_ROUTING_TRACE': str(self.routing_trace),
+                                   'A131_LOOPBACK_URL': 'http://127.0.0.1:' + str(self.loopback.server_port), 'PI_OFFLINE': '1'}}
+        return [profile('Specific choice', 'vqro-fixture-p'), profile('Wrong provider', 'vqro-fixture-q'), profile('Neutral choice')]
+
+    def routing_boots(self):
+        return [row for row in self.boots() if '--version' not in row['argv']]
+
+    def model_routing(self, profiles):
+        specific, wrong, neutral = profiles
+        model = 'vqro-fixture-p/route-model'
+        self.routing_observer = SandboxClient(self.env['VQRO_SOCKET'], self.root)
+        self.routing_observer.call('hello', {'client': 'model-routing-notices'})
+        self.routing_observer.call('events.subscribe', {'types': ['notify']})
+        def launch(args, runtime, source, native_provider='vqro-fixture-p', thinking='medium'):
+            before = len(self.routing_boots())
+            settings = self.call('workspace.get', {'key': 'doc/settings/pi'})
+            result = self.invoke(args)
+            assert result.get('agent') and result.get('ready') is not False, result
+            assert result['launch_selection'] == {'runtime': runtime, 'source': source, 'provider': 'vqro-fixture-p'}, result
+            def observed():
+                native = (self.resource(result['agent']) or {}).get('data', {}).get('agent', {})
+                current = native.get('session', {}).get('model', {})
+                return native if (current.get('id'), current.get('native', {}).get('provider'), current.get('effort')) == ('route-model', native_provider, thinking) else None
+            native = self.wait(observed, 'model-only actual Pi model/provider/thinking', timeout=25)
+            assert len(self.routing_boots()) == before + 1
+            argv = self.routing_boots()[-1]['argv']
+            assert argv[argv.index('--provider') + 1] == 'vqro-fixture-p', argv
+            assert argv[argv.index('--model') + 1] == 'route-model', argv
+            assert self.call('workspace.get', {'key': 'doc/settings/pi'}) == settings
+            deadline = time.monotonic() + 5
+            while True:
+                event = self.routing_observer.next_event(deadline)
+                notice = event.get('params', {}).get('data', {}).get('text', '')
+                if runtime in notice and result['agent'] in notice and 'started' in notice:
+                    break
+            # The reply/notice text is qualification evidence, not an auth/entitlement claim.
+            self.log.append({'changed_path': 'pi.new model-only actual Pi + real bridge', 'args': args,
+                             'launch_selection': result['launch_selection'], 'observed': native['session']['model'],
+                             'configuration': result.get('configuration'), 'native_argv': argv,
+                             'native_boot_delta': 1, 'launch_notice': notice, 'model_turns': 0})
+            return result, native
+        def refuse(rows, phrase):
+            self.set('doc/settings/pi', {'runtimes': rows})
+            before = self.snapshot()
+            boots = len(self.routing_boots())
+            reply = self.command([str(self.args.vqro), 'run', '--json', 'pi.new', json.dumps({'model': model})], allow_error=True)
+            assert reply.returncode != 0 and not reply.stdout
+            error = json.loads(reply.stderr)['error']
+            assert phrase in error['message'] and error['data']['outcome'] == 'rejected', error
+            assert error['data']['next'] and len(self.routing_boots()) == boots, error
+            after = self.snapshot()
+            assert after['entries'] == before['entries'], 'routing refusal wrote workspace entries'
+            assert after['live'].get('pi-runtimes') == before['live'].get('pi-runtimes')
+            assert after['live'].get('accounts-choice-pi-new') == before['live'].get('accounts-choice-pi-new')
+            assert {row['id'] for row in after['resources']} == {row['id'] for row in before['resources']}
+            self.log.append({'changed_path': 'pi.new model-only refusal', 'error': error, 'native_boot_delta': 0})
+        self.set('doc/settings/accounts', {'accounts': []})
+        self.set('doc/settings/accounts-policy', {'new_agents': 'ask'})
+        refuse([specific, dict(specific, name='Second specific'), neutral], 'several runtimes')
+        refuse([wrong, neutral, dict(neutral, name='Second neutral')], 'provider-neutral')
+        refuse([wrong], 'no configured runtime')
+        self.set('doc/settings/pi', {'runtimes': profiles})
+        launch({'model': model}, specific['name'], 'provider')
+        self.set('doc/settings/pi', {'runtimes': [wrong, neutral]})
+        launch({'model': model, 'thinking': 'high'}, neutral['name'], 'provider_neutral', thinking='high')
+        def account(ident, provider='vqro-fixture-p', alias=None):
+            return {'id': ident, 'label': ident, 'runtime': 'pi', 'kind': 'subscription',
+                    'provider': provider, 'native_provider': alias or 'vqro-account-routing-' + ident}
+        a, b = account('a'), account('b')
+        self.set('doc/settings/accounts', {'accounts': [account('foreign', 'vqro-fixture-q'), a, b]})
+        named, native = launch({'model': model, 'account': 'a', 'thinking': 'high'}, neutral['name'],
+                               'provider_neutral', a['native_provider'], 'high')
+        assert native['account']['id'] == 'a', native
+        assert named['configuration']['comparison']['model'] == 'differs', named  # honest native alias, not rewritten
+        self.set('doc/settings/accounts-policy', {'new_agents': 'round_robin'})
+        _, native = launch({'model': model}, neutral['name'], 'provider_neutral', a['native_provider'])
+        assert native['account']['id'] == 'a', native
+        cursor = 'doc/accounts/round-robin/pi'
+        assert self.call('workspace.get', {'key': cursor})['value'] == {'last': 'a'}
+        # A missing synthetic alias login must fail native binding, never try another account/profile.
+        self.set('doc/settings/accounts', {'accounts': [account('missing')]})
+        before = len(self.routing_boots())
+        missing = self.invoke({'model': model, 'account': 'missing'})
+        assert missing.get('ready') is False and missing['launch_selection']['runtime'] == neutral['name'], missing
+        assert len(self.routing_boots()) == before + 1, 'native auth failure replayed launch'
+        assert self.call('workspace.get', {'key': cursor})['value'] == {'last': 'a'}
+        self.log.append({'changed_path': 'model-only missing alias auth refuses readiness without fallback', 'result': missing})
+        traces = [json.loads(line) for line in self.routing_trace.read_text().splitlines()]
+        assert traces and not any(row['kind'].startswith('unexpected_') for row in traces), traces
+        assert not self.loopback_requests, self.loopback_requests
+        for row in self.boots(): self.tracked.append(identity(row['pid']))
+        self.log.append({'result': 'PASS', 'case': 'model-only specific/neutral, alias/AUTO, ambiguity/none',
+                         'pi_version': '1.5.2', 'native_launches': len(self.routing_boots()),
+                         'prompt_count': 0, 'model_calls': 0, 'loopback_requests': 0, 'paid_calls': 0, 'external_network_calls': 0})
+
+    def cleanup(self):
+        try:
+            for row in self.boots(): self.tracked.append(identity(row['pid']))
+            if hasattr(self, 'routing_observer'):
+                self.routing_observer.close()
+            super().cleanup()
+        finally:
+            if hasattr(self, 'loopback'):
+                self.loopback.shutdown(); self.loopback.server_close()
+                self.loopback_thread.join(timeout=2)
+                assert not self.loopback_thread.is_alive(), 'private loopback stub did not stop'
+                assert not self.loopback_requests, self.loopback_requests
+                if self.routing_trace.exists():
+                    trace = [json.loads(line) for line in self.routing_trace.read_text().splitlines()]
+                    assert not any(row['kind'].startswith('unexpected_') for row in trace), trace
+                self.log.append({'post_cleanup_zero_model_calls': True, 'loopback_requests': 0})
+
     def run(self):
         install_extensions(REPO/'extensions', self.root/'ext', defaults=False,
             include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
@@ -106,6 +249,9 @@ class Probe(E2E):
         hook.write_text("import fs from 'node:fs'; export default pi => {pi.on('input', async event => {"
             + 'fs.appendFileSync(' + json.dumps(str(self.input_log)) + ",JSON.stringify({text:event.text,source:event.source})+'\\n');"
             + "return {action:'handled'};});};\n")
+        if self.args.model_routing:
+            hook = self.root/'model-routing.mjs'
+            shutil.copyfile(REPO/'tests/fixtures/pi_model_routing.mjs', hook)
         wrapper = self.root/'pi1'
         wrapper.write_text('#!'+sys.executable+'\nimport json,os,sys\n'
             'with open('+repr(str(self.root/'native-boots.jsonl'))+',"a") as out: out.write(json.dumps({"pid":os.getpid(),"argv":sys.argv[1:]})+"\\n")\n'
@@ -113,14 +259,16 @@ class Probe(E2E):
             '{k:v for k,v in os.environ.items() if k not in ("AWS_PROFILE","AWS_BEARER_TOKEN_BEDROCK")},'
             'PI_CODING_AGENT_DIR='+repr(str(self.root/'agent'))+'))\n')
         wrapper.chmod(0o700)
-        saved = json.loads(self.args.settings.read_text())['value']['runtimes']
-        # Preserve configured names/providers/models, but never execute session/fork entries.
-        selected = [row for row in saved if '--fork' not in row['argv'] and '--session' not in row['argv']][:2]
-        assert len(selected) == 2
-        runtimes = [dict(row, argv=[str(wrapper), *row['argv'][1:]]) for row in selected]
-        # A staged private bridge launcher keeps native execution on the real bridge.
-        for row in runtimes:
-            row['bridge_argv'] = [str(self.args.bin/'vqro-bridge-pi')]
+        if self.args.model_routing:
+            runtimes = self.routing_profiles(wrapper)
+        else:
+            saved = json.loads(self.args.settings.read_text())['value']['runtimes']
+            # Preserve configured names/providers/models, but never execute session/fork entries.
+            selected = [row for row in saved if '--fork' not in row['argv'] and '--session' not in row['argv']][:2]
+            assert len(selected) == 2
+            runtimes = [dict(row, argv=[str(wrapper), *row['argv'][1:]]) for row in selected]
+            for row in runtimes:
+                row['bridge_argv'] = [str(self.args.bin/'vqro-bridge-pi')]
         self.set('doc/settings/pi', {'runtimes':runtimes})
         for name, module in (('tabs','tabs'), ('panes','panes'), ('agents','agents'),
                              ('pi','pi'), ('coord','coordination'), ('accounts','accounts')):
@@ -128,6 +276,9 @@ class Probe(E2E):
         self.wait(lambda: {'pi.new','agents.show','tabs.show','coord.status'} <=
             {row['name'] for row in self.call('command.list')['commands'] if row.get('available')}, 'launch commands')
         self.wait(lambda: self.interactive('coord.status')['state']=='ready', 'coord ready')
+        if self.args.model_routing:
+            self.model_routing(runtimes)
+            return
         error = self.invoke({'context': {'layout': 'main'}}, error='runtime required')
         assert len(error.strip().splitlines()) == 2 and error.count('next:') == 1, error
         assert 'nothing launched' in error.splitlines()[0]
@@ -140,10 +291,12 @@ class Probe(E2E):
         second_model = second['argv'][second['argv'].index('--model')+1]
         assert first_provider != second_provider
         for model in (second_model, second_provider+'/'+second_model):
-            error = self.invoke({'runtime':first['name'],'model':model,'account':'normal'}, error='is configured for runtime')
+            error = self.invoke({'runtime':first['name'],'model':model,'account':'normal'},
+                                error='conflicts with runtime' if '/' in model else 'is configured for runtime')
             assert len(error.strip().splitlines()) == 2 and error.count('next:') == 1, error
             assert 'nothing launched' in error.splitlines()[0]
-            assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':second['name'],'model':model}, error
+            assert json.JSONDecoder().raw_decode(error.split('next: ', 1)[1])[0] == {'runtime':second['name'],'model':model,
+                **({'account': 'normal'} if '/' in model else {})}, error
         assert not self.boots(), 'provider conflict spawned native Pi'
         self.set('doc/settings/accounts', {'accounts':[{'id':'private-a','label':'Private A','runtime':'pi',
             'kind':'subscription','provider':first_provider,'native_provider':'vqro-account-private-a'}]})
@@ -159,11 +312,11 @@ class Probe(E2E):
         self.set('doc/settings/accounts-policy', {'new_agents':'round_robin'})
         cursor = 'doc/accounts/round-robin/pi'
         assert self.call('workspace.get', {'key':cursor}) is None
-        self.invoke({'runtime':first['name'],'model':second_provider+'/'+second_model}, error='is configured for runtime')
+        self.invoke({'runtime':first['name'],'model':second_provider+'/'+second_model}, error='conflicts with runtime')
         neutral = dict(runtimes[0], name='Private provider-neutral')
         argv = list(neutral['argv']); at = argv.index('--provider'); del argv[at:at+2]; neutral['argv'] = argv
         self.set('doc/settings/pi', {'runtimes':[*runtimes, neutral]})
-        self.invoke({'runtime':neutral['name'],'model':second_provider+'/'+second_model}, error='is configured for runtime')
+        self.invoke({'runtime':neutral['name'],'model':second_provider+'/'+second_model}, error='account required')
         assert self.call('workspace.get', {'key':cursor}) is None, 'refusal advanced account rotation'
         assert not self.boots(), 'account admission refusal spawned native Pi'
         self.log.append({'account_script_error':'PASS','interactive_account_picker':'PASS',
@@ -267,11 +420,14 @@ def main():
     parser.add_argument('--bin', type=Path, required=True)
     parser.add_argument('--hc', type=Path, required=True)
     parser.add_argument('--pi-cli', type=Path, required=True)
-    parser.add_argument('--settings', type=Path, required=True)
+    parser.add_argument('--settings', type=Path)
+    parser.add_argument('--model-routing', action='store_true', help='real Pi model-only routing, private loopback/OAuth aliases and refusals; zero model turns')
     parser.add_argument('--scratch-parent', type=Path, required=True)
     parser.add_argument('--isolated-root', type=Path)
     parser.add_argument('--parent-net')
     args = parser.parse_args()
+    if not args.model_routing and args.settings is None:
+        parser.error('--settings is required unless --model-routing supplies synthetic profiles')
     package = args.pi_cli.parents[2]
     assert json.loads((package/'package.json').read_text())['version'] == '1.5.2'
     if args.isolated_root is None:
@@ -280,7 +436,7 @@ def main():
         (root/'.private-e2e').touch(); (root/'home').mkdir()
         command = ['/usr/bin/unshare','-Urn', sys.executable, str(Path(__file__).resolve()), *sys.argv[1:],
             '--isolated-root',str(root),'--parent-net',os.readlink('/proc/self/ns/net')]
-        child = subprocess.run(command, env={'HOME':str(root/'home'),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}, cwd=root, timeout=150)
+        child = subprocess.run(command, env={'HOME':str(root/'home'),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}, cwd=root, timeout=240 if args.model_routing else 150)
         print(json.dumps({'code':child.returncode,'receipt':str(root/'receipt.json')}), flush=True)
         raise SystemExit(child.returncode)
     assert (args.isolated_root/'.private-e2e').exists()
@@ -295,7 +451,11 @@ def main():
     receipt = {'result':'FAIL','cleanup':'FAIL','pi_version':'1.5.2','pi_cli':str(args.pi_cli),
         'producer_revision':producer_revision, 'producer_dirty':producer_dirty,
         'pi_cli_sha256':hashlib.sha256(args.pi_cli.read_bytes()).hexdigest(),
-        'candidate_pi_sha256':hashlib.sha256((REPO/'extensions/pi.py').read_bytes()).hexdigest()}
+        'candidate_pi_sha256':hashlib.sha256((REPO/'extensions/pi.py').read_bytes()).hexdigest(),
+        'model_routing':args.model_routing, 'bridge_sha256':hashlib.sha256((args.bin/'vqro-bridge-pi').read_bytes()).hexdigest(),
+        'routing_fixture_sha256':hashlib.sha256((REPO/'tests/fixtures/pi_model_routing.mjs').read_bytes()).hexdigest(),
+        'extensions_sha256':{name:hashlib.sha256((REPO/'extensions'/name).read_bytes()).hexdigest() for name in
+                             ('pi.py', 'agent_launch.py', 'agent_launch_wait.py', 'account_credentials.py')}}
     try:
         assert not producer_dirty, 'qualification requires a clean committed producer pin'
         probe.run()

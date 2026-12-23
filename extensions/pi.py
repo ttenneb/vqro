@@ -2,6 +2,7 @@
 """Pi launch/runtime settings policy. Execution stays in the backend-owned bridge."""
 import json
 import copy
+import re
 from pathlib import Path
 import sys
 import time
@@ -35,18 +36,103 @@ def runtimes(value):
     return validate_runtimes(value, brand="Pi")
 
 
-def native_selection(argv):
-    """Read only literal configured selectors, not a runtime's model catalogue."""
+def native_selection(argv, *, strict=False):
+    """Literal settings evidence only; a malformed pin is never a neutral profile."""
     selection = {}
-    for index, arg in enumerate(argv[1:], 1):
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
         if arg == '--':
+            if strict:
+                raise VqroError('configured Pi argv ends option parsing; nothing launched', 'invalid',
+                               data={'outcome': 'rejected', 'next': {'text': 'inspect Pi runtime settings', 'argv': ['vqro', 'help', 'pi.configure']}})
             break
-        for key in ('provider', 'model'):
-            if arg.startswith('--' + key + '='):
-                selection[key] = arg.split('=', 1)[1]
-            elif arg == '--' + key and index + 1 < len(argv):
-                selection[key] = argv[index + 1]
+        key = next((key for key in ('provider', 'model') if arg == '--' + key or arg.startswith('--' + key + '=')), None)
+        if key is not None:
+            value = arg.split('=', 1)[1] if '=' in arg else argv[index + 1] if index + 1 < len(argv) else ''
+            if strict and (not value or value.startswith('-') or (key == 'provider' and
+                    (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._\-]{0,255}', value)
+                     or key in selection and selection[key] != value))):
+                raise VqroError('configured Pi --' + key + ' is missing, malformed or conflicting; nothing launched', 'invalid',
+                               data={'outcome': 'rejected', 'next': {'text': 'inspect Pi runtime settings', 'argv': ['vqro', 'help', 'pi.configure']}})
+            if value:
+                selection[key] = value
+            if '=' not in arg:
+                index += 1
+        index += 1
     return selection
+
+
+def qualified_model(requested):
+    model = requested.get('model', '')
+    if '/' not in model:
+        return None
+    provider, model_id = model.split('/', 1)
+    if not model_id or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._\-]{0,255}', provider):
+        raise VqroError('model must be provider/id with a nonempty ID; nothing launched', 'invalid',
+                       data={'outcome': 'rejected', 'next': {'text': 'use provider/id; set thinking separately', 'argv': ['vqro', 'help', 'pi.new']}})
+    return provider, model_id
+
+
+def route_refusal(ext, args, candidates, message):
+    """One display-only recovery action, never an automatically selected first row."""
+    if candidates:
+        alternative = {key: copy.deepcopy(args[key]) for key in
+                       ('model', 'thinking', 'account', 'cwd', 'placement', 'fresh') if key in args}
+        alternative['runtime'] = candidates[0]['name']
+        next_text = json.dumps(alternative)
+        argv = ['vqro', 'run', 'pi.new', next_text]
+    else:
+        next_text, argv = 'configure a compatible Pi runtime', ['vqro', 'help', 'pi.configure']
+    ext.refuse('pi.new: ' + message + '; nothing launched.', next_text, argv=argv,
+               kind='conflict', runtimes=runtime_choices(candidates))
+
+
+def reject_alias_model(ext, args, qualified):
+    """One public spelling: base provider/id plus independent account; never infer credentials."""
+    if qualified is None:
+        return
+    rows, _ = snapshot(ext)
+    aliases = [row for row in rows if row['runtime'] == 'pi' and selection_problem(row) is None
+               and row.get('native_provider') == qualified[0]]
+    if len(aliases) == 1:
+        alternative = {key: copy.deepcopy(args[key]) for key in
+                       ('runtime', 'thinking', 'cwd', 'placement', 'fresh') if key in args}
+        alternative.update(model=aliases[0]['provider'] + '/' + qualified[1], account=aliases[0]['id'])
+        ext.refuse('pi.new: use the base model provider and a separate account; nothing launched.', json.dumps(alternative),
+                   argv=['vqro', 'run', 'pi.new', json.dumps(alternative)], kind='conflict')
+    if aliases:
+        ext.refuse('pi.new: account alias is ambiguous; use a base provider and explicit account; nothing launched.',
+                   'inspect account choices', argv=['vqro', 'help', 'pi.new'], kind='conflict')
+
+
+def select_runtime(ext, args, options, qualified):
+    """Specific pin first, then native provider-neutral capability; never label/model heuristics."""
+    selected = args.get('runtime') or args.get('value')
+    if qualified is None:
+        if selected is not None:
+            return next((row for row in options if row['name'] == selected), None), 'explicit'
+        return (options[0], 'default') if len(options) == 1 else (None, None)
+    provider, _ = qualified
+    pins = [(row, native_selection(row['argv'], strict=True).get('provider')) for row in options]
+    specific = [row for row, pin in pins if pin == provider]
+    candidates = specific or [row for row, pin in pins if pin is None]
+    if selected is not None:
+        runtime = next((row for row in options if row['name'] == selected), None)
+        if runtime is None:
+            raise VqroError('configured runtime not found', 'invalid')
+        pin = native_selection(runtime['argv'], strict=True).get('provider')
+        if pin is not None and pin != provider:
+            route_refusal(ext, args, candidates, 'model provider ' + json.dumps(provider) + ' conflicts with runtime ' + json.dumps(selected) + ' (' + json.dumps(pin) + ')')
+        return runtime, 'explicit'
+    if len(candidates) == 1:
+        return candidates[0], 'provider' if specific else 'provider_neutral'
+    if not candidates:
+        route_refusal(ext, args, [], 'no configured runtime accepts provider ' + json.dumps(provider))
+    names = ', '.join(json.dumps(label(row['name'], 64)) for row in candidates[:3])
+    if len(candidates) > 3:
+        names += ', ' + str(len(candidates) - 3) + ' more'
+    route_refusal(ext, args, candidates, ('several runtimes match provider ' if specific else 'several provider-neutral runtimes accept ') + json.dumps(provider) + ': ' + names + '; name a runtime')
 
 
 def runtime_choices(options):
@@ -82,17 +168,20 @@ class Pi:
         from agent_launch_wait import install
         install(ext)
         self.ext = ext
-        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.exit", self.resume_exit, "Read the existing account attempt's observed native exit; never infer or replay"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (model provider/id selects a compatible runtime; thinking, account, cwd, placement). Example: {"model":"anthropic/claude-sonnet-4-5","account":"normal"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.exit", self.resume_exit, "Read the existing account attempt's observed native exit; never infer or replay"), ("resume.claim", self.claim_resume, "Claim the shared physical Pi restart source"), ("resume.dispatch", self.dispatch_resume, "Consume acknowledged Pi error restart dispatch"), ("resume.reject", self.reject_resume, "Managed account producer rejects a known pre-effect dispatch"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None,
                 execution={'script': True} if name == 'new' else None,
                 args_schema={'type':'object','properties':{**{key:{'type':'string'} for key in
                     ('runtime','cwd','model','thinking','account')}, 'placement':{'type':'object'},
                     'context':{'type':'object'}, 'fresh':{'type':'boolean'}}} if name == 'new' else None,
-                examples=[{'args':{'runtime':'pi','account':'normal'},'description':'Illustrative: use an actual configured runtime name.'}] if name == 'new' else None,
-                careful='Required runtime/account choices refuse before launch; model overrides never change a pinned provider. No prompt is sent.' if name == 'new' else None,
-                description=('In script interaction, runtime/account choices require explicit args; layout context never enables a chooser. Errors carry choices and configured models/providers in data. '
-                    'Model overrides never change a pinned provider. To wait for the agent you launch, end your turn: its settled notice wakes you '
+                examples=[{'args':{'model':'anthropic/claude-sonnet-4-5','account':'normal'},
+                           'description':'Use an approved provider/id; runtime is optional unless matching profiles are ambiguous.'}] if name == 'new' else None,
+                careful='Provider/id selects one matching pinned runtime, else one provider-neutral runtime. Ambiguity or conflicting runtime/account refuses; no prompt is sent.' if name == 'new' else None,
+                description=('Use model provider/id: one matching pinned provider profile wins, otherwise one provider-neutral profile. Several matches or no compatible profile refuse; runtime explicitly disambiguates, never changes a conflicting pin. '
+                    'In script interaction, required account/runtime choices refuse; layout context never enables a chooser. Errors carry one next action and bounded choices. '
+                    'Thinking is independent; account normal explicitly uses shared native login. launch_selection reports runtime intent, not native authentication; inspect configuration.observed. '
+                    'To wait for the agent you launch, end your turn: its settled notice wakes you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
         def initialize():
             if not ext.version(SETTINGS):
@@ -128,12 +217,14 @@ class Pi:
 
     def new(self, args):
         requested = pi_launch_settings(args)  # validate before chooser callbacks or any execution
+        qualified = qualified_model(requested)
         args = prepare_placement(self.ext, args)
         entry=self.ext.vqro.call("workspace.get",{"key":SETTINGS})
         options = runtimes(entry["value"] if entry else DEFAULTS)
-        selected = args.get("runtime") or args.get("value")
+        reject_alias_model(self.ext, args, qualified)
+        runtime, selection_source = select_runtime(self.ext, args, options, qualified)
         cwd = launch_cwd(self.ext, args)
-        if selected is None and len(options) > 1:
+        if runtime is None and selection_source is None:
             if self.ext.script_mode():
                 alternative = {'runtime': options[0]['name']}
                 self.ext.refuse('pi.new: runtime required; nothing launched.', json.dumps(alternative),
@@ -143,20 +234,31 @@ class Pi:
                 {"text": label(r["name"]), "description": label(" ".join(r["argv"])), "command": "pi.new",
                  "args": dict(forwarded(args), runtime=r['name'], **({'cwd': cwd} if cwd else {}))} for r in options]})
             return {"client": {"popup": {"view": "pi-runtimes", "width": 72}}}
-        runtime = next((r for r in options if r["name"] == selected), None) if selected is not None else options[0]
         if runtime is None:
             raise VqroError("configured runtime not found", "invalid")
         if args.get('fresh') is True: require_fresh('pi', runtime['argv'])
-        # Configuration-proven conflicts precede account policy reads/selection entirely.
-        check_model_provider(runtime['argv'], requested, options, runtime, script=self.ext.script_mode())
+        # Configuration-proven conflicts precede account policy selection/writes.
+        if qualified is None:
+            check_model_provider(runtime['argv'], requested, options, runtime, script=self.ext.script_mode())
+        selection = {'runtime': runtime['name'], 'source': selection_source}
+        if qualified:
+            selection['provider'] = qualified[0]
+        else:
+            pin = native_selection(runtime['argv']).get('provider')
+            if pin: selection['provider'] = pin
         native_argv = None
         def admit_account(account):
             nonlocal native_argv
             bound_argv = provider_argv(runtime['argv'], account)
-            check_model_provider(bound_argv, requested, options, runtime, script=self.ext.script_mode())
-            native_argv = pi_launch_argv(bound_argv, requested)
+            if qualified:
+                # Validate the public selector, then preserve its opaque ID exactly (even leading dots/slashes).
+                native_argv = pi_launch_argv(bound_argv, requested, provider_override=qualified[0])
+                native_argv[native_argv.index('--model') + 1] = qualified[1]
+            else:
+                check_model_provider(bound_argv, requested, options, runtime, script=self.ext.script_mode())
+                native_argv = pi_launch_argv(bound_argv, requested)
         account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new',
-            before_select=admit_account, allow_popup=not self.ext.script_mode())
+            before_select=admit_account, allow_popup=not self.ext.script_mode(), provider=qualified[0] if qualified else None)
         if popup: return popup
         assert native_argv is not None  # all successful selection paths completed read-only admission
         launcher = runtime.get("bridge_argv", default_bridge())
@@ -176,7 +278,8 @@ class Pi:
         answer = launch(self.ext, params, brand="Pi", initialize_route=self.initialize_request_route,
                         show_terminal=self.terminal,
                         restore=dict(launch_metadata(self.ext, runtime, account), testing_enabled=bool(testing)),
-                        placement_args=args, before_spawn=lambda: final_testing_check(self.ext, bool(testing)))
+                        placement_args=args, before_spawn=lambda: final_testing_check(self.ext, bool(testing)),
+                        launch_context={'launch_selection': selection}, launch_label='runtime ' + json.dumps(label(runtime['name'], 64)))
         if not answer.get('agent') or answer.get('ready') is False:
             # The shared launcher has already budgeted its reply. Do not spend
             # the exhausted callback on readback/notifications after starting.

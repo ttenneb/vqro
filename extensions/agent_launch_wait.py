@@ -291,12 +291,22 @@ class Launches:
             return 'unavailable'
         return 'live'
 
+    @staticmethod
+    def describe(record, answer):
+        """Carry immutable launcher display facts through every post-spawn outcome."""
+        answer = dict(copy.deepcopy(record.get('launch_context') or {}), **answer)
+        suffix = ' [' + record['launch_label'] + ']' if record.get('launch_label') else ''
+        if suffix and isinstance(answer.get('notice'), str) and not answer['notice'].endswith(suffix):
+            answer['notice'] += suffix
+        return answer
+
     def _archive(self, record, answer):
         host = record['host']['id']
         self.records.pop(host, None)
         self.retiring.add(host)
         self.completed[host] = {'host': copy.deepcopy(record['host']), 'principal': record['principal'], 'initiator': record['initiator'],
-                                'stage': record['stage'], 'terminal': record['terminal'], 'answer': copy.deepcopy(answer)}
+                                'stage': record['stage'], 'terminal': record['terminal'], 'answer': copy.deepcopy(self.describe(record, answer)),
+                                'launch_context': copy.deepcopy(record.get('launch_context') or {}), 'launch_label': record.get('launch_label')}
         self.completed.move_to_end(host)
         while len(self.completed) > LIMIT:
             self.completed.popitem(last=False)
@@ -493,6 +503,7 @@ class Launches:
         if fields.get('launch_error'):
             notice += '; ' + fields['launch_error']['message']
         notice += '; if its address is not available yet, include launcher:"' + self.ext.name + '" from finish_launch.args'
+        notice = self.describe(record, {'notice': notice})['notice']
         record['notification'] = notice
         self.wake.set()
         return {'host': host, 'outcome': record['outcome'], 'ready': False, 'state': 'starting', 'notice': notice, **fields,
@@ -602,6 +613,12 @@ class Launches:
         return answer
 
     def finish(self, args):
+        answer = self._finish(args)
+        with self.changed:
+            record = self.records.get(args.get('host')) or self.completed.get(args.get('host'))
+            return self.describe(record, answer) if record else answer
+
+    def _finish(self, args):
         host = args.get('host')
         if not isinstance(host, str) or not host or len(host) > 256:
             raise VqroError('finish_launch needs a host resource id', 'invalid')

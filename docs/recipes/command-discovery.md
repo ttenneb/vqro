@@ -12,6 +12,8 @@ The trial's existing checked declarations cover `workspaces.add`, `workspaces.op
 examples; `tests/test_workspace_tabs.py` executes those exact examples on private
 fixtures. For an atomic layout move, use the separately checked
 [move-tab recipe](move-tab-workspace.md), not a show/close sequence.
+For scripted Pi launches, use the [provider/id launch rule](pi-launch-settings.md):
+`pi.new` selects one compatible configured runtime; labels only disambiguate.
 
 Layout selection is explicit: `context.layout` names a layout, `context.tab_path`
 is the zero-based index path to its tabs node, and `context.tab_index` selects a tab

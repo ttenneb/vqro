@@ -97,7 +97,8 @@ class PiOverrideTests(unittest.TestCase):
             {'name':'one','argv':['pi1','--mode','rpc','--thinking','low']},
             {'name':'two','argv':['pi1','--mode','rpc','--model','old','--thinking','medium']} ]}}], 'fixture')
         settings = copy.deepcopy(core.value(pi.SETTINGS))
-        request = {'model':'anthropic/sonnet','thinking':'high','account':'normal'}
+        # Bare legacy selectors keep the ordinary no-runtime UI chooser.
+        request = {'model':'sonnet','thinking':'high','account':'normal'}
         app.new(dict(request, context={'layout':'main'}))
         chosen = core.live['pi-runtimes']['items'][1]['args']
         self.assertEqual(chosen['model'], request['model'])
@@ -112,7 +113,7 @@ class PiOverrideTests(unittest.TestCase):
              mock.patch('pi_testing.testing_environment', return_value={}):
             result = app.new(chosen)
         spawn, = [args for method,args in core.calls if method == 'resource.spawn']
-        self.assertEqual(spawn['argv'][-7:], ['pi1','--mode','rpc','--model','anthropic/sonnet','--thinking','high'])
+        self.assertEqual(spawn['argv'][-7:], ['pi1','--mode','rpc','--model','sonnet','--thinking','high'])
         self.assertEqual(result['configuration']['observed']['thinking'], 'high')
         self.assertEqual(core.value(pi.SETTINGS), settings)
         self.assertEqual(core.value('doc/agent-restore/views/agents-r2')['model']['id'], 'resolved-id')
@@ -152,13 +153,16 @@ class PiOverrideTests(unittest.TestCase):
             self.assertEqual(error.exception.kind, 'conflict')
             message = str(error.exception)
             self.assertEqual(len(message.splitlines()), 1)
-            self.assertEqual(message.count('next:'), 1)
-            alternative = json.loads(message.split('next: ', 1)[1])
-            self.assertEqual(alternative, {'runtime':'cheap test','model':model})
-            self.assertIn('is configured for runtime "cheap test"', message)
-            self.assertEqual(error.exception.data['provider'], 'anthropic')
-            self.assertEqual(error.exception.data['runtimes'][1],
-                {'name':'cheap test','provider':'openai-codex','model':'gpt-6-luna'})
+            alternative = json.loads(error.exception.data['next']['argv'][-1])
+            self.assertEqual(alternative, {'runtime':'cheap test','model':model, **({'account':'normal'} if '/' in model else {})})
+            if '/' in model:
+                self.assertIn('conflicts with runtime "opus"', message)
+            else:
+                self.assertEqual(message.count('next:'), 1)
+                self.assertIn('is configured for runtime "cheap test"', message)
+                self.assertEqual(error.exception.data['provider'], 'anthropic')
+            self.assertIn({'name':'cheap test','provider':'openai-codex','model':'gpt-6-luna'},
+                          error.exception.data['runtimes'])
             self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
 
     def test_matching_provider_and_unknown_unqualified_models_keep_literal_behavior(self):
@@ -168,15 +172,18 @@ class PiOverrideTests(unittest.TestCase):
                 {'name':'opus','argv':['pi1','--provider=anthropic','--model','opus']} ]}}], 'fixture')
             app.new({'runtime':'opus','model':model,'account':'normal'})
             spawn, = [args for method, args in core.calls if method == 'resource.spawn']
-            self.assertIn('--provider=anthropic', spawn['argv'])
-            self.assertEqual(spawn['argv'][-2:], ['--model', model])
+            if '/' in model:
+                self.assertEqual(spawn['argv'][-4:], ['--provider', 'anthropic', '--model', 'sonnet'])
+            else:
+                self.assertIn('--provider=anthropic', spawn['argv'])
+                self.assertEqual(spawn['argv'][-2:], ['--model', model])
 
     def test_account_provider_is_checked_after_binding(self):
         core, app = self.account_fixture(pinned=False)
         with self.assertRaises(VqroError) as error:
             app.new({'runtime':'opus','account':'a','model':'openai-codex/gpt-6-luna'})
         self.assertEqual(error.exception.kind, 'conflict')
-        self.assertEqual(str(error.exception), 'model provider conflicts with runtime "opus" — next: {"runtime": "opus"}')
+        self.assertEqual(str(error.exception), 'pi.new: model provider conflicts with selected account; nothing launched.')
         self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
 
     def account_fixture(self, mode='ask', pinned=True):
@@ -227,10 +234,11 @@ class PiOverrideTests(unittest.TestCase):
 
     def test_account_bound_provider_conflict_precedes_rotation_commit(self):
         core, app = self.account_fixture('round_robin', pinned=False)
+        core._command_context.interaction = 'script'
         before = copy.deepcopy((core.entries, core.live, core.transactions))
         with self.assertRaises(VqroError) as error:
             app.new({'runtime':'opus','model':'openai-codex/gpt-other'})
-        self.assertEqual(error.exception.kind, 'conflict')
+        self.assertEqual(error.exception.kind, 'invalid')  # incompatible accounts are not AUTO candidates
         self.assertEqual((core.entries, core.live, core.transactions), before)
         self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
 
@@ -243,12 +251,11 @@ class PiOverrideTests(unittest.TestCase):
         self.assertEqual(len(writes), 1)
         self.assertEqual(sum(method == 'resource.spawn' for method, _ in core.calls), 1)
 
-    def test_provider_neutral_runtime_does_not_guess_or_rewrite_provider(self):
+    def test_provider_neutral_runtime_binds_the_explicit_qualified_provider(self):
         core = FakeCore(); app = pi.Pi(core)
         app.new({'model':'openai-codex/gpt-6-luna','account':'normal'})
         spawn, = [args for method, args in core.calls if method == 'resource.spawn']
-        self.assertNotIn('--provider', spawn['argv'])
-        self.assertEqual(spawn['argv'][-2:], ['--model','openai-codex/gpt-6-luna'])
+        self.assertEqual(spawn['argv'][-4:], ['--provider', 'openai-codex', '--model', 'gpt-6-luna'])
 
     def test_account_popup_preserves_independent_settings(self):
         from account_credentials import choose

@@ -288,14 +288,23 @@ def environment(account, env=None):
     return result
 
 
-def choose(ext, args, runtime, command, *, before_select=None, allow_popup=True):
-    """Validate a prospective choice before committing policy state or publishing UI."""
+def choose(ext, args, runtime, command, *, before_select=None, allow_popup=True, provider=None):
+    """Admit before policy writes; optional provider compatibility never changes other launchers."""
     rows, revision = snapshot(ext)
     selected = args.get('account')
     if '_account_revision' in args and (type(args['_account_revision']) is not int or args['_account_revision'] != revision):
-        raise VqroError('account choices changed; choose again before launching', 'stale')
+        raise VqroError('account choices changed; choose again before launching', 'stale',
+                       data={'outcome': 'rejected', 'next': {'text': 'inspect current account choices', 'argv': ['vqro', 'help', command]}})
     registered = [row for row in rows if row['runtime'] == runtime]
     candidates = [row for row in registered if selection_problem(row) is None]
+    recovery = {key: args[key] for key in ('runtime', 'model', 'thinking', 'cwd', 'placement', 'fresh') if key in args}
+    if provider is not None:
+        foreign = next((row for row in candidates if row['id'] == selected and row.get('provider') != provider), None)
+        if foreign:
+            alternative = dict(recovery, account='normal')
+            ext.refuse(command + ': model provider conflicts with selected account; nothing launched.', json.dumps(alternative),
+                       argv=['vqro', 'run', command, json.dumps(alternative)], kind='conflict')
+        candidates = [row for row in candidates if row.get('provider') == provider]
     if selected == 'normal':
         if before_select: before_select(None)
         return None, None
@@ -319,8 +328,7 @@ def choose(ext, args, runtime, command, *, before_select=None, allow_popup=True)
                            credential_identities={row['id']: credential_identity(row) for row in rows})
         if account is not None: return account, None
     if not allow_popup:
-        alternative = {key: args[key] for key in ('runtime',) if key in args}
-        alternative['account'] = 'normal'
+        alternative = dict(recovery, account='normal')
         message = f'{command}: account required; nothing launched.' if ext.script_mode() else 'account required — next: ' + json.dumps(alternative)
         raise VqroError(message, 'invalid', data={'kind':'invalid', 'outcome':'rejected',
             'next': {'text': json.dumps(alternative), 'argv': ['vqro', 'run', command, json.dumps(alternative)]},

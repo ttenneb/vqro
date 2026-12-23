@@ -122,6 +122,12 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(answer['launch_selection']['runtime'], 'not-a-model')
         self.assertEqual(self.spawn(core)['argv'][-4:], ['--provider', 'p', '--model', 'm'])
 
+    def test_qualified_id_remainder_is_not_revalidated_as_an_unqualified_selector(self):
+        for model_id in ('.model', '-model', '/namespace/id'):
+            core, app = self.fixture([profile('normal')])
+            app.new({'model': 'p/' + model_id})
+            self.assertEqual(self.spawn(core)['argv'][-4:], ['--provider', 'p', '--model', model_id])
+
     def test_malformed_qualified_models_refuse_before_reading(self):
         core, app = self.fixture([profile('normal')])
         core.calls.clear()
@@ -144,6 +150,47 @@ class ModelRouting(unittest.TestCase):
         self.assertEqual(json.loads(env['VQRO_PI_ACCOUNT'])['id'], 'a')
         writes = [op for tx in core.transactions for op in tx if op['key'] == 'doc/accounts/round-robin/pi']
         self.assertEqual(len(writes), 1)
+
+    def test_capacity_policy_ranks_only_compatible_candidates(self):
+        from test_account_capacity import resource, NOW
+        foreign, a, b = account('foreign', 'q'), account('a'), account('b')
+        core, app = self.fixture([profile('normal')], [foreign, a, b], 'most_remaining_capacity')
+        core.resources.update({row['id']: row for row in
+                               (resource('meter-q', foreign, 0), resource('meter-a', a, 80), resource('meter-b', b, 40))})
+        with mock.patch('accounts_policy.now_ms', return_value=NOW):
+            app.new({'model': 'p/m'})
+        self.assertEqual(json.loads(self.spawn(core)['env']['VQRO_PI_ACCOUNT'])['id'], 'b')
+        self.assertIsNone(core.value('doc/accounts/round-robin/pi'))
+
+    def test_blocked_reference_aliases_are_still_excluded_after_provider_filtering(self):
+        from test_account_capacity import resource
+        a, alias, b = account('a'), account('alias', alias='vqro-account-a'), account('b')
+        core, app = self.fixture([profile('normal')], [account('foreign', 'q'), a, alias, b], 'round_robin')
+        core.resources['blocked-alias'] = resource('blocked-alias', alias, blocked=True)
+        app.new({'model': 'p/m'})
+        self.assertEqual(json.loads(self.spawn(core)['env']['VQRO_PI_ACCOUNT'])['id'], 'b')
+
+    def test_admitted_spawn_failure_consumes_choice_without_rollback_or_retry(self):
+        core, app = self.fixture([profile('normal')], [account('a'), account('b')], 'round_robin')
+        original = core.call
+        def fail_spawn(method, args):
+            if method == 'resource.spawn':
+                core.calls.append((method, copy.deepcopy(args)))
+                raise VqroError('native outcome unknown', 'disconnected')
+            return original(method, args)
+        with mock.patch.object(core, 'call', side_effect=fail_spawn), self.assertRaises(VqroError):
+            app.new({'model': 'p/m'})
+        self.assertEqual(core.value('doc/accounts/round-robin/pi'), {'last': 'a'})
+        self.spawn(core)
+
+    def test_oversized_composed_argv_refuses_before_rotation_write(self):
+        row = {'name': 'normal', 'argv': ['pi1'] + ['--no-tools'] * 62}
+        core, app = self.fixture([row], [account('a')], 'round_robin')
+        before = copy.deepcopy((core.entries, core.live, core.transactions))
+        with self.assertRaises(VqroError):
+            app.new({'model': 'p/m'})
+        self.assertEqual((core.entries, core.live, core.transactions), before)
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
 
     def test_no_compatible_account_does_not_silently_use_normal(self):
         for mode in ('ask', 'round_robin', 'most_remaining_capacity'):
@@ -192,6 +239,19 @@ class ModelRouting(unittest.TestCase):
         result = core._agent_launches.finish({'host': answer['host']})
         self.assertEqual(result['launch_selection']['runtime'], 'captured')
         self.assertEqual(core._agent_launches.finish({'host': answer['host']})['launch_selection'], result['launch_selection'])
+        self.spawn(core)
+
+    def test_ended_start_keeps_runtime_and_notice_without_respawn(self):
+        core, app = self.fixture([profile('chosen', 'p')])
+        core.make_agent = False
+        core.command_deadline = lambda default_ms: time.monotonic() + 1
+        result = app.new({'model': 'p/m'})
+        core.resources[result['host']]['state'] = 'finished'
+        core.command_deadline = lambda default_ms: time.monotonic() + 30
+        result = core._agent_launches.finish({'host': result['host']})
+        self.assertEqual(result['state'], 'ended')
+        self.assertEqual(result['launch_selection']['runtime'], 'chosen')
+        self.assertIn('chosen', result['notice'])
         self.spawn(core)
 
     def test_setup_cut_short_keeps_selection(self):

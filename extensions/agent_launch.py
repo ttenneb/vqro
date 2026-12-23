@@ -68,7 +68,7 @@ def pi_launch_argv(argv, requested, *, provider_override=None):
     if provider_override is not None:
         if not isinstance(provider_override, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._\-]{0,255}', provider_override):
             raise VqroError('observed Pi provider is not a valid native selector', 'invalid')
-        # Internal observed-value override, not another public launch setting.
+        # Internal checked provider binding (observed restart or admitted launch), not a public flag.
         requested = {'provider': provider_override, **requested}
     if '--' in argv:
         raise VqroError('configured Pi argv ends option parsing; cannot apply launch overrides safely', 'invalid')
@@ -244,7 +244,8 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
 
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
-           show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None):
+           show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None,
+           launch_context=None, launch_label=None):
     import agent_launch_wait as waiting
     deadline = waiting.command_deadline(ext)
     if deadline - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
@@ -254,11 +255,13 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
         return _launch(ext, params, brand=brand, initialize_route=initialize_route, show_terminal=show_terminal,
                        expected_agents=expected_agents, restore=restore, show_agent=show_agent,
                        placement_args=placement_args, setup_fields=setup_fields, deadline=deadline,
-                       restart_witness=restart_witness, before_spawn=before_spawn)
+                       restart_witness=restart_witness, before_spawn=before_spawn,
+                       launch_context=launch_context, launch_label=launch_label)
 
 
 def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=None, expected_agents=None, restore=None,
-            show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None):
+            show_agent=None, placement_args=None, setup_fields=None, restart_witness=None, before_spawn=None,
+            launch_context=None, launch_label=None):
     if restart_witness is not None and not callable(restart_witness):
         raise VqroError('Restart witness must be a trusted internal callable; nothing spawned.', 'invalid')
     if before_spawn is not None and not callable(before_spawn):
@@ -422,7 +425,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             setup_step(record, 'notify')
             # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
             ext.notify(resource['id'] + (' started.' if answer['setup_confirmed']
-                       else ' started; setup unconfirmed.'), 'ok' if answer['setup_confirmed'] else 'warn')
+                       else ' started; setup unconfirmed.') + (' [' + launch_label + ']' if launch_label else ''),
+                       'ok' if answer['setup_confirmed'] else 'warn')
         setup_step(record, 'record_confirm')
         return answer
 
@@ -450,6 +454,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                 details += ' Exit 75 can also come from Pi itself; the exit code alone does not identify the cause.'
             notice = 'Pi could not finish starting. Nothing was sent.'
             notice_fields = {'headline': notice, 'details': details}
+        if launch_label:
+            notice += ' [' + launch_label + ']'
         shown = None
         if report:
             try:
@@ -466,8 +472,11 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
 
     record = launches.add(result['resource'], complete, failure, ticket=ticket, deadline=deadline, outcome=result['outcome'])
     record['expected_agents'] = expected_agents
+    # Trusted launcher-authored display facts, not execution or authority inputs.
+    record['launch_context'] = copy.deepcopy(launch_context or {})
+    record['launch_label'] = launch_label
     record['starting_fields'] = lambda observed: {'launch_error': known_error(observed)} if brand == 'Pi' else {}
-    answer = launches.wait(record)
+    answer = launches.describe(record, launches.wait(record))
     if helpers_note:
         answer = dict(answer, organization={'state': 'normal placement', 'reason': helpers_note})
         if answer.get('ready') is True:

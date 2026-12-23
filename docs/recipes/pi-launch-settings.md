@@ -1,51 +1,60 @@
 # Pi model and thinking at launch
 
-`pi.new` (RPC) and `tier1.pi` / `terminal-agents.pi` accept independently optional
-`model` and `thinking`, alongside the shared [placement](launch-placement.md).
-They use the selected, approved runtime's **literal argv**, not a shell command,
-new executable, global runtime-settings edit or post-launch automatic configure.
-Runtime and account popups preserve both values.
+## One script launch rule
+
+Use **`pi.new` with `model:"provider/id"`**. Runtime labels are optional explicit
+disambiguators, not model names. Use an actually approved provider/model:
 
 ```sh
-vqro run pi.new '{"runtime":"pi","model":"anthropic/claude-sonnet-4-5","thinking":"high","account":"normal"}'
-vqro run pi.new '{"runtime":"pi","thinking":"high","account":"normal"}'
+vqro run pi.new '{"model":"anthropic/claude-sonnet-4-5","thinking":"high","account":"normal"}'
 ```
 
-For `pi.new`, explicit **script interaction** requires `runtime` when multiple
-runtimes are configured. `vqro run` and `vqro call command.invoke` select it
-independently of TTY and `context.layout`; supplying placement context cannot open
-a chooser. The pre-effect `invalid` refusal says nothing launched and carries one
-`data.next` JSON alternative selecting the first configured runtime, plus literal
-`argv`. The CLI displays the refusal and one separate `next:` line. Error
-`data.runtimes` lists configured names/providers/models (omitted selectors mean
-native defaults). Ordinary interactive UI invocations keep the chooser.
-If account policy requires a chooser, script interaction similarly returns
-`account required; nothing launched.` and the exact selected-runtime/`account:"normal"`
-alternative. Selectable accounts are in `data.accounts`, never a script popup.
-Legacy interactive errors keep their existing inline wording. `--legacy-interaction`
-is the explicitly named compatibility path, not a script safety guarantee. Known provider conflicts and account-bound argv admission
-happen before a round-robin cursor is committed; refused selections consume no turn
-in that rotation. Later launch failures retain the existing consumed-choice behaviour.
+1. Exactly one configured runtime with that literal `--provider` wins.
+2. Only if none match, exactly one provider-neutral runtime wins. The default
+   unpinned `pi` profile supports this native capability.
+3. Several matching pins, several neutral profiles, or no compatible profile
+   refuse before launch. Different-provider profiles never qualify; labels and
+   configured default models never break ties. Add `runtime` only to explicitly
+   choose a compatible profile. A conflicting explicit runtime/account refuses.
 
-`pi.new` never changes a pinned `--provider` for a model override. An explicitly
-qualified different provider is a `conflict`; so is an unqualified model exactly
-configured in another runtime with a different pinned provider. The error names
-a matching configured runtime and supplies one safe `data.next` JSON alternative
-(displayed on the CLI's second line); full choices remain in error `data.runtimes`. If none matches, the alternative
-selects the original runtime without overriding its configured model.
-Other unqualified selectors retain native Pi
-resolution/error behaviour; these checks do not claim a launch-time model catalogue.
-A provider-neutral runtime leaves provider resolution to Pi. This additional
-cross-runtime conflict check applies to `pi.new`, not the Tier-1 launchers.
+The checked intent becomes native **`--provider <provider> --model <id>`** in the
+selected profile's literal argv. No settings are changed, executable synthesized,
+post-launch setter called or prompt sent. Other flags stay literal. `thinking` is
+independent: supplying it replaces its own flag; omission preserves the selected
+profile's configured level/native defaults. Native resolution/clamping remains
+visible, not a promise of model availability or authentication.
+
+`account:"normal"` explicitly uses shared native login. Omit account to retain
+existing ask/capacity/round-robin policy, now restricted to named accounts declaring
+the requested base provider. No compatible account never silently chooses shared
+login. A named account uses base `provider/id` plus its separate account ID; the
+native plugin selects that model on its account alias. Account aliases are not
+another public launch spelling and do not infer an account.
+
+`vqro run` / `vqro call command.invoke` use explicit **script interaction** regardless
+of TTY or `context.layout`; placement context cannot enable a chooser. Pre-effect
+refusals say nothing launched and carry bounded `data.runtimes`/`data.accounts`
+and one display-only `data.next` with literal argv. The CLI prints one separate
+`next:` line. Ambiguity suggests an explicit candidate; no compatible profile
+points to read-only `vqro help pi.configure`, never a different-provider launch.
+Required account choices preserve model/thinking/placement in the next action.
+Conflicts and argv admission precede round-robin cursor writes. Later failed/unknown
+admitted launches retain the consumed choice and are never automatically replayed.
+
+No-model UI invocations keep the ordinary picker. Existing unqualified selectors
+and single-default/explicit-runtime rules remain compatibility behaviour, with
+native resolution and the prior configured cross-provider check; they never infer
+providers from model names. `tier1.pi` / `terminal-agents.pi` remain the separate
+native-TUI route using `doc/settings/tier1`, not this script profile router. Their
+independent model/thinking overrides and shared [placement](launch-placement.md)
+remain unchanged.
 
 These are argument examples, not approval of a provider, model, account or spend.
-Use only the trial owner's approved choices. Omitting either option keeps that
-option in the configured argv unchanged. Supplying one replaces only its own
-existing `--model VALUE` / `--model=VALUE` or `--thinking` forms, and appends the
-native flag and value as separate argv elements. Other flags stay literal.
+Use only the trial owner's approved choices.
 
 - `model`: 1–256 ASCII letters/digits/dot/underscore/slash/hyphen, starting with a
-  letter or digit. Exact IDs and simple native selectors are supported. Globs,
+  letter or digit. For routing, the first slash separates a simple provider token
+  from a nonempty ID; remaining slashes belong to that ID. Globs,
   whitespace and `:thinking` shorthand are deliberately refused: use the separate
   `thinking` field so model selection cannot implicitly request a different level.
 - `thinking`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`.
@@ -59,11 +68,21 @@ particular host. No installed agent/model was started for that check.
 
 ## Read what the runtime reported
 
-With overrides, the result includes:
+Every post-spawn outcome includes selection intent, for example
+`launch_selection:{runtime:"pi",source:"provider_neutral",provider:"anthropic"}`.
+The runtime label is also in the launch notice and retained through starting,
+partial setup and explicit finish. It is not native authentication/readiness evidence.
+
+With overrides, the result also includes:
 
 ```json
 {"configuration":{"requested":{"model":"sonnet","thinking":"high"},"observed":{"model":"resolved-native-id","provider":"anthropic","thinking":"medium"},"comparison":{"model":"differs","thinking":"differs"},"state":"observed","source":"runtime-session","session":"native-session-id"}}
 ```
+
+For named accounts, the observed native provider is the actual account alias.
+The existing literal `comparison.model` can therefore say `differs` from a base
+provider request even with the correct model/account binding. Inspect the actual
+model and account facts; vqro does not normalize aliases or probe authentication.
 
 `observed` comes from a read of the resource's runtime-reported session facts
 (`terminal-session` for tier 1); it is never copied from requested argv.
