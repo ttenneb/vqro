@@ -22,6 +22,15 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(calls.call_args_list, [mock.call('workspace.snapshot', {})])
         return result
 
+    def test_notice_binding_uses_protected_resolver_without_promoting_generic_associations(self):
+        self.core.caller_record = dict(author='client:test',actor='p:parent',principal='p:parent',initiator='p:parent')
+        observed = {'state':'bound','source':'protected_launch_receipt','parent':{'id':'r2'},'pin':{'session':'s2'}}
+        with mock.patch.object(self.core, 'invoke', return_value=observed) as invoke:
+            result = self.query()
+        self.assertEqual(result['binding'], 'unknown')
+        self.assertEqual(result['notice_binding'], observed)
+        invoke.assert_called_once_with('coordination.notice.parent', {})
+
     def bind(self, principal='p:worker'):
         self.core.caller_record = dict(author='client:boot:7', actor=principal, principal=principal, initiator=principal)
         self.core.resources['r2']['data']['agent'].update(principal=principal, session={'id': 's1'})
