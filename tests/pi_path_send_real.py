@@ -160,6 +160,13 @@ def run(args):
         second = effect('agents.send_retry', {'resource': rid, 'delivery': first['delivery'], 'value': True})
         assert second['delivery'] != first['delivery']
         test.wait(lambda: len(queue(rid)) == 1 and queue(rid)[0]['id'] == stable_id and 'Not confirmed' in queue(rid)[0]['text'], 'retry settles in same row')
+        def resize_native(width):
+            test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
+            # tmux resize does not acknowledge the TUI redraw; its single-cell bottom border follows the popup.
+            test.wait(lambda: any(line.startswith('└') and line.endswith('┘') and len(line) == width
+                                  for line in test.ui('capture-pane', '-p', '-t', 'ui:0.0').splitlines()),
+                      f'native UI redrawn at {width} columns', timeout=10)
+
         def capture_editor(delivery, label, text, button, typed_path=None):
             key = 's' if label == 'edit-waiting' else 'e'
             menu_label = 'Edit waiting fixture' if key == 's' else 'Edit unconfirmed fixture'
@@ -177,7 +184,7 @@ def run(args):
             test.ui('send-keys', '-t', 'ui:0.0', 'C-g', key)
             capture_tag = label
             for width in (80, 40):
-                test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
+                resize_native(width)
                 screen = test.ui_frame(label + '-' + str(width), 'Edit queued message', text, button)
                 # Rust paints a reversed-cell software cursor (src/tui/panel.rs), not the terminal cursor.
                 def focused():
@@ -280,7 +287,7 @@ def run(args):
                 test.ui('send-keys', '-t', 'ui:0.0', '-l', f'\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m')
 
             for width in (80, 40):
-                test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
+                resize_native(width)
                 name = 'queue-clear-' + str(width)
                 screen = test.ui_frame(name, 'not confirmed', 'Clear')
                 header = next(line for line in screen.splitlines() if 'Queue ·' in line and 'Clear' in line)
@@ -290,7 +297,7 @@ def run(args):
                                             'ansi': 'ui-' + name + '.ansi', 'kind': 'queue-clear-header'})
             clear_click()
             for width in (80, 40):
-                test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
+                resize_native(width)
                 name = 'queue-clear-confirm-' + str(width)
                 test.ui_frame(name, '1 message may have arrived', 'Cancel', 'Clear from list')
                 (root / ('ui-' + name + '.ansi')).write_text(test.ui('capture-pane', '-p', '-e', '-t', 'ui:0.0'))
