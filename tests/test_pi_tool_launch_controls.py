@@ -24,6 +24,7 @@ class FixtureControls(unittest.TestCase):
             probe.start = probe.set = probe.wait = mock.Mock()
             probe.snapshot = mock.Mock(return_value={'entries':{},'epoch':'fixture','seq':0})
             probe.launch_toasts = mock.Mock(return_value={'id':'child','plain_completion':{},'paused_warning':{}})
+            probe.wait_parent_idle = mock.Mock()  # this control never runs a native parent
             probe.resource = mock.Mock(return_value={'data':{'agent':{'tool_principal':'fixture-principal'}}})
             timeline = []
             def resumed(): return any(name=='coord.scope' and args['action']=='resume' for name,args in timeline)

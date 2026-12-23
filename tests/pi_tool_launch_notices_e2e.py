@@ -4,6 +4,7 @@ Uses pi_new_real_e2e's private runner CLI and lifecycle (--settings is runner
 compatibility only). No real model/provider requests; the native provider fixture
 emits the real built-in bash tool call. Run only under the team's heavy admission.
 """
+import copy
 import hashlib
 import json
 import os
@@ -20,6 +21,39 @@ class ToolNoticeProbe(base.Probe):
     def events(self):
         file = self.root/'native-events.jsonl'
         return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+
+    def wait_parent_idle(self, parent, label):
+        """Retain the exact unchanged predicate; failure reads never pass it."""
+        record = {'parent_idle_check':label,'parent':parent,'samples':0,'last':None}
+        def facts():
+            resource = self.resource(parent) or {}
+            row = resource.get('data',{}).get('agent',{})
+            return copy.deepcopy({'resource_state':resource.get('state'),'available':resource.get('available'),
+                **{key:row.get(key) for key in ('state','queue','settled','epoch','session')}})
+        def predicate():
+            row = facts()
+            record['samples'] += 1
+            record['last'] = row
+            return row.get('state')=='idle' and row.get('queue')==[] and row.get('settled')
+        try:
+            result = self.wait(predicate, label)  # original default15s; no new timeout or input retry
+        except Exception:
+            record['result'] = 'FAIL'
+            try: record['before_read'] = facts()
+            except Exception as error: record['before_read_error'] = repr(error)
+            try:
+                record['native_read_attempted'] = True
+                record['native_read'] = self.call('resource.invoke',
+                    {'resource':parent,'op':'agent.get_state','args':{'v':0}})
+            except Exception as error:
+                record['read_error'] = repr(error)
+            try: record['after_read'] = facts()
+            except Exception as error: record['after_read_error'] = repr(error)
+            self.log.append(record)
+            raise  # even if that read made a later snapshot idle/empty
+        record['result'] = 'PASS'
+        self.log.append(record)
+        return result
 
     def launch_toasts(self, cursor, child, confirmed):
         """Observe two distinct public notify events; never repeat a launch."""
@@ -130,10 +164,7 @@ class ToolNoticeProbe(base.Probe):
         status = self.script('agent-notices.status', {'agent':child})
         assert status['agents'][child]['state']=='armed' and status['agents'][child]['parent']==parent, status
         assert status['agents'][child]['delivery_gate']['state']=='paused', status
-        def parent_idle():
-            row = (self.resource(parent) or {}).get('data',{}).get('agent',{})
-            return row.get('state')=='idle' and row.get('queue')==[] and row.get('settled')
-        self.wait(parent_idle, 'parent ends its real turn before child settles')
+        self.wait_parent_idle(parent, 'parent ends its real turn before child settles')
         # Launch while default-paused to qualify the loud result, then explicitly
         # open only this private parent before producing fresh child observations.
         scope = 'agent:' + parent
@@ -149,7 +180,7 @@ class ToolNoticeProbe(base.Probe):
         self.script('agents.send', {'resource':child,'mode':'start','text':'Complete one deterministic private child turn.'})
         self.wait(lambda:any(row.get('role')=='parent' and row.get('kind')=='local_model' and row.get('finish_notice_seen')
                            for row in self.events()), 'real parent receives the child settled notice', timeout=25)
-        self.wait(parent_idle, 'parent completes notice-triggered turn')
+        self.wait_parent_idle(parent, 'parent completes notice-triggered turn')
         events = self.events()
         child_prompts = [row for row in events if row.get('role')=='child' and row.get('kind')=='local_model']
         assert len(child_prompts)==2 and all(row['system_prompt_bytes']>0 for row in child_prompts)
