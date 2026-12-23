@@ -30,7 +30,21 @@ From a supported Pi RPC parent, `notify_parent:true` also requests **only this c
 
 Explicit owner pause wins before or after consent creation (the reason text cannot impersonate default pause). Every close/uncertainty cut denies affected pair authority; identity/provider/native-pin replacement, endpoint/host loss, Off or changed preference, missed inventory, dependency/epoch loss and uncertain outcomes cannot revive through cache recovery or rearm. Existing exact notifier/current-arm/fresh observation/content/recipient checks, parent busy handling, expiry and same-lane FIFO still apply. A held ordinary predecessor in the same lane is not skipped. Normal native turn settlement is not endpoint departure.
 
-Pause before final admission prevents submission. Pause after claim discloses outstanding attempts; once native invocation has begun a later effect/ack may still occur. This is not physical cancellation, exactly-once delivery or work completion, and unknown attempts are never replayed. This exception is **RPC push only**; it does not open pull/take or authorize restart-continuity/reconstitution. Missing-registration repair is a separate later phase.
+Pause before final admission prevents submission. Pause after claim discloses outstanding attempts; once native invocation has begun a later effect/ack may still occur. This is not physical cancellation, exactly-once delivery or work completion, and unknown attempts are never replayed. This exception is **RPC push only**; it does not open pull/take or authorize restart-continuity/reconstitution. Missing-registration repair is separate and never recreates this permission.
+
+## Explicit missing-registration repair
+
+For an observed partial **Pi** launch, first finish the original host; never repeat `pi.new`. If the original registration was never attempted (for example, the existing bounded deferred-launch path), or was definitively refused, the original initiator or owner may explicitly run:
+
+```sh
+vqro run pi.repair_launch_notices '{"host":"r10"}'
+```
+
+Use the actual observed host. Only that locator is accepted: parent/initiator/effect/origin claims are rejected. The managed launcher must still retain its private original prepared parent, physical spawn effect/host and first unique child/native witness in the same bounded manager/core lifetime. Eviction, restart, snapshot/journal gaps, ambiguity or changed pins refuse; ordinary saved launch hints, environment and transcripts are never authority. The protected coordinator independently validates the current canonical pair and, for an attempted original operation, its exact original-principal protected fingerprint and definite refusal. Missing/unknown/evicted/mismatched/I/O/durability-unconfirmed evidence does not permit a retry. A lost original acknowledgement is inspection-only unless its exact protected receipt already exists.
+
+The repair is consumed before dispatch, with no second operation after an uncertain result. It restores the **original agent parent**, not the repairing owner's workspace. It uses existing setup for a current baseline only, never historical offers; Off stays Off and an already armed child is not rebaselined. Relation write and ARM are separate: a known receipt survives a later status/setup failure in `data.result`; an unknown write is reported unknown, never as absent. Inspect status rather than repeating launch or uncertain setup.
+
+**No A2 typed-pair permission is created or reconstructed.** Original A2 request intent may be checked as part of a refused operation fingerprint but cannot activate a pair. No general grant/resume or native input is sent by repair. An armed repaired notice follows the general gate; the owner explicitly inspects/resumes the original parent scope using the existing recipe. Generic `agent-notices.setup` still cannot create a missing protected relation, and generic finish-launch gains no replay/adoption authority.
 
 Preflight cannot make backend spawn and later coordinator/notifier writes atomic or guarantee eventual delivery. A late identity/service failure leaves an explicitly reported existing child; later failure of an already admitted account choice retains the consumed rotation choice. Off, gaps, busy parents, scope gates and expiry still win. Strict CLI errors use the existing bounded diagnostic plus the separate `next:` stderr line (or JSON `data.next`); no new formatter or popup is involved.
 

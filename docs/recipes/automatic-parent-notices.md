@@ -81,6 +81,8 @@ vqro run agent-notices.status '{"agent":"r2"}'
 
 With an existing protected receipt, the original initiator or owner can explicitly rebaseline via `vqro run agent-notices.setup '{"resource":"r2"}'`; Off remains Off and history is not replayed. Without that receipt, setup is not a repair/adoption authority and fails closed; a completed partial launch is not replayed by finish_launch.
 
+For a Pi child whose original registration was never attempted or definitively refused, finish the **original observed host**, then explicitly run `vqro run pi.repair_launch_notices '{"host":"r10"}'` with its actual host. Only the original initiator or owner may do so, and only while the original manager retains its private trusted physical parent/child/spawn provenance. Missing, evicted, restarted, old, ambiguous or uncertain provenance refuses; do not reconstruct it from environment, saved rows or transcripts, and never launch again as repair. Attempted original writes require exact protected original-principal operation evidence; unknown/lost outcomes remain inspection-only unless their exact protected receipt exists. The repair restores only the original relation/current baseline, respects Off and is consumed before dispatch; uncertain writes/baselines are not retried. **It never reconstructs A2 typed-pair permission.** Repaired notices follow the general gate: use the explicit owner inspect/resume steps above. Inspect `agent-notices.status` for current ARM and gate evidence; a repaired relation alone does not imply arrival.
+
 A launch or receipt timeout is unknown. Preserve/inspect the original operation,
 never repeat the spawn or registration to discover what happened. A not-set-up
 notice does not invalidate an already observed launch. Continue requiring an
