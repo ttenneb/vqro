@@ -30,6 +30,13 @@ def protected_policy(core):
     return service
 
 
+def sdk_event(core,kind,data):
+    core.seq = getattr(core,'seq',0)
+    with core.cache_lock:
+        event = Extension._notification(core,'event',{'epoch':core.epoch,'seq':core.seq+1,'type':kind,'data':copy.deepcopy(data)})
+    if event is not None: Extension._listen(core,core._agent_launches.event,event)
+
+
 class SourceContinuity(unittest.TestCase):
     def starting(self,empty=False):
         core = RepairCore(); app = pi.Pi(core)
@@ -91,7 +98,7 @@ class SourceContinuity(unittest.TestCase):
         self.assertFalse(thread.is_alive())
 
     def test_resource_replacement_before_spawn_reply_is_fenced(self):
-        for wrapped in (False,True):
+        for wrapped in (False,True,'sdk'):
             with self.subTest(wrapped=wrapped):
                 core = RepairCore(); app = pi.Pi(core); call = core.call
                 def during_spawn(method,args):
@@ -99,13 +106,15 @@ class SourceContinuity(unittest.TestCase):
                     if method=='resource.spawn':
                         manager = core._agent_launches
                         original = copy.deepcopy(core.resources['r2'])
-                        manager.event('resource',{'resource':original} if wrapped else original)
+                        if wrapped=='sdk': sdk_event(core,'resource',original)
+                        else: manager.event('resource',{'resource':original} if wrapped else original)
                         successor = copy.deepcopy(original)
                         successor['incarnation'] = 'before-reply-successor'
                         successor['data']['agent']['epoch'] = 'before-reply-epoch'
                         successor['data']['agent']['session']['id'] = 'before-reply-session'
                         core.resources['r2'] = successor
-                        manager.event('resource',{'resource':copy.deepcopy(successor)} if wrapped else copy.deepcopy(successor))
+                        if wrapped=='sdk': sdk_event(core,'resource',successor)
+                        else: manager.event('resource',{'resource':copy.deepcopy(successor)} if wrapped else copy.deepcopy(successor))
                     return result
                 core.call = during_spawn
                 with mock.patch('agent_launch_wait.SETUP_RESERVE',3600): launched = app.new({'account':'normal','notify_parent':True})
@@ -115,6 +124,67 @@ class SourceContinuity(unittest.TestCase):
                 with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
                 self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
                 self.assertFalse(any(name=='coordination.notice.repair' for name,_ in core.calls))
+
+    def test_reservation_journal_positive_and_unknown_prefix_bounds(self):
+        from agent_launch_wait import JOURNAL_LIMIT
+        from test_coordination_launch_notices import endpoint
+        for case in ('healthy','unrelated','removed','overflow'):
+            with self.subTest(case=case):
+                core = RepairCore(); app = pi.Pi(core); call = core.call
+                def during_spawn(method,args):
+                    result = call(method,args)
+                    if method=='resource.spawn':
+                        manager = core._agent_launches
+                        manager.event('resource',{'resource':copy.deepcopy(core.resources['r2'])})
+                        if case=='unrelated':
+                            other = endpoint('r99','p:other','foreign-host')
+                            manager.event('resource',other)
+                            other['incarnation'] = 'foreign-successor'
+                            manager.event('resource',other)
+                        elif case=='removed': manager.event('resource.removed',{'id':'r2'})
+                        elif case=='overflow':
+                            for ordinal in range(JOURNAL_LIMIT+1):
+                                manager.event('resource',endpoint('r'+str(1000+ordinal),'p:other','foreign-host'))
+                            self.assertLessEqual(len(manager.notice_observations),JOURNAL_LIMIT)
+                    return result
+                core.call = during_spawn
+                with mock.patch('agent_launch_wait.SETUP_RESERVE',3600): launched = app.new({'account':'normal','notify_parent':True})
+                try: core._agent_launches.finish({'host':launched['host']})
+                except VqroError: pass
+                service = protected_policy(core)
+                if case in ('removed','overflow'):
+                    with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+                    self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+                else:
+                    result = app.repair_launch_notices({'host':launched['host']})
+                    self.assertEqual(service.engine.launch_notices.get(result['receipt'])['child']['incarnation'],'i-r2')
+                    self.assertFalse(service.engine.launch_notices.requested_pairs)
+
+    def test_pre_ready_provider_generation_change_is_fenced(self):
+        core,app,launched,manager,record = self.starting(empty=True)
+        child = core._hidden_child; child['available'] = False
+        sdk_event(core,'resource',child)
+        self.assertIsNotNone(record['notice_origin']['first_seen'])
+        self.assertIsNone(record['notice_origin']['child'])
+        child['provider_generation'] += 1; child['available'] = True
+        sdk_event(core,'resource',child)
+        try: manager.finish({'host':launched['host']})
+        except VqroError: pass
+        service = protected_policy(core)
+        with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+        self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+
+    def test_archived_disappearance_cannot_revive_same_pin(self):
+        core,app,launched,manager,record = self.starting()
+        try: manager.finish({'host':launched['host']})
+        except VqroError: pass
+        self.assertIn(launched['host'],manager.completed)
+        child = copy.deepcopy(core.resources['r2'])
+        sdk_event(core,'resource.removed',{'id':'r2'})
+        sdk_event(core,'resource',child)
+        service = protected_policy(core)
+        with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+        self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
 
     def test_real_snapshot_reload_fences_even_without_missed_event(self):
         core,_,_,manager,record = self.starting()
