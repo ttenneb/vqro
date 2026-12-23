@@ -106,7 +106,7 @@ class CoreBirthStamp(unittest.TestCase):
         def reply(_timeout):
             self.assertFalse(manager.changed._is_owned()); self.assertFalse(core.cache_lock._is_owned())
             request = writes[-1]; args = request['params']
-            self.assertEqual(args['name'],'coordination.notice.repair')
+            self.assertIn(args['name'],('coordination.notice.repair','agent-notices.setup'))
             result = core.invoke(args['name'],args['args'])
             next(iter(client.waiting.values()))[1] = {'result':result}
             return True
@@ -114,7 +114,7 @@ class CoreBirthStamp(unittest.TestCase):
         try:
             with mock.patch('vqro_ext.threading.Event',return_value=event):
                 result = app.repair_launch_notices({'host':launched['host']})
-            self.assertEqual(result['state'],'repaired'); self.assertEqual(len(writes),1)
+            self.assertEqual(result['state'],'repaired'); self.assertEqual(len(writes),2)
             self.assertEqual(service.engine.launch_notices.get(result['receipt'])['launcher']['agent']['id'],'r3')
         finally: client.file.close()
 
@@ -128,10 +128,44 @@ class CoreBirthStamp(unittest.TestCase):
         core.invoke = receipt_after_loss
         with self.assertRaises(VqroError) as error: app.repair_launch_notices({'host':launched['host']})
         self.assertEqual(error.exception.data['outcome'],'observed')
+        self.assertIn('observed receipt',str(error.exception))
+        self.assertNotIn('rejected before',str(error.exception))
         self.assertEqual(len(core.guarded_writes),1)
         receipt = error.exception.data['result']['receipt']
         self.assertEqual(service.engine.launch_notices.get(receipt)['launcher']['agent']['id'],'r3')
         self.assertFalse(error.exception.data['result']['repair']['baseline_attempted'])
+
+    def test_unknown_post_write_effect_never_becomes_rejected_before_effects(self):
+        core,app,launched = self.start(); service = protected_policy(core); invoke = core.invoke
+        def lost_ack(name,args=None,**kwargs):
+            if name=='coordination.notice.repair':
+                parent = copy.deepcopy(core.resources['r3'])
+                sdk_event(core,'resource.removed',{'id':'r3'}); sdk_event(core,'resource',parent)
+                invoke(name,args,**kwargs)  # receiver MAY commit; producer never observes its reply
+                raise VqroError('owned unknown remote effect','timeout',data={'sent':True,'outcome':'indeterminate'})
+            return invoke(name,args,**kwargs)
+        core.invoke = lost_ack
+        with self.assertRaises(VqroError) as error: app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(error.exception.data['outcome'],'unknown'); self.assertIs(error.exception.data['sent'],True)
+        self.assertIsNone(error.exception.data['result']['receipt'])
+        self.assertEqual(len(core.guarded_writes),1)
+        self.assertTrue(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+        self.assertFalse(error.exception.data['result']['repair']['baseline_attempted'])
+
+    def test_loss_at_baseline_submission_preserves_relation_and_writes_no_baseline(self):
+        core,app,launched = self.start(); service = protected_policy(core); cuts = []
+        def before_guard():
+            cuts.append(True)
+            if len(cuts)==2:
+                parent = copy.deepcopy(core.resources['r3'])
+                sdk_event(core,'resource.removed',{'id':'r3'}); sdk_event(core,'resource',parent)
+        core.before_guard = before_guard
+        with self.assertRaises(VqroError) as error: app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(len(cuts),2); self.assertEqual(len(core.guarded_writes),1)
+        self.assertEqual(error.exception.data['outcome'],'observed'); self.assertIs(error.exception.data['sent'],False)
+        self.assertEqual(error.exception.data['request'],'baseline')
+        self.assertIsNotNone(error.exception.data['result']['receipt'])
+        self.assertTrue(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
 
     def test_stamp_is_not_a_late_reverse_or_other_identity_exception(self):
         for case,rid in [(case,'r1') for case in ('wrong','identity','generation','host','epoch','unavailable','repeat','late')]+[('healthy','r13'),('healthy','r2')]:
