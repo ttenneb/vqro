@@ -27,6 +27,9 @@ class Fake:
     def caller(self):
         return {'principal': self.actor}
 
+    def script_mode(self):
+        return False  # This restore fixture models legacy interactive placement explicitly.
+
     def owner(self):
         return 'p:owner'
 

@@ -1,6 +1,10 @@
 //! Strict interaction is checked at selection, inherited through live proofs, never guessed from args.
-use serde_json::{json, Value};
-use vqro::{client, rpc::{Incoming, Peer}, server::{self, Backend}};
+use serde_json::json;
+#[cfg(unix)]
+use serde_json::Value;
+use vqro::{client, rpc::Incoming, server::{self, Backend}};
+#[cfg(unix)]
+use vqro::rpc::Peer;
 
 #[tokio::test]
 async fn script_selection_checks_current_declaration_and_nested_proof() {

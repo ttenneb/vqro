@@ -65,9 +65,10 @@ try:
         out, error = ui.communicate(timeout=wait * 3)
         assert time.monotonic() - started >= wait, "held-lock refusal must use serve's existing wait"
         assert ui.returncode == 1, (out, error)
-        expected = ("Error: workspace state still in use (possibly a late durable write); "
+        expected = ("workspace state still in use (possibly a late durable write); "
                     "wait for the previous core to finish, do not replay: "
-                    "lock acquisition failed because the operation would block\n")
+                    "lock acquisition failed because the operation would block (invalid)\n"
+                    "next: inspect usage with vqro --help\n")
         assert error == expected, error
         assert not (root / "state/serve.log").exists(), "held lock must refuse before spawning"
         assert not (root / "state/serve.pid").exists(), "held lock must not start a core"
