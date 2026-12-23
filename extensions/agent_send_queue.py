@@ -139,12 +139,18 @@ class SendQueue:
                 'outcome': outcome, **({'notification': dict(record['notification'])} if 'notification' in record else {})}
 
     @staticmethod
+    def no_change(record):
+        # Exact Pi 1.5.2 reasons, preserved verbatim in Details; not a guessed successful compact.
+        return record.get('command') == 'compact' and record['stage'] == 'rejected' and record.get('error') in (
+            'Already compacted', 'Nothing to compact (session too small)')
+
+    @staticmethod
     def retryable(record):
-        return record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
+        return not SendQueue.no_change(record) and record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
 
     @classmethod
     def editable(cls, record):
-        return record['stage'] == 'choosing' or cls.retryable(record)
+        return not record.get('command') and (record['stage'] == 'choosing' or cls.retryable(record))
 
     @staticmethod
     def dismissible(record):
@@ -245,6 +251,8 @@ class SendQueue:
             if record['resource'] != resource['id']:
                 continue
             operation = record.get('operation')
+            if not ready and record.get('command') and record['stage'] == 'running' and not record.get('command_final'):
+                self.update(record, 'unknown', 'The live command stream is not current. It may have run; check Pi before trying again.')
             control = entities.get(('_control', operation), (None, None))[1] if operation else None
             if isinstance(control, dict) and 'source_epoch' in control and control['source_epoch'] != record.get('epoch'):
                 control = None
@@ -314,8 +322,9 @@ class SendQueue:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
             command = record.get('command')
+            no_change = self.no_change(record)
             if command:
-                caption = ('Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
+                caption = ('No change' if no_change else 'Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
                            'Compacting…' if command == 'compact' and stage == 'running' else
                            'Compacted' if command == 'compact' and stage == 'handled' else
                            'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
@@ -332,12 +341,14 @@ class SendQueue:
                             'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
                 actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
             preview = plain(record['text']).replace('\n', ' ')[:300]
-            if command and stage == 'rejected':
-                reason = plain(record.get('error') or 'Pi reported that the command failed.').replace('\n', ' ')[:100]
-                preview = '/' + command + ': ' + reason + ' — next: review Details.'
+            if no_change:
+                preview = '/compact: nothing new to compact'
+            elif command and stage == 'rejected':
+                reason = plain(record.get('error') or 'Pi reported that the command failed.').replace('\n', ' ')
+                preview = '/' + command + ': ' + reason[:100] + ('… — next: review Details.' if len(reason) > 100 else '')
             elif command and stage == 'unknown':
                 preview = '/' + command + ' not confirmed — next: check Pi before trying again.'
-            style = ('ok' if stage in ('inserted', 'read', 'completed', 'handled') else
+            style = ('dim' if no_change else 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
                       {'type': 'text', 'style': 'dim', 'wrap': True,
@@ -359,7 +370,21 @@ class SendQueue:
                 detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
             if command:
-                detail = [{'text': 'Details', 'expanded': False, 'children': detail}]
+                words = ('Pi reported: ' + record['error'] + '. Nothing new to compact.' if no_change else
+                         'Pi compacted the conversation.' if command == 'compact' and stage == 'handled' else
+                         'Pi reported command completion.' if stage == 'handled' else
+                         'Compaction finished; waiting for Pi’s result.' if stage == 'running' and record.get('command_phase') == 'finishing' else
+                         'Pi is compacting the conversation.' if command == 'compact' and stage == 'running' else
+                         'Pi is running the command.' if stage == 'running' else
+                         'Pi reported command failure.' if stage == 'rejected' else
+                         'It may have run. It was not repeated automatically. Check Pi before trying again.' if stage == 'unknown' else
+                         'Requested from Pi; waiting for native progress or its result.')
+                command_details = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': words}]
+                if record.get('error') and not no_change:
+                    command_details.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': record['error']})
+                if when(record.get('created_ms')):
+                    command_details.append({'type': 'text', 'style': 'dim', 'text': 'Requested at ' + when(record['created_ms']) + ' (local time).'})
+                detail = [{'text': 'Details', 'expanded': False, 'children': command_details}]
             rows.append({'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],

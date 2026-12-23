@@ -14,7 +14,7 @@ fn tool_images_and_runtime_notices_are_visible_without_a_second_document(){
     let panel=panel::transcript(vec![("message",&message),("tool",&tool),("message",&notice)],true);let text=panel.to_string();assert!(text.contains("image: inspect"));assert!(!text.contains("must-not-render"));assert!(text.contains("bash: completed"));assert!(text.contains("system> Native retry"));assert_eq!(panel["output_gap"],true);
 }
 fn assert_status_survives_full_tail(text:String){
-    let notice=json!({"display_hint":"status","severity":"warn","native":{"count":2,"bytes":1800000,"limit":1048576}});
+    let notice=json!({"display_hint":"status","severity":"warn","native":{"kind":"oversized_record","count":2,"bytes":1800000,"limit":1048576}});
     let message=json!({"position":1,"role":"assistant","content":[{"type":"text","text":text}]});
     let result=panel::transcript(vec![("notice",&notice),("message",&message)],true);
     let rows=result["items"].as_array().unwrap();

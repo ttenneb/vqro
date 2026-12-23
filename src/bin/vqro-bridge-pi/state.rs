@@ -337,13 +337,20 @@ impl Agent {
             return; // The submitting composer row owns this result; never add a second notice.
         }
         let error=record["errorMessage"].as_str();
-        let text=if start{"Compacting…"}else if record["aborted"]==true{"Compaction cancelled — next: review Details."}
-            else if error.is_some(){"Compaction failed — next: review Details."}
-            else if super::commands::observed_result("compact",&record["result"]){"Compacted"}
-            else{"Compaction ended — next: review Details."};
-        self.store("notice","native-compaction",json!({"text":text,"display_hint":"status",
-            "severity":if error.is_some() || record["aborted"]==true{"warn"}else{"info"},
-            "native":{"type":record["type"],"reason":record["reason"],"aborted":record["aborted"],
+        let noop=error.is_some_and(|s|matches!(s,"Already compacted"|"Compaction failed: Already compacted"|"Nothing to compact (session too small)"|"Compaction failed: Nothing to compact (session too small)"));
+        let text=if start{"Compacting…".to_string()}else if noop{"/compact: nothing new to compact".into()}
+            else if record["aborted"]==true{"Compaction cancelled".into()}
+            else if let Some(error)=error{let reason=error.strip_prefix("Compaction failed: ").unwrap_or(error);let short:String=reason.chars().take(100).collect();
+                format!("Compaction failed: {short}{}",if reason.chars().count()>100{"… — next: review Details."}else{""})}
+            else if super::commands::observed_result("compact",&record["result"]){"Compacted".into()}
+            else{"Compaction ended; result not reported — next: check Pi.".into()};
+        let mut details=Vec::new();
+        if let Some(error)=error{details.push(json!({"type":"text","text":error.chars().take(300).collect::<String>()}));}
+        if let Some(reason)=record["reason"].as_str(){details.push(json!({"type":"text","text":format!("Pi compaction mode: {}.",reason.chars().take(64).collect::<String>())}));}
+        if let Some(tokens)=record["result"]["tokensBefore"].as_u64(){details.push(json!({"type":"text","text":format!("Pi reported {tokens} tokens before compaction.")}));}
+        self.store("notice","native-compaction",json!({"text":text,"content":details,"display_hint":"status",
+            "severity":if !noop && (error.is_some() || record["aborted"]==true){"warn"}else{"info"},
+            "native":{"kind":"compaction","type":record["type"],"reason":record["reason"],"aborted":record["aborted"],
                 "errorMessage":error.map(|text|text.chars().take(300).collect::<String>())}}),true);
     }
     fn prune_private_ui(&mut self,except:&str)->bool {

@@ -76,7 +76,11 @@
   use `agents.send`, which never promotes slash text to commands. No new core/client primitive is involved.
   A supported command keeps one reporting row: requested is not completion; Pi's native compaction start
   shows **Compacting…**, its end shows **Finishing…**, and its actual response settles the same row as
-  **Compacted** or **Failed** with the reason and a next step. Details stay collapsed. Unconfirmed transport
+  **Compacted** or **Failed** with the native reason; a next step points to Details only when there is more
+  to explain there. Details stay collapsed and use command-specific wording, without Edit. Pi's exact
+  already-compacted/nothing-to-compact reasons display dim **No change**, not an error or a retry prompt;
+  the actual native failure is preserved. A stream gap invalidates old in-progress reporting.
+  Unconfirmed transport
   or result evidence says to check Pi before trying again; no command is automatically resent. Settled
   command rows remain visible until the existing bounded ledger prunes them, rather than disappearing
   as if they were ordinary text consumed by a hook.

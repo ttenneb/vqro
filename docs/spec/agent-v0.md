@@ -1165,7 +1165,15 @@ dialogs remain answerable; nothing is auto-approved.
      activity is working, not unknown configuration activity. The command remains interlocked through
      its native result/readback; a failed or lost readback does not invent idle or success. The composer
      updates one bounded existing row from requested to Compacting…/Finishing… and one retained done or
-     failed result with its native reason and collapsed Details. Transport loss remains explicitly
+     failed result with its native reason and collapsed Details. Exact Pi no-op reasons (`Already compacted`
+     and `Nothing to compact (session too small)`) remain native failures internally but display a dim
+     `No change` / `/compact: nothing new to compact`, without a retry or unnecessary next step.
+     Command Details describe command stages, never message delivery or editing. A live stream break
+     revokes a previously reported in-progress row; only fresh evidence can restore it.
+     Standalone compaction uses ordinary `notice` text plus bounded typed `content` for actual collapsed
+     Details; the visible headline includes its native failure reason. `display_hint: status` alone never
+     means an oversized record: that special case also requires `native.kind: oversized_record`.
+     Transport loss remains explicitly
      unconfirmed with a next step; it is never silently retried or presented as completed.
 4. **History.** `agent.history {v, page?}`: retained native history as snapshot records from one frozen history cut,
    in bounded pages, with coverage and gaps; the last page gives the live `{epoch, seq}` at that cut. Separate from

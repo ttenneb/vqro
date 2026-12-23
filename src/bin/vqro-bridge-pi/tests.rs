@@ -175,11 +175,27 @@ fn relay114_oversized_tool_message_does_not_duplicate_an_already_completed_call(
 #[test]
 fn relay114_fallback_size_notice_is_a_collapsed_status_item_not_reply_warning(){
     let notice=json!({"display_hint":"status","text":"1 item too large","severity":"warn",
-        "native":{"count":1,"bytes":1067552,"limit":1048576}});
+        "native":{"kind":"oversized_record","count":1,"bytes":1067552,"limit":1048576}});
     let content=panel::transcript(vec![("notice",&notice)],true);
     assert_eq!(content["items"][0]["display_hint"],"status");
     assert_eq!(content["items"][0]["expanded"],false);
     assert_eq!(content["items"][0]["children"][0]["style"],"dim");
+}
+#[test]
+fn relay126_normal_compaction_notice_is_not_an_oversized_record_and_has_real_details(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"compaction_start","reason":"manual"}));
+    let content=agent.transcript();assert!(content.to_string().contains("Compacting"));
+    assert!(!content.to_string().contains("too large"));
+    relay114_observe(&mut agent,json!({"type":"compaction_end","reason":"manual","aborted":false,"errorMessage":"Compaction failed: private fixture reason"}));
+    let value=agent.journal.entity("notice","native-compaction").unwrap().1;
+    assert!(value["text"].as_str().unwrap().contains("private fixture reason"));
+    let content=agent.transcript();let row=content["items"].as_array().unwrap().iter().find(|row|row["text"].as_str().is_some_and(|s|s.contains("private fixture reason"))).unwrap();
+    assert_eq!(row["children"][0]["text"],"Details");assert_eq!(row["children"][0]["expanded"],false);
+    let oversized=json!({"display_hint":"status","text":"1 item too large","native":{"kind":"oversized_record","count":1,"bytes":1067552,"limit":1048576}});
+    let mixed=panel::transcript(vec![("notice",&oversized),("notice",value)],false).to_string();
+    assert!(mixed.contains("too large") && mixed.contains("private fixture reason"));
+    assert_eq!(mixed.matches("pi:bridge:oversized-record").count(),1);
 }
 #[test]
 fn relay114_unknown_and_response_omissions_still_revoke_activity(){

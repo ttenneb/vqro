@@ -1435,7 +1435,10 @@ def entity_rows(kind, eid, value, who="Agent"):
         return []
     # Named for the agent that sent it, so it can't pass for one of the pane's own lines (review P3).
     label = "· " + clip(plain(str(who)), 60) + " " + ("notice" if kind == "notice" else clip(plain(str(kind)), 40)) + ": "
-    return [dict(body[0], id=f"e:{clip(plain(str(kind)), 40)}:{eid}", text=label + str(body[0].get("text", "")))] + body[1:] + preview_notices(value)
+    first = dict(body[0], id=f"e:{clip(plain(str(kind)), 40)}:{eid}", text=label + str(body[0].get("text", "")))
+    if kind == 'notice' and value.get('display_hint') == 'status' and len(body) > 1:
+        return [dict(first, expanded=False, children=[{'text': 'Details', 'expanded': False, 'children': body[1:]}])] + preview_notices(value)
+    return [first] + body[1:] + preview_notices(value)
 
 
 def notice_rows(notices, who="Agent"):

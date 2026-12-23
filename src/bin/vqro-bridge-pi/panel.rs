@@ -54,7 +54,7 @@ pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
     let (mut rows,mut remaining,mut clipped)=(Vec::new(),BYTES,false);
     let mut status_items=Vec::new();
     // Status is bounded independently: conversation fitting may stop before positionless notices.
-    if let Some((_,value))=entities.iter().rev().find(|(kind,value)|*kind=="notice" && value["display_hint"]=="status"){
+    if let Some((_,value))=entities.iter().rev().find(|(kind,value)|*kind=="notice" && value["display_hint"]=="status" && value["native"]["kind"]=="oversized_record"){
         let count=value["native"]["count"].as_u64().unwrap_or(1);let noun=if count==1{"item"}else{"items"};
         status_items.push(json!({"id":"pi:bridge:oversized-record","text":format!("{count} {noun} too large · Details"),
             "short":"⚠ Large item","style":"warn","display_hint":"status","expanded":false,
@@ -73,9 +73,20 @@ pub fn transcript(mut entities:Vec<(&str,&Value)>,incomplete:bool)->Value{
             }
             "tool"=>{let line=format!("{}: {}",value["title"].as_str().unwrap_or("tool"),value["status"].as_str().unwrap_or("unknown"));if !push(&mut rows,&mut remaining,&mut clipped,"tool> ",&line,Some("dim")){break;}},
             "notice"=>{
-                if value["display_hint"]=="status"{continue;}
+                if value["display_hint"]=="status" && value["native"]["kind"]=="oversized_record"{continue;}
                 let style=match value["severity"].as_str(){Some("warn")=>"warn",Some("error")=>"error",_=>"dim"};
                 if let Some(text)=value["text"].as_str(){for line in text.lines().rev(){if !push(&mut rows,&mut remaining,&mut clipped,"system> ",line,Some(style)){break 'entities;}}}
+                if value["display_hint"]=="status" && value["text"].as_str().is_some_and(|text|!text.is_empty()){
+                    let mut details=Vec::new();
+                    if let Some(content)=value["content"].as_array(){for block in content.iter().take(4){
+                        if block["type"]=="text"{if let Some(text)=block["text"].as_str(){
+                            let safe:String=text.chars().filter(|c|!c.is_control() || *c=='\t').collect();
+                            let (text,cut)=tail(&safe,remaining.min(1024));clipped|=cut;remaining=remaining.saturating_sub(text.len());
+                            if !text.is_empty(){details.push(json!({"type":"text","text":text,"style":"dim"}));}
+                        }}
+                    }}
+                    if !details.is_empty(){if let Some(row)=rows.last_mut(){row["expanded"]=json!(false);row["children"]=json!([{"text":"Details","expanded":false,"children":details}]);}}
+                }
             },
             _=>{}
         }

@@ -78,12 +78,13 @@ class SendQueueTests(unittest.TestCase):
 
     def test_relay126_native_failure_has_reason_and_next_step_without_duplicate_notice(self):
         record = self.command_record()
+        reason = 'private summarizer failure: ' + 'native context ' * 12
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
-            native_success=False, error={'message': 'Nothing to compact (session too small)'})}))
+            native_success=False, error={'message': reason})}))
         self.assertEqual(record['stage'], 'rejected')
-        self.assertIn('Nothing to compact', record.get('error', ''))
+        self.assertIn('private summarizer failure', record.get('error', ''))
         self.assertEqual(len(self.queue()), 1)
-        self.assertIn('Nothing to compact', self.queue()[0]['text'])
+        self.assertIn('private summarizer failure', self.queue()[0]['text'])
         self.assertIn('— next:', self.queue()[0]['text'])
         self.assertEqual(self.agents.send_queue.status_rows('r2'), [], 'the result row is the only settled notice')
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
@@ -117,6 +118,47 @@ class SendQueueTests(unittest.TestCase):
         self.assertIn('not confirmed', self.queue()[0]['text'])
         self.assertIn('— next: check Pi', self.queue()[0]['text'])
         self.assertNotIn('Compacted', self.queue()[0]['text'])
+
+    def test_relay126_previously_running_command_becomes_unconfirmed_after_stream_loss(self):
+        record = self.command_record()
+        entities = {('_control', 'command-compact'): (1, self.command_control(phase='running'))}
+        self.agents.send_queue.reconcile(self.resource, entities, True)
+        self.assertEqual(record['stage'], 'running')
+        self.agents.send_queue.reconcile(self.resource, entities, False)
+        self.assertEqual(record['stage'], 'unknown')
+        row = self.agents.send_queue.rows('r2', [])[0]
+        self.assertNotIn('Compacting', row['text'])
+        self.assertIn('— next: check Pi', row['text'])
+        self.agents.send_queue.reconcile(self.resource, entities, True)
+        self.assertEqual(record['stage'], 'running', 'a fresh current stream may restore its native witness')
+
+    def test_relay126_command_details_never_use_message_delivery_or_edit_hints(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
+        row = self.queue()[0]
+        shown = str(row['children'])
+        self.assertIn('Pi is compacting the conversation.', shown)
+        self.assertNotIn('waiting for delivery', shown)
+        self.assertNotIn('Edit opens', shown)
+        self.assertFalse(self.agents.send_queue.editable(record))
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            native_success=False, error={'message': 'private summarizer failed'})}))
+        row = self.queue()[0]
+        self.assertEqual(row['columns'][0], 'Failed')
+        self.assertNotIn('— next: review Details', row['text'], 'the full reason already fits in the line')
+        self.assertFalse(any(action['text'] == 'Edit' for action in row['actions']))
+
+    def test_relay126_already_compacted_is_dim_no_change_without_retry_or_next(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            native_success=False, error={'message': 'Already compacted'})}))
+        row = self.queue()[0]
+        self.assertEqual(record['stage'], 'rejected', 'the actual native failure is not rewritten as success')
+        self.assertEqual(row['columns'][0], 'No change')
+        self.assertEqual(row['style'], 'dim')
+        self.assertIn('/compact: nothing new to compact', row['text'])
+        self.assertNotIn('— next:', row['text'])
+        self.assertEqual(row['actions'], [])
 
     def test_relay126_wrong_epoch_command_progress_does_not_claim_native_work(self):
         record = self.command_record()
