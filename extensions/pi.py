@@ -78,7 +78,7 @@ def route_refusal(ext, args, candidates, message):
     """One display-only recovery action, never an automatically selected first row."""
     if candidates:
         alternative = {key: copy.deepcopy(args[key]) for key in
-                       ('model', 'thinking', 'account', 'cwd', 'placement', 'fresh') if key in args}
+                       ('model', 'thinking', 'account', 'cwd', 'placement', 'fresh', 'notify_parent') if key in args}
         alternative['runtime'] = candidates[0]['name']
         next_text = json.dumps(alternative)
         argv = ['vqro', 'run', 'pi.new', next_text]
@@ -97,7 +97,7 @@ def reject_alias_model(ext, args, qualified):
                and row.get('native_provider') == qualified[0]]
     if len(aliases) == 1:
         alternative = {key: copy.deepcopy(args[key]) for key in
-                       ('runtime', 'thinking', 'cwd', 'placement', 'fresh') if key in args}
+                       ('runtime', 'thinking', 'cwd', 'placement', 'fresh', 'notify_parent') if key in args}
         alternative.update(model=aliases[0]['provider'] + '/' + qualified[1], account=aliases[0]['id'])
         ext.refuse('pi.new: use the base model provider and a separate account; nothing launched.', json.dumps(alternative),
                    argv=['vqro', 'run', 'pi.new', json.dumps(alternative)], kind='conflict')
@@ -182,7 +182,7 @@ class Pi:
                     'In script interaction, required account/runtime choices refuse; layout context never enables a chooser. Errors carry one next action and bounded choices. '
                     'Thinking is independent; account normal explicitly uses shared native login. launch_selection reports runtime intent, not native authentication; inspect configuration.observed. '
                     'From a protected RPC agent, use notify_parent:true to require notice preflight before spawn. Otherwise notices are best effort; inspect finish_notice and notices. '
-                    'After an armed finish notice, end your turn: the settled observation wakes you '
+                    'Armed is not delivery permission: paused delivery needs explicit owner resume. After that, end your turn: a fresh settled observation can wake you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
         def initialize():
             if not ext.version(SETTINGS):
@@ -251,10 +251,10 @@ class Pi:
             pin = native_selection(runtime['argv']).get('provider')
             if pin: selection['provider'] = pin
         from agent_notices_setup import require_parent, require_notice_result
-        notice_parent = require_parent(self.ext) if required_notice else None
+        notice_parent = None
         native_argv = None
         def admit_account(account):
-            nonlocal native_argv
+            nonlocal native_argv, notice_parent
             bound_argv = provider_argv(runtime['argv'], account)
             if qualified:
                 # Validate the public selector, then preserve its opaque ID exactly (even leading dots/slashes).
@@ -263,9 +263,17 @@ class Pi:
             else:
                 check_model_provider(bound_argv, requested, options, runtime, script=self.ext.script_mode())
                 native_argv = pi_launch_argv(bound_argv, requested)
+            # Account/model admission is pure and runs first. The chooser calls
+            # this hook BEFORE any AUTO cursor write, so required notice
+            # refusal is also pre-effect without duplicating account policy.
+            if required_notice:
+                notice_parent = require_parent(self.ext)
         account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new',
             before_select=admit_account, allow_popup=not self.ext.script_mode(), provider=qualified[0] if qualified else None)
-        if popup: return popup
+        if popup:
+            if required_notice:
+                require_parent(self.ext)  # no selected account/cursor write on a chooser reply
+            return popup
         assert native_argv is not None  # all successful selection paths completed read-only admission
         launcher = runtime.get("bridge_argv", default_bridge())
         # The local isolated launcher locates its installed package itself. Neither it nor

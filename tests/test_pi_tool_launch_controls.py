@@ -32,13 +32,16 @@ class FixtureControls(unittest.TestCase):
                 if name == 'agents.send':
                     if args['resource']!='fixture-parent': raise ChildPrompt()
                     self.assertFalse(resumed(),'the real launch must observe the default paused gate')
+                    self.assertIn('"model": "tool-launch-local/child"',(root/'launch-command.sh').read_text())
                     # Unit-only captured artifacts. No CLI, native process or core
                     # is invoked; the real producer gets these from actual bash.
                     files = {'unbound.exit':'1','unbound.stdout':'','best-effort.exit':'0','child-launch.exit':'0',
                         'unbound.stderr':json.dumps({'error':{'data':{'outcome':'rejected','child_created':False,'next':{'text':'inspect'}}}}),
                         'best-effort.stdout':json.dumps({'agent':'orphan','finish_notice':{'state':'not_armed'},'notice':'no finish notice will reach you'}),
                         'child-launch.stdout':json.dumps({'agent':'child','finish_notice':{'state':'armed','recipient':'caller','delivery_gate':{'state':'paused'}},
-                            'notice':'finish notice armed but delivery is paused'}),
+                            'launch_selection':{'runtime':'child','source':'explicit','provider':'tool-launch-local'},
+                            'configuration':{'requested':{'model':'tool-launch-local/child'}},
+                            'notice':'finish notice armed but delivery is paused [runtime "child"]'}),
                         'tool-context.stdout':json.dumps({'notice_binding':{'state':'bound','parent':{'id':'fixture-parent'}},'identity':{'initiator':'fixture-principal'}}),
                         'tool-principal':'fixture-principal'}
                     for filename,text in files.items(): (root/filename).write_text(text)

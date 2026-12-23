@@ -59,7 +59,7 @@ class ToolNoticeProbe(base.Probe):
             {row['name'] for row in self.call('command.list')['commands'] if row.get('available')}, 'notice launch commands')
         self.wait(lambda:self.interactive('coord.status')['state']=='ready','coord ready')
         grants_before = {key:entry for key,entry in self.snapshot()['entries'].items() if key.startswith('doc/agents/grants/')}
-        child_args = {'runtime':'child','account':'normal','notify_parent':True,'cwd':str(self.root/'work')}
+        child_args = {'runtime':'child','model':'tool-launch-local/child','account':'normal','notify_parent':True,'cwd':str(self.root/'work')}
         invoke = 'vqro run --json pi.new ' + shlex.quote(json.dumps(child_args))
         best_effort = 'vqro run --json pi.new ' + shlex.quote(json.dumps({key:value for key,value in child_args.items() if key!='notify_parent'}))
         path = lambda name: shlex.quote(str(self.root/name))
@@ -90,6 +90,9 @@ class ToolNoticeProbe(base.Probe):
         assert self.script('coordination.notice.list', {'children':[orphan]})['receipts']==[]
         child_reply = json.loads((self.root/'child-launch.stdout').read_text())
         child = child_reply['agent']
+        assert child_reply['launch_selection']=={'runtime':'child','source':'explicit','provider':'tool-launch-local'}, child_reply
+        assert child_reply['configuration']['requested']['model']=='tool-launch-local/child', child_reply
+        assert 'runtime "child"' in child_reply['notice'], child_reply
         assert child_reply['finish_notice']['state']=='armed' and child_reply['finish_notice']['recipient']=='caller', child_reply
         assert child_reply['finish_notice']['delivery_gate']['state']=='paused', child_reply
         assert 'finish notice armed but delivery is paused' in child_reply['notice'], child_reply
@@ -145,6 +148,7 @@ class ToolNoticeProbe(base.Probe):
             'unbound_required_refused_before_spawn':True,'unbound_best_effort_loud_without_receipt':True,
             'no_general_grants_created':True,'observed_bridge_hosts':sorted(bridge_hosts),
             'child_finish_notice':child_reply['finish_notice'],'child_setup_confirmed':child_reply.get('setup_confirmed'),
+            'child_launch_selection':child_reply['launch_selection'],'requested_model':child_args['model'],
             'launch_delivery_paused':True,'owner_resumed_only_parent':scope,'delivery_gate_after_resume':'open',
             'child_system_prompt_setup_testing_free':True,'system_prompt_sha256':[row['system_prompt_sha256'] for row in child_prompts],
             'native_agents':3,'paid_or_network_model_calls':0,'local_provider_calls':5,

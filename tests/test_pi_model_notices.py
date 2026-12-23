@@ -3,7 +3,8 @@ import copy
 import unittest
 from unittest import mock
 
-from test_pi_model_routing import ModelRouting, profile, account
+import test_pi_model_routing as routing
+profile, account = routing.profile, routing.account
 from test_required_parent_notices import prepared
 from test_agent_notices_launch import Core
 from vqro_ext import VqroError
@@ -11,8 +12,8 @@ import pi
 
 
 class ModelNotices(unittest.TestCase):
-    fixture = ModelRouting.fixture
-    refusal = ModelRouting.refusal
+    fixture = routing.ModelRouting.fixture
+    refusal = routing.ModelRouting.refusal
 
     @staticmethod
     def prepare(core, state='ready'):

@@ -297,7 +297,7 @@ def choose(ext, args, runtime, command, *, before_select=None, allow_popup=True,
                        data={'outcome': 'rejected', 'next': {'text': 'inspect current account choices', 'argv': ['vqro', 'help', command]}})
     registered = [row for row in rows if row['runtime'] == runtime]
     candidates = [row for row in registered if selection_problem(row) is None]
-    recovery = {key: args[key] for key in ('runtime', 'model', 'thinking', 'cwd', 'placement', 'fresh') if key in args}
+    recovery = {key: args[key] for key in ('runtime', 'model', 'thinking', 'cwd', 'placement', 'fresh', 'notify_parent') if key in args}
     if provider is not None:
         foreign = next((row for row in candidates if row['id'] == selected and row.get('provider') != provider), None)
         if foreign:

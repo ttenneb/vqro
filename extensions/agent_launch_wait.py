@@ -579,6 +579,7 @@ class Launches:
             if 'notices' in answer or 'notice_required' in record:
                 from agent_notices_setup import describe_notices
                 describe_notices(answer, required=record.get('notice_required', False))
+            answer = self.describe(record, answer)
             with self.changed:
                 self._archive(record, answer)
             self.wake.set()

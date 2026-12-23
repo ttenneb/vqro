@@ -16,7 +16,7 @@ import pi
 
 
 class ReviewTests(unittest.TestCase):
-    def test_held_parent_refuses_before_account_choice_or_spawn_without_writes(self):
+    def test_held_parent_refuses_before_account_write_or_spawn_without_writes(self):
         fixture = continuity.RestartContinuityTests(); fixture.setUp(); fixture.launch(); fixture.reserve('r1')
         before = copy.deepcopy(fixture.ext.vqro.store.snapshot())
         resolved = fixture.command('notice.parent', {})
@@ -29,9 +29,14 @@ class ReviewTests(unittest.TestCase):
         core = Core(); app = pi.Pi(core)
         original = core.invoke
         core.invoke = lambda name,args=None,**kw: service.prepare({}) if name == 'agent-notices.prepare' else original(name,args)
-        with mock.patch('pi.choose_account') as choose:
-            with self.assertRaises(VqroError): app.new({'account':'normal','notify_parent':True})
-        choose.assert_not_called()
+        core.apply([{'op':'set','key':'doc/settings/accounts','value':{'accounts':[
+            {'id':'held','label':'Held','runtime':'pi','kind':'subscription','provider':'anthropic','native_provider':'vqro-account-held'}]}},
+            {'op':'set','key':'doc/settings/accounts-policy','value':{'new_agents':'round_robin'}}], 'fixture')
+        before_choice = copy.deepcopy((core.entries,core.transactions,core.live))
+        with mock.patch('pi.choose_account',wraps=pi.choose_account) as choose:
+            with self.assertRaises(VqroError): app.new({'notify_parent':True})
+        choose.assert_called_once()  # read-only eligibility; admission precedes AUTO's cursor write
+        self.assertEqual((core.entries,core.transactions,core.live),before_choice)
         self.assertFalse(any(name == 'resource.spawn' for name,_ in core.calls))
 
     def test_real_inner_arm_acknowledgement_keeps_uncertainty_through_required_result(self):
