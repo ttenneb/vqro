@@ -174,12 +174,6 @@ def mode_label(mode, descriptor):
             + (" · busy=" + value("busy") if evidence["busy"] is not None else ""))
 
 
-def composer_mode_label(mode):
-    """Short footer copy only; native values and full declaration evidence stay unchanged."""
-    return {'boundary': 'While working', 'settle': 'After current work'}.get(
-        mode, label(plain(MODE_SHORT.get(mode, mode)), 80))
-
-
 def busy(resource):
     """Only explicit, current idle evidence is idle (agent v0 sections 2.3, 7). A missing, cut or unknown state, or
     a missing, cut or non-live lifecycle, counts as busy; the coarse OSC-compatible status is never used for a v0
@@ -1831,7 +1825,7 @@ class Agents:
             inventory_rev, _, _, inventory_epoch, _ = self.invocation_inventory(r)
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
             options = [{"label": "Auto", "value": "auto"}] + [
-                {"label": composer_mode_label(m), "value": m} for m in modes if m not in ("start", "admit")]
+                {"label": mode_label(m, modes[m]), "value": m} for m in modes if m not in ("start", "admit")]
             rows.append({"type": "composer", "id": self.composer_row_id(r, inventory_epoch), "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
                                                                    "inventory_rev": inventory_rev,
@@ -1840,7 +1834,7 @@ class Agents:
                          "autofocus": True, "clear_on_submit": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
                          # Then the pane's ⚙ (the human, 17:00: no top bar; the settings button at the bottom).
-                         "controls": [{"type": "select", "arg": "mode", "text": "Send", "value": "auto", "options": options},
+                         "controls": [{"type": "select", "arg": "mode", "text": "Send option", "value": "auto", "options": options},
                                       {"type": "button", **gear}],
                          "fallback": {"text": f"Message {name}…", "command": "agents.compose",
                                       "args": {"resource": rid, "mode": "auto", "caps_rev": caps(r).get("rev"),

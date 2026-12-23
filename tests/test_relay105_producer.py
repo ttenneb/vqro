@@ -174,7 +174,7 @@ class ProducerStatusTests(unittest.TestCase):
     def test_same_family_labels_preserve_mode_and_summary_choices(self):
         composer = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
         control = composer['controls'][0]
-        self.assertEqual(control['text'], 'Send')
+        self.assertEqual(control['text'], 'Send option')
         self.assertEqual(control['value'], 'auto')
         self.assertEqual(control['options'][0], {'label': 'Auto', 'value': 'auto'})
         rows = self.agents.view_rows('r2', self.agents.view_of('r2'), {})

@@ -180,11 +180,10 @@ class SendEvidenceTests(unittest.TestCase):
         bottom = self.agents.bottom_rows(self.core.resources['r2'])
         composer = next(row for row in bottom if row.get('type') == 'composer')
         options = composer['controls'][0]['options']
-        for mode, words in (('boundary', 'While working'), ('settle', 'After current work')):
+        for mode in ('boundary', 'settle'):
             option = next(option for option in options if option['value'] == mode)
-            self.assertEqual(option['label'], words)
-            self.assertNotIn('trigger=', option['label'])
-            self.assertNotIn('idle=', option['label'])
+            self.assertIn(mode, option['label'])
+            self.assertIn('idle=' + modes[mode]['idle'], option['label'])
         summary = next(row for row in bottom if row.get('id') == 'send-native-queue')
         self.assertIn('reports 1', summary['text'])
         self.assertTrue(summary['expanded'])

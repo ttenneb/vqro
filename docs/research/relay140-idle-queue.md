@@ -28,11 +28,13 @@ incomplete/unavailable observations with retained local reports; it did not prov
 the ordinary idle-after-a-turn/no-local-context UX. New RED tests cover that lifecycle
 and the relevant-local callout. Existing stale/incomplete/over-bound controls remain.
 
-The composer producer's default is still `auto`. Its native choice values remain
-unchanged; only footer labels are shortened to `Send`, `While working` and `After
-current work`. Full declared mode/trigger/idle evidence remains in the chooser and
-Details. Explicit settle never becomes Auto and Auto is not silently converted to
-settle by this copy change.
+The composer producer's default is still `auto`. Its control stays `Send option`
+and choices keep the existing `mode_label(mode, descriptor)` hook and exact native
+values. Relay132 owns the point-aware plain picker labels and descriptions; its
+separate implementation is not assumed installed in this base. Until that lands,
+the existing legacy technical wording remains, not a competing new footer mapper.
+Whichever stream installs second must restack. Explicit settle is not reset to Auto,
+and Auto is not silently converted to settle by this queue presentation fix.
 
 Client composer values are local state: select actions and explicit
 `client.composer` set/send actions (including the follow-up shortcut) can retain

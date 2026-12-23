@@ -148,7 +148,7 @@
         {
           "type": "select",
           "arg": "mode",
-          "text": "Send",
+          "text": "Send option",
           "value": "auto",
           "options": [
             {
@@ -156,11 +156,11 @@
               "value": "auto"
             },
             {
-              "label": "While working",
+              "label": "Steer (boundary) · trigger=unknown · idle=unknown",
               "value": "boundary"
             },
             {
-              "label": "After current work",
+              "label": "Queue (settle) · trigger=unknown · idle=unknown",
               "value": "settle"
             }
           ]

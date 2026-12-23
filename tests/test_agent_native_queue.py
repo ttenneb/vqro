@@ -78,16 +78,18 @@ class NativeQueueRows(unittest.TestCase):
         self.assertEqual(native.get('style'), 'dim')
         self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
 
-    def test_composer_default_stays_auto_but_explicit_native_labels_are_plain(self):
-        rows = self.bottom([])
+    def test_composer_keeps_auto_and_the_shared_mode_label_hook_for_relay132(self):
+        from unittest.mock import patch
+        # Relay132 replaces this existing hook; no competing footer mapper may
+        # override its point-aware wording or silently alter native mode values.
+        with patch('agents.mode_label', side_effect=lambda mode, descriptor: 'shared:' + mode):
+            rows = self.bottom([])
         composer = next(row for row in rows if row.get('type') == 'composer')
         control = composer['controls'][0]
         self.assertEqual(control['value'], 'auto')
-        self.assertEqual(control['text'], 'Send')
         options = {row['value']: row['label'] for row in control['options']}
-        self.assertEqual(options, {'auto': 'Auto', 'boundary': 'While working', 'settle': 'After current work'})
-        self.assertNotIn('trigger=', str(control))
-        self.assertNotIn('idle=', str(control))
+        self.assertEqual(options, {'auto': 'Auto', 'boundary': 'shared:boundary', 'settle': 'shared:settle'})
+        self.assertEqual(control['text'], 'Send option')
 
     def test_busy_or_unknown_state_does_not_silently_claim_an_empty_queue(self):
         for state in ('running', 'unknown'):
