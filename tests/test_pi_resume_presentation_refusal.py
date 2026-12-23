@@ -16,9 +16,7 @@ class ObservedLaunch:
     """Replace only native spawn/wait; run the actual shared completion callback."""
     describe = staticmethod(Launches.describe)
 
-    def __init__(self, core):
-        self.core=core
-        self.changed=threading.Condition()
+    def __init__(self, core):self.core=core
     def reserve(self):return 'private-presentation-ticket'
     def cancel_reservation(self, ticket):pass
     def add(self, host, complete, failure, **kwargs):

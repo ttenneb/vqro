@@ -316,15 +316,18 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
 
     def complete(resource, *, deferred):
         from agent_launch_timing import setup_step, setup_problem, error_category
-        from agent_notice_repair import seal_child,continuous
-        with launches.changed:
-            seal_child(launches, record, resource)
-            origin = record.get('notice_origin')
-            if origin and (not continuous(launches,record,origin) or origin.get('invalid') or origin['child'] is None):
-                raise VqroError('Original observed child/launcher continuity changed; finish refused, never relaunch.',
-                    'notice_incomplete',data={'outcome':'observed','phase':'notice_origin',
-                        'result':{'host':host,'agent':(origin.get('child') or origin.get('first_seen') or {}).get('id'),'ready':False,
-                                  'setup_confirmed':False,'notices':{'state':'unknown','reason':'original witness fenced'}}})
+        # Only retained-origin launches use B's synchronized proof machinery.
+        # Ordinary launch/resume trackers retain their existing minimal contract.
+        if record.get('notice_origin') is not None:
+            from agent_notice_repair import seal_child,continuous
+            with launches.changed:
+                seal_child(launches, record, resource)
+                origin = record.get('notice_origin')
+                if origin and (not continuous(launches,record,origin) or origin.get('invalid') or origin['child'] is None):
+                    raise VqroError('Original observed child/launcher continuity changed; finish refused, never relaunch.',
+                        'notice_incomplete',data={'outcome':'observed','phase':'notice_origin',
+                            'result':{'host':host,'agent':(origin.get('child') or origin.get('first_seen') or {}).get('id'),'ready':False,
+                                      'setup_confirmed':False,'notices':{'state':'unknown','reason':'original witness fenced'}}})
         setup_step(record, 'route')
         checkpoint()
         placement_result = {}
