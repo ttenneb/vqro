@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_command_args import context_fields, required
@@ -770,6 +771,7 @@ class Agents:
         self.ext, self.lock = ext, threading.RLock()
         self.send_timing = vqro_send_timing.Reporter.extension(ext)
         self.send_queue = SendQueue(ext.live, ext.entries)
+        self.queue_retire_at = self.queue_retire_timer = None
         # strict: a render failure raises instead of becoming that pane's error row (tests set it, so a masked render
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
@@ -874,6 +876,37 @@ class Agents:
         timer = threading.Timer(delay, self.retry_due, (rid,))
         timer.daemon = True
         timer.start()
+
+    def schedule_queue_retirement(self):
+        """One bounded, one-shot reporting timer; never sends native input or changes workspace state."""
+        due = self.send_queue.next_retirement()
+        if due == self.queue_retire_at:
+            return
+        if self.queue_retire_timer is not None:
+            self.queue_retire_timer.cancel()
+        self.queue_retire_at, self.queue_retire_timer = due, None
+        if due is not None:
+            ref = weakref.ref(self)
+            def expire():
+                app = ref()
+                if app is not None:
+                    app.retire_queue_due(due)
+            timer = threading.Timer(max(0.001, (due - time.monotonic_ns()) / 1_000_000_000), expire)
+            timer.daemon = True
+            self.queue_retire_timer = timer
+            timer.start()
+
+    def retire_queue_due(self, due):
+        with self.lock:
+            if due != self.queue_retire_at:
+                return  # a cancelled earlier timer cannot clear a newer report's deadline
+            if self.queue_retire_timer is not None:
+                self.queue_retire_timer.cancel()
+            self.queue_retire_at = self.queue_retire_timer = None
+            for rid in self.send_queue.retire_due():
+                if rid in self.ext.resources:
+                    self.publish_panel(self.ext.resources[rid])
+            self.schedule_queue_retirement()
 
     def fresh_view(self, rid):
         """An ItemView built from the provider's CURRENT items declaration, clamped to this viewer's own ceiling:
@@ -1725,6 +1758,7 @@ class Agents:
         target = target or view(rid)
         pager = self.queue_pages.setdefault((rid, target), agent_transcript.TablePager(rid, target))
         groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager)
+        self.schedule_queue_retirement()
         rows = self.send_queue.status_rows(rid) + groups
         queue = agent_facts(r).get('queue')
         if isinstance(queue, list) and queue:

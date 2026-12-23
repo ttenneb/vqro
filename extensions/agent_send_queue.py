@@ -17,6 +17,7 @@ MAX_BYTES = 256 * 1024
 MUTABLE_RESERVE = 4096  # stage/mode, <=128-byte operation, <=300-character error, choice revision, echo flag
 MAX_PRUNED_BYTES = 4096
 QUEUE_TABLE_BYTES = 16 * 1024
+COMMAND_PIN_NS = 600 * 1_000_000_000
 # State is sized per publication to the widest caption actually shown (relay-105 follow-up):
 # never truncating a plain state word, never wider than it needs, so the message keeps the room.
 QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'min_width': 8, 'sortable': True},
@@ -41,7 +42,7 @@ def queue_columns(rows):
 
 
 MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
-                     'command', 'command_final', 'command_phase', 'reporting_deadline'))
+                     'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired'))
 
 
 def size(value):
@@ -103,7 +104,7 @@ class SendQueue:
                 raise VqroError('this entry changed; nothing sent', 'stale')
             record['row_id'] = replace.get('row_id', replace['delivery'])
         while len(self.records) - (replace is not None) >= MAX_ENTRIES or self.admission_bytes(record, replace) > MAX_BYTES:
-            old = next((key for key, value in self.records.items() if value is not replace and value['stage'] in SETTLED), None)
+            old = next((key for key, value in self.records.items() if value is not replace and self.prunable(value)), None)
             if old is None:
                 raise VqroError('message queue is full; nothing queued or sent', 'overloaded')
             rid = self.records.pop(old)['resource']
@@ -115,6 +116,10 @@ class SendQueue:
         if replace is not None:
             del self.records[replace['delivery']]
         self.records[record['delivery']] = record
+        # A new admitted submission retires earlier OK command reports in this pane only.
+        for old in self.records.values():
+            if old is not record and old.get('panel') == record['panel'] and self.command_ok(old):
+                old['pin_retired'] = True
         return record
 
     def get(self, rid, delivery):
@@ -143,6 +148,30 @@ class SendQueue:
         # Exact Pi 1.5.2 reasons, preserved verbatim in Details; not a guessed successful compact.
         return record.get('command') == 'compact' and record['stage'] == 'rejected' and record.get('error') in (
             'Already compacted', 'Nothing to compact (session too small)')
+
+    @staticmethod
+    def command_ok(record):
+        return bool(record.get('command')) and (record['stage'] == 'handled' or SendQueue.no_change(record))
+
+    @staticmethod
+    def prunable(record):
+        if record.get('command'):
+            return SendQueue.command_ok(record) or record['stage'] in ('cancelled', 'supplied')
+        return record['stage'] in SETTLED
+
+    def retire_due(self):
+        now, resources = time.monotonic_ns(), set()
+        for record in self.records.values():
+            if (self.command_ok(record) and not record.get('pin_retired') and 'settled_mono' in record
+                    and now - record['settled_mono'] >= COMMAND_PIN_NS):
+                record['pin_retired'] = True
+                resources.add(record['resource'])
+        return resources
+
+    def next_retirement(self):
+        due = [record['settled_mono'] + COMMAND_PIN_NS for record in self.records.values()
+               if self.command_ok(record) and not record.get('pin_retired') and 'settled_mono' in record]
+        return min(due) if due else None
 
     @staticmethod
     def retryable(record):
@@ -218,6 +247,8 @@ class SendQueue:
         if error:
             detail = plain(str(error))
             record['error'] = detail if len(detail) <= 300 else detail[:280] + '… (detail clipped)'
+        if self.command_ok(record):
+            record.setdefault('settled_mono', time.monotonic_ns())
         # The admission reservation covers every mutable field. Keep a defensive byte check at the mutation seam.
         if self.storage_bytes() > MAX_BYTES:
             record.pop('error', None)
@@ -321,7 +352,9 @@ class SendQueue:
                 rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
                              'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
         elif section == 'pinned':
-            records = [r for r in records if r['stage'] not in ('cancelled', 'handled', 'supplied') or r.get('command')]
+            records = [r for r in records if (r['stage'] not in ('cancelled', 'handled', 'supplied') or r.get('command'))
+                       and not (self.command_ok(r) and (r.get('pin_retired') or
+                           ('settled_mono' in r and time.monotonic_ns() - r['settled_mono'] >= COMMAND_PIN_NS)))]
         for record in records:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
@@ -410,13 +443,16 @@ class SendQueue:
         pager.finish()
         unconfirmed = sum(r['stage'] == 'unknown' for r in records)
         clear = self.dismiss_action(rid)
+        has_actions = any(row.get('actions') for row in children)
+        header = {'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time' + (' · Action' if has_actions else ''),
+                  'columns': ['State', 'Message', 'Time'], 'style': 'heading', 'focusable': False, 'table_header': True}
+        if has_actions:
+            header['detail'] = 'Action'
         return [{'id': 'send-queue', 'pin': 'bottom',
                  **({'actions': [clear], 'menu': [dict(clear, text='Clear failed and unconfirmed…', label='Clear failed and unconfirmed…')]} if clear else {}),
                  'text': f'Queue · {len(records)}' +
                  (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
                  'child_table': {'columns': queue_columns(children), 'max_width': 128},
-                 'children': [{'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time · Action',
-                               'columns': ['State', 'Message', 'Time'], 'detail': 'Action',
-                               'style': 'heading', 'focusable': False, 'table_header': True}]
+                 'children': [header]
                              + ([{'id': 'send-queue-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else [])
                              + children}]

@@ -84,9 +84,11 @@
   or result evidence says to check Pi before trying again; no command is automatically resent.
   An unanswered command reaches **No answer** at its caller deadline with “check the conversation; do not
   resend”. Its original native operation and mutation fence remain in place; a late native result updates
-  that same row. This is a reporting deadline, not proof that Pi stopped or a reason to send another command. Settled
-  command rows remain visible until the existing bounded ledger prunes them, rather than disappearing
-  as if they were ordinary text consumed by a hook.
+  that same row. This is a reporting deadline, not proof that Pi stopped or a reason to send another command.
+  Settled OK command reports (**Compacted**, **No change**, **Done**) leave the pinned queue on the next
+  admitted message or command from that same pane, or after ten minutes, whichever comes first; the bounded
+  settled history retains them. **Failed**, **No answer**, and **Not confirmed** stay until cleared and are
+  never silently pruned to admit more commands. The Action column appears only when a visible row has actions.
 - Prefix `P` (Shift-p) opens Agent settings for the agent in the focused pane (`binding/agents.config`, same `when`).
 - Prefix `p` prompts the agent in the focused pane (`binding/agents.prompt`, `when: {"resource_kind": "agent"}`): on any other pane the key does nothing and says so, before asking for text. A keymap profile's `p` still wins when selected.
 - Prompt-like actions use input. Answer opens a pending-request picker: confirm/select choices, input/editor text, explicit cancellation. Editor uses existing single-line input, not a new multiline editor.

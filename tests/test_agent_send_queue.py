@@ -45,9 +45,9 @@ class SendQueueTests(unittest.TestCase):
         self.assertIn('Done', self.queue()[0]['text'])
         self.assertFalse(any(row.get('type') == 'notice' for row in self.queue()))
 
-    def command_record(self):
+    def command_record(self, operation='command-compact'):
         record = self.agents.send_queue.admit(self.resource, '/compact', 'start', principal='owner')
-        self.agents.send_queue.set_operation(record, 'command-compact')
+        self.agents.send_queue.set_operation(record, operation)
         self.agents.send_queue.update(record, 'dispatched')
         return record
 
@@ -181,6 +181,91 @@ class SendQueueTests(unittest.TestCase):
             'command': 'compact', 'source_epoch': 'other', 'phase': 'running'}}))
         self.assertEqual(record['stage'], 'dispatched')
         self.assertNotIn('Compacting', str(self.queue()))
+
+    def test_relay126_command_table_does_not_reserve_an_empty_action_column(self):
+        self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
+        group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
+        self.assertNotIn('detail', group['children'][0])
+        self.assertNotIn('Action', group['children'][0]['text'])
+
+    def test_relay126_next_submit_retires_only_ok_result_from_the_same_pane(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
+        self.agents.send_queue.admit(self.resource, 'other pane submission', 'start', panel='other-pane')
+        self.agents.publish_panel(self.resource)
+        self.assertIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+        self.agents.send_queue.admit(self.resource, 'next submission', 'start', panel=record['panel'])
+        self.agents.publish_panel(self.resource)
+        self.assertNotIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+        self.assertEqual(record['stage'], 'handled')
+        self.assertIn('send:' + record['delivery'], [row['id'] for row in self.agents.send_queue.rows('r2', [], section='settled')])
+
+    def test_relay126_ok_result_retires_at_ten_minutes_but_stays_in_history(self):
+        with mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+            record = self.command_record()
+            self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
+            clock.return_value += 599 * 1000000000
+            self.agents.publish_panel(self.resource)
+            self.assertIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+            clock.return_value += 1000000000
+            self.agents.publish_panel(self.resource)
+            self.assertNotIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+            self.assertEqual(record['stage'], 'handled')
+            self.assertTrue(self.agents.send_queue.rows('r2', [], section='settled'))
+
+    def test_relay126_failed_command_is_not_retired_by_next_submit_or_ten_minutes(self):
+        with mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+            record = self.command_record()
+            self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+                native_success=False, error={'message': 'private genuine failure'})}))
+            self.agents.send_queue.admit(self.resource, 'next submission', 'start', panel=record['panel'])
+            clock.return_value += 1000 * 1000000000
+            self.agents.publish_panel(self.resource)
+            self.assertIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+
+    def test_relay126_one_shot_expiry_republishes_without_a_workspace_event(self):
+        with mock.patch('agents.threading.Timer') as timer, mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+            record = self.command_record()
+            self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
+            self.assertEqual(timer.call_args.args[0], 600)
+            callback = timer.call_args.args[1]
+            clock.return_value += 600 * 1000000000
+            callback()
+            self.assertNotIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+            self.assertIsNone(self.agents.queue_retire_at)
+            self.assertEqual(record['stage'], 'handled')
+
+    def test_relay126_cancelled_expiry_cannot_clear_a_newer_result_timer(self):
+        with mock.patch('agents.threading.Timer') as timer, mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+            self.command_record()
+            self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
+            old_callback = timer.call_args.args[1]
+            clock.return_value += 1000000000
+            newest = self.command_record(operation='new-operation')
+            self.feed(pane.snapshot({('_control', 'new-operation'): self.command_control(native_success=True)}))
+            new_due = self.agents.queue_retire_at
+            old_callback()
+            self.assertEqual(self.agents.queue_retire_at, new_due)
+            self.assertIn('send:' + newest['delivery'], [row['id'] for row in self.queue()])
+
+    def test_relay126_no_change_is_ok_and_retires_on_next_submit(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            native_success=False, error={'message': 'Already compacted'})}))
+        self.agents.send_queue.admit(self.resource, 'next submission', 'start', panel=record['panel'])
+        self.agents.publish_panel(self.resource)
+        self.assertNotIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
+        self.assertEqual(record['stage'], 'rejected')
+        self.assertTrue(self.agents.send_queue.rows('r2', [], section='settled'))
+
+    def test_relay126_failed_command_is_not_silently_pruned_to_admit_more(self):
+        self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            native_success=False, error={'message': 'private genuine failure'})}))
+        with mock.patch('agent_send_queue.MAX_ENTRIES', 1):
+            with self.assertRaises(VqroError):
+                self.agents.send_queue.admit(self.resource, 'next submission', 'start')
 
     def test_queue_state_column_leaves_the_message_room_at_forty_columns(self):
         # relay-105 follow-up (c): a fixed 16-cell State column starved the message preview at 40
