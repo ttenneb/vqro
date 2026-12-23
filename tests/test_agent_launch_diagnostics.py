@@ -185,11 +185,13 @@ class AdopterConflictTests(unittest.TestCase):
                 ext=self.core()
                 original=ext.notify
                 def notify(text,style=None):
-                    if text.partition(' · ')[0].endswith(' started'):raise VqroError('PRIVATE','unavailable')
+                    if text.partition(' · ')[0] == 'r2 started':raise VqroError('PRIVATE','unavailable')
                     return original(text,style)
                 with patch.object(ext,'notify',side_effect=notify):
                     answer=self.start(ext,launch_label=launch_label)
-                self.assertEqual(answer['notice'],NOTICE + (' · ' + launch_label if launch_label else ''))
+                self.assertIn('no finish notice will reach you — next:', answer['notice'])
+                self.assertFalse(answer['setup_confirmed'])
+                self.assertEqual(answer['state'],'partial')
                 self.assertEqual(answer['setup_diagnostic'],{'step':'notify','category':'rpc_unavailable'})
                 self.assertEqual(sum(m=='resource.spawn' for m,_ in ext.calls),1)
                 self.assertIsNotNone(ext.value(PREFIX+'agents-r2'))
@@ -207,7 +209,7 @@ class AdopterConflictTests(unittest.TestCase):
                     raise VqroError('PRIVATE lost ACK',kind)
                 with patch.object(agent_restore,'record_launch',side_effect=unknown):
                     answer=self.start(ext)
-                self.assertEqual(answer['notice'],NOTICE)
+                self.assertIn('no finish notice will reach you — next:', answer['notice'])
                 self.assertEqual(answer['setup_diagnostic'],{'step':'restart_metadata','category':category})
                 self.assertEqual(len(calls),1)
                 self.assertIsNotNone(ext.value(PREFIX+'agents-r2'))
@@ -244,7 +246,7 @@ class AdopterConflictTests(unittest.TestCase):
             answer=launch(ext,{'bridge':True,'argv':['fixture']},brand='Pi',
                 initialize_route=lambda rid: initialize_request_route(ext,rid,brand='Pi'))
         self.assertEqual(answer['state'],'partial')
-        self.assertEqual(answer['notice'],NOTICE)
+        self.assertIn('no finish notice will reach you — next:', answer['notice'])
         self.assertEqual(answer['setup_diagnostic'],{'step':'restart_metadata','category':'conflict_rejected'})
         self.assertTrue(answer['request_route']['confirmed'])
         self.assertTrue(ext.value(key)['adopted'])

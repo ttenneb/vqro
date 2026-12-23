@@ -13,7 +13,7 @@ import threading
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vqro_ext import Extension, VqroError
+from vqro_ext import Extension, VqroError, command_payload
 from agent_notices_setup import OWNER, CONFIG, RESTORE
 
 MAX_ARMS = 32
@@ -59,8 +59,9 @@ class AgentNotices:
         self.arms = {}
         self.queue = deque()
         self.wake = threading.Event()
-        for name in ('arm', 'disarm', 'status'):
-            ext.command('agent-notices.' + name, 'Optional runtime notice: ' + name)(getattr(self, name))
+        for name in ('arm', 'disarm', 'status', 'prepare'):
+            ext.command('agent-notices.' + name, 'Optional runtime notice: ' + name,
+                        execution={'script':True} if name in ('status','prepare') else None)(getattr(self, name))
         ext.on_event(self.on_event)
         from agent_notices_auto import AutomaticNotices
         self.auto = AutomaticNotices(self)
@@ -77,7 +78,11 @@ class AgentNotices:
                 row = {key: resource.get(key) for key in ('id', 'kind', 'principal', 'available', 'stale', 'state', 'provider', 'incarnation')}
                 row['data'] = {'agent': {key: copy.deepcopy(native.get(key)) for key in ('v', 'epoch', 'principal', 'settled', 'lifecycle')}}
                 row['data']['agent']['session'] = {'id': (native.get('session') or {}).get('id')}
-                row['data']['agent']['caps'] = {'agent.settled': copy.deepcopy((native.get('caps') or {}).get('agent.settled'))}
+                caps = native.get('caps') if isinstance(native.get('caps'), dict) else {}
+                send = caps.get('agent.send') if isinstance(caps.get('agent.send'), dict) else {}
+                modes = send.get('modes') if isinstance(send.get('modes'), dict) else {}
+                row['data']['agent']['caps'] = {'agent.settled':copy.deepcopy(caps.get('agent.settled')),
+                    'agent.send':{'modes':{'start':{}} if 'start' in modes else {}}}
                 row['_notice_provider_generation'] = provider.get('generation')
                 row['_notice_provider_connected'] = provider.get('connected')
                 row['_notice_core_epoch'] = self.ext.epoch
@@ -85,6 +90,40 @@ class AgentNotices:
             entries = {key: copy.deepcopy(value) for key, value in self.ext.entries.items()
                        if key == OWNER or key.startswith((CONFIG, RESTORE, 'layout/'))}
             return resources, entries
+
+    def prepare(self, args):
+        """Read-only required-launch preflight; a ready observation is not a reservation."""
+        if command_payload(args):
+            raise VqroError('notice preparation takes no parent or identity arguments', 'invalid')
+        with self.lock, self.ext.cache_lock:
+            entry = self.ext.entries.get('extension/agent-notices') or {}
+            if (entry.get('value') or {}).get('enabled', True) is False:
+                raise VqroError('parent notices are disabled', 'unavailable')
+            if getattr(self.ext, 'degraded', None):
+                raise VqroError('notice inventory has an event gap', 'unavailable')
+            if len(self.arms) >= MAX_ARMS or len(self.queue) >= MAX_QUEUE:
+                raise VqroError('notice capacity reached', 'overloaded')
+        resolved = self.ext.invoke('coordination.notice.parent', {})
+        if not isinstance(resolved, dict) or resolved.get('state') != 'bound':
+            return resolved if isinstance(resolved, dict) else {'state':'unknown','reason':'parent evidence unavailable'}
+        if (resolved.get('capacity') or {}).get('available') is not True:
+            raise VqroError('protected launch notice capacity reached', 'overloaded')
+        if getattr(self.ext, 'degraded', None):
+            raise VqroError('notice inventory changed during preparation', 'unavailable')
+        resources, _ = self.capture()
+        if len(resources) >= MAX_ARMS:
+            raise VqroError('notice inventory capacity reached', 'overloaded')
+        parent, expected = resolved.get('parent') or {}, resolved.get('pin') or {}
+        current = pin(resources.get(parent.get('id'), {}))
+        observed = (current[0],current[1],current[2],current[3],current[4],current[5],current[7])
+        required = (expected.get('agent'),expected.get('incarnation'),parent.get('provider'),expected.get('generation'),
+                    expected.get('epoch'),expected.get('session'),expected.get('core_epoch'))
+        if observed != required:
+            raise VqroError('parent identity changed during notice preparation', 'conflict')
+        modes = (facts(resources[parent['id']]).get('caps', {}).get('agent.send') or {}).get('modes', {})
+        if not isinstance(modes, dict) or 'start' not in modes:
+            raise VqroError('parent cannot receive a native start observation', 'unsupported')
+        return dict(resolved, state='ready')
 
     def arm(self, args):
         with self.lock:

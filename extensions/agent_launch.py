@@ -384,6 +384,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         else:
             from agent_notices_setup import finish_launch
             notice_setup = finish_launch(ext, resource, result)
+        record['progress']['notices'] = copy.deepcopy(notice_setup['notices'])
         membership = None
         if helpers:
             setup_step(record, 'show')
@@ -419,14 +420,16 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                                      and answer.get('presentation_confirmed') is not False
                                      and (route or {}).get('confirmed') is not False
                                      and (answer.get('session') or {}).get('confirmed') is not False)
+        from agent_notices_setup import describe_notices
+        describe_notices(answer, required=record.get('notice_required', False))
         import agent_launch_wait as waiting
-        record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session') if key in answer})
+        record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session', 'notices', 'finish_notice') if key in answer})
         if record.get('setup_deadline', deadline) - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
             setup_step(record, 'notify')
             # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
             ext.notify(resource['id'] + (' started' if answer['setup_confirmed']
-                       else ' started · setup unconfirmed') + (' · ' + launch_label if launch_label else ''),
-                       'ok' if answer['setup_confirmed'] else 'warn')
+                       else ' started · setup unconfirmed') + (' · ' + launch_label if launch_label else '') + ' · ' + answer['notice'],
+                       'ok' if answer['setup_confirmed'] and answer['finish_notice']['state'] == 'armed' else 'warn')
         setup_step(record, 'record_confirm')
         return answer
 
@@ -475,6 +478,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     # Trusted launcher-authored display facts, not execution or authority inputs.
     record['launch_context'] = copy.deepcopy(launch_context or {})
     record['launch_label'] = launch_label
+    record['notice_required'] = (placement_args or {}).get('notify_parent') is True
     record['starting_fields'] = lambda observed: {'launch_error': known_error(observed)} if brand == 'Pi' else {}
     answer = launches.describe(record, launches.wait(record))
     if helpers_note:

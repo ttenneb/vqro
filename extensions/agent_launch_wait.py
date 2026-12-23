@@ -508,6 +508,8 @@ class Launches:
         self.wake.set()
         return {'host': host, 'outcome': record['outcome'], 'ready': False, 'state': 'starting', 'notice': notice, **fields,
                 'host_state': 'unknown' if unknown else 'observed',
+                'notices': {'state':'not set up','reason':'original launch setup has not completed'},
+                'finish_notice': {'required':record.get('notice_required',False),'state':'not_armed','recipient':'none','observation':'launch_setup'},
                 'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host, 'launcher': self.ext.name}},
                 'next': {'text': 'finish only this already spawned host; never launch it again',
                          'argv': ['vqro', 'run', 'agents.finish_launch', json.dumps({'host': host, 'launcher': self.ext.name})]}}
@@ -574,6 +576,9 @@ class Launches:
                       'notice': 'Setup cut short (' + str(getattr(error, 'kind', 'extension'))
                                 + '); some steps may have happened. No setup effect will be replayed.',
                       **copy.deepcopy(record['progress']), **reported}
+            if 'notices' in answer or 'notice_required' in record:
+                from agent_notices_setup import describe_notices
+                describe_notices(answer, required=record.get('notice_required', False))
             with self.changed:
                 self._archive(record, answer)
             self.wake.set()
@@ -613,10 +618,12 @@ class Launches:
         return answer
 
     def finish(self, args):
+        from agent_notices_setup import require_notice_result
         answer = self._finish(args)
         with self.changed:
             record = self.records.get(args.get('host')) or self.completed.get(args.get('host'))
-            return self.describe(record, answer) if record else answer
+            answer = self.describe(record, answer) if record else answer
+        return require_notice_result(self.ext, answer)
 
     def _finish(self, args):
         host = args.get('host')

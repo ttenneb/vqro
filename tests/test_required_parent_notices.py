@@ -45,6 +45,12 @@ class ParentTests(unittest.TestCase):
     def test_owner_is_workspace_recipient_not_an_agent_parent(self):
         self.assertEqual(self.command('notice.parent', {}, 'p:owner')['state'], 'owner')
 
+    def test_protected_arm_capacity_is_reported_before_new_child_exists(self):
+        with mock.patch('coordination_launch_notices.MAX_NOTICE_ARMS', 0):
+            result = self.command('notice.parent', {})
+        self.assertEqual(result['state'], 'bound')
+        self.assertFalse(result['capacity']['available'])
+
     def test_multiple_explicit_endpoints_are_ambiguous_not_first_match(self):
         self.ext.resources['r2']['principal'] = 'p:lead'
         self.assertEqual(self.command('notice.parent', {})['state'], 'ambiguous')
@@ -104,8 +110,11 @@ class RequiredPiTests(unittest.TestCase):
     def test_required_unbound_refuses_before_spawn_and_account_rotation(self):
         core, app = self.core('unbound')
         core._command_context.interaction = 'script'
+        core.apply([{'op':'set','key':'doc/settings/accounts','value':{'accounts':[
+            {'id':'a','label':'A','runtime':'pi','kind':'subscription','provider':'anthropic','native_provider':'vqro-account-a'}]}},
+            {'op':'set','key':'doc/settings/accounts-policy','value':{'new_agents':'round_robin'}}], 'fixture')
         before = copy.deepcopy((core.entries, core.transactions, core.live))
-        with self.assertRaises(VqroError) as error: app.new({'account':'normal','notify_parent':True})
+        with self.assertRaises(VqroError) as error: app.new({'notify_parent':True})
         self.assertEqual(error.exception.data['outcome'], 'rejected')
         self.assertIn('next', error.exception.data)
         self.assertEqual((core.entries, core.transactions, core.live), before)
@@ -121,8 +130,39 @@ class RequiredPiTests(unittest.TestCase):
         with self.assertRaises(VqroError): app.new({'account':'normal','notify_parent':True})
         self.assertFalse(any(name == 'resource.spawn' for name, _ in core.calls))
 
+    def test_required_armed_success_and_cached_finish_do_not_repeat_setup(self):
+        core = LaunchCore(); app = pi.Pi(core)
+        core.caller_record = dict.fromkeys(('principal','actor','initiator'), 'p:parent')
+        original = core.invoke
+        def invoke(name, args=None, **kwargs):
+            return prepared() if name == 'agent-notices.prepare' else original(name,args)
+        core.invoke = invoke
+        answer = app.new({'account':'normal','notify_parent':True})
+        self.assertEqual(answer['finish_notice']['state'], 'armed')
+        self.assertTrue(answer['finish_notice']['required'])
+        self.assertEqual(answer['finish_notice']['recipient'], 'caller')
+        before = copy.deepcopy(core.calls)
+        again = core._agent_launches.finish({'host':answer['host']})
+        self.assertEqual(again['finish_notice'], answer['finish_notice'])
+        self.assertFalse(any(name in ('resource.spawn','agent-notices.setup','coordination.notice.launch') for name,_ in core.calls[len(before):]))
+
+    def test_required_post_spawn_failure_preserves_observed_child(self):
+        core = LaunchCore(); core.failure = 'no_grant'; app = pi.Pi(core)
+        core.caller_record = dict.fromkeys(('principal','actor','initiator'), 'p:parent')
+        core._command_context.interaction = 'script'
+        original = core.invoke
+        core.invoke = lambda name,args=None,**kwargs: prepared() if name == 'agent-notices.prepare' else original(name,args)
+        with self.assertRaises(VqroError) as error: app.new({'account':'normal','notify_parent':True})
+        self.assertEqual(error.exception.kind, 'notice_incomplete')
+        self.assertEqual(error.exception.data['result']['agent'], 'r2')
+        self.assertEqual(error.exception.data['outcome'], 'observed')
+        self.assertEqual(error.exception.data['finish_notice']['state'], 'not_armed')
+        self.assertEqual(sum(name == 'resource.spawn' for name,_ in core.calls), 1)
+        self.assertNotIn('nothing launched', str(error.exception))
+
     def test_invalid_notify_value_refuses_without_reads_or_effects(self):
         core, app = self.core()
+        core.calls.clear()  # exclude extension initialization, not part of the rejected call
         for value in ('true', 1, [], None):
             with self.assertRaises(VqroError): app.new({'notify_parent':value})
         self.assertEqual(core.calls, [])
@@ -162,6 +202,13 @@ class PartialTests(unittest.TestCase):
             self.assertEqual(result['notice'].count('next:'), 1)
             if expected == 'not_armed': self.assertIn('no finish notice will reach you', result['notice'])
             else: self.assertIn('finish notice unconfirmed', result['notice'])
+
+    def test_restart_witness_and_malformed_result_stay_unknown_not_false_absence(self):
+        from agent_notices_setup import describe_notices
+        for notice in ({'state':'witnessed'}, None):
+            answer = describe_notices({'agent':'r2','notices':notice,'setup_confirmed':True})
+            self.assertEqual(answer['finish_notice']['state'], 'unknown')
+            self.assertIn('finish notice unconfirmed', answer['notice'])
 
     def test_successful_other_setup_with_no_notice_is_still_loud(self):
         _, result = self.run_launch('no_grant', route=True)

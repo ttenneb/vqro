@@ -5,13 +5,14 @@
   "description": "On by default. A child reports only to its authenticated launcher through an immutable protected launch receipt, with no grant or Allow click. Owner launches use workspace notices visible in every open window. Per-agent Off persists. One attempt, no replay; Pi first, Claude/Codex unsupported.",
   "requires": {"protocol": 1},
   "provides": ["command/agent-notices.arm", "command/agent-notices.disarm", "command/agent-notices.status",
-               "command/agent-notices.setup", "command/agent-notices.toggle", "data/agent-notices", "view/agent-notices", "doc/agent-notices/config/*"],
+               "command/agent-notices.prepare", "command/agent-notices.setup", "command/agent-notices.toggle", "data/agent-notices", "view/agent-notices", "doc/agent-notices/config/*"],
   "needs": [{"cap": "ability/vqro.principals", "why": "Core-stamped initiator and verified notifier identity, never asserted labels."},
             {"cap": "command/coordination.inbox.window", "suggest": "coord", "why": "Fresh operation windows, never uncertain-operation retries."},
             {"cap": "command/coordination.notice.list", "suggest": "coord", "why": "Only protected launch receipts authorize a recipient."},
             {"cap": "command/coordination.notice.arm", "suggest": "coord", "why": "New fenced baselines discard missed transitions."},
             {"cap": "command/coordination.notice.settled", "suggest": "coord", "why": "Coordination constructs bounded evidence-only observations; no arbitrary input permission."}],
-  "works_with": [{"cap": "doc/agent-restore/views/*", "suggest": "agent-restore", "without": "Preferences use the current resource key; restore documents never authorize delivery."},
+  "works_with": [{"cap":"command/coordination.notice.parent","suggest":"coord","without":"Required parent-notice preparation and protected binding diagnostics are unavailable; existing receipts are unchanged."},
+                 {"cap": "doc/agent-restore/views/*", "suggest": "agent-restore", "without": "Preferences use the current resource key; restore documents never authorize delivery."},
                  {"cap": "doc/agent-notices/default-on-migration", "suggest": "settings", "without": "Existing disabled declarations wait for normal Settings activation to migrate."}],
-  "contributes": {"commands": ["agent-notices.arm", "agent-notices.disarm", "agent-notices.status", "agent-notices.setup", "agent-notices.toggle"]}
+  "contributes": {"commands": ["agent-notices.arm", "agent-notices.disarm", "agent-notices.status", "agent-notices.prepare", "agent-notices.setup", "agent-notices.toggle"]}
 }

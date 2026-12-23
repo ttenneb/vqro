@@ -13,7 +13,7 @@ from vqro_views import ended, view_resource, redeclare_view
 def forwarded(args):
     """The same bounded launch choices survive every runtime/account chooser."""
     return copy.deepcopy({k: args[k] for k in
-        ('runtime', 'cwd', 'context', 'fresh', 'placement', 'account', '_account_revision', 'model', 'thinking') if k in args})
+        ('runtime', 'cwd', 'context', 'fresh', 'placement', 'account', '_account_revision', 'model', 'thinking', 'notify_parent') if k in args})
 
 
 def prepare(ext, args, *, terminal=False):

@@ -1,0 +1,139 @@
+"""Opt-in real Pi 1.5.2 bash -> strict pi.new -> child settlement -> parent notice.
+
+Uses pi_new_real_e2e's private runner CLI and lifecycle (--settings is runner
+compatibility only). No real model/provider requests; the native provider fixture
+emits the real built-in bash tool call. Run only under the team's heavy admission.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+
+import pi_new_real_e2e as base
+from extension_layout import install_extensions
+from pi_provider_e2e import REPO, identity
+
+
+class ToolNoticeProbe(base.Probe):
+    def events(self):
+        file = self.root/'native-events.jsonl'
+        return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+
+    def script(self, name, args):
+        return self.command([str(self.args.vqro),'run',name,json.dumps(args)])
+
+    def run(self):
+        install_extensions(REPO/'extensions', self.root/'ext', defaults=False,
+            include=('*.py','manifests/*.json','pi_bridge/**','pi_accounts/**','tasking_tools/**'))
+        self.env.update(VQRO_PRINCIPAL='owner', PI_SKIP_VERSION_CHECK='1')
+        # A private allowlist makes the bash tool's bare vqro resolve only to this pin.
+        (self.root/'empty/vqro').symlink_to(self.args.vqro)
+        self.env['PATH'] = str(self.root/'empty') + ':/usr/bin:/bin'
+        self.hc_process = identity(self.hc('server','start')['pid'])
+        self.start()
+        self.set('view/fixture-empty', {'kind':'panel','items':[]})
+        self.set('layout/main', {'tabs':[{'title':'Fixture','node':{'view':'fixture-empty'}}],'active':0})
+        fixture = REPO/'tests/fixtures/pi_tool_launch_provider.ts'
+        wrapper = self.root/'pi1'
+        wrapper.write_text('#!'+sys.executable+'\nimport json,os,sys\nfrom pathlib import Path\n'
+            'argv=sys.argv[1:]\nrole=argv[argv.index("--model")+1] if "--model" in argv else "parent"\n'
+            'root=Path('+repr(str(self.root))+')\nagent=root/("native-"+role+"-"+str(os.getpid()))\n'
+            'if "--version" not in argv:\n agent.mkdir(exist_ok=True)\n'
+            ' (agent/"settings.json").write_text(json.dumps({"retry":{"enabled":False},"compaction":{"enabled":False}}))\n'
+            'with (root/"native-boots.jsonl").open("a") as out: out.write(json.dumps({"pid":os.getpid(),"argv":argv})+"\\n")\n'
+            'env={k:v for k,v in os.environ.items() if k not in ("AWS_PROFILE","AWS_BEARER_TOKEN_BEDROCK")}\n'
+            'env.update(PI_CODING_AGENT_DIR=str(agent),PI_TOOL_LAUNCH_TEST_ROOT=str(root),PI_TOOL_LAUNCH_TEST_ROLE=role)\n'
+            'os.execve("/usr/bin/node",["/usr/bin/node",'+repr(str(self.args.pi_cli))+',"--extension",'+repr(str(fixture))+']+argv,env)\n')
+        wrapper.chmod(0o700)
+        runtime = lambda name: {'name':name,'argv':[str(wrapper),'--mode','rpc','--provider','tool-launch-local','--model',name],
+            'bridge_argv':[str(self.args.bin/'vqro-bridge-pi')]}
+        self.set('doc/settings/pi', {'runtimes':[runtime('parent'),runtime('child')]})
+        # Explicit OFF, not an absence assumed to mean OFF. No optional managed hooks.
+        self.set('extension/test-unit', {'enabled':False,'argv':[sys.executable,str(self.root/'ext/testing_unit.py')]})
+        for name, module in (('tabs','tabs'),('panes','panes'),('agents','agents'),('pi','pi'),
+                             ('coord','coordination'),('agent-notices','agent_notices'),('accounts','accounts')):
+            self.set('extension/'+name, {'enabled':True,'argv':[sys.executable,str(self.root/'ext'/(module+'.py'))]})
+        self.wait(lambda: {'pi.new','agents.send','agent-notices.prepare','agent-notices.status','coordination.notice.parent'} <=
+            {row['name'] for row in self.call('command.list')['commands'] if row.get('available')}, 'notice launch commands')
+        self.wait(lambda:self.interactive('coord.status')['state']=='ready','coord ready')
+        window = self.interactive('coord.inbox.window')['epoch']
+        preview = self.interactive('coord.scope', {'action':'inspect','scope':'workspace'})
+        self.interactive('coord.scope', {'op':window+':fixture-resume','action':'resume','scope':'workspace','expect':preview['expect']})
+        child_args = {'runtime':'child','account':'normal','notify_parent':True,'cwd':str(self.root/'work')}
+        invoke = 'vqro run --json pi.new ' + shlex.quote(json.dumps(child_args))
+        best_effort = 'vqro run --json pi.new ' + shlex.quote(json.dumps({key:value for key,value in child_args.items() if key!='notify_parent'}))
+        path = lambda name: shlex.quote(str(self.root/name))
+        command = (
+            "printf '%s' \"${VQRO_PRINCIPAL-}\" > " + path('tool-principal') + '\n' +
+            'vqro run --json agents.context '+shlex.quote('{}')+' > '+path('tool-context.stdout')+'\n' +
+            'env -u VQRO_PRINCIPAL -u VQRO_HOST_CONTEXT '+invoke+' > '+path('unbound.stdout')+' 2> '+path('unbound.stderr')+'\n' +
+            "printf '%s' $? > " + path('unbound.exit') + '\n' +
+            'env -u VQRO_PRINCIPAL -u VQRO_HOST_CONTEXT '+best_effort+' > '+path('best-effort.stdout')+' 2> '+path('best-effort.stderr')+'\n' +
+            "printf '%s' $? > " + path('best-effort.exit') + '\n' +
+            invoke+' > '+path('child-launch.stdout')+' 2> '+path('child-launch.stderr')+'\n' +
+            "printf '%s' $? > " + path('child-launch.exit') + '\n')
+        (self.root/'launch-command.sh').write_text(command)
+        parent_reply = self.script('pi.new', {'runtime':'parent','account':'normal','cwd':str(self.root/'work')})
+        parent = parent_reply['agent']
+        self.script('agents.send', {'resource':parent,'mode':'start','text':'Run the private native bash launch fixture.'})
+        self.wait(lambda:(self.root/'child-launch.exit').exists(), 'actual parent bash runs CLI child launch', timeout=55)
+        assert (self.root/'unbound.exit').read_text() != '0'
+        unbound = json.loads((self.root/'unbound.stderr').read_text())['error']
+        assert unbound['data']['outcome']=='rejected' and unbound['data']['child_created'] is False, unbound
+        assert unbound['data']['next'], unbound
+        assert not (self.root/'unbound.stdout').read_text()
+        assert (self.root/'child-launch.exit').read_text() == '0', (self.root/'child-launch.stderr').read_text()
+        orphan_reply = json.loads((self.root/'best-effort.stdout').read_text())
+        orphan = orphan_reply['agent']
+        assert (self.root/'best-effort.exit').read_text()=='0', (self.root/'best-effort.stderr').read_text()
+        assert orphan_reply['finish_notice']['state']=='not_armed' and 'no finish notice will reach you' in orphan_reply['notice'], orphan_reply
+        assert self.script('coordination.notice.list', {'children':[orphan]})['receipts']==[]
+        child_reply = json.loads((self.root/'child-launch.stdout').read_text())
+        child = child_reply['agent']
+        assert child_reply['finish_notice']['state']=='armed' and child_reply['finish_notice']['recipient']=='caller', child_reply
+        if child_reply.get('setup_confirmed') is False:
+            assert 'setup incomplete; finish notice armed' in child_reply['notice'], child_reply
+        context = json.loads((self.root/'tool-context.stdout').read_text())
+        assert context['notice_binding']['state']=='bound' and context['notice_binding']['parent']['id']==parent, context
+        original = self.resource(parent)['data']['agent']['tool_principal']
+        assert (self.root/'tool-principal').read_text()==original, context
+        assert context['identity']['initiator']==original, context
+        status = self.script('agent-notices.status', {'agent':child})
+        assert status['agents'][child]['state']=='armed' and status['agents'][child]['parent']==parent, status
+        def parent_idle():
+            row = (self.resource(parent) or {}).get('data',{}).get('agent',{})
+            return row.get('state')=='idle' and row.get('queue')==[] and row.get('settled')
+        self.wait(parent_idle, 'parent ends its real turn before child settles')
+        self.script('agents.send', {'resource':orphan,'mode':'start','text':'Settle the unbound best-effort fixture once.'})
+        self.wait(lambda:(self.resource(orphan) or {}).get('data',{}).get('agent',{}).get('settled'), 'unbound child genuinely settles')
+        assert self.script('coordination.notice.list', {'children':[orphan]})['receipts']==[]
+        self.script('agents.send', {'resource':child,'mode':'start','text':'Complete one deterministic private child turn.'})
+        self.wait(lambda:any(row.get('role')=='parent' and row.get('kind')=='local_model' and row.get('finish_notice_seen')
+                           for row in self.events()), 'real parent receives the child settled notice', timeout=25)
+        self.wait(parent_idle, 'parent completes notice-triggered turn')
+        events = self.events()
+        child_prompts = [row for row in events if row.get('role')=='child' and row.get('kind')=='local_model']
+        assert len(child_prompts)==2 and all(row['system_prompt_bytes']>0 for row in child_prompts)
+        assert all(row['setup_testing_free'] is True and row['setup_testing_markers']==[] for row in child_prompts), child_prompts
+        assert any(row.get('role')=='parent' and row.get('kind')=='tool_execution_start' and row.get('tool')=='bash' for row in events)
+        assert sum(row.get('role')=='parent' and row.get('kind')=='local_model' for row in events)==3, events
+        assert len([row for row in self.boots() if '--version' not in row['argv']])==3, self.boots()
+        for row in self.boots(): self.tracked.append(identity(row['pid']))
+        source_files = ('extensions/pi.py','extensions/agent_notices_setup.py','extensions/agent_notices.py',
+            'extensions/agent_launch.py','extensions/agent_launch_wait.py','extensions/coordination_launch_notices.py',
+            'extensions/agent_context.py','tests/fixtures/pi_tool_launch_provider.ts')
+        self.log.append({'changed_path':'real Pi native bash -> strict CLI pi.new required notices -> real child settlement -> parent native turn',
+            'parent':parent,'child':child,'best_effort_child':orphan,'tool_principal':original,'native_bash':True,
+            'unbound_required_refused_before_spawn':True,'unbound_best_effort_loud_without_receipt':True,
+            'child_finish_notice':child_reply['finish_notice'],'child_setup_confirmed':child_reply.get('setup_confirmed'),
+            'child_system_prompt_setup_testing_free':True,'system_prompt_sha256':[row['system_prompt_sha256'] for row in child_prompts],
+            'native_agents':3,'paid_or_network_model_calls':0,'local_provider_calls':5,
+            'source_sha256':{name:hashlib.sha256((REPO/name).read_bytes()).hexdigest() for name in source_files},
+            'binary_sha256':{name:hashlib.sha256((self.args.bin/name).read_bytes()).hexdigest() for name in ('vqro','vqro-bridge-pi','vqro-herdr')}})
+
+
+if __name__ == '__main__':
+    base.Probe = ToolNoticeProbe
+    base.main()

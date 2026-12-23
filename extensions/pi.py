@@ -174,14 +174,15 @@ class Pi:
                 execution={'script': True} if name == 'new' else None,
                 args_schema={'type':'object','properties':{**{key:{'type':'string'} for key in
                     ('runtime','cwd','model','thinking','account')}, 'placement':{'type':'object'},
-                    'context':{'type':'object'}, 'fresh':{'type':'boolean'}}} if name == 'new' else None,
+                    'context':{'type':'object'}, 'fresh':{'type':'boolean'}, 'notify_parent':{'type':'boolean'}}} if name == 'new' else None,
                 examples=[{'args':{'model':'anthropic/claude-sonnet-4-5','account':'normal'},
                            'description':'Use an approved provider/id; runtime is optional unless matching profiles are ambiguous.'}] if name == 'new' else None,
                 careful='Provider/id selects one matching pinned runtime, else one provider-neutral runtime. Ambiguity or conflicting runtime/account refuses; no prompt is sent.' if name == 'new' else None,
                 description=('Use model provider/id: one matching pinned provider profile wins, otherwise one provider-neutral profile. Several matches or no compatible profile refuse; runtime explicitly disambiguates, never changes a conflicting pin. '
                     'In script interaction, required account/runtime choices refuse; layout context never enables a chooser. Errors carry one next action and bounded choices. '
                     'Thinking is independent; account normal explicitly uses shared native login. launch_selection reports runtime intent, not native authentication; inspect configuration.observed. '
-                    'To wait for the agent you launch, end your turn: its settled notice wakes you '
+                    'From a protected RPC agent, use notify_parent:true to require notice preflight before spawn. Otherwise notices are best effort; inspect finish_notice and notices. '
+                    'After an armed finish notice, end your turn: the settled observation wakes you '
                     '(docs/recipes/automatic-parent-notices.md); do not poll.') if name == 'new' else None)(self.guarded(fn))
         def initialize():
             if not ext.version(SETTINGS):
@@ -218,6 +219,9 @@ class Pi:
     def new(self, args):
         requested = pi_launch_settings(args)  # validate before chooser callbacks or any execution
         qualified = qualified_model(requested)
+        if 'notify_parent' in args and type(args['notify_parent']) is not bool:
+            self.ext.refuse('notify_parent must be a boolean; nothing launched.', 'use notify_parent:true to require a parent notice')
+        required_notice = args.get('notify_parent') is True
         args = prepare_placement(self.ext, args)
         entry=self.ext.vqro.call("workspace.get",{"key":SETTINGS})
         options = runtimes(entry["value"] if entry else DEFAULTS)
@@ -246,6 +250,8 @@ class Pi:
         else:
             pin = native_selection(runtime['argv']).get('provider')
             if pin: selection['provider'] = pin
+        from agent_notices_setup import require_parent, require_notice_result
+        notice_parent = require_parent(self.ext) if required_notice else None
         native_argv = None
         def admit_account(account):
             nonlocal native_argv
@@ -275,11 +281,16 @@ class Pi:
         params = {"bridge": True, "name": "pi-bridge-"+uuid.uuid4().hex[:12], "argv": [*launcher, *testing, "--", *native_argv], "env": env}
         if cwd:
             params["cwd"] = cwd
+        def before_spawn():
+            if required_notice:
+                require_parent(self.ext, notice_parent, after_selection=True)
+            final_testing_check(self.ext, bool(testing))
         answer = launch(self.ext, params, brand="Pi", initialize_route=self.initialize_request_route,
                         show_terminal=self.terminal,
                         restore=dict(launch_metadata(self.ext, runtime, account), testing_enabled=bool(testing)),
-                        placement_args=args, before_spawn=lambda: final_testing_check(self.ext, bool(testing)),
+                        placement_args=args, before_spawn=before_spawn,
                         launch_context={'launch_selection': selection}, launch_label=label(runtime['name'], 64))
+        require_notice_result(self.ext, answer)
         if not answer.get('agent') or answer.get('ready') is False:
             # The shared launcher has already budgeted its reply. Do not spend
             # the exhausted callback on readback/notifications after starting.

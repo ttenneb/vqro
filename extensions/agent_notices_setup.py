@@ -5,6 +5,7 @@ launcher connection and the original core-stamped initiator, then stores authori
 in its protected domain. Ordinary restore records are only presentation metadata.
 """
 import copy
+import json
 import uuid
 from vqro_ext import VqroError, views_in
 
@@ -69,6 +70,74 @@ def direct_caller(ext):
     return principal
 
 
+def require_parent(ext, expected=None, *, after_selection=False):
+    """No new authority: require the notifier's current protected caller binding."""
+    next_step = {'text':'inspect your calling-agent binding; ask the owner for a supported vqro launch',
+                 'argv':['vqro','run','agents.context','{}']}
+    reason = 'unavailable'
+    try:
+        observed = ext.invoke('agent-notices.prepare', {}, owner='ext:agent-notices')
+        if (not isinstance(observed, dict) or observed.get('state') != 'ready'
+                or not isinstance(observed.get('parent'), dict) or not observed['parent'].get('id')
+                or not isinstance(observed.get('pin'), dict)):
+            raise VqroError('caller has no ready protected parent binding', 'unavailable')
+        if expected is not None and any(observed.get(key) != expected.get(key) for key in ('parent','pin')):
+            raise VqroError('parent changed before spawn', 'conflict')
+        return observed
+    except Exception as error:
+        reason = getattr(error, 'kind', None) or 'unavailable'
+    message = 'Parent notices unavailable; no child was created'
+    if not ext.script_mode():
+        message += ' — next: inspect your calling-agent binding'
+    if after_selection:
+        # The admitted account policy may already have consumed a rotation choice.
+        # Do not mislabel the entire command as rejected-before-effects or roll it back.
+        raise VqroError(message, 'notice_unavailable', data={'outcome':'observed','phase':'pre_spawn',
+            'child_created':False,'account_choice_may_be_consumed':True,'reason':reason,'next':next_step})
+    ext.refuse(message, next_step['text'], argv=next_step['argv'], kind='unavailable',
+               child_created=False, reason=reason)
+
+
+def describe_notices(answer, *, required=False):
+    """Pure launch-time projection. Other setup success never implies notice success."""
+    if not answer.get('agent'):
+        return answer
+    notices = answer.setdefault('notices', {'state':'not set up','reason':'setup ended before notice attestation'})
+    if not isinstance(notices, dict):
+        notices = answer['notices'] = {'state':'unknown','reason':'notice result unavailable'}
+    state = ('armed' if notices.get('state') == 'armed' else 'unknown'
+             if notices.get('outcome') == 'unknown' or notices.get('state') in ('unknown','unconfirmed','witnessed') else 'not_armed')
+    recipient = notices.get('recipient', 'workspace' if notices.get('owner') else
+                            'caller' if notices.get('parent') else 'none') if state == 'armed' else 'none'
+    answer['finish_notice'] = {'required':required,'state':state,'recipient':recipient,'observation':'launch_setup'}
+    rid = answer['agent']
+    if state == 'unknown':
+        message, action = 'finish notice unconfirmed', 'inspect the original operation; do not resend'
+    elif state != 'armed':
+        message, action = 'no finish notice will reach you', 'inspect notices for ' + rid
+    elif not answer.get('setup_confirmed', True):
+        message, action = 'setup incomplete; finish notice armed', 'inspect launch setup for ' + rid
+    else:
+        message, action = ('workspace finish notice armed' if recipient == 'workspace' else 'finish notice armed'), 'end your turn'
+    answer['notice'] = 'Child ' + rid + ' exists; ' + message + ' — next: ' + action
+    answer.setdefault('next', {'text':action, 'argv':['vqro','run','agent-notices.status',json.dumps({'agent':rid})]})
+    return answer
+
+
+def require_notice_result(ext, answer):
+    """Required postcondition may fail AFTER spawn; preserve the original effect evidence."""
+    notice = answer.get('finish_notice') or {}
+    if (answer.get('agent') and notice.get('required') is True
+            and (notice.get('state') != 'armed' or notice.get('recipient') != 'caller')):
+        message = answer.get('notice', 'Child exists; required finish notice is unconfirmed')
+        if ext.script_mode():
+            message = message.split(' — next:', 1)[0]
+        raise VqroError(message, 'notice_incomplete', data={'outcome':'indeterminate' if notice.get('state') == 'unknown' else answer.get('outcome', 'observed'),
+            'phase':'setup','result':copy.deepcopy(answer),'finish_notice':copy.deepcopy(notice),
+            'next':copy.deepcopy(answer.get('next') or {'text':'inspect the original launch; do not resend'})})
+    return answer
+
+
 def finish_launch(ext, resource, spawn_result):
     """Called ONLY with launch()'s local observed resource.spawn reply, in that callback.
 
@@ -76,7 +145,7 @@ def finish_launch(ext, resource, spawn_result):
     argument supplied to pi.new, restore or another launch command. The public
     coordination handler rejects callers not verified as the managed launcher.
     """
-    op = None
+    op, receipt = None, None
     try:
         host = (spawn_result.get('resource') or {}).get('id')
         effect = spawn_result.get('effect')
@@ -92,10 +161,17 @@ def finish_launch(ext, resource, spawn_result):
         result = ext.invoke('agent-notices.setup', {'resource': resource['id']})
         if not isinstance(result, dict) or result.get('state') not in ('armed', 'off', 'not set up', 'skipped: gap'):
             raise VqroError('notifier baseline unconfirmed', 'indeterminate')
-        return {'notices': dict(result, receipt=receipt)}
+        caller = (ext.caller() or {}).get('initiator')
+        owner = ext.owner() if hasattr(ext, 'owner') else None
+        return {'notices': dict(result, receipt=receipt, recipient='workspace' if caller == owner else 'caller')}
     except Exception as error:
-        result = {'state': 'not set up', 'reason': getattr(error, 'kind', 'unknown') + '; no automatic launch-receipt retry',
-                  **({'op': op} if op else {})}
+        kind = getattr(error, 'kind', 'unknown')
+        data = getattr(error, 'data', None)
+        rejected = isinstance(data, dict) and (data.get('outcome') == 'rejected' or data.get('sent') is False)
+        uncertain = op is not None and not rejected and kind not in ('no_grant','forbidden','invalid','unsupported','quota','overloaded','not_found')
+        result = {'state': 'not set up', 'reason': kind + '; no automatic launch-receipt retry',
+                  'outcome':'unknown' if uncertain else 'rejected',
+                  **({'receipt':receipt} if receipt else {}), **({'op': op} if op else {})}
         try:
             ext.notify('agent-notices: not set up: ' + result['reason'] + '; launch still exists', 'warn')
         except Exception:

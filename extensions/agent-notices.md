@@ -8,6 +8,22 @@ Continue requiring the [explicit report and parent ACK](../docs/recipes/assigned
 
 **The notifier may report a child's settled notice only to the launcher named by its protected receipt, or that exact relation's protected, freshly attested restart successor. It creates no general messaging permission.**
 
+## Launching from an agent's tools
+
+Use one explicit path from a currently protected **Pi RPC parent**:
+
+```sh
+vqro run pi.new '{"runtime":"<configured runtime>","account":"normal","notify_parent":true}'
+```
+
+`notify_parent:true` requires a unique live parent binding and current notifier readiness before spawning. A missing/ambiguous/unsupported binding, disabled/degraded notifier or exhausted known capacity refuses before creating a child. The caller comes from core-bound hello identity and current protected launch evidence, never a supplied parent or `VQRO_AGENT` claim. Pi RPC tools normally inherit `VQRO_SOCKET` and `VQRO_PRINCIPAL`; they do not need the native-TUI plugin marker. Native-TUI/Tier-1 parents are not qualified by this path.
+
+Inspect `agents.context`'s **notice_binding** for this exact evidence; its older generic `binding` still describes snapshot associations and may differ. `agent-notices.prepare {}` is the read-only readiness observation used by the launcher, not a grant or reservation. It does not require the parent to be idle while launching from a tool. End the parent turn before the child settles.
+
+Omitted/false `notify_parent` preserves best effort. Every observed child reply carries `notices` and `finish_notice` (`state: armed|not_armed|unknown`, `recipient: caller|workspace|none`, and launch-time `observation`). Other `setup_confirmed` facts never imply notice success. A partial route setup can coexist with an armed notice. The one-line result says **no finish notice will reach you**, **finish notice unconfirmed**, or **setup incomplete; finish notice armed**, as evidenced, and gives a next action. Required notice failure after an already observed spawn raises a structured `notice_incomplete` with the child/host/result retained: never repeat `pi.new` to repair it. Unknown remains unknown.
+
+Preflight cannot make backend spawn and later coordinator/notifier writes atomic or guarantee eventual delivery. A late identity/service failure leaves an explicitly reported existing child; later failure of an already admitted account choice retains the consumed rotation choice. Off, gaps, busy parents, scope gates and expiry still win. Strict CLI errors use the existing bounded diagnostic plus the separate `next:` stderr line (or JSON `data.next`); no new formatter or popup is involved.
+
 ## Use
 
 Launch through a supported bundled launcher. **Notify parent when idle** is on in
@@ -27,7 +43,7 @@ Use an observed resource id. No manually entered parent/incarnation/session ids
 are needed. Explicit `agent-notices.arm` can only re-baseline the recipient in an
 existing protected receipt, never choose another parent. `disarm` persists Off.
 A missing receipt, unsupported runtime, exhausted bound or uncertain setup is
-plainly **not set up**, never silently substituted with typing, a grant or owner
+plainly **not set up** (with uncertain attempts projected as `finish_notice.state:unknown`), never silently substituted with typing, a grant or owner
 identity. Launch still proceeds once; preserve the returned original operation
 reference and inspect instead of retrying an uncertain launch/registration.
 

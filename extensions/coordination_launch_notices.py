@@ -238,6 +238,59 @@ class LaunchNotices:
         return {'receipts': sorted(result, key=lambda r: r['receipt']), 'capacity': MAX_RECEIPTS,
                 'continuity': self.engine.restart_continuity.status()}
 
+    def parent_matches(self, initiator, policy, resources, current, work, exclude=None):
+        """Existing launch authority only: explicit association or protected prior child."""
+        matches = {self.engine.restart_continuity.association(rid, initiator, resources, work)
+                   for rid in policy._principal_agents.get(initiator, set())}
+        protected = set()
+        for row in current:
+            if row.get('child', {}).get('principal') != initiator:
+                continue
+            prior = row['child']
+            try:
+                if binding(resources, prior['id']) == prior:
+                    matches.add(prior['id'])
+                    protected.add(prior['id'])
+            except PolicyError:
+                pass
+        if exclude is not None:
+            matches.discard(exclude)
+        return matches, protected
+
+    def parent(self, args, context):
+        """Read-only launch-parent evidence; never a grant, reservation or parent claim."""
+        if args:
+            fail('invalid', 'notice.parent takes no parent or identity arguments')
+        if not self.current_inventory():
+            fail('unavailable', 'launch observation inventory is degraded')
+        policy, resources, work = self.engine.policy(), self.engine.resources(), Working(self.engine)
+        initiator = context.get('initiator')
+        if not isinstance(initiator, str) or initiator in ('', 'undeclared', 'owner-unset'):
+            return {'state':'unbound','reason':'caller has no known original initiator'}
+        if initiator == policy.owner:
+            return {'state':'owner','reason':'owner launches use workspace notices, not an agent parent'}
+        retired = self.engine.restart_continuity.retired_epoch_receipts(work)
+        current = [self.engine.restart_continuity.effective(row['value'], work)
+                   for key, row in work.rows.items() if key.startswith(RECEIPTS) and row['value']['receipt'] not in retired]
+        matches, protected = self.parent_matches(initiator, policy, resources, current, work)
+        if len(matches) != 1:
+            return {'state':'ambiguous' if len(matches) > 1 else 'unbound',
+                    'reason':'caller has no unique current protected endpoint binding'}
+        rid = next(iter(matches))
+        try:
+            descriptor = binding(resources, rid)
+            current_pin = pin(resources, descriptor, self.engine.core_epoch)
+        except PolicyError as error:
+            return {'state':'unsupported','reason':error.kind}
+        retained = [row['value'] for key, row in work.rows.items() if key.startswith((RECEIPTS, RETIRED))]
+        count = sum(row.get('initiator') == initiator for row in retained)
+        arms = sum(key.startswith(ARMS) for key in work.rows)
+        return {'state':'bound','parent':descriptor,'pin':current_pin,
+                'source':'protected_launch_receipt' if rid in protected else 'principal_association',
+                'capacity':{'available':len(retained) < MAX_RECEIPTS and count < MAX_PER_LAUNCHER and arms < MAX_NOTICE_ARMS,
+                            'receipts':len(retained),'limit':MAX_RECEIPTS,'caller_receipts':count,'caller_limit':MAX_PER_LAUNCHER,
+                            'arms':arms,'arm_limit':MAX_NOTICE_ARMS}}
+
     def register(self, args, context):
         if set(args) != {'op', 'child', 'spawn', 'effect'}:
             fail('invalid', 'launch receipt accepts only the local child/spawn result and effect')
@@ -271,18 +324,7 @@ class LaunchNotices:
             if initiator == policy.owner:
                 launcher = {'kind': 'owner', 'principal': initiator}
             else:
-                matches = {self.engine.restart_continuity.association(rid, initiator, resources, work)
-                           for rid in policy._principal_agents.get(initiator, set())}
-                for row in current:
-                    if row.get('child', {}).get('principal') != initiator:
-                        continue
-                    prior = row['child']
-                    try:
-                        if binding(resources, prior['id']) == prior:
-                            matches.add(prior['id'])
-                    except PolicyError:
-                        pass
-                matches.discard(child['id'])
+                matches, _ = self.parent_matches(initiator, policy, resources, current, work, exclude=child['id'])
                 if len(matches) != 1:
                     fail('no_grant', 'launch initiator has no unique current endpoint binding')
                 launcher = {'kind': 'agent', 'agent': binding(resources, next(iter(matches)))}

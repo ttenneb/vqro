@@ -131,11 +131,19 @@ def query(ext):
         row['location'] = multiplicity(location_counts[rid], unknown > 0)
         row['truncated'] = omitted(row['views_more'], 'views')
     more = total_resources - len(resources)
-    return {'identity': identity, 'binding': multiplicity(total_resources), 'resources': list(resources.values()),
+    notice_binding = {'state':'unknown','reason':'protected notice resolver unavailable'}
+    try:
+        resolved = ext.invoke('coordination.notice.parent', {})
+        if (isinstance(resolved, dict) and resolved.get('state') in ('bound','owner','unbound','ambiguous','unsupported','unknown')
+                and len(json.dumps(resolved, ensure_ascii=True).encode()) <= 4096):
+            notice_binding = resolved
+    except Exception:
+        pass  # generic snapshot associations remain useful without the optional notice resolver
+    return {'identity': identity, 'binding': multiplicity(total_resources), 'notice_binding':notice_binding, 'resources': list(resources.values()),
             'resources_more': more, 'truncated': omitted(more, 'resources'), 'qualification': 'unknown',
             'owner_principal': principal == owner if known else None,
             'observation': {'epoch': snapshot['epoch'], 'seq': snapshot['seq'], 'at_ms': time.time_ns() // 1_000_000,
                             'source': 'workspace.snapshot', 'binding_age_ms': None, 'layout_parts_unknown': unknown},
-            'notice': 'Snapshot associations only; native binding age unknown. Verify session/incarnation with the launcher receipt. '
+            'notice': 'Snapshot associations only; native binding age unknown. notice_binding separately reports protected parent-notice eligibility. Verify session/incarnation with the launcher receipt. '
                       'Owner inheritance and delegation are not endpoint identity proof. '
                       'View/layout paths and workspace/active never prove identity.'}

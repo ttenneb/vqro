@@ -29,12 +29,19 @@ or Allow click is created or needed.
 
 ## Waiting for an agent you started (instead of polling)
 
-If you launched a Pi agent through a bundled launcher (for example `pi.new`), you do
-not need commit-message prefixes, marker files or a polling loop to learn that it
-stopped working:
+From an existing protected Pi RPC agent, launch a subagent **from its tool** with:
 
-1. Launch it, keep the returned resource id (for example `r2`), and check once that
-   its notice is armed: `vqro run agent-notices.status '{"agent":"r2"}'`.
+```sh
+vqro run pi.new '{"runtime":"<configured runtime>","account":"normal","notify_parent":true}'
+```
+
+Use the configured runtime name, not this placeholder. This is the single required-notice path: it refuses before spawning when the caller has no unique supported protected binding or notices are currently unavailable. No supplied parent, environment resource ID, new grant or Allow click establishes that binding. Missing `VQRO_AGENT` is normal for an RPC agent's tools; `agents.context` exposes the same evidence in `notice_binding`. A legacy/unbound caller must get a supported calling-agent launch from the owner, not set a marker to impersonate a parent. Native-TUI/Tier-1 parents are not currently qualified.
+
+Omitting the flag keeps best effort, not a promise. A partial reply preserves the observed child/host and says whether a finish notice is armed, not armed, or unconfirmed. Read `finish_notice`, not `setup_confirmed` alone: an armed notice can coexist with incomplete request-route configuration. Required notice failure **after spawn** reports the existing child in error `data.result`; do not launch it again. A service/identity race cannot be made atomic with backend spawn.
+
+You do not need commit-message prefixes, marker files or a polling loop:
+
+1. Keep the returned resource id (for example `r2`) and check `finish_notice.state:"armed"` / `recipient:"caller"`. If inspection is needed, read once: `vqro run agent-notices.status '{"agent":"r2"}'`.
 2. **End your own turn.** When the child settles, the notice is delivered to you as
    a new message, which starts your next turn. It is delivered only while **you** are
    idle: if you are busy at that moment (including a tool call that sleeps or polls),
@@ -53,6 +60,8 @@ To inspect, substitute the observed source id:
 ```sh
 vqro run agent-notices.status '{"agent":"r2"}'
 ```
+
+With an existing protected receipt, the original initiator or owner can explicitly rebaseline via `vqro run agent-notices.setup '{"resource":"r2"}'`; Off remains Off and history is not replayed. Without that receipt, setup is not a repair/adoption authority and fails closed; a completed partial launch is not replayed by finish_launch.
 
 A launch or receipt timeout is unknown. Preserve/inspect the original operation,
 never repeat the spawn or registration to discover what happened. A not-set-up
