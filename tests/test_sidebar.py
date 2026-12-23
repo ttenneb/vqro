@@ -41,8 +41,9 @@ class Extension:
 
 def load():
     sys.path.insert(0, str(EXT))
-    from vqro_ext import views_in
-    fake = types.SimpleNamespace(Extension=Extension, VqroError=RuntimeError, views_in=views_in)
+    from vqro_ext import views_in, layout_occurrences
+    fake = types.SimpleNamespace(Extension=Extension, VqroError=RuntimeError,
+                                 views_in=views_in, layout_occurrences=layout_occurrences)
     with mock.patch.dict(sys.modules, {"vqro_ext": fake}), mock.patch.object(threading, "Thread"):
         return runpy.run_path(str(EXT / "sidebar.py"))
 

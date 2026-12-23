@@ -38,7 +38,8 @@ class Extension:
 
 
 def load():
-    fake = types.SimpleNamespace(Extension=Extension, VqroError=vqro_ext.VqroError, views_in=vqro_ext.views_in)
+    fake = types.SimpleNamespace(Extension=Extension, VqroError=vqro_ext.VqroError,
+                                 views_in=vqro_ext.views_in, layout_occurrences=vqro_ext.layout_occurrences)
     with mock.patch.dict(sys.modules, {"vqro_ext": fake}), mock.patch.object(threading, "Thread"):
         module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extensions/sidebar.py"))
     return module, module["ext"]

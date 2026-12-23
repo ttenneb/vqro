@@ -45,7 +45,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, views_in  # noqa: E402
+from vqro_ext import Extension, VqroError, views_in, layout_occurrences  # noqa: E402
 from vqro_views import WORKTREES_DEFAULT, ended, listed_worktrees, title, unknown_since, view_resource
 
 # `provider` keeps the registry cache current: an unavailable agent shows when its provider disconnected.
@@ -1186,12 +1186,21 @@ def layout_cmd(args):
 @ext.command("sidebar.tab", "Switch to a layout's tab and focus it (args: layout, path, tab)")
 def tab_cmd(args):
     result = switch("sidebar: switch tab", args.get("layout"), args.get("path"), args.get("tab"))
-    # Like clicking a resource row: the chosen tab gets the focus, not the sidebar.
-    found = first_tabs_path(ext.value(f"layout/{args.get('layout')}") or {})
-    tabs = found[1].get("tabs", []) if found else []
+    # The chosen tab gets the focus, not the sidebar. Preserve its known occurrence instead of
+    # asking the client to redisambiguate a repeated view (or views that alias one resource).
+    root = ext.value(f"layout/{args.get('layout')}") or {}
+    found = first_tabs_path(root)
     tab = args.get("tab")
-    views = views_in(tabs[tab]["node"]) if isinstance(tab, int) and 0 <= tab < len(tabs) else []
-    return dict(result, client=dict(result["client"], focus={"view": views[0]})) if views else result
+    if not found or found[0] != list(args.get("path") or []) or not isinstance(tab, int) or not 0 <= tab < len(found[1]["tabs"]):
+        return result
+    prefix = found[0] + [tab]
+    target = next((context for context in layout_occurrences(root)
+                   if context["path"][:len(prefix)] == prefix), None)
+    if target is None:
+        return result
+    occurrence, view = target["occurrence"], target["view"]
+    return dict(result, client=dict(result["client"], reveal={"occurrence": occurrence},
+                                    focus={"view": view, "occurrence": occurrence}))
 
 
 @ext.command("sidebar.view", "Choose what the sidebar shows (opens a popup)")
