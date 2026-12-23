@@ -15,25 +15,30 @@ class UsageProvenanceTests(unittest.TestCase):
 
     def test_source_absolute_time_and_age_are_qualified_as_observation_not_live_usage(self):
         row = self.note({'at_ms': 100_000, 'source': 'pi.get_session_stats', 'tokens': {'input': 0, 'output': 0}})
-        self.assertIn('last observed 1970-01-01T00:01:40Z', row['text'])
-        self.assertIn('25s ago at render', row['text'])
-        self.assertIn('pi.get_session_stats', row['text'])
-        self.assertIn('may update after the turn', row['text'])
+        self.assertEqual(row['text'], 'Usage updated just now.')
+        self.assertFalse(row['expanded'])
+        technical = str(row['children'])
+        self.assertIn('last observed 1970-01-01T00:01:40Z', technical)
+        self.assertIn('25s ago at render', technical)
+        self.assertIn('pi.get_session_stats', technical)
+        self.assertNotIn('pi.get_session_stats', row['text'])
+        self.assertIn('may update after the turn', technical)
         self.assertEqual(row['id'], 'usage-sample')
         self.assertNotIn('pin', row, 'provenance belongs in pane options, not a pinned diagnostic')
 
     def test_absent_unknown_future_and_bad_times_never_invent_age_or_source(self):
         for stamp in (None, True, -1, '1000', 126_000, 2**63):
             row = self.note({'at_ms': stamp, 'tokens': {'input': 0, 'output': 0}})
-            self.assertIn('age unknown', row['text'])
-            self.assertIn('source unknown', row['text'])
+            self.assertEqual(row['text'], 'Usage update time not reported.')
+            self.assertIn('age unknown', str(row['children']))
+            self.assertIn('source unknown', str(row['children']))
         self.assertIsNone(agent_transcript.usage_note({}))
         self.assertIsNone(agent_transcript.usage_note({'usage': None}))
 
     def test_source_is_control_safe_bounded_and_tier1_preserves_reported_source(self):
         row = self.note({'source': '\x1b[31m' + 'x' * 5000})
-        self.assertNotIn('\x1b', row['text'])
-        self.assertLess(len(row['text'].encode()), 1024)
+        self.assertNotIn('\x1b', str(row))
+        self.assertLess(len(str(row).encode()), 2048)
         self.assertEqual(tier1_facts({'usage': {'source': 'native-hook', 'at_ms': 10}})['usage'],
                          {'source': 'native-hook', 'at_ms': 10})
 
@@ -58,8 +63,9 @@ class PanelUsageTests(unittest.TestCase):
                     options = self.core.live['agents-pane-r2']
                     notes = [row for row in options['items'] if row.get('id') == 'usage-sample']
                     self.assertEqual(len(notes), 1)
-                    self.assertIn('source ' + usage.get('source', 'unknown'), notes[0]['text'])
-                    self.assertIn('Usage is not an activity indicator.', notes[0]['text'])
+                    self.assertIn('source ' + usage.get('source', 'unknown'), str(notes[0]['children']))
+                    self.assertIn('Usage is not an activity indicator.', str(notes[0]['children']))
+                    self.assertNotIn('source ', notes[0]['text'])
                     self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
 

@@ -8,7 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'extensions
 import agents
 import test_agent_pane as pane
 
-HELP = '/exact-name invokes a command (idle auto/start only)'
+HELP = 'Use /command-name to run an agent command when it is ready, with Auto or Prompt selected.'
 
 
 class ComposerHelp(unittest.TestCase):

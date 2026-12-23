@@ -142,8 +142,12 @@ class SendEvidenceTests(unittest.TestCase):
                                         'idle': 'start', 'busy': None, 'receipt_stage': stage})
             self.assertEqual(result.get('data'), reply.get('data'), 'native evidence is preserved')
             notice = self.core.notices[-1][0]
-            for word in ('Queue', 'settle', 'would_stop', 'idle=start', stage or 'unknown'):
-                self.assertIn(word, notice)
+            self.assertNotIn('receipt=', notice)
+            self.assertNotIn('idle=', notice)
+            self.assertNotIn('would_stop', notice)
+            self.assertTrue(notice)
+            from agent_wording import delivery_words
+            self.assertIn('trigger=would_stop', str(delivery_words('settle', modes['settle'])['technical']))
 
     def test_delivery_details_live_in_pane_options_not_beside_the_composer(self):
         resource = self.core.resources['r2']
@@ -160,9 +164,12 @@ class SendEvidenceTests(unittest.TestCase):
                 details = self.core.live['agents-pane-r2']['items']
                 for mode, descriptor in modes.items():
                     row = next(row for row in details if row.get('id') == 'delivery-mode-' + mode)
-                    self.assertIn(mode, row['text'])
-                    self.assertIn('trigger=' + descriptor.get('point', 'unknown'), row['text'])
-                    self.assertIn('idle=' + descriptor.get('idle', 'unknown'), row['text'])
+                    from agent_wording import delivery_words
+                    wording = delivery_words(mode, descriptor)
+                    self.assertEqual(row['text'], wording['summary'])
+                    self.assertNotIn('trigger=', row['text'])
+                    self.assertIn('trigger=' + descriptor.get('point', 'unknown'), str(wording['technical']))
+                    self.assertIn('idle=' + descriptor.get('idle', 'unknown'), str(wording['technical']))
                 self.assertEqual(self.native(), [], 'opening details never sends input')
 
     def test_picker_composer_and_delivery_details_show_declared_policies(self):
@@ -173,17 +180,18 @@ class SendEvidenceTests(unittest.TestCase):
         rows = self.core.live['agents-send-r2']['items']
         for mode in modes:
             row = next(row for row in rows if row.get('args', {}).get('mode') == mode)
-            self.assertIn(mode, row['text'])
-            self.assertIn('idle=' + modes[mode].get('idle', 'unknown'), row['text'])
-            self.assertIn('trigger=' + modes[mode].get('point', 'unknown'), row['text'])
+            from agent_wording import delivery_words
+            self.assertEqual(row['text'], delivery_words(mode, modes[mode])['summary'])
+            self.assertNotIn('trigger=', row['text'])
+            self.assertNotIn('idle=', row['text'])
         self.core.resources['r2']['data']['agent']['queue'] = [{'mode': 'settle', 'preview': 'waiting'}]
         bottom = self.agents.bottom_rows(self.core.resources['r2'])
         composer = next(row for row in bottom if row.get('type') == 'composer')
         options = composer['controls'][0]['options']
         for mode in ('boundary', 'settle'):
             option = next(option for option in options if option['value'] == mode)
-            self.assertIn(mode, option['label'])
-            self.assertIn('idle=' + modes[mode]['idle'], option['label'])
+            self.assertEqual(option['label'], delivery_words(mode, modes[mode])['summary'])
+            self.assertNotIn('idle=', option['label'])
         summary = next(row for row in bottom if row.get('id') == 'send-native-queue')
         self.assertIn('reports 1', summary['text'])
         self.assertTrue(summary['expanded'])
@@ -193,8 +201,8 @@ class SendEvidenceTests(unittest.TestCase):
         self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
         details = self.agents.gear_panel(self.core.resources['r2'])
         queue = next(row for row in details['items'] if row.get('id') == 'queue')
-        self.assertIn('Queue (settle)', queue['children'][0]['text'])
-        self.assertIn('trigger=would_stop', queue['children'][0]['text'])
+        self.assertIn('about to finish', queue['children'][0]['text'])
+        self.assertNotIn('trigger=', queue['children'][0]['text'])
 
 
 if __name__ == '__main__':

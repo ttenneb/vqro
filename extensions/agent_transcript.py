@@ -1538,23 +1538,14 @@ def facts_footer(facts, name):
 
 
 def usage_note(facts):
-    """Pane-options sample provenance, separate from activity and counts. Age is only as of this render."""
-    usage = facts.get('usage')
-    if not isinstance(usage, dict) or not usage:
+    """Plain sample age, with exact provenance behind a disclosure; never activity evidence."""
+    from agent_wording import usage_words
+    wording = usage_words(facts.get('usage'), now_ms=int(time.time() * 1000))
+    if wording is None:
         return None
-    stamp, now = usage.get('at_ms'), int(time.time() * 1000)
-    observed = 'unknown (age unknown)'
-    if type(stamp) is int and 0 <= stamp <= now:
-        try:
-            absolute = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(stamp / 1000))
-            observed = f'{absolute} ({(now - stamp) // 1000}s ago at render)'
-        except (OverflowError, ValueError, OSError):
-            pass  # An unrepresentable timestamp never becomes a guessed age.
-    source = usage.get('source')
-    source = clip(plain(source), 256) if isinstance(source, str) and source else 'unknown'
     return {'id': 'usage-sample', 'type': 'text', 'style': 'dim', 'wrap': True,
-            'text': f'Usage last observed {observed} · source {source}; may update after the turn. '
-                    'Usage is not an activity indicator.'}
+            'text': wording['summary'], 'expanded': False,
+            'children': [{'text': 'Technical details', 'expanded': False, 'children': wording['technical']}]}
 
 
 def tokens_of(value):

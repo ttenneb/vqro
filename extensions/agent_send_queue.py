@@ -10,6 +10,7 @@ import uuid
 
 from vqro_display import plain
 from vqro_ext import VqroError
+from agent_wording import send_words
 from agent_transcript import TablePager, clip, when
 
 MAX_ENTRIES = 32
@@ -43,7 +44,7 @@ def queue_columns(rows):
     return columns
 
 
-MUTABLE = frozenset(('stage', 'mode', 'error', 'error_kind', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
+MUTABLE = frozenset(('stage', 'mode', 'error', 'error_kind', 'error_outcome', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
                      'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired', 'command_cleared'))
 
 
@@ -249,8 +250,9 @@ class SendQueue:
             self.touch(record)
         return True
 
-    def update(self, record, stage, error=None, *, error_kind=None):
-        before = (record['stage'], record.get('error'), record.get('error_kind'), record.get('native_outcome'))
+    def update(self, record, stage, error=None, *, error_kind=None, error_outcome=None):
+        fields = ('stage', 'error', 'error_kind', 'error_outcome', 'native_outcome')
+        before = tuple(record.get(key) for key in fields)
         if stage in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             self.note_outcome(record, 'observed')
         elif stage in ('admitted', 'accepted', 'queued', 'running'):
@@ -262,23 +264,24 @@ class SendQueue:
         if stage in ('admitted', 'accepted') and record['stage'] == 'queued':
             return
         record['stage'] = stage if stage in CAPTIONS or stage == 'queued' else 'unknown'
-        record.pop('error', None)
-        record.pop('error_kind', None)
+        for key in ('error', 'error_kind', 'error_outcome'):
+            record.pop(key, None)
+        if error_outcome in ('rejected', 'indeterminate', 'accepted', 'observed', 'dispatched'):
+            record['error_outcome'] = error_outcome
         if error:
             detail = plain(str(error))
             record['error'] = detail if len(detail) <= 300 else detail[:280] + '… (detail clipped)'
-            if isinstance(error_kind, str) and len(error_kind) <= 64:
-                record['error_kind'] = error_kind
+            if isinstance(error_kind, str):
+                record['error_kind'] = plain(error_kind)[:64]
         if self.command_ok(record):
             record.setdefault('settled_mono', time.monotonic_ns())
         # The admission reservation covers every mutable field. Keep a defensive byte check at the mutation seam.
         if self.storage_bytes() > MAX_BYTES:
-            record.pop('error', None)
-            record.pop('error_kind', None)
-            record.pop('operation', None)
+            for key in ('error', 'error_kind', 'error_outcome', 'operation'):
+                record.pop(key, None)
             record['stage'] = 'unknown'
             record['error'] = 'delivery detail clipped to the queue limit'
-        if before != (record['stage'], record.get('error'), record.get('error_kind'), record.get('native_outcome')):
+        if before != tuple(record.get(key) for key in fields):
             self.touch(record)
         assert self.storage_bytes() <= MAX_BYTES
 
@@ -305,7 +308,8 @@ class SendQueue:
         if record.get('command') and type(control.get('native_success')) is bool:
             record['command_final'] = True
         self.update(record, stage, detail, error_kind=error.get('kind')
-                    if isinstance(error, dict) and control.get('outcome') == 'rejected' else None)
+                    if isinstance(error, dict) and control.get('outcome') == 'rejected' else None,
+                    error_outcome=control.get('outcome'))
         if before != tuple(record.get(key) for key in fields):
             self.touch(record)  # exact-revision Clear previews include command-only reporting changes
 
@@ -417,7 +421,6 @@ class SendQueue:
                            'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
             mode = None if command else {'start': 'Prompt', 'boundary': 'Steer', 'settle': 'Queue', 'admit': 'Admit'}.get(record['mode'])
             args = {'resource': rid, 'delivery': delivery}
-            delivered = stage in ('inserted', 'read', 'completed')
             actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}] if self.editable(record) else []
             if self.retryable(record):
                 # Most important action first (relay-105 follow-up c): narrow clients show only the
@@ -431,59 +434,31 @@ class SendQueue:
             preview = plain(record['text']).replace('\n', ' ')[:300]
             if no_change:
                 preview = '/compact'
-            elif command and stage == 'rejected':
-                reason = plain(record.get('error') or 'Pi reported that the command failed.').replace('\n', ' ')
-                preview = '/' + command + ': ' + reason[:100] + ('… — next: review Details.' if len(reason) > 100 else '')
-            elif command and stage == 'unknown':
-                preview = ('/' + command + ': no answer from Pi yet — next: check the conversation; do not resend' if record.get('reporting_deadline') else
-                           '/' + command + ' not confirmed — next: check Pi before trying again.')
+            elif command and stage in ('rejected', 'unknown'):
+                preview = '/' + command + ': ' + send_words(record, 'Pi')['summary']
             elif not command and record['mode'] == 'settle':
                 preview = 'Queue · ' + preview  # Show the native mode without widening State at narrow widths.
             style = ('dim' if no_change else 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
-            detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
-                      {'type': 'text', 'style': 'dim', 'wrap': True,
-                       'text': 'Delivered; waiting for the conversation to show it.' if delivered else
-                               'Edit opens this locally held message.' if stage == 'choosing' else
-                               'Edit opens this row; sending again may duplicate an earlier attempt.' if self.editable(record) else
-                               'Already being sent; waiting for delivery evidence.'}]
+            wording = send_words(record, 'Pi' if command else 'The agent')
+            technical = wording['technical']
+            if when(record.get('created_ms')):
+                technical.append({'type': 'text', 'style': 'dim', 'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
+            detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': wording['summary']},
+                      {'text': 'Technical details', 'expanded': False, 'children': technical}]
             if mode:
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'Send option: ' +
                                ('Queue (when work finishes)' if record['mode'] == 'settle' else mode)})
-            if stage in ('admitted', 'accepted'):
-                detail.append({'type': 'text', 'style': 'dim', 'text': 'Accepted by agent; not yet seen in conversation.'})
             if not command and stage == 'queued' and record['mode'] == 'settle':
                 detail.append({'type': 'text', 'style': 'dim', 'wrap': True,
                                'text': 'Queued in the agent for after its current work. This row cannot move it to Steer or send it again.'})
-            if stage == 'unknown':
-                detail.append({'type': 'text', 'style': 'dim', 'text': 'The message may have arrived. It was not automatically sent again.'})
-            if record.get('error'):
-                detail.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': record['error']})
-            if when(record.get('created_ms')):
-                detail.append({'type': 'text', 'style': 'dim', 'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
             if choices:
                 detail.append({'type': 'chips', 'text': 'Send option', 'chips': choices})
             if actions:
                 detail.append({'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
             if command:
-                words = ('Pi was still starting. Nothing was sent. Send again.' if stage == 'rejected' and record.get('error_kind') == 'starting' else
-                         'Pi reported: ' + record['error'] + '. Nothing new to compact.' if no_change else
-                         'Pi compacted the conversation.' if command == 'compact' and stage == 'handled' else
-                         'Pi reported command completion.' if stage == 'handled' else
-                         'Compaction finished; waiting for Pi’s result.' if stage == 'running' and record.get('command_phase') == 'finishing' else
-                         'Pi is compacting the conversation.' if command == 'compact' and stage == 'running' else
-                         'Pi is running the command.' if stage == 'running' else
-                         'Pi reported command failure.' if stage == 'rejected' else
-                         'Pi has not reported its result yet. It may still be running. Check the conversation; do not resend.' if stage == 'unknown' and record.get('reporting_deadline') else
-                         'It may have run. It was not repeated automatically. Check Pi before trying again.' if stage == 'unknown' else
-                         'Requested from Pi; waiting for it to start or report its result.')
-                command_details = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': words}]
-                if record.get('error') and not no_change:
-                    command_details.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': record['error']})
-                if when(record.get('created_ms')):
-                    command_details.append({'type': 'text', 'style': 'dim', 'text': 'Requested at ' + when(record['created_ms']) + ' (local time).'})
-                detail = [{'text': 'Details', 'expanded': False, 'children': command_details}]
+                detail = [{'text': 'Details', 'expanded': False, 'children': detail}]
             if earlier:
                 detail = [{'text': 'Details', 'expanded': False, 'children': [
                     {'type': 'text', 'style': 'dim', 'text': 'May also appear above'},

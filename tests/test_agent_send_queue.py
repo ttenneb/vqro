@@ -91,8 +91,9 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'rejected')
         self.assertIn('private summarizer failure', record.get('error', ''))
         self.assertEqual(len(self.queue()), 1)
-        self.assertIn('private summarizer failure', self.queue()[0]['text'])
-        self.assertIn('— next:', self.queue()[0]['text'])
+        self.assertNotIn('private summarizer failure', self.queue()[0]['text'])
+        self.assertIn('See Details.', self.queue()[0]['text'])
+        self.assertIn('private summarizer failure', str(self.queue()[0]['children']))
         self.assertEqual(self.agents.send_queue.status_rows('r2'), [], 'the result row is the only settled notice')
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
         self.assertEqual(record['stage'], 'rejected', 'late progress cannot erase a native command failure')
@@ -139,7 +140,7 @@ class SendQueueTests(unittest.TestCase):
             outcome='unknown', error={'message': 'Native connection failed before result'})}))
         self.assertEqual(record['stage'], 'unknown')
         self.assertIn('not confirmed', self.queue()[0]['text'])
-        self.assertIn('— next: check Pi', self.queue()[0]['text'])
+        self.assertIn('Check the conversation; do not resend.', self.queue()[0]['text'])
         self.assertNotIn('Compacted', self.queue()[0]['text'])
 
     def test_relay126_previously_running_command_becomes_unconfirmed_after_stream_loss(self):
@@ -151,7 +152,7 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'unknown')
         row = self.agents.send_queue.rows('r2', [])[0]
         self.assertNotIn('Compacting', row['text'])
-        self.assertIn('— next: check Pi', row['text'])
+        self.assertIn('Check the conversation; do not resend.', row['text'])
         self.agents.send_queue.reconcile(self.resource, entities, True)
         self.assertEqual(record['stage'], 'running', 'a fresh current stream may restore its native witness')
 
@@ -181,7 +182,8 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(row['style'], 'dim')
         self.assertEqual(row['columns'][1], '/compact', 'No change already conveys the result at forty columns')
         self.assertNotIn('nothing new', row['text'])
-        self.assertIn('Pi reported: Already compacted. Nothing new to compact.', str(row['children']))
+        self.assertIn('Nothing new to compact.', str(row['children']))
+        self.assertIn('Already compacted', str(row['children']))
         self.assertNotIn('— next:', row['text'])
         self.assertEqual(row['actions'], [])
 
@@ -191,7 +193,8 @@ class SendQueueTests(unittest.TestCase):
             outcome='unknown', reporting_deadline=True, error={'message': 'No answer from Pi yet.'})}))
         row = self.queue()[0]
         self.assertEqual(record['stage'], 'unknown')
-        self.assertIn('/compact: no answer from Pi yet — next: check the conversation; do not resend', row['text'])
+        self.assertIn('Pi has not confirmed the result. It may still be running.', row['text'])
+        self.assertIn('Check the conversation; do not resend.', row['text'])
         self.assertNotIn('Compacting', row['text'])
         self.assertEqual(row['actions'], [], 'a timed-out report must not offer resend')
         self.assertEqual(len(self.queue()), 1)

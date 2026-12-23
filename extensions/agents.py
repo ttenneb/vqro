@@ -22,6 +22,7 @@ from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
+from agent_wording import COMMAND_HELP, delivery_words, send_words
 from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
@@ -104,8 +105,6 @@ def tier1_facts(value):
     return facts
 MODE_ORDER = ("start", "boundary", "settle", "admit", "preempt")
 MODE_SHORT = {"start": "Prompt", "boundary": "Steer", "settle": "Queue", "admit": "Admit", "preempt": "Interrupt and send"}
-RECEIPT_TEXT = {"admitted": "admitted; where it landed is unknown", "queued": "held by the runtime",
-                "inserted": "in the conversation", "handled": "handled without a model turn"}
 
 
 def data(resource):
@@ -167,11 +166,8 @@ def mode_evidence(mode, descriptor, stage=None):
 
 
 def mode_label(mode, descriptor):
-    """Friendly AND canonical vocabulary with the exact declared trigger/idle policy (no runtime guesses)."""
-    evidence = mode_evidence(mode, descriptor)
-    value = lambda key: label(str(evidence[key]), 40) if evidence[key] is not None else "unknown"
-    return (f"{evidence['label']} ({mode}) · trigger={value('trigger')} · idle={value('idle')}"
-            + (" · busy=" + value("busy") if evidence["busy"] is not None else ""))
+    """Human label only; delivery_words also retains the exact declared policy for disclosure."""
+    return delivery_words(mode, descriptor)['summary']
 
 
 def busy(resource):
@@ -320,7 +316,7 @@ PANE_KEYS = {
 # The message box starts at one line and grows with the draft up to this many lines (mockup: about a third of the pane),
 # then scrolls; clients that can't grow draw it at this height.
 COMPOSER_ROWS = 8
-COMPOSER_COMMAND_HELP = "/exact-name invokes a command (idle auto/start only)"
+COMPOSER_COMMAND_HELP = COMMAND_HELP
 COMPOSER_AUTO_HELP = "Auto: start when idle; Queue after work when busy. Without native Queue, hold locally and choose inline. Steer sends new input; it cannot move a queued message."
 # Public Pi TUI registry, inspected for these exact versions; UI guidance only.
 # Source/artifact citations: docs/research/pi-terminal-commands.md.
@@ -2620,7 +2616,7 @@ class Agents:
         # Core/provider outcome=rejected is explicit no-effect evidence; a kind or sent=False alone is not.
         proven = data.get('outcome') == 'rejected'
         self.send_queue.update(record, 'rejected' if proven else 'unknown', str(error),
-                               error_kind=error.kind if proven else None)
+                               error_kind=error.kind if proven else None, error_outcome=data.get('outcome'))
         error.data = {**data, 'delivery': record['delivery'], 'queue_entry': record['delivery']}
 
     def _send_mode(self, r, mode, text, timing):
@@ -2662,8 +2658,6 @@ class Agents:
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None
         stage = receipt.get("stage") if isinstance(receipt, dict) else None
-        detail = RECEIPT_TEXT.get(stage, "acceptance is not settlement: watch agent status" if outcome == "accepted" else
-                                  "no runtime acknowledgement" if outcome == "dispatched" else "")
         evidence = mode_evidence(mode, self.modes(r)[mode], stage)
         with timing.held(self.lock):
             self.send_queue.note_outcome(queued, outcome)
@@ -2673,9 +2667,7 @@ class Agents:
         notification = None
         with timing.stage("notify"):
             if notify:
-                notification = self.optional_notice(label(mode_label(mode, self.modes(r)[mode])+": "+outcome
-                                      +"; receipt="+(str(stage) if stage is not None else "unknown")
-                                      +("; "+detail if detail else ""), 600),
+                notification = self.optional_notice(send_words(queued, r.get('name') or 'The agent')['summary'],
                                 "ok" if outcome in ("accepted", "observed") else "warn")
                 if notification:
                     with timing.held(self.lock):
@@ -2691,19 +2683,18 @@ class Agents:
         if not modes:
             raise VqroError("this agent declares no delivery modes; nothing sent", "unsupported")
         target = "agents-send-"+rid
-        items = [{"type": "text", "text": "The agent is busy. Choose how this message joins its work:" if busy(r)
-                  else "Choose how to deliver this message:"}]
+        items = [{"type": "text", "text": "Choose when the agent should read this message:"}]
         for mode, descriptor in modes.items():
             row = {"text": mode_label(mode, descriptor), "command": "agents.send",
                    "args": {"resource": rid, "mode": mode, "caps_rev": caps(r).get("rev")}}
             if mode == "admit":
-                row["description"] = "weaker: the runtime decides when it reads it"
+                row["description"] = "The agent decides when to read it."
             if text is None:
                 row["input"] = "Message"
             else:
                 row["args"]["text"] = text
             if mode == "start" and busy(r) and descriptor.get("busy") == "reject":
-                row["description"] = "the agent is busy: the runtime will refuse this"
+                row["description"] = "This needs the agent to be ready; it will not wait."
             items.append(row)
         self.publish(target, selected_panel({"title": "Send to "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"],
                                   "items": items}))
@@ -2786,8 +2777,9 @@ class Agents:
                                 'rejected' if result.get('outcome') == 'rejected' else
                                 'admitted' if result.get('outcome') in ('accepted', 'observed') else 'dispatched')
                         if operation_ok:
-                            self.send_queue.update(record, stage, (result.get('error') or {}).get('message'),
-                                                   error_kind=(result.get('error') or {}).get('kind'))
+                            failure = result.get('error') or {}
+                            self.send_queue.update(record, stage, failure.get('message'),
+                                                   error_kind=failure.get('kind'), error_outcome=result.get('outcome'))
             except VqroError as error:
                 with self.lock:
                     if ((error.data or {}).get('composer_refusal') is True
@@ -2798,7 +2790,9 @@ class Agents:
                     if (error.data or {}).get('delivery') != record['delivery']:
                         self.send_queue.update(record, 'unknown' if error.kind in
                                                ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension', 'starting')
-                                               else 'rejected', str(error))
+                                               else 'rejected', str(error),
+                                               error_kind=error.kind if (error.data or {}).get('outcome') == 'rejected' else None,
+                                               error_outcome=(error.data or {}).get('outcome'))
                 if record['stage'] == 'rejected':
                     with self.lock:
                         self.publish_panel(r)
@@ -2830,7 +2824,7 @@ class Agents:
         if 'choice_caps_rev' not in record or record['choice_caps_rev'] != value:
             record['choice_caps_rev'] = value
             self.send_queue.touch(record)
-        items = [{'text': 'Choose how this queued message joins the agent’s work:'}]
+        items = [{'text': 'Choose when the agent should read this message:'}]
         items += [{'text': mode_label(mode, descriptor), 'command': 'agents.send_choose',
                    'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode,
                             'caps_rev': record['choice_caps_rev']}}
@@ -2925,8 +2919,8 @@ class Agents:
                     commands = sum(record.get('command') is not None and record['stage'] == 'unknown' for record in records)
                     noun = ('command' if risk == 1 else 'commands') if commands == risk else 'entries'
                     title = f'{risk} {noun} may still finish in ' + ('Pi' if name == 'Pi' else 'the agent') + ' — clear anyway?'
-                    body = ('This only clears reports from vqro’s list, not native work. It may still finish; '
-                            'a late result is retained in history and is never automatically resent.')
+                    body = ("This removes reports from vqro's list; it does not stop the work. It may still finish. "
+                            'A later result stays in history. Nothing is sent again automatically.')
                 self.publish(target, selected_panel({'title': title, 'items': [
                     {'text': 'Cancel', 'command': 'agents.queue_dismiss', 'args': dict(apply, value=False)},
                     {'type': 'text', 'wrap': True, 'text': body},

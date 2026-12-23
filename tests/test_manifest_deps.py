@@ -63,6 +63,7 @@ class ManifestDepsLint(unittest.TestCase):
         with patch.object(check_manifest_deps, 'EXT', str(root / 'extensions')):
             mapped = check_manifest_deps.checkout_inputs()
         self.assertEqual(mapped['agent_send_queue.py'], str(root / 'extensions/agent_send_queue.py'))
+        self.assertEqual(mapped['agent_wording.py'], str(root / 'extensions/agent_wording.py'))
         manifest_path = root / 'extensions/manifests/agents.json'
         self.assertEqual(mapped['manifests/agents.json'], str(manifest_path))
         manifest = json.loads(manifest_path.read_text())

@@ -1,0 +1,134 @@
+"""Plain presentation alongside exact diagnostics; never delivery policy or authority.
+
+The dictionaries returned here are extension-local, not protocol fields. Callers put
+technical rows behind a collapsed disclosure, and keep the original result for scripts.
+"""
+import time
+
+from vqro_display import label, plain
+
+MODE_NAMES = {'start': 'Prompt', 'boundary': 'Steer', 'settle': 'Queue',
+              'admit': 'Admit', 'preempt': 'Interrupt and send'}
+COMMAND_HELP = 'Use /command-name to run an agent command when it is ready, with Auto or Prompt selected.'
+RECEIPT_TEXT = {'admitted': 'admitted; where it landed is unknown', 'queued': 'held by the runtime',
+                'inserted': 'in the conversation', 'handled': 'handled without a model turn'}
+
+
+def text_row(text):
+    return {'type': 'text', 'style': 'dim', 'wrap': True, 'text': text}
+
+
+def delivery_words(mode, descriptor):
+    """Explain only declared boundaries; unfamiliar declarations keep their exact diagnostics."""
+    name = MODE_NAMES.get(mode, label(str(mode), 40))
+    value = lambda key: label(str(descriptor[key]), 40) if descriptor.get(key) is not None else 'unknown'
+    technical = f'{name} ({label(str(mode), 40)}) · trigger={value("point")} · idle={value("idle")}'
+    if descriptor.get('busy') is not None:
+        technical += ' · busy=' + value('busy')
+    if mode == 'start':
+        summary = 'Prompt: starts new work when ready.'
+        if descriptor.get('busy') == 'reject':
+            summary += ' This will not wait if the agent is working or readiness is unknown.'
+    elif mode in ('boundary', 'settle'):
+        point = descriptor.get('point')
+        if mode == 'boundary' and point == 'after_tool_calls':
+            summary = 'Steer: joins the current work after tool calls finish.'
+        elif mode == 'settle' and point == 'would_stop':
+            summary = 'Queue: waits until the agent is about to finish its current work.'
+        elif mode == 'settle' and point == 'settled':
+            summary = 'Queue: waits until the current work finishes.'
+        else:
+            summary = name + ': the agent has not reported when it will read this.'
+        summary += ' ' + {'start': 'Starts new work when ready.',
+                          'reject': 'Not sent when the agent is idle.',
+                          'park': 'If idle, waits for later work to start.'}.get(
+                              descriptor.get('idle'), 'The agent has not reported what happens when idle.')
+    elif mode == 'admit':
+        summary = 'Let the agent choose when to read this.'
+    elif mode == 'preempt':
+        summary = 'Stop current work, then send.'
+    else:
+        summary = 'The agent has not reported when it will read this.'
+    return {'summary': summary, 'technical': [text_row(technical)]}
+
+
+def usage_words(usage, now_ms=None):
+    """Age is as of this render, not a timer or an indication of current activity."""
+    if not isinstance(usage, dict) or not usage:
+        return None
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    stamp = usage.get('at_ms')
+    observed, summary = 'unknown (age unknown)', 'Usage update time not reported.'
+    if type(stamp) is int and 0 <= stamp <= now:
+        try:
+            absolute = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(stamp / 1000))
+            seconds = (now - stamp) // 1000
+            observed = f'{absolute} ({seconds}s ago at render)'
+            age = ('just now' if seconds < 60 else f'{seconds // 60} min ago' if seconds < 3600 else
+                   f'{seconds // 3600} hr ago' if seconds < 86400 else f'{seconds // 86400} days ago')
+            summary = f'Usage updated {age}.'
+        except (OverflowError, ValueError, OSError):
+            pass
+    source = usage.get('source')
+    source = label(plain(source), 256) if isinstance(source, str) and source else 'unknown'
+    technical = f'Usage last observed {observed} · source {source}; may update after the turn. Usage is not an activity indicator.'
+    return {'summary': summary, 'technical': [text_row(technical)]}
+
+
+def send_words(record, name='The agent'):
+    """A known rejection is not uncertainty; native command failure is not proof of no effect."""
+    name = label(plain(str(name)), 120)
+    stage = record.get('stage')
+    error = record.get('error')
+    error = plain(error)[:300] if isinstance(error, str) else ''
+    kind, outcome = record.get('error_kind'), record.get('error_outcome')
+    technical = [text_row(error)] if error else []
+    receipt = RECEIPT_TEXT.get(stage)
+    if receipt:
+        technical.append(text_row(receipt))
+    elif record.get('native_outcome') == 'accepted':
+        technical.append(text_row('acceptance is not settlement: watch agent status'))
+    elif record.get('native_outcome') == 'dispatched':
+        technical.append(text_row('no runtime acknowledgement'))
+    fields = ('stage', 'native_outcome', 'error_kind', 'error_outcome', 'command', 'command_phase', 'reporting_deadline')
+    technical.append(text_row('; '.join(key + '=' + label(str(record[key]), 128)
+                                       for key in fields if record.get(key) is not None)))
+    command = record.get('command')
+    if command:
+        if stage == 'rejected' and kind == 'starting':
+            summary = name + ' was still starting. Nothing was sent. Send again.'
+        elif command == 'compact' and stage == 'rejected' and error in ('Already compacted', 'Nothing to compact (session too small)'):
+            summary = 'Nothing new to compact.'
+        elif stage == 'handled':
+            summary = name + (' compacted the conversation.' if command == 'compact' else ' finished the command.')
+        elif stage == 'running':
+            summary = ('Waiting for ' + name + ' to confirm the result.' if record.get('command_phase') == 'finishing' else
+                       name + (' is compacting the conversation.' if command == 'compact' else ' is running the command.'))
+        elif stage == 'unknown':
+            summary = name + ' has not confirmed the result. It may still be running. Check the conversation; do not resend.'
+        elif stage == 'rejected':
+            summary = name + ' reported that the command failed. See Details.'
+        else:
+            summary = 'Waiting for ' + name + ' to start or report the result.'
+    elif stage in ('admitted', 'accepted') or (stage in ('unknown', 'rejected') and record.get('native_outcome') in ('accepted', 'observed')):
+        summary = 'Accepted by agent; not yet seen in conversation.'
+    elif stage == 'unknown':
+        summary = 'Delivery could not be confirmed. It may already have arrived.'
+    elif stage == 'rejected':
+        # Exact diagnostics, not arbitrary substring matches. `busy` alone also covers unknown readiness.
+        summary = ({'endpoint is not evidenced idle': name + ' did not confirm it was ready, so it was not sent.',
+                    'native configuration change is unresolved': "The agent's settings were still changing, so it was not sent.",
+                    'mode not in current capabilities': "The agent's send options changed. Choose again.",
+                    'target session changed; nothing sent': "The agent's session changed, so it was not sent."}.get(error)
+                   or 'The agent could not accept this message. See Details.')
+    else:
+        summary = {'queued': "Waiting in the agent's queue.",
+                   'inserted': 'Delivered; waiting for the conversation to show it.',
+                   'read': 'Delivered; waiting for the conversation to show it.',
+                   'completed': 'Delivered; waiting for the conversation to show it.',
+                   'handled': 'Handled as a command.', 'supplied': 'Provided as context.',
+                   'choosing': 'Choose a send option.', 'cancelled': 'Cancelled before sending.',
+                   'recorded': 'Waiting to send.',
+                   'dispatched': 'Sent for delivery; the agent has not confirmed receipt.'}.get(
+                       stage, 'Delivery could not be confirmed. It may already have arrived.')
+    return {'summary': summary, 'technical': technical, 'kind': kind, 'outcome': outcome}

@@ -106,8 +106,9 @@
   use `agents.send`, which never promotes slash text to commands. No new core/client primitive is involved.
   A supported command keeps one reporting row: requested is not completion; Pi's native compaction start
   shows **Compacting…**, its end shows **Finishing…**, and its actual response settles the same row as
-  **Compacted** or **Failed** with the native reason; a next step points to Details only when there is more
-  to explain there. Details stay collapsed and use command-specific wording, without Edit. Pi's exact
+  **Compacted** or **Failed** with a plain result; a failure points to Details for the exact native reason.
+  Details stay collapsed and use command-specific wording, without Edit. Raw command/phase/outcome fields
+  and reasons remain under **Technical details**; plain summaries never turn uncertain delivery into “not sent”. Pi's exact
   already-compacted/nothing-to-compact reasons display dim **No change**, not an error or a retry prompt;
   the actual native failure is preserved. A stream gap invalidates old in-progress reporting.
   Unconfirmed transport
@@ -120,6 +121,12 @@
   settled history retains them. **Failed**, **No answer**, and **Not confirmed** stay until explicitly cleared and
   are never silently pruned to admit more commands. Cleared final reports may be pruned with bounded history;
   cleared unsettled commands keep their late-result correlation. The Action column appears only when a visible row has actions.
+- Delivery descriptions use plain words for declared boundaries, not protocol field names. An unreported or
+  unfamiliar boundary stays unknown rather than being guessed. Usage shows its sample age in plain words;
+  its exact timestamp/source remain in collapsed **Technical details**, and usage never determines activity.
+  `agent_wording.py` supplies separate plain summaries and diagnostic rows for menu builders; public result,
+  receipt and `delivery_evidence` fields remain unchanged for scripts. Send history is bounded to 32 entries /
+  256 KiB; restarting clears that live history, never automatically resending unresolved messages.
 - Prefix `P` (Shift-p) opens Agent settings for the agent in the focused pane (`binding/agents.config`, same `when`).
 - Prefix `p` prompts the agent in the focused pane (`binding/agents.prompt`, `when: {"resource_kind": "agent"}`): on any other pane the key does nothing and says so, before asking for text. A keymap profile's `p` still wins when selected.
 - Prompt-like actions use input. Answer opens a pending-request picker: confirm/select choices, input/editor text, explicit cancellation. Editor uses existing single-line input, not a new multiline editor.

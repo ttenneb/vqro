@@ -186,6 +186,10 @@
       "destination": "agent_work.py"
     },
     {
+      "source": "extensions/agent_wording.py",
+      "destination": "agent_wording.py"
+    },
+    {
       "source": "extensions/agents.py",
       "destination": "agents.py"
     },
