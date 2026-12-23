@@ -2716,6 +2716,7 @@ class Agents:
     def compose_record(self, args, r, record, _timing=None):
         with self.send_timing.trace(args, inherited=_timing) as timing:
             timing.delivery = record['delivery']
+            choice_revision = None
             try:
                 result = self._compose(args, timing)
                 receipt = (result.get('data') or {}).get('receipt') or {}
@@ -2726,8 +2727,9 @@ class Agents:
                         self.send_queue.note_outcome(record, outcome)
                     if result.get('client', {}).get('popup'):
                         self.send_queue.update(record, 'choosing')
-                        # Existing chooser is rewritten to settle this same entry, not create an untracked send.
+                        # Existing chooser settles this same entry, not an untracked send.
                         self.queue_mode_picker(r, record)
+                        choice_revision = record['revision']
                     else:
                         operation_ok = not operation or self.send_queue.set_operation(record, operation)
                         immediate = record.get('command') and not operation and result.get('outcome') == 'observed'
@@ -2762,10 +2764,17 @@ class Agents:
             except Exception as error:
                 # A final UI write can expire after native admission, just like a notice.
                 publication = {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
-            # Per-delivery outcome lives only in the shared row, never a sticky client toast/footer.
-            return {'delivery': record['delivery'], 'outcome': 'recorded',
-                    **({'publication': publication} if publication else {}),
-                    **({'client': result['client']} if 'client' in result else {})}
+            # An inline action can consume/cancel/edit the choice between the first publication and
+            # this reply. Bind its popup hint to exactly the revision that requested it, not merely
+            # the resource's reusable chooser view. Check and construct the reply under the same lock.
+            with self.lock:
+                if choice_revision is not None and (self.send_queue.records.get(record['delivery']) is not record
+                        or record['stage'] != 'choosing' or record['revision'] != choice_revision):
+                    result.pop('client', None)
+                # Per-delivery outcome lives only in the shared row, never a sticky client toast/footer.
+                return {'delivery': record['delivery'], 'outcome': 'recorded',
+                        **({'publication': publication} if publication else {}),
+                        **({'client': result['client']} if 'client' in result else {})}
 
     def queue_mode_picker(self, r, record):
         revision = caps(r).get('rev')
@@ -3119,15 +3128,21 @@ class Agents:
             return self.choose_mode(r, text if isinstance(text, str) and text.strip() else None)
         if not isinstance(text, str) or not text.strip():
             raise VqroError("message must not be empty", "invalid")
-        if mode == "auto":  # the composer's default: start when evidenced idle, else ask (the agreed prefix-p rule)
-            if busy(r) or "start" not in self.modes(r):
+        if mode == "auto":
+            mode = self.auto_mode(r)
+            if mode is None:
                 return self.choose_mode(r, text)
-            mode = "start"
         if "caps_rev" in args and args["caps_rev"] != caps(r).get("rev"):
             # Chosen from a popup whose declaration has changed: show the current choice, never rebind consent.
             self.choose_mode(r, text)
             raise VqroError("this agent's delivery modes changed since they were shown; choose again. Nothing sent.", "stale")
         return self.send_mode(r, mode, text, _timing=timing)
+
+    def auto_mode(self, resource):
+        """Auto's extension policy: evidenced idle starts; otherwise request an explicit choice."""
+        if not busy(resource) and 'start' in self.modes(resource):
+            return 'start'
+        return None
 
     def report_status(self, args):
         """agents.status {terminal, app, state, seq, facts?}: a tier-1 plugin's report for its own terminal.
