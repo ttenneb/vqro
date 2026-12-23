@@ -8,14 +8,18 @@ from agent_notice_repair import binding,pin,host_identity,continuous,receipt_mat
 
 
 @contextlib.contextmanager
-def submission_guard(manager,record,origin):
-    """Existing SDK physical-write guard, never held for an RPC receipt wait."""
+def submission_guard(manager,record,origin,request='relation'):
+    """Valid at submission + coordinator current-cut validation, not through commit.
+
+    Loss after send may precede receiver processing; same-pin revival can still
+    record a relation. This guard never spans receipt waiting or cancels effects.
+    """
     with manager.changed,manager.ext.cache_lock:
         host = origin['spawn']['host']['id']
         retained = manager.records.get(host) or manager.completed.get(host)
         if retained is not record or retained.get('notice_origin') is not origin or not continuous(manager,record,origin):
-            raise VqroError('Original continuity changed before submission; no request written.','unavailable',
-                           data={'outcome':'rejected','sent':False,'phase':'notice_repair_submission'})
+            raise VqroError('Original continuity changed before '+request+' submission; this request was not written.','unavailable',
+                           data={'outcome':'rejected','sent':False,'phase':'notice_repair_submission','request':request})
         yield
 
 
@@ -96,13 +100,19 @@ def repair(manager, args):
         status = ext.invoke('agent-notices.status',{'agent':origin['child']['id']})
         detail = (status.get('agents') or {}).get(origin['child']['id']) if isinstance(status,dict) else None
         if not isinstance(detail,dict): refuse('Current notice status is unavailable')
+        with manager.changed:
+            if not continuous(manager,record,origin):
+                refuse('Continuity changed after status read; inspect the observed relation, no baseline attempted')
         if detail.get('state')=='off': refuse('Notice preference is Off','no_grant')
         if detail.get('state')!='armed':
             with manager.changed:
                 if origin['repair']['baseline_attempted']:
                     refuse('Baseline attempt is unconfirmed; inspect current status rather than rebaseline again')
                 origin['repair']['baseline_attempted'] = True
-            detail = ext.invoke('agent-notices.setup',{'resource':origin['child']['id']})
+            writer = getattr(ext.vqro,'guarded_call',None)
+            if not callable(writer): refuse('Guarded baseline submission is unavailable','unsupported')
+            detail = writer('command.invoke',{'name':'agent-notices.setup','args':{'resource':origin['child']['id']}},
+                            lambda:submission_guard(manager,record,origin,'baseline'))
         return {'state':'repaired' if detail.get('state')=='armed' else 'unconfirmed','host':host,
                 'agent':origin['child']['id'],'parent':copy.deepcopy(origin['parent']),'recipient':'original_parent',
                 'receipt':receipt,'notices':dict(detail,parent=origin['parent']['id'],recipient='original_parent'),

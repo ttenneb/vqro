@@ -87,6 +87,7 @@ class CoreBirthStamp(unittest.TestCase):
             with mock.patch.object(client,'_send',side_effect=suspended),self.assertRaises(VqroError) as error:
                 app.repair_launch_notices({'host':launched['host']})
             self.assertIs(error.exception.data['sent'],False)
+            self.assertEqual(error.exception.data['outcome'],'rejected')
             self.assertEqual(fired,[True]); self.assertFalse(writes); self.assertFalse(client.waiting)
             self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
         finally: client.file.close()
@@ -166,6 +167,16 @@ class CoreBirthStamp(unittest.TestCase):
         self.assertEqual(error.exception.data['request'],'baseline')
         self.assertIsNotNone(error.exception.data['result']['receipt'])
         self.assertTrue(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+
+    def test_documented_authority_is_submission_not_continuous_commit(self):
+        from pathlib import Path
+        repo = Path(__file__).resolve().parents[1]
+        for relative in ('docs/spec/core-protocol.md','extensions/agent-notices.md'):
+            text = (repo/relative).read_text()
+            self.assertIn("valid at submission + the coordinator's current-cut validation",text)
+            self.assertIn('same-pin revival',text)
+            self.assertIn('rejected-before-effects',text)
+            self.assertTrue('not continuous through commit' in text or 'not continuity through commit' in text)
 
     def test_stamp_is_not_a_late_reverse_or_other_identity_exception(self):
         for case,rid in [(case,'r1') for case in ('wrong','identity','generation','host','epoch','unavailable','repeat','late')]+[('healthy','r13'),('healthy','r2')]:
