@@ -2142,8 +2142,17 @@ popup behavior is unchanged.
   a current row hidden entirely by a filter has no neutral band or implicit activation target. Following never
   expands ancestors or clears filters; explicit reveal actions retain their existing behavior. Panels without
   `current_when` keep their independent selection. The marker remains useful while navigating and is not the
-  selection band. The plain text client uses the same reserved `* ` marker without colour; older clients may
-  retain independent selection while still marking current. This is client-local state (`current: true` in
+  selection band. A collapsed row may additionally declare `current_when: {"layout": name,
+  "layouts": [descendant_name, ...]}` when its descendants are not published. The generic Rust window matcher
+  ORs the optional layout-name list with the row's own `layout`; a collapsed parent's `*` then also means
+  “you are inside it.” Unknown members and non-string list elements are ignored. Older clients ignore
+  `layouts` and retain the own-layout mark. The sidebar publishes at most ten distinct descendant layout names
+  on collapsed places (the normal listed-worktree limit), in published order, excluding the parent's own name.
+  Names past that cap are not represented: no current band is inferred from labels or paths, and following does
+  not expand the place; explicit expansion restores the individual declarations. Open places keep only their
+  own condition and the children's specific marks. The plain text client uses the same reserved `* ` marker
+  without colour; older clients may retain independent selection while still marking current.
+  This is client-local state (`current: true` in
   client models), not published state or a badge. Clients without the feature ignore it (`current_when` in
   `requires` if a panel depends on it).
 

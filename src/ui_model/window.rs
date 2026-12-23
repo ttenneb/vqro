@@ -112,7 +112,9 @@ pub fn reply_layout(command: &str, reply: &Value) -> Option<String> {
 pub fn mark_current(v: &mut Value, layout: Option<&str>) {
     fn rows(items: Option<&mut Value>, layout: Option<&str>) {
         for row in items.and_then(Value::as_array_mut).into_iter().flatten() {
-            if layout.is_some() && row["current_when"]["layout"].as_str() == layout {
+            let when = &row["current_when"];
+            if layout.is_some() && (when["layout"].as_str() == layout
+                || when["layouts"].as_array().is_some_and(|names| names.iter().any(|name| name.as_str() == layout))) {
                 row["current"] = json!(true);
             }
             rows(row.get_mut("children"), layout);
@@ -122,5 +124,45 @@ pub fn mark_current(v: &mut Value, layout: Option<&str>) {
     rows(v.get_mut("toolbar"), layout);
     for page in v.get_mut("pages").and_then(Value::as_array_mut).into_iter().flatten() {
         rows(page.get_mut("items"), layout);
+    }
+}
+
+#[cfg(test)]
+mod relay124_layouts_tests {
+    use super::*;
+
+    #[test]
+    fn relay124_layouts_aliases_or_with_the_legacy_own_layout() {
+        for (shown, expected) in [(Some("root"), true), (Some("child"), true), (Some("other"), false), (None, false)] {
+            let mut value = json!({"items":[{"text":"Group","style":"bold",
+                "current_when":{"layout":"root","layouts":["child"]}}]});
+            mark_current(&mut value, shown);
+            assert_eq!(value["items"][0]["current"] == true, expected, "window {shown:?}");
+            assert_eq!(value["items"][0]["style"], "bold");
+            assert_eq!(value["items"][0]["current_when"]["layout"], "root");
+        }
+    }
+
+    #[test]
+    fn relay124_layouts_unknown_members_do_not_break_the_own_layout_control() {
+        for extra in [Value::Null, json!("not-an-array"), json!({"future":true}), json!([null,17,false])] {
+            for (shown, expected) in [("root", true), ("other", false)] {
+                let mut value = json!({"items":[{"current_when":{"layout":"root","layouts":extra}}]});
+                mark_current(&mut value, Some(shown));
+                assert_eq!(value["items"][0]["current"] == true, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn relay124_layouts_condition_uses_the_same_recursive_window_projection() {
+        let condition = json!({"layout":"root","layouts":[null,17,"child"]});
+        let mut value = json!({"items":[{"children":[{"current_when":condition.clone()}]}],
+            "toolbar":[{"current_when":condition.clone()}],
+            "pages":[{"items":[{"current_when":condition}]}]});
+        mark_current(&mut value, Some("child"));
+        assert_eq!(value["items"][0]["children"][0]["current"], true);
+        assert_eq!(value["toolbar"][0]["current"], true);
+        assert_eq!(value["pages"][0]["items"][0]["current"], true);
     }
 }

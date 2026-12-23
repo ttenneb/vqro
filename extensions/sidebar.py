@@ -621,6 +621,28 @@ def open_places(places):
     return ((set(recent_places) | expanded_places) - collapsed_places) & known
 
 
+def descendant_layouts(row):
+    """Bound a lazy parent's membership to the normal listed-worktree limit, in published order.
+
+    Beyond this cap the client makes no current claim until explicit expansion restores the child rows.
+    The open tree is never modified, and the parent's legacy own-layout condition remains separate.
+    """
+    def names(rows):
+        for child in rows:
+            name = child.get("current_when", {}).get("layout")
+            if isinstance(name, str) and name:
+                yield name
+            yield from names(child.get("children", []))
+    seen, result = {row.get("current_when", {}).get("layout")}, []
+    for name in names(row.get("children", [])):
+        if name not in seen:
+            seen.add(name)
+            result.append(name)
+            if len(result) >= WORKTREES_DEFAULT["limit"]:
+                break
+    return result
+
+
 def collapse(places, closed, large=False):
     """Places in `closed` become one row (badges keep their roll-up): a lazy row (feature `lazy_children`) whose ▸
     asks for its contents (`sidebar.place`). Clients without the feature ignore those fields and show a plain row
@@ -635,6 +657,9 @@ def collapse(places, closed, large=False):
             continue
         # Small on purpose (hundreds of them at scale): its full menu comes back once it is open.
         kept = {k: v for k, v in row.items() if k not in ("children", "expanded", "menu", "_level")}
+        aliases = descendant_layouts(row)
+        if aliases:
+            kept["current_when"] = dict(row.get("current_when", {}), layouts=aliases)
         kept["menu"] = [{"label": "Expand here", "command": "sidebar.expand", "args": {"id": row["id"]}}]
         out.append(dict(kept, has_children=True, expanded=False, on_toggle=toggle, _level=row.get("_level")))
     return out

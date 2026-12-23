@@ -292,7 +292,7 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
 /// shown lines.
 fn current_gutter(item: &Value) -> u16 {
-    if item["current_when"]["layout"].is_string() { 2 } else { 0 }
+    if item["current_when"]["layout"].is_string() || item["current_when"]["layouts"].is_array() { 2 } else { 0 }
 }
 
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
@@ -2644,6 +2644,19 @@ mod tests {
         assert!(!status.contains("working"));
         let wide = paint(json!("status"), 80);
         assert!(wide.find("ended").unwrap() < wide.find("working").unwrap(), "declared order remains intact");
+    }
+
+    #[test]
+    fn relay124_layouts_only_condition_reserves_the_current_marker_gutter() {
+        let mut value = json!({"items":[{"id":"group","text":"Group",
+            "current_when":{"layouts":["child"]}}]});
+        crate::ui_model::window::mark_current(&mut value, Some("child"));
+        let area = Rect::new(0, 0, 24, 4);
+        let mut buffer = Buffer::empty(area);
+        render(&mut buffer, area, &Arc::new(value), &mut State::default(), false,
+            &Palette::default(), &Icons::new(None, false), None);
+        assert_eq!(buffer[(0, 0)].symbol(), "*");
+        assert_eq!(buffer[(3, 0)].symbol(), "G", "the marker is outside the label");
     }
 
     #[test]
