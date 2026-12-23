@@ -54,19 +54,20 @@ class ModelNotices(unittest.TestCase):
         app.initialize_request_route = mock.Mock(return_value={'confirmed':False,'state':'unconfirmed'})
         return core,app
 
-    def test_both_fields_and_warnings_survive_partial_and_cached_finish(self):
+    def test_both_result_families_survive_partial_and_cached_finish(self):
         core,app = self.launched()
         answer = app.new({'model':'p/m','account':'normal','notify_parent':True})
         self.assertEqual(answer['launch_selection'],{'runtime':'chosen','source':'provider','provider':'p'})
         self.assertFalse(answer['setup_confirmed'])
         self.assertEqual(answer['finish_notice']['state'],'armed')
         self.assertTrue(answer['finish_notice']['required'])
-        self.assertIn('chosen',answer['notice'])
-        self.assertIn('setup',answer['notice'].lower())
+        self.assertEqual(answer['state'],'partial')
+        self.assertFalse(answer['request_route']['confirmed'])
         again = core._agent_launches.finish({'host':answer['host']})
         self.assertEqual(again['launch_selection'],answer['launch_selection'])
         self.assertEqual(again['finish_notice'],answer['finish_notice'])
-        self.assertIn('chosen',again['notice'])
+        self.assertEqual(again['state'],'partial')
+        self.assertFalse(again['setup_confirmed'])
         self.assertEqual(sum(name=='resource.spawn' for name,_ in core.calls),1)
 
     def test_observed_error_retains_both_fields_as_archived(self):
