@@ -14,7 +14,7 @@ ABILITY = 'ability/vqro.command-interaction@1'
 
 
 class CommandInteraction(unittest.TestCase):
-    def peer(self, abilities=(ABILITY,)):
+    def peer(self, abilities=(ABILITY,), command_result=None):
         peer = Vqro.__new__(Vqro)
         peer.lock, peer.send_lock = threading.Lock(), threading.Lock()
         peer.waiting, peer.next = {}, 1
@@ -23,9 +23,8 @@ class CommandInteraction(unittest.TestCase):
         def send(msg):
             sent.append(msg)
             if msg.get('method'):
-                slot = peer.waiting[msg['id']]
-                slot[1] = {'result': {'provides': list(abilities)} if msg['method'] == 'hello' else {}}
-                slot[0].set()
+                result = {'provides': list(abilities)} if msg['method'] == 'hello' else (command_result if command_result is not None else {})
+                peer._line({'id': msg['id'], 'result': result}, 0)
         peer._send = send
         peer.call('hello', {})
         sent.clear()
@@ -54,6 +53,49 @@ class CommandInteraction(unittest.TestCase):
         self.assertEqual(len(invokes), 2)
         self.assertTrue(all(call['params']['interaction'] == 'script' for call in invokes))
         self.assertEqual(peer._command_context.interaction, 'outer')
+
+    def test_old_core_popup_is_refused_on_raw_extension_and_inherited_sdk_returns(self):
+        result = {'receipt': 'existing-effect', 'client': {'popup': {'view': 'legacy-choice'}}}
+        for route in ('raw', 'extension', 'nested', 'nested-interactive'):
+            with self.subTest(route=route):
+                peer, sent = self.peer((), command_result=result)
+                ext = Extension.__new__(Extension)
+                ext.info, ext.vqro = {}, peer
+                params = {'name': 'legacy', 'interaction': 'script'}
+                if route.startswith('nested'):
+                    peer._command_context.interaction = 'script'
+                    params = {'name': 'legacy'}
+                    if route == 'nested-interactive':
+                        params['interaction'] = 'interactive'
+                with self.assertRaises(VqroError) as raised:
+                    if route == 'extension':
+                        ext.invoke('legacy', interaction='script')
+                    else:
+                        peer.call('command.invoke', params)
+                self.assertEqual(raised.exception.kind, 'unsupported')
+                self.assertEqual(raised.exception.data, {'outcome': 'indeterminate', 'result': result,
+                    'next': {'text': 'inspect the original delivery; do not resend.'}})
+                self.assertEqual(len(sent), 1, 'no fallback or replay')
+                self.assertEqual(sent[0]['params']['interaction'], 'script')
+                self.assertEqual(peer.waiting, {})
+        peer, sent = self.peer((), command_result=result)
+        self.assertEqual(peer.call('command.invoke', {'name': 'legacy'}), result)
+
+    def test_outbound_script_result_hook_cannot_open_popup_and_success_is_unchanged(self):
+        for popup in ({'view': 'legacy-choice'}, {}, False, '', None):
+            with self.subTest(popup=popup):
+                result = {'receipt': 'existing-effect', 'client': {'popup': popup}}
+                peer, sent = self.peer((), command_result=result)
+                observed = []
+                if popup is None:
+                    self.assertEqual(peer.call('command.invoke', {'name': 'legacy', 'interaction': 'script'}, observed.append), result)
+                    self.assertEqual(observed, [result])
+                else:
+                    with self.assertRaises(VqroError) as raised:
+                        peer.call('command.invoke', {'name': 'legacy', 'interaction': 'script'}, observed.append)
+                    self.assertEqual(raised.exception.data['result'], result)
+                    self.assertEqual(observed, [])
+                self.assertEqual(len(sent), 1)
 
     def test_popup_after_dispatch_is_unknown_not_rejected(self):
         peer, sent = self.peer()

@@ -45,6 +45,20 @@ def __getattr__(name):
     return Emitter
 
 
+def _popup_request(result):
+    return (isinstance(result, dict) and isinstance(result.get('client'), dict)
+            and 'popup' in result['client'] and result['client']['popup'] is not None)
+
+
+def _script_result(result, interaction):
+    """A chooser request is not a CLI answer; earlier handler effects remain unknown."""
+    if interaction == 'script' and _popup_request(result):
+        raise VqroError('handler returned a popup in script interaction; effects unknown', 'unsupported',
+                        data={'outcome': 'indeterminate', 'result': result,
+                              'next': {'text': 'inspect the original delivery; do not resend.'}})
+    return result
+
+
 def _watch_lifetime():
     """Managed stdin is a lifetime pipe, never extension input or the RPC wire."""
     try:
@@ -395,6 +409,10 @@ class Vqro:
         if layout and method == "command.invoke" and isinstance(params, dict) and isinstance(params.get("args", {}), dict) \
                 and "context" not in (params.get("args") or {}):
             params = dict(params, args=dict(params.get("args") or {}, context={"layout": layout}))
+        script = method == 'command.invoke' and isinstance(params, dict) and params.get('interaction') == 'script'
+        if script and on_result is not None:
+            # A legacy core's popup must not escape through a reader-thread result hook either.
+            on_result = lambda result, observer=on_result: None if _popup_request(result) else observer(result)
         remaining = self._budget_remaining()
         if self._budget_deadline() is not None and method in DEADLINE_METHODS and isinstance(params, dict):
             requested = params.get('deadline_ms', 30000)
@@ -428,7 +446,7 @@ class Vqro:
                 data = error.get("data")
                 kind = data.get("kind") if isinstance(data, dict) else None
                 raise VqroError(error.get("message"), kind, data=data, wire_error=error)
-            result = msg.get("result")
+            result = _script_result(msg.get("result"), 'script' if script else None)
             if method == "hello" and getattr(self, "_observation_only", False):
                 if not observation_verified(result):
                     raise VqroError("core did not verify pane observation binding; no fallback authentication", "unsupported")
@@ -639,10 +657,7 @@ class Vqro:
         context.layout = ctx.get("layout") if isinstance(ctx, dict) and isinstance(ctx.get("layout"), str) else None
         try:
             try:
-                result = self.handler(msg["method"], msg.get("params") or {})
-                if context.interaction == 'script' and isinstance(result, dict) and isinstance(result.get('client'), dict) and result['client'].get('popup'):
-                    raise VqroError('handler returned a popup in script interaction; effects unknown', 'unsupported',
-                                    data={'outcome': 'indeterminate', 'result': result, 'next': {'text': 'inspect the original delivery; do not resend.'}})
+                result = _script_result(self.handler(msg["method"], msg.get("params") or {}), context.interaction)
                 if "id" in msg:
                     reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
                     # Preserve result serialization/size fallback, before I/O.

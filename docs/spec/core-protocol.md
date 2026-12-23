@@ -1650,7 +1650,10 @@ cooperative callback control, not a sandbox: detached work does not inherit call
 The Python SDK forwards the core callback control through nested `command.invoke` calls, exposes
 `Extension.script_mode()` (never inferred from args), and permits an explicit
 `Extension.invoke(name,args,interaction="script")`. Neither path gates dispatch on a core ability or a
-handler declaration. Older cores may ignore script context; successful registration does not prove support. `Extension.refuse(message,
+handler declaration. Older cores may ignore script context; successful registration does not prove support.
+Outbound script calls still refuse returned popup requests, including explicit `Extension.invoke`, raw SDK
+calls, inherited nested calls and reader-thread result hooks; interactive calls retain the original result.
+`Extension.refuse(message,
 next_text,argv=...,kind=...,**details)` is for **proven pre-effect refusals only** and returns ordinary
 `VqroError.data` with `kind`, `outcome:"rejected"`, and `next:{text,argv?}`; `argv` is a literal string array,
 not shell source. Effects already dispatched retain their original classification/receipts. An unexpected
