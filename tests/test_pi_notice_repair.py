@@ -40,7 +40,6 @@ class RepairCore(LaunchCore):
         # and receipt run AFTER guard release, just like the actual SDK writer.
         if self.before_guard: self.before_guard()
         with guard(): self.guarded_writes.append((method,copy.deepcopy(params)))
-        self.assert_guard_released = True
         return self.invoke(params['name'],params['args'])
     def invoke(self,name,args=None,**kwargs):
         if name=='agent-notices.prepare':

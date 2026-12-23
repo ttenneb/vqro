@@ -50,6 +50,39 @@ def reservation_baseline(ext, prepared):
     except (AttributeError,KeyError,TypeError,ValueError): return None
 
 
+def birth_stamp(origin, history, current):
+    """Core::record_spawn's ONE terminal None -> managed principal stamp.
+
+    Only pre-reply live facts of this exact returned terminal can normalize.
+    Every other fact must be identical; the raw journal is never rewritten.
+    """
+    principal = origin.get('birth_principal')
+    host = origin['spawn']['host']['id']
+    rows = [(serial,row['resource']) for serial,row in history if row.get('resource',{}).get('id')==host]
+    if not isinstance(principal,str) or principal in ('','undeclared','owner-unset'):
+        return [row for _,row in history]  # no exception without an actual known Core stamp
+    canonical = next((fact for _,fact in rows if fact['principal']==principal),current.get(host))
+    if canonical is None: return [row for _,row in history]
+    if canonical['kind']!='terminal' or canonical['principal']!=principal: return False
+    normalized = []; known = False; unstamped = False; stamp_in_birth = False
+    for serial,fact in rows:
+        if any(value!=canonical[key] for key,value in fact.items() if key!='principal'): return False
+        if fact['principal'] is None:
+            if known or serial>origin['birth_cut']: return False
+            unstamped = True
+        elif fact['principal']==principal:
+            known = True
+            stamp_in_birth |= serial<=origin['birth_cut']
+        else: return False
+    if unstamped and not stamp_in_birth: return False
+    for _,row in history:
+        fact = row.get('resource')
+        if fact is not None and fact['id']==host and fact['principal'] is None:
+            row = {'resource':dict(fact,principal=principal)}
+        normalized.append(row)
+    return normalized
+
+
 def prove(manager, origin):
     """True=complete proof; None=not-yet-observed birth; False=permanent break.
 
@@ -58,9 +91,12 @@ def prove(manager, origin):
     a removal before the first positive child observation cannot be forgotten.
     """
     if origin['ticket_serial']<manager.notice_observation_floor: return False
-    history = [row for serial,row in manager.notice_observations if serial>origin['ticket_serial']]
+    raw_history = [(serial,row) for serial,row in manager.notice_observations if serial>origin['ticket_serial']]
     resources = manager.ext.resources
     host = origin['spawn']['host']['id']
+    host_current = {host:resource_observation(resources.get(host)).get('resource')}
+    history = birth_stamp(origin,raw_history,host_current)
+    if history is False: return False
     events = [row['resource'] for row in history if 'resource' in row]
     candidates = {fact['id'] for fact in events if fact['kind']=='agent' and fact['host']==host}
     candidates.update(rid for rid,row in resources.items() if row.get('kind')=='agent' and row.get('host')==host)

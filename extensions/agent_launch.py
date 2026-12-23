@@ -284,6 +284,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             if before_spawn is not None:
                 before_spawn()  # after placement/observation handoffs; no effect retry
             result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
+            with launches.changed:
+                notice_birth_cut = launches.serial  # end of this observed spawn-reply birth step
         if not isinstance(result, dict) or not isinstance(result.get('resource'), dict) or not isinstance(result['resource'].get('id'), str):
             raise VqroError('Launch result is unconfirmed; do not blindly retry.', 'indeterminate')
     except Exception:
@@ -494,6 +496,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
 
     record = launches.add(result['resource'], complete, failure, ticket=ticket, deadline=deadline, outcome=result['outcome'])
     record['expected_agents'] = expected_agents
+    record['notice_birth_cut'] = notice_birth_cut
     # Trusted launcher-authored display facts, not execution or authority inputs.
     record['launch_context'] = copy.deepcopy(launch_context or {})
     record['launch_label'] = launch_label

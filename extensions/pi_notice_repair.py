@@ -1,9 +1,22 @@
 """Explicit Pi-only repair command; shared origin capture never invokes this path."""
 import copy
+import contextlib
 import json
 import uuid
 from vqro_ext import VqroError
 from agent_notice_repair import binding,pin,host_identity,continuous,receipt_matches,refuse
+
+
+@contextlib.contextmanager
+def submission_guard(manager,record,origin):
+    """Existing SDK physical-write guard, never held for an RPC receipt wait."""
+    with manager.changed,manager.ext.cache_lock:
+        host = origin['spawn']['host']['id']
+        retained = manager.records.get(host) or manager.completed.get(host)
+        if retained is not record or retained.get('notice_origin') is not origin or not continuous(manager,record,origin):
+            raise VqroError('Original continuity changed before submission; no request written.','unavailable',
+                           data={'outcome':'rejected','sent':False,'phase':'notice_repair_submission'})
+        yield
 
 
 def repair(manager, args):
@@ -63,7 +76,10 @@ def repair(manager, args):
                 proof = {key:copy.deepcopy(origin[key]) for key in ('core_epoch','manager','original_principal',
                     'original_initiator','spawn','parent','parent_pin','child','child_pin','registration')}
             try:
-                registered = ext.invoke('coordination.notice.repair',{'op':op,'origin':proof})
+                writer = getattr(ext.vqro,'guarded_call',None)
+                if not callable(writer): refuse('Guarded submission is unavailable','unsupported')
+                registered = writer('command.invoke',{'name':'coordination.notice.repair','args':{'op':op,'origin':proof}},
+                                    lambda:submission_guard(manager,record,origin))
             except VqroError as error:
                 from agent_notices_setup import effect_unknown
                 origin['repair']['outcome'] = 'unknown' if effect_unknown(error) else 'rejected'
@@ -74,6 +90,9 @@ def repair(manager, args):
             if not isinstance(receipt,str): refuse('Protected repair receipt is unavailable')
             origin['repair'].update(outcome='observed',receipt=receipt)
         evidence.update(receipt=receipt,state='relation_observed')
+        with manager.changed:
+            if not continuous(manager,record,origin):
+                refuse('Continuity changed after submission; inspect the observed receipt, no baseline attempted')
         status = ext.invoke('agent-notices.status',{'agent':origin['child']['id']})
         detail = (status.get('agents') or {}).get(origin['child']['id']) if isinstance(status,dict) else None
         if not isinstance(detail,dict): refuse('Current notice status is unavailable')

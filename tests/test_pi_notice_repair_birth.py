@@ -1,9 +1,12 @@
 """Core::record_spawn birth publication order, never generic principal mutation."""
 import copy
+import io
+import json
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import pi
-from vqro_ext import VqroError
+from vqro_ext import Vqro,VqroError
 from test_pi_notice_repair import RepairCore
 from test_pi_notice_repair_continuity import protected_policy,sdk_event
 from coordination_launch_notices import RECEIPTS
@@ -66,6 +69,69 @@ class CoreBirthStamp(unittest.TestCase):
         self.assertEqual(fired,[True])
         self.assertFalse(core.guarded_writes)
         self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+
+    def test_actual_sdk_writer_rechecks_after_suspension_before_guard(self):
+        core,app,launched = self.start(); service = protected_policy(core); writes = []; fired = []
+        class Socket:
+            def makefile(self,*args,**kwargs): return io.BytesIO()
+            def sendall(self,wire): writes.append(wire)
+        with mock.patch('vqro_ext.connect_endpoint',return_value=Socket()),mock.patch('vqro_ext.threading.Thread.start'):
+            client = Vqro('private-unused',None)
+        send = client._send
+        def suspended(message,**kwargs):
+            fired.append(True); parent = copy.deepcopy(core.resources['r3'])
+            sdk_event(core,'resource.removed',{'id':'r3'}); sdk_event(core,'resource',parent)
+            return send(message,**kwargs)
+        core.guarded_call = client.guarded_call
+        try:
+            with mock.patch.object(client,'_send',side_effect=suspended),self.assertRaises(VqroError) as error:
+                app.repair_launch_notices({'host':launched['host']})
+            self.assertIs(error.exception.data['sent'],False)
+            self.assertEqual(fired,[True]); self.assertFalse(writes); self.assertFalse(client.waiting)
+            self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+        finally: client.file.close()
+
+    def test_actual_sdk_guard_covers_write_but_not_receipt_wait(self):
+        core,app,launched = self.start(); service = protected_policy(core); manager = core._agent_launches; writes = []
+        class Socket:
+            def makefile(self,*args,**kwargs): return io.BytesIO()
+            def sendall(self,wire):
+                self_test.assertTrue(manager.changed._is_owned())
+                self_test.assertTrue(core.cache_lock._is_owned())
+                writes.append(json.loads(wire))
+        self_test = self
+        with mock.patch('vqro_ext.connect_endpoint',return_value=Socket()),mock.patch('vqro_ext.threading.Thread.start'):
+            client = Vqro('private-unused',None)
+        core.guarded_call = client.guarded_call
+        def reply(_timeout):
+            self.assertFalse(manager.changed._is_owned()); self.assertFalse(core.cache_lock._is_owned())
+            request = writes[-1]; args = request['params']
+            self.assertEqual(args['name'],'coordination.notice.repair')
+            result = core.invoke(args['name'],args['args'])
+            next(iter(client.waiting.values()))[1] = {'result':result}
+            return True
+        event = SimpleNamespace(is_set=lambda:False,wait=reply)
+        try:
+            with mock.patch('vqro_ext.threading.Event',return_value=event):
+                result = app.repair_launch_notices({'host':launched['host']})
+            self.assertEqual(result['state'],'repaired'); self.assertEqual(len(writes),1)
+            self.assertEqual(service.engine.launch_notices.get(result['receipt'])['launcher']['agent']['id'],'r3')
+        finally: client.file.close()
+
+    def test_after_write_loss_reports_known_relation_without_baseline(self):
+        core,app,launched = self.start(); service = protected_policy(core); invoke = core.invoke
+        def receipt_after_loss(name,args=None,**kwargs):
+            if name=='coordination.notice.repair':
+                parent = copy.deepcopy(core.resources['r3'])
+                sdk_event(core,'resource.removed',{'id':'r3'}); sdk_event(core,'resource',parent)
+            return invoke(name,args,**kwargs)
+        core.invoke = receipt_after_loss
+        with self.assertRaises(VqroError) as error: app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(error.exception.data['outcome'],'observed')
+        self.assertEqual(len(core.guarded_writes),1)
+        receipt = error.exception.data['result']['receipt']
+        self.assertEqual(service.engine.launch_notices.get(receipt)['launcher']['agent']['id'],'r3')
+        self.assertFalse(error.exception.data['result']['repair']['baseline_attempted'])
 
     def test_stamp_is_not_a_late_reverse_or_other_identity_exception(self):
         for case,rid in [(case,'r1') for case in ('wrong','identity','generation','host','epoch','unavailable','repeat','late')]+[('healthy','r13'),('healthy','r2')]:
