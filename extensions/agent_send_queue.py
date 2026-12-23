@@ -379,7 +379,7 @@ class SendQueue:
                 actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
             preview = plain(record['text']).replace('\n', ' ')[:300]
             if no_change:
-                preview = '/compact: nothing new to compact'
+                preview = '/compact'
             elif command and stage == 'rejected':
                 reason = plain(record.get('error') or 'Pi reported that the command failed.').replace('\n', ' ')
                 preview = '/' + command + ': ' + reason[:100] + ('… — next: review Details.' if len(reason) > 100 else '')

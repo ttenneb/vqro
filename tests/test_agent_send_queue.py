@@ -156,7 +156,9 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'rejected', 'the actual native failure is not rewritten as success')
         self.assertEqual(row['columns'][0], 'No change')
         self.assertEqual(row['style'], 'dim')
-        self.assertIn('/compact: nothing new to compact', row['text'])
+        self.assertEqual(row['columns'][1], '/compact', 'No change already conveys the result at forty columns')
+        self.assertNotIn('nothing new', row['text'])
+        self.assertIn('Pi reported: Already compacted. Nothing new to compact.', str(row['children']))
         self.assertNotIn('— next:', row['text'])
         self.assertEqual(row['actions'], [])
 
