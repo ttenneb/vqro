@@ -1,8 +1,9 @@
-"""Relay-96: native activity belongs to its row, with independently authored styles."""
+"""Relay-133: one bottom Working row; phase labels keep stable palette styles."""
 import copy
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions')]
 import agent_transcript as t
@@ -26,18 +27,23 @@ class NativeActivity(unittest.TestCase):
 
     def rows(self, mode='summary', presentation=False, **kwargs):
         entities = {key: (1, value) for key, value in self.values.items()}
-        rows = t.rows(entities, self.names, view=t.view_settings({'thinking': mode, 'tools': mode}),
+        return t.rows(entities, self.names, view=t.view_settings({'thinking': mode, 'tools': mode}),
                       presentation=presentation, **kwargs)
-        self.assertFalse(any(row.get('id', '').startswith('working:') for row in rows))
-        return rows
 
-    def active(self, rows, expected):
+    def active(self, rows, boundary='u'):
         spinning = [row for row in rows if row.get('spinner')]
-        self.assertEqual([row['id'] for row in spinning], [expected] if expected else [])
-        if expected:
-            self.assertEqual(spinning[0]['style'], 'plain')
-            self.assertFalse(spinning[0].get('essential'))
-            self.assertNotEqual(spinning[0].get('compact'), 'omit')
+        expected = ['working:' + boundary] if boundary else []
+        self.assertEqual([row['id'] for row in spinning], expected)
+        if boundary:
+            working = spinning[0]
+            self.assertIs(rows[-1], working, 'only the final output row owns general activity')
+            self.assertEqual(working['text'], 'Working')
+            self.assertEqual(working['style'], 'dim')
+            self.assertFalse(working.get('essential'), 'activity is never required input safety context')
+            self.assertNotIn('pin', working, 'preserve the approved selectable, unpinned tail')
+        for row in rows:
+            if not row.get('id', '').startswith('working:'):
+                self.assertFalse(row.get('spinner'), 'phase/agent/message headings never own activity')
         return spinning[0] if spinning else None
 
     def test_idle_and_finished_native_rows_are_dim(self):
@@ -59,26 +65,35 @@ class NativeActivity(unittest.TestCase):
                 with self.subTest(mode=mode, presentation=presentation):
                     self.setUp()
                     self.values['message', 'thought']['final'] = False
-                    thinking = 'thinking:thought' if mode == 'summary' else 'th:thought'
-                    tool = 'g:done' if mode == 'summary' else 't:running'
-                    self.active(self.rows(mode, presentation), thinking)
+                    self.active(self.rows(mode, presentation))
                     self.values['message', 'thought']['final'] = True
                     self.values['tool', 'running'] = {'position': 3, 'title': 'bash', 'status': 'running'}
-                    rows = self.rows(mode, presentation)
-                    self.active(rows, tool)
-                    self.assertEqual(next(row for row in rows if row.get('id') == thinking)['style'], 'dim')
+                    self.active(self.rows(mode, presentation))
                     self.values['tool', 'running']['status'] = 'completed'
                     self.values['message', 'reply'] = {'position': 4, 'role': 'assistant', 'final': False,
                                                       'content': text('Partial reply')}
                     rows = self.rows(mode, presentation)
-                    header = self.active(rows, 'turn:u')
-                    self.assertIn('Writing', header['text'])
-                    self.assertEqual(next(row for row in rows if row.get('id') == tool)['style'], 'dim')
+                    self.active(rows)
+                    self.assertNotIn('Writing', next(row for row in rows if row.get('id') == 'turn:u')['text'])
                     # Runtime completion wins over a stale nonfinal item.
                     self.resource['data']['agent']['state'] = 'idle'
+                    self.active(self.rows(mode, presentation), None)
+
+    def test_phase_label_palette_is_independent_of_activity_publications(self):
+        for mode, ids in [('summary', ['thinking:thought', 'g:done']), ('show', ['th:thought', 't:done'])]:
+            for presentation in (False, True):
+                self.setUp()
+                self.values['message', 'thought']['final'] = False
+                styles = []
+                for state in ('running', 'idle', 'running'):
+                    self.resource['data']['agent']['state'] = state
                     rows = self.rows(mode, presentation)
-                    self.active(rows, None)
-                    self.assertNotIn('Writing', json.dumps(rows))
+                    self.active(rows, 'u' if state == 'running' else None)
+                    styles.append([(row.get('style'), row.get('column_styles'))
+                                   for identity in ids for row in rows if row.get('id') == identity])
+                self.assertEqual(len(styles[0]), 2)
+                self.assertEqual(styles[0], styles[1])
+                self.assertEqual(styles[1], styles[2])
 
     def test_waiting_is_static_and_only_reported_waits_are_named(self):
         self.resource['data']['agent']['state'] = 'requires_action'
@@ -97,13 +112,11 @@ class NativeActivity(unittest.TestCase):
         self.active(self.rows(), None)
         self.assertIn('Waiting', json.dumps(self.rows()))
 
-    def test_running_before_first_output_and_hidden_phase_keep_turn_signal(self):
+    def test_running_before_first_output_and_hidden_phase_keep_bottom_signal(self):
         self.values = {('message', 'u'): self.values['message', 'u']}
-        row = self.active(self.rows(), 'turn:u')
-        self.assertNotIn('Writing', row['text'])
-        self.assertNotIn('Thinking', row['text'])
+        self.active(self.rows())
         self.values['message', 'thought'] = {'position': 1, 'role': 'thought', 'final': False, 'content': text('Reason')}
-        self.active(self.rows('hide'), 'turn:u')
+        self.active(self.rows('hide'))
         self.resource['data']['agent']['incomplete'] = ['state']
         self.active(self.rows(), None)
 
@@ -111,60 +124,75 @@ class NativeActivity(unittest.TestCase):
         self.values['message', 'thought']['final'] = False
         self.values['message', 'u2'] = {'position': 3, 'role': 'user', 'content': text('again')}
         self.values['tool', 'new'] = {'position': 4, 'title': 'read', 'status': 'running'}
-        rows = self.rows()
-        self.active(rows, 'g:new')
-        self.assertEqual(next(row for row in rows if row.get('id') == 'thinking:thought')['style'], 'dim')
+        self.active(self.rows(), 'u2')
         self.active(self.rows(turn_active=False), None)
         self.resource['data']['agent']['state'] = 'requires_action'
-        self.active(self.rows(turn_active=True), 'g:new')
+        self.active(self.rows(turn_active=True), 'u2')
         self.assertNotIn('Waiting', json.dumps(self.rows(turn_active=True)))
 
-    def test_activity_survives_bounded_large_turn_without_an_extra_row(self):
+    def test_working_tail_exact_bytes_are_reserved_before_fitting(self):
+        for presentation in (False, True):
+            with self.subTest(presentation=presentation):
+                with patch.object(t, 'budget_row', wraps=t.budget_row) as bounded:
+                    rows = self.rows(presentation=presentation)
+                working = self.active(rows)
+                tail_bytes = len(json.dumps([working], ensure_ascii=False).encode()) + 2
+                expected = t.BUDGET - 1024 - len(json.dumps([]).encode()) - tail_bytes
+                budgets = [call.args[1] for call in bounded.call_args_list
+                           if set(call.args[0]) == {'children'}]
+                self.assertTrue(budgets)
+                self.assertTrue(all(value == expected for value in budgets))
+                self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.BUDGET)
+                if presentation:
+                    self.assertEqual(working['group'], 'agent-output')
+                    self.assertEqual(working['compact'], 'omit')
+
+    def test_bottom_activity_survives_bounded_large_turn(self):
         for index in range(40):
             self.values['message', f'large{index}'] = {'position': index + 10, 'role': 'assistant',
                                                       'final': True, 'content': text('x' * 20000)}
         self.values['message', 'tail'] = {'position': 100, 'role': 'assistant', 'final': False, 'content': text('Writing now')}
         rows = self.rows(presentation=True)
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.BUDGET)
-        self.active(rows, 'turn:u')
+        self.active(rows)
         t.enforce_presentation_contract(rows)
-        self.active(rows, 'turn:u')
+        self.active(rows)
 
-    def test_mixed_content_uses_the_last_observed_native_part(self):
+    def test_mixed_native_parts_never_move_activity_to_a_phase(self):
         thought = self.values['message', 'thought']
         thought['final'] = False
         thought['content'] += text('Partial reply')
-        self.assertIn('Writing', self.active(self.rows(), 'turn:u')['text'])
+        self.active(self.rows())
         thought['content'].append({'type': 'thought', 'text': 'More reasoning'})
-        self.active(self.rows(), 'thinking:thought')
+        self.active(self.rows())
 
-    def test_chunked_thinking_keeps_lazy_controls_and_phase_style(self):
+    def test_chunked_thinking_keeps_lazy_controls_and_stable_phase_style(self):
         from test_thinking_chunks import entities
         data = entities('Retained native reasoning ' * 1000)
         self.values = {key: record[1] for key, record in data.items()}
         self.values['message', 'm']['final'] = False
         for mode in ('summary', 'show'):
             rows = self.rows(mode, presentation=True)
-            row = self.active(rows, 'thinking:m' if mode == 'summary' else 'th:m')
+            self.active(rows, 'partial')
+            row = next(row for row in rows if row.get('id') == ('thinking:m' if mode == 'summary' else 'th:m'))
             t.enforce_presentation_contract(rows)
-            self.assertTrue(row['spinner'])
+            self.assertFalse(row.get('spinner'))
+            self.assertEqual(row['style'], 'dim')
             if mode == 'show':
                 self.assertEqual(row['on_toggle']['command'], 'agents.thinking_detail')
 
-    def test_completed_tool_does_not_invent_a_next_phase(self):
-        header = self.active(self.rows(), 'turn:u')
-        self.assertNotIn('Writing', header['text'])
+    def test_completed_tool_does_not_invent_a_phase(self):
+        self.active(self.rows())
         self.values['tool', 'done']['status'] = 'running'
         self.resource['data']['agent']['state'] = 'idle'
         self.active(self.rows(), None)
 
-    def test_later_completed_message_does_not_revive_old_nonfinal_thinking(self):
+    def test_later_completed_message_does_not_revive_a_phase_spinner(self):
         self.values['message', 'thought']['final'] = False
         self.values['message', 'finished'] = {'position': 3, 'role': 'assistant', 'final': True,
                                               'content': text('Finished this message')}
         rows = self.rows()
-        header = self.active(rows, 'turn:u')
-        self.assertNotIn('Writing', header['text'])
+        self.active(rows)
         self.assertEqual(next(row for row in rows if row.get('id') == 'thinking:thought')['style'], 'dim')
 
     def test_projection_does_not_mutate_native_entities(self):

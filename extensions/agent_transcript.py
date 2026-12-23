@@ -2007,7 +2007,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         for row in startup:
             if not row.get("essential"):
                 row["group"] = "agent-output"
-    # Reserve room for the existing coverage/earlier-conversation notices and separators.
+    # Reserve room for coverage/earlier-conversation notices and separators.
+    # The Working tail is reserved by its exact encoded size once the latest turn is known.
     budget = BUDGET - 1024 - len(json.dumps(status_items, ensure_ascii=False).encode()) - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
                 if kind == "receipt" and isinstance(v, dict) and isinstance(v.get("stage"), str)}
@@ -2029,7 +2030,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     waiting = any(kind == "request" and isinstance(value, dict) and value.get("status") == "pending"
                   for (kind, _), (_, value) in entities.items())
     blocks = []
-    active_header = None
+    working = None
 
     def ordinary_message(eid, value):
         if testing_state(value) is not None:
@@ -2093,7 +2094,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         return row
 
     def turn(items, boundary, latest=False):
-        nonlocal active_header
+        nonlocal working
         # A message's final flag ends that message, not the turn: tools/thinking may follow.
         # Native foreground state is authoritative; only older runtimes without it use status/final.
         resource = names.resources.get(names.agent, {})
@@ -2129,29 +2130,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
                    and content_rows(value.get("content"))]
         first_reply = replies[0] if replies else {}
-        # Native item state, in native timeline order, identifies the observed phase.
-        # A final message is not still thinking/writing just because its turn runs.
-        phase, current_id = None, None
-        messages = [eid for _, kind, eid, value in items if kind == "message" and value.get("role") in ("assistant", "thought")]
-        latest_message = messages[-1] if messages else None
-        if active:
-            for _, kind, eid, value in items:
-                if kind == "tool" and value.get("status") == "running":
-                    phase, current_id = "tools", eid
-                elif kind == "message" and eid == latest_message and value.get("final") is False:
-                    phase, current_id = None, eid
-                    if value.get("role") == "thought":
-                        phase = "thinking" if eid in thought_by_id else None
-                    else:
-                        for part in reversed(value.get("content") or []):
-                            if not isinstance(part, dict):
-                                continue
-                            if part.get("type") in THOUGHT_BLOCKS and eid in thought_by_id:
-                                phase = "thinking"
-                                break
-                            if part.get("type") == "text" and part.get("text"):
-                                phase = "writing"
-                                break
         started = False
 
         def flush_hidden():
@@ -2277,27 +2255,18 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         header = next((row for row in result if row.get("id") == "turn:" + boundary), None)
         if reported_wait and header is not None:
             header["text"] += " · Waiting"
-        # Finished history is dim independently of spinner support. Mark only the
-        # visible phase row: a folded summary, or the individual step in Show mode.
+        # Phase labels keep one palette style in active and finished publications.
+        # Activity belongs only to the separate Working tail, never these labels.
         for row in result:
             if row.get("id", "").startswith(("th:", "t:")):
                 row["style"] = "dim"
                 if "column_styles" in row:
                     row["column_styles"] = ["dim"] * len(row["column_styles"])
-        if active and header is not None:
-            if phase == "writing":
-                header["text"] += " · Writing"
-            target = header
-            if phase in ("thinking", "tools") and view[phase] != "hide":
-                identity = (("thinking:" + thoughts[0][0] if phase == "thinking" else "g:" + tools[0][0])
-                            if view[phase] == "summary" else ("th:" if phase == "thinking" else "t:") + current_id)
-                target = next((row for row in result if row.get("id") == identity), header)
-            target.update(spinner=True, style="plain")
-            target.pop("compact", None)  # activity has no omit variant, but is never required safety context
-            if "column_styles" in target:
-                target["column_styles"] = ["plain"] * len(target["column_styles"])
-            active_header = dict(header, spinner=True, style="plain")
-            active_header.pop("compact", None)
+        if active:
+            # One unpinned tail row: End/follow sees it; scrolling away hides it.
+            # Never required pre-submit context, and never moved onto a turn heading.
+            working = {"id": "working:" + boundary, "text": "Working", "style": "dim", "spinner": True,
+                       **({"compact": "omit", "group": "agent-output"} if presentation else {})}
         if result:
             blocks.append(result)
 
@@ -2317,6 +2286,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         rows_ = entity_rows(kind, eid, value, names.agent_name(names.agent))
         if rows_:
             blocks.append(rows_)
+    tail = [working] if working else []
+    budget -= len(json.dumps(tail, ensure_ascii=False).encode()) + 2 if tail else 0
     out, size, dropped = [], 0, 0
     for block in reversed(blocks):
         # A synthetic parent gives a whole block the same oldest/newest recursive
@@ -2353,18 +2324,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         shown.insert(0, dict(HISTORY_GAP))
     if pager is not None:
         pager.finish()
-    if active_header is not None and not any(row.get("spinner") for row in shown):
-        # Bounded history/paging may omit the native phase row. Keep the existing
-        # turn heading as the activity signal, never synthesize a Working row.
-        header = next((row for row in shown if row.get("id") == active_header["id"]), None)
-        if header is None:
-            shown.insert(0, active_header)  # fits the reserved coverage/header allowance
-        else:
-            header.update(spinner=True, style="plain")
-            header.pop("compact", None)
-    result = status_items + startup + shown
+    result = status_items + startup + shown + tail
     if presentation:
-        for row in shown:
+        for row in shown + tail:
             # Authored coverage/budget notices stay outside the fitted tail. Clients
             # never have to infer a disclosure's importance from its words.
             if not row.get("essential") and row.get("group") != COVERAGE_GROUP:

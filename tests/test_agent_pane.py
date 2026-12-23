@@ -174,7 +174,7 @@ class TranscriptRows(unittest.TestCase):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
         self.assertEqual(headers[0].split(" · ")[0], "Message from unknown sender", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
-        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi · Writing"], "thinking has no label of its own")
+        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi"], "activity never rewrites sender labels")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
@@ -244,8 +244,9 @@ class TranscriptRows(unittest.TestCase):
         self.assertTrue(any(r.get("id") == "m:u1" for r in self.rows(sent)),
                         "an empty message with a delivery receipt keeps its line, without a redundant suffix")
         self.assertIn("Pi", texts, "an active turn keeps one header, not an empty reply placeholder")
-        self.assertEqual(texts[-1], "Pi")
-        self.assertTrue(next(row for row in self.rows(empty) if row.get('id') == 'turn:partial')['spinner'])
+        self.assertEqual(texts[-1], "Working")
+        self.assertFalse(next(row for row in self.rows(empty) if row.get('id') == 'turn:partial').get('spinner'))
+        self.assertTrue(next(row for row in self.rows(empty) if row.get('id') == 'working:partial')['spinner'])
         self.assertFalse(any(r.get('id') == 'm:m1' for r in self.rows(empty)))
 
     def test_historical_extra_has_no_tag_or_different_brightness(self):
@@ -813,7 +814,7 @@ class AgentPane(unittest.TestCase):
         self.assertTrue(any(action['command'] == 'agents.refresh_history' for action in recovery['actions']))
         self.assertIn('Why is the build red?', shown)
 
-    def test_published_activity_is_on_existing_turn_before_pinned_controls(self):
+    def test_published_activity_is_bottom_only_before_pinned_controls(self):
         r = self.core.resources['r2']
         r['data']['agent'] = {'v': 0, 'lifecycle': 'live', 'state': 'running', 'epoch': 'e1'}
         values = dict(CONVERSATION)
@@ -822,8 +823,11 @@ class AgentPane(unittest.TestCase):
         panel = self.agents.panel(r)
         self.assertTrue(panel['follow'])
         conversation = [row for row in panel['items'] if row.get('pin') != 'bottom']
-        self.assertFalse(any(row.get('id', '').startswith('working:') for row in conversation))
-        self.assertEqual([row['id'] for row in all_rows(panel['items']) if row.get('spinner')], ['turn:m3'])
+        self.assertEqual([row['id'] for row in all_rows(panel['items']) if row.get('spinner')], ['working:m3'])
+        working = next(row for row in conversation if row.get('id') == 'working:m3')
+        self.assertFalse(working.get('essential'))
+        first_input = next(i for i, row in enumerate(panel['items']) if row.get('pin') == 'bottom')
+        self.assertLess(panel['items'].index(working), first_input)
         for state, request in [('idle', False), ('running', True)]:
             r['data']['agent']['state'] = state
             if request:
@@ -860,9 +864,11 @@ class AgentPane(unittest.TestCase):
                 active = [row for row in all_rows(panel['items']) if row.get('spinner')]
                 self.assertEqual(bool(active), expected)
                 if expected:
-                    self.assertEqual(active[0]['id'], 'turn:partial')
-                    self.assertIn('Writing', active[0]['text'])
-                    self.assertEqual(active[0]['style'], 'plain')
+                    self.assertEqual(active[0]['id'], 'working:partial')
+                    self.assertEqual(active[0]['text'], 'Working')
+                    self.assertEqual(active[0]['style'], 'dim')
+                    self.assertFalse(active[0].get('essential'))
+                    self.assertNotIn('pin', active[0])
                 if empty:
                     self.assertFalse(any(row.get('id', '').startswith('turn:') for row in panel['items']))
 

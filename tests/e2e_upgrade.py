@@ -213,6 +213,51 @@ def client_matrix(kind, mode):
             'check_prefix': f'opentui {mode}' if kind == 'opentui' else kind}
 
 
+def ansi_label_foregrounds(capture, label):
+    """Read tmux's emitted SGR foreground for each label cell; never guess a palette colour."""
+    foreground = ('default',)
+    intensity = set()
+    text, colours = [], []
+    for part in re.split(r'(\x1b\[[0-9;]*m)', capture):
+        if re.fullmatch(r'\x1b\[[0-9;]*m', part):
+            codes = [int(value or '0') for value in part[2:-1].split(';')]
+            index = 0
+            while index < len(codes):
+                code = codes[index]
+                if code == 0:
+                    foreground = ('default',)
+                    intensity.clear()
+                elif code == 39:
+                    foreground = ('default',)
+                elif code in (1, 2):
+                    intensity.add(code)
+                elif code == 22:
+                    intensity.clear()
+                elif 30 <= code <= 37 or 90 <= code <= 97:
+                    foreground = ('ansi', code)
+                elif code in (38, 48, 58):
+                    if index + 1 >= len(codes):
+                        raise AssertionError('incomplete captured SGR colour')
+                    mode = codes[index + 1]
+                    size = 1 if mode == 5 else 3 if mode == 2 else None
+                    if size is None or index + 2 + size > len(codes):
+                        raise AssertionError('unsupported/incomplete captured SGR colour')
+                    if code == 38:
+                        foreground = (mode, *codes[index + 2:index + 2 + size])
+                    index += 1 + size
+                index += 1
+        else:
+            if '\x1b' in part:
+                raise AssertionError('unexpected non-SGR escape in tmux capture')
+            text.extend(part)
+            colours.extend([(foreground, tuple(sorted(intensity)))] * len(part))
+    plain = ''.join(text)
+    if plain.count(label) != 1:
+        raise AssertionError(f'expected one {label!r} label in captured frame')
+    start = plain.index(label)
+    return colours[start:start + len(label)]
+
+
 class Upgrade:
     def __init__(self, args, root, evidence, tools):
         self.args, self.root, self.evidence, self.tools = args, root, evidence, tools
@@ -819,8 +864,71 @@ class Upgrade:
                     self.tmux('kill-server', check=False)
         self.rust_agent_beside_collection()
         self.rust_sidebar_drag()
+        self.rust_working_animation()
         # UI tab activation was deliberate test input, not a restart migration.
         self.apply([{'op': 'set', 'key': 'layout/' + name, 'value': layout} for name, layout in self.layouts.items()])
+
+    def rust_working_animation(self):
+        """relay-133: real Rust timer/full-redraw frames, one bottom glyph and stable label colour."""
+        name = 'upgrade-working-animation'
+        key = 'layout/' + name
+        saved = self.snapshot()['entries'].get(key)
+        panel = {'kind': 'panel', 'title': 'Animation proof', 'items': [
+            {'id': 'turn:u', 'type': 'message', 'title': 'Pi', 'body': '', 'style': 'agent'},
+            {'id': 'thinking:one', 'text': 'Thinking', 'style': 'dim'},
+            {'id': 'g:one', 'text': 'Tool Use', 'style': 'dim'},
+            {'id': 'working:u', 'text': 'Working', 'style': 'dim', 'spinner': True},
+            {'id': 'input', 'type': 'composer', 'text': 'Message', 'command': 'example.send', 'pin': 'bottom'}]}
+        self.harness = [self.tools['tmux'], '-S', str(self.root / 't-working'), '-f', '/dev/null']
+        frames = []
+        try:
+            self.call('view.publish', {'view': name, 'content': panel})
+            self.apply([{'op': 'set', 'key': key, 'value': {'view': name}}])
+            env = dict(self.env, VQRO_TUI_LAYOUT=name)
+            launch = '/usr/bin/env -i ' + shlex.join(
+                [f'{key}={value}' for key, value in env.items()] + [str(self.bin / 'vqro'), 'tui'])
+            self.tmux('new-session', '-d', '-s', 'upgrade', '-x', '72', '-y', '24', launch)
+            self.tmux('set-option', '-g', 'status', 'off')
+            previous = None
+            for frame in range(3):
+                if frame:
+                    self.call('view.publish', {'view': name, 'content': dict(panel, revision=frame)})
+                def changed_frame():
+                    plain = self.screen()
+                    lines = plain.splitlines()
+                    working = next(((y, line) for y, line in enumerate(lines) if 'Working' in line), None)
+                    if working is None or not all(label in plain for label in ('Thinking', 'Tool Use', 'Message')):
+                        return None
+                    y, line = working
+                    prefix = line[:line.index('Working')].rstrip()
+                    if not prefix or prefix[-1] == previous:
+                        return None
+                    return plain, prefix[-1], y
+                plain, glyph, working_y = wait(changed_frame, 8)
+                ansi = self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N').stdout
+                styles = {label: ansi_label_foregrounds(ansi, label) for label in ('Thinking', 'Tool Use')}
+                lines = plain.splitlines()
+                positions = {label: next(y for y, line in enumerate(lines) if label in line)
+                             for label in ('Pi', 'Thinking', 'Tool Use', 'Message')}
+                self.check(f'rust working frame{frame}: spinner only at bottom above input',
+                           plain.count(glyph) == 1 and
+                           max(positions[label] for label in ('Pi', 'Thinking', 'Tool Use')) < working_y < positions['Message'], plain)
+                self.check(f'rust working frame{frame}: Thinking/Tool Use colour stable',
+                           not frames or styles == frames[0]['foregrounds'], styles)
+                frames.append({'glyph': glyph, 'foregrounds': styles, 'monotonic_ns': time.monotonic_ns()})
+                (self.evidence / f'rust-working-frame-{frame}.txt').write_text(plain)
+                (self.evidence / f'rust-working-frame-{frame}.ansi').write_text(ansi)
+                previous = glyph
+            self.check('rust working animation: three successive animated frame observations',
+                       len(frames) == 3 and all(a['glyph'] != b['glyph'] for a, b in zip(frames, frames[1:])), frames)
+        except AssertionError as error:
+            self.check('rust working animation native proof', False, error)
+        finally:
+            self.tmux('kill-server', check=False)
+            self.call('view.publish', {'view': name, 'content': None})
+            self.apply([{'op': 'set', 'key': key, 'value': saved['value']} if saved
+                        else {'op': 'del', 'key': key}])
+            (self.evidence / 'rust-working-frames.json').write_text(json.dumps(frames, indent=2))
 
     def legacy_collection_renders(self):
         """Capture real base-client before images; restore the exact legacy migration seed."""

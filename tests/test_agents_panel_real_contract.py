@@ -113,14 +113,14 @@ class AgentsPanelRealContract(unittest.TestCase):
                                 fixture.feed(source.snapshot(values))
                                 panel = fixture.agents.panel(resource)
                                 spinning = [row for row in panel['items'] if row.get('spinner')]
-                                expected = {'thinking': 'thinking:thought' if mode == 'summary' else 'th:thought',
-                                            'tools': 'g:tool' if mode == 'summary' else 't:tool', 'writing': 'turn:u'}
-                                self.assertEqual([row['id'] for row in spinning], [expected[phase]] if phase in expected else [])
+                                self.assertEqual([row['id'] for row in spinning],
+                                                 ['working:u'] if phase in ('thinking', 'tools', 'writing') else [])
                                 for row in spinning:
-                                    self.assertEqual(row['style'], 'plain')
+                                    self.assertEqual(row['style'], 'dim')
                                     self.assertFalse(row.get('essential'))
-                                    self.assertNotEqual(row.get('compact'), 'omit')
-                                self.assertNotIn('working:', json.dumps(panel))
+                                    self.assertNotIn('pin', row)
+                                self.assertFalse(any(row.get('spinner') for row in panel['items']
+                                                     if row.get('id', '').startswith(('turn:', 'th:', 't:', 'thinking:', 'g:'))))
                                 sandbox.client.call('view.publish', {'view': 'native-activity', 'content': panel})
             finally:
                 sandbox.cleanup()

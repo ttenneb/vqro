@@ -33,7 +33,7 @@ class TurnProjection(unittest.TestCase):
     def entities(self): return {key: (1, value) for key, value in self.values.items()}
     def rows(self, **view): return t.rows(self.entities(), self.names, view=t.view_settings(view))
 
-    def test_activity_follows_the_native_active_phase(self):
+    def test_activity_stays_at_bottom_through_native_phases(self):
         resource = self.names.resources['r']
         resource['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': 'running'}}
         for phase in ('thinking', 'tool', 'writing'):
@@ -49,9 +49,10 @@ class TurnProjection(unittest.TestCase):
                 rows = self.rows(thinking='summary', tools='summary')
                 spinning = [r for r in rows if r.get('spinner') or any(b.get('spinner') for b in r.get('badges', []))]
                 self.assertEqual(len(spinning), 1)
-                self.assertEqual(spinning[0]['id'], {'thinking': 'thinking:a', 'tool': 'g:a', 'writing': 'turn:u'}[phase])
-                self.assertEqual(spinning[0]['style'], 'plain')
-                self.assertFalse(any(r.get('id', '').startswith('working:') for r in rows))
+                self.assertEqual(spinning[0]['id'], 'working:u')
+                self.assertIs(spinning[0], rows[-1])
+                self.assertEqual(spinning[0]['style'], 'dim')
+                self.assertFalse(next(r for r in rows if r.get('id') == 'turn:u').get('spinner'))
                 self.assertNotIn('writing…', json.dumps(rows, ensure_ascii=False))
                 if phase == 'thinking':
                     self.assertFalse(any(r.get('id') == 'm:a' for r in rows), 'no empty reply placeholder')
@@ -68,8 +69,9 @@ class TurnProjection(unittest.TestCase):
             self.values = {('message', 'u'): {'position': 0, 'role': 'user', 'content': text('go')}}
             headers = [r for r in self.rows() if r.get('id', '').startswith('turn:')]
             self.assertEqual(len(headers), 1)
-            self.assertTrue(headers[0]['spinner'])
-            self.assertEqual(headers[0]['style'], 'plain')
+            self.assertFalse(headers[0].get('spinner'))
+            self.assertEqual(self.rows()[-1]['id'], 'working:u')
+            self.assertTrue(self.rows()[-1]['spinner'])
         for state in ('idle', 'requires_action', 'unknown', 'future'):
             resource['data']['agent']['state'] = state
             self.assertFalse(any(row.get('spinner') for row in self.rows()))
@@ -102,7 +104,7 @@ class TurnProjection(unittest.TestCase):
         self.values['tool', 'next'] = {'position': 9, 'title': 'read', 'status': 'running'}
         headers = [r for r in self.rows() if r.get('id', '').startswith('turn:')]
         self.assertNotIn('Working', json.dumps(headers))
-        self.assertEqual([row['id'] for row in self.rows() if row.get('spinner')], ['g:next'])
+        self.assertEqual([row['id'] for row in self.rows() if row.get('spinner')], ['working:u2'])
         self.names.resources['r']['data']['agent']['lifecycle'] = 'ended'
         self.assertFalse(any(row.get('spinner') for row in self.rows()))
 
@@ -110,19 +112,17 @@ class TurnProjection(unittest.TestCase):
         self.names.resources['r']['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': 'running'}}
         before = self.rows()
         self.values['message', 'new'] = {'position': 8, 'role': 'assistant', 'content': text('New output')}
-        # Unpositioned notices/state must not displace the activity-bearing heading.
+        # Unpositioned notices/state must not displace the final Working row.
         self.values['notice', 'extra'] = {'title': 'Reported state'}
         after = self.rows()
-        self.assertEqual([row['id'] for row in before if row.get('spinner')], ['turn:u'])
-        self.assertEqual([row['id'] for row in after if row.get('spinner')], ['turn:u'])
+        self.assertEqual([row['id'] for row in before if row.get('spinner')], ['working:u'])
+        self.assertEqual([row['id'] for row in after if row.get('spinner')], ['working:u'])
+        self.assertEqual(after[-1]['id'], 'working:u')
         self.assertEqual(next(r for r in before if r.get('id') == 'turn:u'),
                          next(r for r in after if r.get('id') == 'turn:u'))
         self.names.resources['r']['data']['agent']['state'] = 'idle'
         ended = self.rows()
-        normalized = copy.deepcopy(after)
-        header = next(row for row in normalized if row.get('id') == 'turn:u')
-        header.pop('spinner')
-        header['style'] = 'agent'
+        normalized = [row for row in copy.deepcopy(after) if row.get('id') != 'working:u']
         self.assertEqual(normalized, ended)
 
     def test_turn_activity_survives_the_transcript_byte_budget(self):
@@ -131,7 +131,8 @@ class TurnProjection(unittest.TestCase):
                            'content': text('x' * 20000)} for i in range(40)})
         rows = self.rows()
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.BUDGET)
-        self.assertEqual([row['id'] for row in rows if row.get('spinner')], ['turn:u'])
+        self.assertEqual([row['id'] for row in rows if row.get('spinner')], ['working:u'])
+        self.assertEqual(rows[-1]['id'], 'working:u')
 
     def test_one_header_and_one_top_summary_per_user_turn(self):
         rows = self.rows(thinking='summary', tools='summary')

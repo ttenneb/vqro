@@ -14,6 +14,21 @@ import e2e_upgrade as upgrade
 
 
 class UpgradeTests(unittest.TestCase):
+    def test_working_capture_reads_colour_per_label_cell_without_palette_guesses(self):
+        capture = '\x1b[1;38;2;1;2;3mThinking\x1b[22;48;5;0m Tool Use'
+        self.assertEqual(upgrade.ansi_label_foregrounds(capture, 'Thinking'), [((2, 1, 2, 3), (1,))] * 8)
+        self.assertEqual(upgrade.ansi_label_foregrounds(capture, 'Tool Use'), [((2, 1, 2, 3), ())] * 8)
+        reset = '\x1b[38;5;7mThinking\x1b[0m Tool Use'
+        self.assertEqual(upgrade.ansi_label_foregrounds(reset, 'Thinking'), [((5, 7), ())] * 8)
+        self.assertEqual(upgrade.ansi_label_foregrounds(reset, 'Tool Use'), [(('default',), ())] * 8)
+
+    def test_working_capture_detects_midlabel_style_changes_and_rejects_bad_frames(self):
+        colours = upgrade.ansi_label_foregrounds('Thin\x1b[31mking', 'Thinking')
+        self.assertEqual(len(set(colours)), 2)
+        for capture in ('Thinking Thinking', '\x1b[38;2;1mThinking', '\x1b[2JThinking'):
+            with self.subTest(capture=capture), self.assertRaises(AssertionError):
+                upgrade.ansi_label_foregrounds(capture, 'Thinking')
+
     def test_opentui_matrix_default_and_environment(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(upgrade.argument_parser().parse_args(['--receipt', '/private/r']).opentui_matrix, 'smoke')

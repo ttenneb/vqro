@@ -34,6 +34,7 @@ mod clip_buffer;
 #[cfg(test)] mod relay102_tests;
 #[cfg(test)] mod feature_tests;
 #[cfg(test)] mod tiny_notice_tests;
+#[cfg(test)] mod relay133_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
