@@ -69,7 +69,9 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(outer.invoke.call_count, 3)
 
     def test_late_nonwhitelisted_error_preserves_original_error_and_observed_launch(self):
-        for raised in (VqroError('notification full','overloaded',data={'detail':'capacity'}), RuntimeError('notification failed')):
+        for raised in (VqroError('notification full','overloaded',data={'detail':'capacity'}),
+                       VqroError('setup acknowledgement lost','indeterminate',data={'outcome':'unknown'}),
+                       RuntimeError('notification failed')):
             with self.subTest(error=type(raised).__name__):
                 core = Core(); core.caller_record = dict.fromkeys(('principal','actor','initiator'),'p:parent')
                 original = core.invoke
@@ -81,13 +83,13 @@ class ReviewTests(unittest.TestCase):
                 core.notify = fail
                 with self.assertRaises(VqroError) as caught: pi.Pi(core).new({'account':'normal','notify_parent':True})
                 error = caught.exception
-                self.assertEqual(error.kind, 'overloaded' if isinstance(raised,VqroError) else 'extension')
+                self.assertEqual(error.kind, raised.kind if isinstance(raised,VqroError) else 'extension')
                 self.assertEqual(str(error),str(raised))
                 self.assertEqual(error.data['result']['agent'],'r2')
                 self.assertEqual(error.data['result']['host'],'r1')
                 self.assertEqual(error.data['result']['finish_notice']['state'],'armed')
                 self.assertFalse(error.data['result']['setup_confirmed'])
-                self.assertEqual(error.data['outcome'],'observed')
+                self.assertEqual(error.data['outcome'],'indeterminate' if error.kind == 'indeterminate' else 'observed')
                 self.assertEqual(sum(name == 'resource.spawn' for name,_ in core.calls),1)
                 self.assertEqual(error.data['result'],core._agent_launches.completed['r1']['answer'])
 

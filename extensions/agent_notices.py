@@ -240,19 +240,22 @@ class AgentNotices:
 
     def status(self, args):
         resources, entries = self.capture()
-        result = []
+        result, agents = [], {}
         with self.lock:
-            for rid, arm in self.arms.items():
+            for rid in dict.fromkeys((*self.arms, *self.auto.states)):
                 if args.get('agent') not in (None, rid):
                     continue
                 try:
                     self.auto.authorized(rid, resources, entries)
                 except VqroError:
                     continue
-                result.append({'agent': rid, 'to': copy.deepcopy(arm['to']), 'active': arm['active'],
-                               'after_seq': arm['seq'], 'outcome': arm['outcome']})
-        return {'arms': result, 'agents': {rid: self.auto.detail(rid) for rid in self.auto.states
-                                          if args.get('agent') in (None, rid)},
+                if rid in self.auto.states:
+                    agents[rid] = self.auto.detail(rid)
+                arm = self.arms.get(rid)
+                if arm:
+                    result.append({'agent': rid, 'to': copy.deepcopy(arm['to']), 'active': arm['active'],
+                                   'after_seq': arm['seq'], 'outcome': arm['outcome']})
+        return {'arms': result, 'agents': agents,
                 'capacity': MAX_ARMS, 'queued': len(self.queue), 'persistent': False,
                 'preferences_persistent': True}
 

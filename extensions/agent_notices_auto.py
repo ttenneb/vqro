@@ -7,7 +7,7 @@ relation, current endpoint fences and constructed settlement wording.
 import copy
 import json
 from vqro_ext import VqroError
-from agent_notices_setup import CONFIG, RESTORE, OWNER, preference_key
+from agent_notices_setup import CONFIG, RESTORE, OWNER, preference_key, effect_unknown
 
 
 class AutomaticNotices:
@@ -253,6 +253,7 @@ class AutomaticNotices:
                         self.log('auto-arm baseline', rid, 'launcher', route['parent'] or 'owner/every open window', reason, 'after_seq', state['after_seq'])
                 except Exception as error:
                     state['reason'] = getattr(error, 'kind', 'unknown') + ': ' + str(error)[:256]
+                    state['outcome'] = 'unknown' if effect_unknown(error) else 'rejected'
                     if not route['enabled']: state['reason'] = 'off; prior offer revocation unconfirmed; not retried'
                 self.states[rid] = state
                 if state['state'] != 'armed': self.log(rid, state['state'] + ': ' + state['reason'])

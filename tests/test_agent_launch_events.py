@@ -229,7 +229,9 @@ class LaunchEventTests(unittest.TestCase):
         self.assertEqual(answer['session'], {'confirmed': True, 'created': True})
         before = copy.deepcopy(self.core.calls)
         again = finish(self.core, {'host': 'r1'})
-        self.assertEqual(again['notice'], 'already set up')
+        self.assertEqual(again['state'], 'already_set_up')
+        self.assertEqual(again['finish_notice']['state'], 'not_armed')
+        self.assertIn('no finish notice will reach you', again['notice'])
         effects = lambda rows: [(method, args) for method, args in rows
                                 if method in ('resource.spawn', 'resource.invoke', 'coord.request_route', 'agents.show')]
         self.assertEqual(effects(before), effects(self.core.calls))

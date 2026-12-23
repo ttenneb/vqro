@@ -282,6 +282,8 @@ class LaunchNotices:
             current_pin = pin(resources, descriptor, self.engine.core_epoch)
         except PolicyError as error:
             return {'state':'unsupported','reason':error.kind}
+        if self.engine.restart_continuity.source_held(descriptor, work):
+            return {'state':'held','reason':'exact restart-continuity hold','parent':descriptor,'pin':current_pin}
         retained = [row['value'] for key, row in work.rows.items() if key.startswith((RECEIPTS, RETIRED))]
         count = sum(row.get('initiator') == initiator for row in retained)
         arms = sum(key.startswith(ARMS) for key in work.rows)

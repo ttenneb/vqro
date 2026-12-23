@@ -138,6 +138,17 @@ def require_notice_result(ext, answer):
     return answer
 
 
+def effect_unknown(error):
+    """Keep explicit effect evidence ahead of broad error-kind defaults."""
+    data = getattr(error, 'data', None)
+    if isinstance(data, dict):
+        if data.get('outcome') in ('unknown', 'indeterminate'):
+            return True
+        if data.get('outcome') == 'rejected' or data.get('sent') is False:
+            return False
+    return getattr(error, 'kind', 'unknown') not in ('no_grant','forbidden','invalid','unsupported','quota','overloaded','not_found')
+
+
 def finish_launch(ext, resource, spawn_result):
     """Called ONLY with launch()'s local observed resource.spawn reply, in that callback.
 
@@ -166,9 +177,7 @@ def finish_launch(ext, resource, spawn_result):
         return {'notices': dict(result, receipt=receipt, recipient='workspace' if caller == owner else 'caller')}
     except Exception as error:
         kind = getattr(error, 'kind', 'unknown')
-        data = getattr(error, 'data', None)
-        rejected = isinstance(data, dict) and (data.get('outcome') == 'rejected' or data.get('sent') is False)
-        uncertain = op is not None and not rejected and kind not in ('no_grant','forbidden','invalid','unsupported','quota','overloaded','not_found')
+        uncertain = op is not None and effect_unknown(error)
         result = {'state': 'not set up', 'reason': kind + '; no automatic launch-receipt retry',
                   'outcome':'unknown' if uncertain else 'rejected',
                   **({'receipt':receipt} if receipt else {}), **({'op': op} if op else {})}

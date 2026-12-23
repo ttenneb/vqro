@@ -586,7 +586,19 @@ class Launches:
                 record['failure_observed'] = True  # lossy offer, never a logging retry
                 failed(self.ext, problem, record['host']['id'])
             if not isinstance(error, VqroError) or error.kind not in ('timeout', 'unavailable', 'disconnected'):
-                raise
+                # The original invocation needs the same evidence as its archive,
+                # even when the underlying setup error must still escape.
+                original_data = copy.deepcopy(getattr(error, 'data', None))
+                data = dict(original_data) if isinstance(original_data, dict) else {}
+                outcome = 'indeterminate' if data.get('outcome') in ('unknown','indeterminate') else answer['outcome']
+                data.update(outcome=outcome, phase='setup', result=copy.deepcopy(answer),
+                            finish_notice=copy.deepcopy(answer.get('finish_notice')),
+                            next=copy.deepcopy(answer.get('next')),
+                            setup_error={'kind':getattr(error, 'kind', 'extension'), 'data':original_data})
+                if isinstance(error, VqroError):
+                    error.data = data
+                    raise
+                raise VqroError(str(error), 'extension', data=data) from error
             return answer
         with self.changed:
             self._archive(record, answer)
@@ -614,7 +626,12 @@ class Launches:
         if state != 'live':
             return dict(answer, ready=False, state=state, notice='Host ' + host + ' ' + state + '; nothing repeated.')
         if record['stage'] == 'set_up':
-            answer.update(state='already_set_up', notice='already set up')
+            answer.update(state='already_set_up')
+            if 'finish_notice' in answer:
+                from agent_notices_setup import describe_notices
+                describe_notices(answer, required=answer['finish_notice'].get('required', False))
+            else:
+                answer['notice'] = 'already set up'
         return answer
 
     def finish(self, args):
