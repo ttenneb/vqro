@@ -95,6 +95,53 @@ class UpgradeTests(unittest.TestCase):
                     else:
                         self.assertEqual(len(fixture.check.call_args_list), 7)
 
+    def test_composed_tail_fixture_keeps_publisher_through_both_widths_and_restores_entries(self):
+        for fail_launch in (False, True):
+            with self.subTest(fail_launch=fail_launch), tempfile.TemporaryDirectory() as directory:
+                fixture = object.__new__(upgrade.Upgrade)
+                fixture.root = fixture.evidence = fixture.bin = Path(directory)
+                fixture.env, fixture.tools = {'VQRO_SOCKET': '/private/fixture.sock'}, {'tmux': '/unused/tmux'}
+                entries, live, operations, widths = {}, {}, [], []
+                fixture.snapshot = lambda: {'entries': copy.deepcopy(entries), 'live': copy.deepcopy(live)}
+                def apply(ops):
+                    operations.append(copy.deepcopy(ops))
+                    for op in ops:
+                        self.assertIn(op['op'], ('set', 'delete'))
+                        if op['op'] == 'set': entries[op['key']] = {'value': copy.deepcopy(op['value'])}
+                        else: entries.pop(op['key'], None)
+                    for key, entry in entries.items():
+                        if key.startswith('layout/'): self.assertIn('view/' + entry['value']['view'], entries)
+                fixture.apply = apply
+                publisher = Mock()
+                def publish(method, params):
+                    self.assertEqual(method, 'view.publish')
+                    self.assertIn('view/' + params['view'], entries)
+                    if params['content'] is None: live.pop(params['view'], None)
+                    else: live[params['view']] = copy.deepcopy(params['content'])
+                publisher.call.side_effect = publish
+                text = 'NEWEST REPLY\n' + '\n'.join(f'Queued {i}' for i in range(1, 6)) + '\nMessage'
+                def screen():
+                    self.assertEqual(publisher.close.call_count, 0)
+                    self.assertEqual(len(live['upgrade-composed-tail-history']['items']), 2101)
+                    self.assertEqual(len(live['upgrade-composed-tail-queued']['items']), 5)
+                    return text
+                fixture.screen = screen
+                def tmux(command, *args, **kwargs):
+                    if command == 'new-session':
+                        widths.append(int(args[args.index('-x') + 1]))
+                        if fail_launch: raise RuntimeError('injected tail launch failure')
+                    return SimpleNamespace(stdout=text)
+                fixture.tmux, fixture.check = tmux, Mock()
+                fixture.call = Mock(side_effect=AssertionError('must not use one-shot publication'))
+                with patch.object(upgrade, 'SandboxClient', return_value=publisher): fixture.rust_composed_tail()
+                self.assertEqual(widths, [80, 40])
+                self.assertEqual(len(operations[0]), 4)
+                self.assertEqual(entries, {}); self.assertEqual(live, {})
+                fixture.call.assert_not_called(); publisher.close.assert_called_once()
+                failures = [call for call in fixture.check.call_args_list if not call.args[1]]
+                self.assertEqual(len(failures), 2 if fail_launch else 0)
+                self.assertEqual(len(fixture.check.call_args_list), 2 if fail_launch else 4)
+
     def test_opentui_matrix_default_and_environment(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(upgrade.argument_parser().parse_args(['--receipt', '/private/r']).opentui_matrix, 'smoke')

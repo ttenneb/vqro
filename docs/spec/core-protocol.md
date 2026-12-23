@@ -2070,8 +2070,19 @@ popup behavior is unchanged.
   publication; source entry/live changes and removal invalidate the containing panel. Only declared panel views
   or undeclared live fragments with an `items` array are eligible; terminal sources never attach. Source toolbar,
   pages and detail panels are not embedded by this initial capability. Missing/unsupported sources, cycles and
-  reference nesting beyond eight show `text` (or a built-in unavailable placeholder). At most 2048 source rows are
-  expanded, with a visible bound warning. Referenced rows are always read-only: commands/args/input/options/menu,
+  reference nesting beyond eight show `text` (or a built-in unavailable placeholder). Rust bounds ordinary
+  composition work to 2048 nonessential declared row nodes, including parent rows, reference nodes and nested
+  children even when collapsed. Explicitly `essential:true` rows and the ancestors needed to reach them are exempt
+  from that ordinary budget, wherever they occur. Budget is allocated from the tail of each sibling list; retained
+  source blocks and children keep their original display order, preserving later content and parent-owned tail
+  controls rather than spending the budget on older content. A separate absolute backstop of 8192 expanded nodes
+  (including required rows and reference nodes) protects against pathological repeated-source fan-out; it reserves
+  one slot for a single root-level, nonessential, noninteractive dim text line. Ordinary omission adds `Earlier
+  items not shown`; hitting the absolute backstop stops expansion and uses `Panel too large to show completely`
+  instead, never a developer/warning row or a second disclosure. Badge/prefix recovery remains independent. Both
+  fixed bounds protect expansion, not viewport fitting, and do not scale with pane height. These are only client
+  backstops: producers still bound their own bytes, paging and publication sizes, and must not rely on client caps
+  as their retention policy. Referenced rows are always read-only: commands/args/input/options/menu,
   interactive chips and detail panels are not imported; text/description/detail and nested children/badges remain.
   Control text is escaped and text fields are bounded to 8192 characters. Parent-owned controls/context remain
   separate. `readonly:false` does not enable interactions. References do not create effects, persistence, backend

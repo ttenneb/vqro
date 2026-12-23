@@ -868,8 +868,67 @@ class Upgrade:
         self.rust_agent_beside_collection()
         self.rust_sidebar_drag()
         self.rust_working_animation()
+        self.rust_composed_tail()
         # UI tab activation was deliberate test input, not a restart migration.
         self.apply([{'op': 'set', 'key': 'layout/' + name, 'value': layout} for name, layout in self.layouts.items()])
+
+    def rust_composed_tail(self):
+        """relay-138: the generic expansion cap must retain reply, all queued items and input."""
+        name = 'upgrade-composed-tail'
+        names = [name, name + '-history', name + '-queued']
+        keys = ['layout/' + name] + ['view/' + view for view in names]
+        snapshot = self.snapshot()
+        saved = {key: snapshot['entries'].get(key) for key in keys}
+        publisher = None
+        root_panel = {'kind': 'panel', 'title': 'Composed tail proof', 'follow': True,
+            'requires': ['embedded_views'], 'items': [
+                {'type': 'view', 'view': names[1], 'readonly': True},
+                {'id': 'queue', 'text': 'Queue', 'pin': 'bottom', 'expanded': True,
+                 'children': [{'type': 'view', 'view': names[2], 'readonly': True}]},
+                {'id': 'compose', 'type': 'composer', 'placeholder': 'Message', 'command': 'example.send',
+                 'pin': 'bottom', 'essential': True}]}
+        history = [{'id': f'old-{i}', 'text': f'Earlier retained row {i}'} for i in range(2100)]
+        history.append({'id': 'latest', 'text': 'NEWEST REPLY'})
+        try:
+            self.apply([{'op': 'set', 'key': 'view/' + names[1], 'value': {'kind': 'panel', 'items': []}},
+                        {'op': 'set', 'key': 'view/' + names[2], 'value': {'kind': 'panel', 'items': []}},
+                        {'op': 'set', 'key': 'view/' + name, 'value': root_panel},
+                        {'op': 'set', 'key': 'layout/' + name, 'value': {'view': name}}])
+            publisher = SandboxClient(self.env['VQRO_SOCKET'], self.root)
+            publisher.call('view.publish', {'view': names[1], 'content': {'items': history}})
+            publisher.call('view.publish', {'view': names[2], 'content': {'items': [
+                {'id': f'q{i}', 'text': f'Queued {i}'} for i in range(1, 6)]}})
+            for width in (80, 40):
+                self.harness = [self.tools['tmux'], '-S', str(self.root / f't-tail-{width}'), '-f', '/dev/null']
+                env = dict(self.env, VQRO_TUI_LAYOUT=name)
+                launch = '/usr/bin/env -i ' + shlex.join([f'{key}={value}' for key, value in env.items()] + [str(self.bin / 'vqro'), 'tui'])
+                log = self.evidence / f'rust-composed-tail-{width}.err'
+                try:
+                    self.tmux('new-session', '-d', '-s', 'upgrade', '-x', str(width), '-y', '40', launch + ' 2>' + shlex.quote(str(log)))
+                    self.tmux('set-option', '-g', 'status', 'off')
+                    labels = ['NEWEST REPLY', *[f'Queued {i}' for i in range(1, 6)], 'Message']
+                    def retained():
+                        screen = self.screen()
+                        return screen if all(label in screen for label in labels) else None
+                    text = wait(retained, 8)
+                    positions = [next(i for i, line in enumerate(text.splitlines()) if label in line) for label in labels]
+                    self.check(f'rust composed tail {width}: newest reply, all five queued rows and composer visible in order',
+                               all(a < b for a, b in zip(positions, positions[1:])), text)
+                    self.check(f'rust composed tail {width}: no developer cap warning', 'Composed panel row limit' not in text, text)
+                except (AssertionError, RuntimeError) as error:
+                    self.check(f'rust composed tail {width}: native proof', False, error)
+                finally:
+                    (self.evidence / f'rust-composed-tail-{width}.txt').write_text(self.tmux('capture-pane', '-t', 'upgrade', '-p', check=False).stdout)
+                    (self.evidence / f'rust-composed-tail-{width}.ansi').write_text(self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N', check=False).stdout)
+                    self.tmux('kill-server', check=False)
+        finally:
+            if publisher is not None:
+                try:
+                    for view in names[1:]: publisher.call('view.publish', {'view': view, 'content': snapshot.get('live', {}).get(view)})
+                finally:
+                    publisher.close()
+            self.apply([{'op': 'set', 'key': key, 'value': entry['value']} if entry else {'op': 'delete', 'key': key}
+                        for key, entry in saved.items()])
 
     def rust_working_animation(self):
         """relay-133: real Rust timer/full-redraw frames, one bottom glyph and stable label colour."""
