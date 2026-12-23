@@ -18,7 +18,8 @@ def new_id(used):
 
 
 def stack_entry(entry, siblings):
-    """Keep presentation metadata; IDs are container-local, so repair only a collision/missing ID."""
+    """A new Stack slot starts folded; retain body requests and all other metadata."""
+    entry["expanded"] = False
     used = {e.get("id") for e in siblings if isinstance(e.get("id"), str)}
     if not identifier(entry.get("id")) or entry["id"] in used:
         entry["id"] = new_id(used)
@@ -64,7 +65,7 @@ def convert(ext, args, *, to_stack):
             node = node_at(root, ctx["tab_path"]) if root is not None else None
             if ext.version(key) != version or not node or "tabs" not in node or node.get("presentation") == "stack":
                 raise VqroError("Tab group changed or moved; select it again", "conflict")
-            # Keep recognized metadata for a lossless tabs -> Stack -> tabs toggle, and unknown metadata.
+            # Retain IDs, body requests, profiles and unknown metadata; new Stack slots start folded.
             used = {n.get("id") for k, e in ext.entries.items() if k.startswith("layout/")
                     for n in walk(e["value"]) if n.get("presentation") == "stack"}
             if not identifier(node.get("id")) or node["id"] in used:

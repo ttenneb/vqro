@@ -1415,6 +1415,7 @@ impl App {
             args["action"].as_str(),
             Some(
                 "next" | "prev" | "reveal" | "choose" | "expand" | "collapse" | "enter" | "scroll"
+                    | "expand_all" | "collapse_all"
             )
         ) {
             return;
@@ -1455,6 +1456,48 @@ impl App {
             return;
         }
         let stack = &candidates[0];
+        if matches!(args["action"].as_str(), Some("expand_all" | "collapse_all")) {
+            let expanded = args["action"] == "expand_all";
+            // Whole-Stack folding ignores any surrounding child-specific context.
+            let focused_entry = if let Some((selected, entry)) = &self.stack_title {
+                if selected == &stack.key {
+                    Some(entry.clone())
+                } else {
+                    // A nested title returns to its containing outer entry when hidden.
+                    self.hit.stacks.iter().find(|s| &s.key == selected)
+                        .filter(|s| s.path.starts_with(&stack.path))
+                        .and_then(|s| s.path.get(stack.path.len()))
+                        .and_then(|index| stack.entries.get(*index))
+                        .map(|entry| entry.entry.clone())
+                }
+            } else {
+                self.leaves.get(self.focus).and_then(|key| self.occurrences.get(key))
+                    .and_then(|occurrence| occurrence.stacks.iter().enumerate().find_map(|(i, (id, entry, ..))|
+                        (container_key(&occurrence.layout, &occurrence.stacks[..i], id) == stack.key)
+                            .then(|| entry.clone())))
+            };
+            let state = self.stacks.entry(stack.key.clone()).or_default();
+            for entry in &stack.entries {
+                state.expanded.insert(entry.entry.clone(), expanded);
+            }
+            if !expanded {
+                if let Some(entry) = focused_entry {
+                    self.stack_title = Some((stack.key.clone(), entry));
+                }
+            }
+            self.invalidate_stack_inputs(&stack.key, "Stack expansion changed");
+            // The existing epoch fence covers descendants; also retire their old safety hits.
+            for (key, occurrence) in &self.occurrences {
+                if occurrence.stacks.iter().enumerate().any(|(i, (id, ..))|
+                    container_key(&occurrence.layout, &occurrence.stacks[..i], id) == stack.key)
+                {
+                    if let Some(viewport) = self.hit.viewports.get_mut(key) {
+                        viewport.safe = false;
+                    }
+                }
+            }
+            return;
+        }
         let requested = args["entry_id"]
             .as_str()
             .or_else(|| ctx["stack_entry_id"].as_str());

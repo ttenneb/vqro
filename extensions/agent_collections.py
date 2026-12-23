@@ -20,6 +20,48 @@ from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_
                                same_parent_occurrence, occurrence, new_view_binding, body_rows, tail_lines, entry)
 
 
+COLLAPSED_MIGRATION = 'doc/collections/default-collapsed-migration'
+COLLAPSED_MIGRATION_NOTE = 'collections: collapse children by default (undo restores)'
+
+
+def migrate_collapsed_defaults(ext):
+    """One-time saved defaults, not window overrides; Undo must not rearm migration."""
+    ext.fresh()
+
+    def mark():
+        with ext.cache_lock:
+            if ext.value(COLLAPSED_MIGRATION) is not None:
+                return False
+            version = ext.version(COLLAPSED_MIGRATION)
+        # As with sidebar width migration, mark BEFORE/separately from conversion.
+        # A failed/interrupted conversion is reported, never replayed after restart.
+        ext.apply([{'op': 'set', 'key': COLLAPSED_MIGRATION, 'value': {'version': 1},
+                    'expect': version}], 'collections: collapsed-default migration marker')
+        return True
+
+    if not ext.retrying(mark, attempts=8):
+        return
+    with ext.cache_lock:
+        layouts = sorted(key for key in ext.entries if key.startswith('layout/'))
+    for key in layouts:
+        def collapse():
+            with ext.cache_lock:
+                root = copy.deepcopy(ext.value(key))
+                version = ext.version(key)
+                changed = False
+                for node, _ in walk(root):
+                    if node.get('presentation') == 'stack':
+                        for row in node['tabs']:
+                            if row.get('expanded') is not False:
+                                row['expanded'] = False
+                                changed = True
+            if changed:
+                return ext.apply([{'op': 'set', 'key': key, 'value': root, 'expect': version}],
+                                 COLLAPSED_MIGRATION_NOTE)
+        # Only known CAS conflicts retry; an unknown write never does.
+        ext.retrying(collapse, attempts=8)
+
+
 class Collections:
     PANELS = {'view/' + view: {'kind': 'panel', 'title': title, 'items': []} for view, title in (
         ('collections-add-existing', 'Add existing'), ('collections-settings', 'Collection settings'),
@@ -354,6 +396,7 @@ class Collections:
                 return {'client': {'popup': {'view': popup, 'width': 72}}, 'state': 'confirmation opened; not archived'}
             archived = next((row for row in stack['tabs'] if mapping(row.get('node')).get('id') == stack['id'] + '-archived'), None)
             stack['tabs'].remove(child)
+            child['expanded'] = False  # A new slot in Archived, retaining its body request.
             if archived is None:
                 archived = {'id': 'entry-' + uuid.uuid4().hex, 'title': 'Archived', 'expanded': False, 'size': 1,
                             'node': {'presentation': 'stack', 'id': stack['id'] + '-archived', 'title': 'Archived', 'tabs': [child], 'active': 0}}
@@ -385,6 +428,7 @@ class Collections:
                 destination['tabs'].pop(source_path[-1])
             else:
                 source['active'] = min(source.get('active', 0), len(source['tabs']) - 1)
+            child['expanded'] = False  # A new slot back in the destination, not a runtime rebind.
             destination['tabs'].append(child)
             destination['active'] = min(destination.get('active', 0), len(destination['tabs']) - 1)
             annotation.pop('archive_origin', None)
@@ -501,6 +545,9 @@ def main():
         **Collections.PANELS,
         'menu/collections.add-existing': {'where': 'stack', 'label': 'Add existing…', 'command': 'collections.add_existing', 'order': 5},
         'menu/collections.agent-view': {'where': 'stack', 'label': 'Agent view…', 'command': 'collections.agent_view', 'order': 10},
+        # Stack menu context carries stack_id; client.stack uses that exact target.
+        'menu/collections.expand-all': {'where': 'stack', 'label': 'Expand all', 'command': 'client.stack', 'args': {'action': 'expand_all'}, 'order': 11},
+        'menu/collections.collapse-all': {'where': 'stack', 'label': 'Collapse all', 'command': 'client.stack', 'args': {'action': 'collapse_all'}, 'order': 12},
         'menu/collections.settings': {'where': 'stack', 'label': 'Collection settings…', 'command': 'collections.settings', 'order': 20},
         'menu/collections.to-tabs': {'where': 'stack', 'label': 'Convert this Stack to tabs', 'command': 'tabs.convert_to_tabs', 'order': 30},
         'menu/collections.move-child': {'where': 'stack_child', 'label': 'Move child to Stack or tab group…', 'command': 'tabs.move_stack_child', 'order': 30},
@@ -508,6 +555,10 @@ def main():
         'menu/collections.archive': {'where': 'stack_child', 'label': 'Archive… (does not stop)', 'command': 'collections.archive', 'order': 50},
         'menu/collections.unarchive': {'where': 'stack_child', 'label': 'Unarchive', 'command': 'collections.unarchive', 'order': 51},
     }, exclusive=True)
+    try:
+        migrate_collapsed_defaults(ext)
+    except VqroError as error:
+        ext.notify('Collection folding migration did not finish: ' + str(error), 'warn')
     ext.run()
 
 

@@ -472,9 +472,15 @@ hide its target (outer scroll, handle drag, collapse) until capture ends; recove
 unavoidable transition such as window resize makes context unsafe, stop forwarding, end capture LOCALLY and
 show a plain notice. Do not synthesize a program release, retain an event for later, or replay after Reveal.
 Existing capture rules apply only while this visibility guard passes. See `input_sequences` fixtures.
-Clients expose `client.stack {action: next|prev|reveal|choose|expand|collapse|enter|scroll, stack_id?, entry_id?, by?}`;
+Clients expose `client.stack {action: next|prev|reveal|choose|expand|collapse|expand_all|collapse_all|enter|scroll, stack_id?, entry_id?, by?}`;
 `by` is signed list rows for scroll. Explicit IDs resolve only in the invoking layout; without IDs use the nearest
 Stack occurrence in context. Unknown actions are ignored; missing/ambiguous targets are reported, never guessed.
+`expand_all` / `collapse_all` fold every immediate child of the targeted Stack in THIS window, including
+offscreen children, independently of any child-specific `entry_id`/context. A Stack menu's `stack_id` context
+is an exact target just as an explicit argument is. These actions only change existing window-local expansion
+overrides: no workspace transaction, history/Undo entry, other-window change or saved-default edit. The opposite
+folding action reverses the fold. Existing mouse-capture and current-paint/input fences apply. Collapse returns
+hidden body/nested-title focus to the containing child title and retains drafts; expansion never focuses a composer.
 Reveal expands/scrolls the SAME occurrence, does not open another view, send input or steal another window's focus.
 Title focus is separate from body focus; toggling expansion does not focus a composer. Collapsing body focus
 returns to its title. Recovery badge/prefix/Undo/reset/safe mode remain independent of Stack chrome/extensions.

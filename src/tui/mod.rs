@@ -30,6 +30,7 @@ mod stack;
 mod stack_input;
 mod clip_buffer;
 #[cfg(test)] mod stack_tests;
+#[cfg(test)] mod stack_relay128_tests;
 #[cfg(test)] mod relay102_tests;
 #[cfg(test)] mod feature_tests;
 #[cfg(test)] mod tiny_notice_tests;

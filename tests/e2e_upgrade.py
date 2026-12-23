@@ -29,6 +29,8 @@ from python_interpreter import python
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = json.loads((REPO / 'tests/fixtures/upgrade_workspace.json').read_text())
+COLLECTIONS_MIGRATION = 'doc/collections/default-collapsed-migration'
+COLLECTIONS_MIGRATION_NOTE = 'collections: collapse children by default (undo restores)'
 
 
 HC_HOLDER_SUFFIX = len('.holder.') + 8 + len('.sock')  # herdr-core per-session holder socket
@@ -148,11 +150,30 @@ def workspace_layout(spec, agents, terminals):
             {'title': 'Build', 'node': {'view': terminals[1]}}], 'active': 1}]}
 
 
+def collapsed_stack_defaults(root):
+    """Independent expected upgrade delta: only recognized Stack children gain expanded:false."""
+    result = copy.deepcopy(root)
+    def visit(node):
+        if not isinstance(node, dict):
+            return
+        if node.get('presentation') == 'stack':
+            for child in node.get('tabs', []):
+                child['expanded'] = False
+        for child in node.get('children', []):
+            visit(child)
+        for child in node.get('tabs', []):
+            visit(child.get('node'))
+    visit(result)
+    return result
+
+
 def agent_beside_collection_layout(spec, agents):
     return {'split': 'h', 'sizes': [{'cells': spec['agent_cells']}, 1], 'children': [
         {'view': 'agents-' + agents[spec['agent']]},
         {'presentation': 'stack', 'id': 'upgrade-helpers', 'title': 'Phase 2 agents',
-         'tabs': [{'id': f'helper-{index}', 'title': f'Agent {index:02}', 'expanded': False,
+         'tabs': [{'id': f'helper-{index}', 'title': f'Agent {index:02}',
+                   'expanded': index in spec.get('migration_expanded_children', []),
+                   'size': {'cells': spec.get('body_rows', 14)}, 'min_rows': spec.get('min_rows', 6),
                    'node': {'view': 'agents-' + agents[index]}} for index in spec['children']]}]}
 
 
@@ -495,7 +516,17 @@ class Upgrade:
         ops.append({'op': 'set', 'key': 'binding/upgrade.beside', 'value': {
             'key': 'b', 'priority': 10000, 'label': 'Private upgrade beside collection',
             'command': 'client.layout', 'args': {'name': beside['name']}}})
+        # Explicit private legacy fixture: even a same-version base models a workspace
+        # from before this migration. Never reset the marker in production or live data.
+        if COLLECTIONS_MIGRATION in snap['entries']:
+            ops.append({'op': 'delete', 'key': COLLECTIONS_MIGRATION,
+                        'expect': snap['entries'][COLLECTIONS_MIGRATION]['version']})
+        ops.append({'op': 'set', 'key': 'binding/upgrade.collapse-helpers', 'value': {
+            'key': 'F7', 'priority': 10000, 'command': 'client.stack',
+            'args': {'action': 'collapse_all', 'stack_id': 'upgrade-helpers'}}})
         self.apply(ops)
+        self.check('base: explicit legacy folding fixture has no migration marker',
+                   COLLECTIONS_MIGRATION not in self.snapshot()['entries'])
         wait(lambda: all('Synthetic retained upgrade conversation line 099' in json.dumps(
             self.snapshot().get('live', {}).get('agents-' + rid, {})) for rid in self.agents), 30)
         self.check('base: synthetic retained history reaches every production agent panel', True)
@@ -514,6 +545,7 @@ class Upgrade:
                    all(trace['herdr_in_child'] is False and trace['bootstrap_in_child'] is False for trace in traces))
         self.check('base: old paused panel and restore menu are persisted',
                    self.snapshot()['entries']['view/agents-upgrade-paused']['value']['publication_paused'])
+        self.legacy_collection_renders()
 
     def capture_public_history(self, phase):
         # Preserve actual native attribution and before/after versions, not the
@@ -527,6 +559,12 @@ class Upgrade:
         self.receipt()
 
     def defaults(self, candidate):
+        def migrated():
+            snap = self.snapshot()['entries']
+            return (snap.get(COLLECTIONS_MIGRATION, {}).get('value') == {'version': 1} and
+                    all(snap.get('layout/' + name, {}).get('value') == collapsed_stack_defaults(root)
+                        for name, root in self.layouts.items()))
+        wait(migrated, 15)
         self.capture_public_history('installed')
         snap = self.snapshot()['entries']
         expected = json.loads((candidate / 'extensions/defaults.json').read_text())
@@ -542,9 +580,47 @@ class Upgrade:
         retained = {'saved': snap['doc/upgrade/saved-layouts']['value'],
                     'settings': snap['doc/settings/agents']['value'],
                     'layouts': {name: snap['layout/' + name]['value'] for name in self.layouts}}
-        self.check('upgrade: saved layouts and changed settings survive',
+        self.check('upgrade: saved layouts/settings survive with only declared folding-default changes',
                    retained['saved'] == self.layouts and settings_preserved(retained['settings'], self.settings)
-                   and retained['layouts'] == self.layouts, json.dumps(retained))
+                   and retained['layouts'] == {name: collapsed_stack_defaults(root) for name, root in self.layouts.items()},
+                   json.dumps(retained))
+
+    def collection_migration_undo(self):
+        """Revert only attested, exact-scoped migration transactions; keep Undo through restart."""
+        snap = self.snapshot()['entries']
+        marker = copy.deepcopy(snap.get(COLLECTIONS_MIGRATION))
+        expected = {name: collapsed_stack_defaults(root) for name, root in self.layouts.items()}
+        intact = (marker is not None and marker['value'] == {'version': 1} and
+                  all(snap.get('layout/' + name, {}).get('value') == root for name, root in expected.items()))
+        self.check('upgrade: folding changes only shared expansion defaults', intact)
+        if not intact:
+            return
+        changed = {'layout/' + name: root for name, root in self.layouts.items() if root != expected[name]}
+        txns = [row for row in self.call('workspace.history', {'limit': 500}).get('txns', [])
+                if row.get('note') == COLLECTIONS_MIGRATION_NOTE]
+        keys = [row.get('changes', [{}])[0].get('key') if len(row.get('changes', [])) == 1 else None for row in txns]
+        scoped = (bool(changed) and len(txns) == len(changed) and set(keys) == set(changed) and
+                  all(row.get('actor') == 'extension:collections' and len(row.get('changes', [])) == 1
+                      for row in txns))
+        self.check('upgrade: exactly one attested folding transaction per changed layout', scoped, txns)
+        if not scoped:
+            return
+        exact = all(row['changes'][0].get('before', {}).get('value') == changed[key]
+                    for row, key in zip(txns, keys))
+        self.check('upgrade: migration before-images retain exact metadata and references', exact)
+        if not exact:
+            return
+        for row in txns:
+            reverted = self.call('workspace.revert', {'txn': row['id']})
+            self.check('upgrade: recorded folding transaction Undo is reported',
+                       bool(reverted.get('undoable')) and
+                       [change['key'] for change in reverted.get('changes', [])] == [row['changes'][0]['key']], reverted)
+        after = self.snapshot()['entries']
+        self.check('upgrade: Undo restores original expansion, sizes, metadata and references',
+                   all(after['layout/' + name]['value'] == root for name, root in self.layouts.items()))
+        self.check('upgrade: layout Undo leaves the separate one-time marker untouched',
+                   after.get(COLLECTIONS_MIGRATION) == marker)
+        self.capture_public_history('collection-migration-undo')
 
     def inject_view_events(self):
         """One owned fixture barrier after upgrade, never a prompt/native input replay.
@@ -606,6 +682,11 @@ class Upgrade:
 
     def screen(self):
         return self.tmux('capture-pane', '-t', 'upgrade', '-p').stdout
+
+    def prefix_key(self, key):
+        self.tmux('send-keys', '-t', 'upgrade', 'C-g')
+        wait(lambda: 'vqro (' in self.screen(), 8)
+        self.tmux('send-keys', '-t', 'upgrade', key)
 
     def clients(self, candidate, modules):
         # OpenTUI is deliberately outside the bundled install map. Run the candidate's trial
@@ -741,6 +822,49 @@ class Upgrade:
         # UI tab activation was deliberate test input, not a restart migration.
         self.apply([{'op': 'set', 'key': 'layout/' + name, 'value': layout} for name, layout in self.layouts.items()])
 
+    def legacy_collection_renders(self):
+        """Capture real base-client before images; restore the exact legacy migration seed."""
+        spec = FIXTURE['agent_beside_collection']
+        key = 'layout/' + spec['name']
+        original = self.layouts[spec['name']]
+        try:
+            for label, expanded in [('collapsed', None), ('one-expanded', spec['children'][0])]:
+                root = copy.deepcopy(original)
+                for child, index in zip(root['children'][1]['tabs'], spec['children']):
+                    child['expanded'] = index == expanded
+                self.apply([{'op': 'set', 'key': key, 'value': root}])
+                self.collection_before_frame(label)
+        finally:
+            self.apply([{'op': 'set', 'key': key, 'value': original}])
+        self.check('base: before-render captures restore exact legacy migration seed',
+                   self.snapshot()['entries'][key]['value'] == original)
+
+    def collection_before_frame(self, label):
+        spec = FIXTURE['agent_beside_collection']
+        width, height = spec['columns'], spec['rows']
+        self.harness = [self.tools['tmux'], '-S', str(self.root / ('t-before-' + label)), '-f', '/dev/null']
+        launch = '/usr/bin/env -i ' + shlex.join(
+            [f'{key}={value}' for key, value in self.env.items()] + [str(self.bin / 'vqro'), 'tui'])
+        stem = 'base-collection-' + label
+        log = self.evidence / (stem + '.err')
+        self.tmux('new-session', '-d', '-s', 'upgrade', '-x', str(width), '-y', str(height),
+                  launch + ' 2>' + shlex.quote(str(log)))
+        try:
+            self.tmux('set-option', '-g', 'status', 'off')
+            self.tmux('resize-window', '-t', 'upgrade', '-x', str(width), '-y', str(height))
+            wait(lambda: 'vqro' in self.screen(), 15)
+            self.prefix_key('b')
+            glyph = '▸' if label == 'collapsed' else '▾'
+            wait(lambda: 'Phase 2 agents' in self.screen() and
+                 glyph in self.screen().splitlines()[1][spec['agent_cells']:] and
+                 'Agent 01' in self.screen().splitlines()[1][spec['agent_cells']:], 8)
+            self.check('base Rust before-render ' + label, True)
+        finally:
+            (self.evidence / (stem + '.txt')).write_text(self.screen())
+            (self.evidence / (stem + '.ansi')).write_text(
+                self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N').stdout)
+            self.tmux('kill-server', check=False)
+
     def rust_agent_beside_collection(self):
         """relay-115: normal ordinary-pane fit beside collapsed Helpers; D31 Rust only."""
         spec = FIXTURE['agent_beside_collection']
@@ -756,10 +880,27 @@ class Upgrade:
         name = 'rust ordinary62 beside collapsed collection'
         try:
             wait(lambda: 'vqro' in self.screen(), 15)
-            self.tmux('send-keys', '-t', 'upgrade', 'C-g')
-            wait(lambda: 'vqro (' in self.screen(), 8)
-            self.tmux('send-keys', '-t', 'upgrade', 'b')
+            self.prefix_key('b')
             wait(lambda: 'Phase 2 agents' in self.screen(), 8)
+            # Keep the shared Undo-restored legacy tree for the final restart guard;
+            # this one window explicitly folds it for the relay-115 presentation case.
+            saved_layout = self.snapshot()['entries']['layout/' + spec['name']]
+            self.prefix_key('F7')
+            def folded_children():
+                lines = self.screen().splitlines()
+                return all('▸' in lines[row][cells:] and f'Agent {index:02}' in lines[row][cells:]
+                           for row, index in enumerate(spec['children'], 1))
+            wait(folded_children, 8)
+            text = self.screen(); lines = text.splitlines(); top = lines[0]
+            frame_x = top.index('Phase 2 agents') - 2
+            self.check('rust collection has ordinary outer frame and title in top border',
+                       frame_x >= cells and top[frame_x] == '┌' and top[-1] == '┐' and
+                       lines[height - 2][frame_x] == '└' and lines[height - 2][-1] == '┘', text)
+            self.check('rust collection has no extra heading row; first folded child follows border',
+                       'Agent 01' in lines[1][frame_x:] and '▸' in lines[1][frame_x:] and
+                       sum('Phase 2 agents' in row[frame_x:] for row in lines) == 1, text)
+            self.check('rust Collapse all is local, leaving Undo-restored shared layout unchanged',
+                       self.snapshot()['entries']['layout/' + spec['name']] == saved_layout)
             def message_row():
                 return next((y for y, line in enumerate(self.screen().splitlines())
                              if 'Message ' in line[:cells]), None)
@@ -862,7 +1003,7 @@ class Upgrade:
 
     def stable_entries(self):
         entries = self.snapshot()['entries']
-        keys = ['doc/vqro/defaults', 'extension/icons', 'doc/settings/agents', 'doc/upgrade/saved-layouts',
+        keys = ['doc/vqro/defaults', 'extension/icons', 'doc/settings/agents', 'doc/upgrade/saved-layouts', COLLECTIONS_MIGRATION,
                 *['layout/' + name for name in self.layouts]]
         return {key: entries[key] for key in keys}
 
@@ -1085,6 +1226,7 @@ def main():
             test.step.update(case='defaults', loop_index=None)
             test.defaults(candidate)
             if healthy and rc == 0:
+                test.collection_migration_undo()
                 test.startup_blocks('upgrade')
                 test.inject_view_events()
                 test.view_modes('upgrade')

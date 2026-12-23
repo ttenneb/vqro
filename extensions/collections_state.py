@@ -138,7 +138,7 @@ def body_rows(ext):
 
 def entry(ext, view, title):
     return {'id': 'entry-' + uuid.uuid4().hex, 'title': title, 'node': {'view': view},
-            'expanded': True, 'size': {'cells': body_rows(ext)}, 'min_rows': 6}
+            'expanded': False, 'size': {'cells': body_rows(ext)}, 'min_rows': 6}
 
 
 def occurrence(root, path, view):
