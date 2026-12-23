@@ -876,10 +876,11 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
         "command.invoke" => {
             let i: Invoke = params(p)?;
             let mut context = context;
-            if context.interaction == crate::commands::Interaction::Script && i.interaction == Some(crate::commands::Interaction::Interactive) {
-                return Err(provider::rejected("invalid", "nested command cannot downgrade script interaction; command not invoked"));
+            // Script context follows the live invocation, without rejecting legacy nested calls
+            // that explicitly request interactive behavior. Refuse only a returned popup, not dispatch.
+            if context.interaction != crate::commands::Interaction::Script {
+                if let Some(interaction) = i.interaction { context.interaction = interaction; }
             }
-            if let Some(interaction) = i.interaction { context.interaction = interaction; }
             // Built-in replies project at their action/observation cut. Never reinterpret
             // copied evidence through an index that may have changed after that action.
             invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms, i.owner.as_deref()).await
@@ -1662,9 +1663,6 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
                 let cmd = c.commands.get(name).ok_or_else(|| RpcError::new("not_found", format!("no command {name}")))?;
                 if expected_owner.is_some_and(|owner|owner!=cmd.owner) {
                     return Err(provider::rejected("conflict","command owner changed; nothing forwarded"));
-                }
-                if context.interaction == crate::commands::Interaction::Script && !cmd.metadata.execution.as_ref().is_some_and(|execution|execution.script) {
-                    return Err(crate::commands::script_unsupported(name));
                 }
                 author.check(&c)?;
                 ext::check_owner(&c,cmd.lifetime.as_ref())?;

@@ -1,4 +1,4 @@
-//! Strict interaction is checked at selection, inherited through live proofs, never guessed from args.
+//! Script interaction is non-breaking for legacy handlers and inherited through live proofs, never guessed from args.
 use serde_json::json;
 #[cfg(unix)]
 use serde_json::Value;
@@ -7,7 +7,7 @@ use vqro::{client, rpc::Incoming, server::{self, Backend}};
 use vqro::rpc::Peer;
 
 #[tokio::test]
-async fn script_selection_checks_current_declaration_and_nested_proof() {
+async fn script_dispatch_preserves_undeclared_handlers_and_nested_proof() {
     let root = tempfile::Builder::new().prefix("vscript").tempdir().unwrap();
     let socket = root.path().join("s");
     let core = server::start(socket.clone(), root.path().join("st"), false, Backend::Fake, None).unwrap();
@@ -17,20 +17,39 @@ async fn script_selection_checks_current_declaration_and_nested_proof() {
     let lean = owner.call("command.register", json!({"name":"fixture.outer","execution":{"script":true}})).await.unwrap();
     assert_eq!(lean["execution"]["script"], true);
     owner.call("command.register", json!({"name":"fixture.legacy"})).await.unwrap();
-    let refusal = caller.call("command.invoke", json!({"name":"fixture.legacy","interaction":"script"})).await.unwrap_err();
-    assert_eq!(refusal.kind(), "unsupported");
-    assert_eq!(refusal.data.as_ref().unwrap()["outcome"], "rejected");
-    assert!(incoming.try_recv().is_err(), "unsupported handler must never be called");
+    // Execution metadata is an optional qualification, not admission to the command surface.
+    for execution in [None, Some(json!({})), Some(json!({"script":false})), Some(json!({"script":true}))] {
+        let mut declaration = json!({"name":"fixture.legacy"});
+        if let Some(execution) = execution { declaration["execution"] = execution; }
+        owner.call("command.register", declaration).await.unwrap();
+        let invoking = caller.clone();
+        let effect = tokio::spawn(async move { invoking.call("command.invoke", json!({"name":"fixture.legacy","interaction":"script","args":{"value":42,"context":{"layout":"main"}}})).await });
+        let Some(Incoming::Request {id, method, params}) = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv()).await.expect("script invocation must reach an undeclared handler") else { panic!("legacy callback") };
+        assert_eq!(method,"command.invoke");
+        assert_eq!(params["interaction"],"script");
+        assert_eq!(params["args"],json!({"value":42,"context":{"layout":"main"}}));
+        owner.respond(id, Ok(json!({"receipt":"original"})));
+        assert_eq!(effect.await.unwrap().unwrap(),json!({"receipt":"original"}));
+    }
+    owner.call("command.register", json!({"name":"fixture.legacy"})).await.unwrap();
+    // Owner fencing still selects atomically, independently of optional execution metadata.
+    let error = caller.call("command.invoke", json!({"name":"fixture.legacy","interaction":"script","owner":"stale"})).await.unwrap_err();
+    assert_eq!(error.kind(),"conflict");
+    assert_eq!(error.data.as_ref().unwrap()["outcome"],"rejected");
+    assert!(incoming.try_recv().is_err());
     let effect = tokio::spawn(async move { caller.call("command.invoke", json!({"name":"fixture.outer","interaction":"script"})).await });
     let Some(Incoming::Request {id, method, params}) = incoming.recv().await else { panic!("callback") };
     assert_eq!(method,"command.invoke"); assert_eq!(params["interaction"],"script");
     for requested in [None, Some("interactive"), Some("script")] {
         let mut nested = json!({"name":"fixture.legacy","invocation":params["invocation"]});
         if let Some(interaction) = requested { nested["interaction"] = json!(interaction); }
-        let error = owner.call("command.invoke", nested).await.unwrap_err();
-        assert!(matches!(error.kind(), "unsupported" | "invalid"));
-        assert_eq!(error.data.as_ref().unwrap()["outcome"], "rejected");
-        assert!(incoming.try_recv().is_err(), "proof must not downgrade script to legacy");
+        let invoking = owner.clone();
+        let effect = tokio::spawn(async move { invoking.call("command.invoke", nested).await });
+        let Some(Incoming::Request {id, params,..}) = incoming.recv().await else { panic!("nested callback") };
+        assert_eq!(params["name"],"fixture.legacy");
+        assert_eq!(params["interaction"],"script");
+        owner.respond(id, Ok(json!({"nested":true})));
+        assert_eq!(effect.await.unwrap().unwrap(),json!({"nested":true}));
     }
     owner.respond(id, Ok(json!({"sent":false})));
     assert_eq!(effect.await.unwrap().unwrap(), json!({"sent":false}));
@@ -43,12 +62,67 @@ async fn script_selection_checks_current_declaration_and_nested_proof() {
     assert_eq!(error.kind(), "unsupported");
     assert_eq!(error.data.as_ref().unwrap()["outcome"], "indeterminate");
     assert_eq!(error.data.as_ref().unwrap()["result"], original);
-    // Replacement drops qualification; discovery cannot authorize a stale script dispatch.
+    // Dropping qualification on re-registration does not break script callers. Popup detection
+    // still retains the original result and reports uncertainty, never a pre-effect rejection.
     owner.call("command.register", json!({"name":"fixture.outer"})).await.unwrap();
     let (caller, _, _) = client::connect(&socket, "script-caller").await.unwrap();
-    let error = caller.call("command.invoke", json!({"name":"fixture.outer","interaction":"script"})).await.unwrap_err();
+    let effect = tokio::spawn(async move { caller.call("command.invoke", json!({"name":"fixture.outer","interaction":"script"})).await });
+    let Some(Incoming::Request {id, params,..}) = incoming.recv().await else { panic!("replacement callback") };
+    assert_eq!(params["interaction"],"script");
+    owner.respond(id, Ok(original.clone()));
+    let error = effect.await.unwrap().unwrap_err();
     assert_eq!(error.kind(), "unsupported");
-    assert!(incoming.try_recv().is_err());
+    assert_eq!(error.data.as_ref().unwrap()["outcome"],"indeterminate");
+    assert_eq!(error.data.as_ref().unwrap()["result"],original);
+    server::shutdown(&core).await;
+}
+
+#[tokio::test]
+async fn non_tty_cli_runs_undeclared_commands_and_refuses_the_chooser_result() {
+    let root = tempfile::Builder::new().prefix("vscript").tempdir().unwrap();
+    let socket = root.path().join("s");
+    let core = server::start(socket.clone(), root.path().join("st"), false, Backend::Fake, None).unwrap();
+    let (owner, mut incoming, _) = client::connect(&socket, "undeclared-owner").await.unwrap();
+    owner.call("command.register",json!({"name":"fixture.undeclared"})).await.unwrap();
+    for (args, popup) in [
+        (vec!["run","fixture.undeclared"],false),
+        (vec!["call","command.invoke","{\"name\":\"fixture.undeclared\"}"],false),
+        (vec!["run","fixture.undeclared"],true),
+        (vec!["call","command.invoke","{\"name\":\"fixture.undeclared\"}"],true),
+        (vec!["run","--json","fixture.undeclared"],true),
+    ] {
+        let json_error = args.contains(&"--json");
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_vqro"));
+        command.args(&args).env_clear().env("HOME",root.path()).env("VQRO_SOCKET",&socket)
+            .stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let output = tokio::spawn(async move { tokio::time::timeout(std::time::Duration::from_secs(5),command.output()).await.unwrap().unwrap() });
+        let Some(Incoming::Request {id, params,..}) = tokio::time::timeout(std::time::Duration::from_secs(3),incoming.recv()).await.unwrap() else { panic!("undeclared callback") };
+        assert_eq!(params["interaction"],"script");
+        let original = if popup { json!({"receipt":"original","client":{"popup":{"view":"chooser"}}}) }
+            else { json!({"receipt":"original"}) };
+        // The popup request is the handler result, not a request the CLI must answer or wait for.
+        // Earlier effects cannot be undone or relabelled as a clean pre-effect rejection.
+        owner.respond(id,Ok(original.clone()));
+        let output = output.await.unwrap();
+        if popup {
+            assert!(!output.status.success()); assert!(output.stdout.is_empty());
+            if json_error {
+                let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(error["error"]["data"]["outcome"],"indeterminate");
+                assert_eq!(error["error"]["data"]["result"],original);
+                assert_eq!(error["error"]["data"]["next"]["text"],"inspect the original delivery; do not resend.");
+            } else {
+                let text = String::from_utf8(output.stderr).unwrap();
+                assert_eq!(text.lines().count(),2,"{text}");
+                assert!(text.contains("popup"));
+                assert!(text.ends_with("next: inspect the original delivery; do not resend.\n"));
+            }
+        } else {
+            assert!(output.status.success(),"{:?}",output.stderr); assert!(output.stderr.is_empty());
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),original);
+        }
+        assert!(incoming.try_recv().is_err(),"no chooser answer, fallback or replay");
+    }
     server::shutdown(&core).await;
 }
 
@@ -77,12 +151,14 @@ async fn mock_cli(args: &[&str], abilities: Value, response: Option<Result<Value
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cli_old_peer_refuses_before_dispatch_and_legacy_is_explicit() {
-    for args in [vec!["run","fixture"], vec!["call","command.invoke","{\"name\":\"fixture\"}"]] {
-        let output = mock_cli(&args,json!([]),None,Value::Null).await;
-        assert!(!output.status.success()); assert!(output.stdout.is_empty());
-        let text = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(text.lines().count(),2,"{text}"); assert!(text.lines().nth(1).unwrap().starts_with("next: "));
+async fn cli_old_peer_dispatches_without_a_support_gate_and_legacy_is_explicit() {
+    for (args, expected) in [
+        (vec!["run","fixture"],json!({"name":"fixture","args":null,"interaction":"script"})),
+        (vec!["call","command.invoke","{\"name\":\"fixture\"}"],json!({"name":"fixture","interaction":"script"})),
+    ] {
+        let output = mock_cli(&args,json!([]),Some(Ok(json!({"original":true}))),expected).await;
+        assert!(output.status.success()); assert!(output.stderr.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(),json!({"original":true}));
     }
     let output = mock_cli(&["run","--legacy-interaction","fixture"], json!([]), Some(Ok(json!({"legacy":true}))),
         json!({"name":"fixture","args":null})).await;

@@ -1516,7 +1516,7 @@ load/pruning/forget/no-reconnect regression is `tests/e2e_herdr_drift.py`. No po
 
 | Method | Params | Result |
 |---|---|---|
-| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?`, `careful?` and execution qualification `execution?:{script?:bool}` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`, `execution`); `vqro.*` is reserved for the core |
+| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?`, `careful?` and execution hint `execution?:{script?:bool}` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`, `execution`); `vqro.*` is reserved for the core |
 | `command.list` | omitted/null/empty for legacy inventory; opt-in `{paged:true, name?, extension?, prefix?, text?, after?, limit?, summary?}` (below) | legacy `commands` (lean rows); paged `commands`, `total`, `next_after` |
 | `command.invoke` | `name`, `args?`, `deadline_ms?`, `owner?` (expected registry owner), `interaction?:"script"|"interactive"`, `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
 
@@ -1632,39 +1632,41 @@ The owner precondition is not principal delegation, does not grant authority and
 ### Explicit command interaction (provisional)
 
 `hello.provides` and D29 dependency facts positively advertise `ability/vqro.command-interaction@1`.
-`command.register.execution:{script:true}` qualifies that handler for script invocation: it will refuse
-before effects rather than open a required chooser/confirmation. It does **not** promise no effects, dry run,
-authorization, argument validity or native success. Absence, `{}` or `script:false` is not qualification.
-Unknown execution fields are ignored; a new required control needs its own advertised ability. This bounded
-boolean declaration uses the existing registry/metadata budgets and is included in lean discovery, snapshots
-and events; descriptive schema/example metadata remains detailed-only. Immutable core recovery commands are
-script-qualified. Re-registration replaces the qualification, just like other declaration fields.
+`command.register.execution:{script:true}` is an optional handler-authored hint that it handles required
+script choices explicitly. It is **not an admission requirement**: absence, `{}`, `script:false` and `script:true`
+all permit the same command dispatch. There is no strict invocation variant. This hint does not promise no
+effects, dry run, authorization, argument validity or native success. Unknown execution fields are ignored.
+The bounded boolean uses the existing registry/metadata budgets and is included in lean discovery, snapshots
+and events; descriptive schema/example metadata remains detailed-only. Re-registration replaces the hint,
+just like other declaration fields.
 
 `command.invoke.interaction` is an explicit control, independent of TTY, principal and `args.context.layout`.
-Omitted/`interactive` preserves ordinary UI behavior; `script` requires the selected handler's qualification.
-The core checks **the registration it actually selects, under the same selection lock as `owner`**, not a
-prior discovery result. Missing qualification returns `unsupported`, `outcome:"rejected"`, without dispatch.
-A live nested invocation proof inherits script interaction even when the nested request omits it; explicit
-script-to-interactive downgrade is `invalid`/`rejected`. This is a cooperative execution contract, not a
-sandbox: detached work does not inherit callback controls or authority.
+Omitted/`interactive` preserves ordinary UI behavior; `script` passes script context to **every** handler,
+including undeclared handlers, without a qualification check. The independent atomic `owner` precondition
+is unchanged. A live nested invocation proof carries script context, including when a legacy nested request
+explicitly says `interactive`; that request still dispatches, without a downgrade rejection. This is a
+cooperative callback control, not a sandbox: detached work does not inherit callback controls or authority.
 
 The Python SDK forwards the core callback control through nested `command.invoke` calls, exposes
 `Extension.script_mode()` (never inferred from args), and permits an explicit
-`Extension.invoke(name,args,interaction="script")` after checking the ability. Its lower-level RPC path
-also refuses script requests to an old core before writing the invocation. Never infer support from a
-successful old-core registration: older cores may ignore unknown fields. `Extension.refuse(message,
+`Extension.invoke(name,args,interaction="script")`. Neither path gates dispatch on a core ability or a
+handler declaration. Older cores may ignore script context; successful registration does not prove support. `Extension.refuse(message,
 next_text,argv=...,kind=...,**details)` is for **proven pre-effect refusals only** and returns ordinary
 `VqroError.data` with `kind`, `outcome:"rejected"`, and `next:{text,argv?}`; `argv` is a literal string array,
 not shell source. Effects already dispatched retain their original classification/receipts. An unexpected
-popup result after script dispatch is `unsupported`/`indeterminate`, with the original result retained;
-core, SDK and CLI never reinterpret that as a clean rejection or retry it.
+popup result after script dispatch is the generic chooser-request refusal point, for declared and
+undeclared handlers alike: core, SDK and CLI return `unsupported`/`indeterminate`, retaining the original
+result and `data.next`. They never open the requested picker, wait for an answer, reinterpret earlier work
+as a clean rejection, or retry it. A handler may already have published view content or performed effects;
+this mechanism cannot undo that work. Script-aware handlers should refuse before their own choice-dependent
+effects, with their existing explicit next action.
 
 `vqro run` and `vqro call command.invoke` explicitly select script interaction, regardless of redirected
-stdin/stdout. They check the core ability **before invoking** and never silently fall back. The explicitly
-named `--legacy-interaction` compatibility path invokes the old behavior without script safety claims;
-it may return a chooser. An explicitly supplied `interaction:"script"` still requires positive support,
-even with that flag. Other raw `call` methods remain ordinary recovery/diagnostic primitives, not guarded
-workflows. Strict script hello waits for connection liveness without a deadline or progress stderr line.
+stdin/stdout. Every command runs without script qualification or positive core-ability admission; only a
+required chooser request is refused. The explicitly named `--legacy-interaction` path retains interactive
+chooser results; explicitly supplied `interaction:"script"` still selects script handling with that flag.
+Other raw `call` methods remain ordinary recovery/diagnostic primitives, not guarded workflows.
+Script hello waits for connection liveness without a deadline or progress stderr line.
 Legacy/raw discovery paths retain their one best-effort progress notice while waiting.
 
 Successful command JSON is unchanged. A failing CLI invocation prints one bounded, control-escaped message
@@ -1677,7 +1679,7 @@ effect's next action is `inspect the original delivery; do not resend.`; no auto
 
 ### Extension-owned impact guardrails
 
-Risk and impact remain extension policy, not core schema inference. Qualified pilots use the same
+Risk and impact remain extension policy, not core schema inference. Script-aware pilots use the same
 bounded observed-scope impact in a pre-effect script refusal (`data.impact`, alongside `next`) and their
 interactive confirmation. Safe Cancel is the first action and is explicitly selected through the existing
 `client.popup.reveal` mechanism, including when a popup is reused; no new client primitive is added.
@@ -1688,9 +1690,9 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
   A Helpers placement failure **after** observed spawn instead returns the original outcome/host/agent,
   `membership` evidence, `state:"indeterminate"` and one read-only `next` action, never a recovery popup
   or pre-effect rejection. Interactive recovery popups remain unchanged. Deferred Pi launches name the
-  script-qualified `agents.finish_launch` → owner-fenced `pi.finish_launch` chain; it finishes only the
+  script-aware `agents.finish_launch` → owner-fenced `pi.finish_launch` chain; it finishes only the
   already-spawned host. Cached interactive popup requests are omitted on script receipt reads, never
-  replayed. Other launchers' finish handlers are not implicitly qualified by this Pi declaration.
+  replayed. Other launchers' finish handlers retain their own interaction behavior.
 - `agents.send` requires an explicit mode in script interaction. `auto` may use its existing evidenced-idle
   start path, but cannot open a chooser; stale mode choices refuse without publication or native send.
 - `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement
@@ -1699,7 +1701,7 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
   and last-tab replacement before confirmation. The same observed layout version fences the confirmation
   and script alternative; a moved/replaced selection refuses instead of closing a different tab.
 - `workspaces.add` reuses the current Git-worktree membership check before mkdir/list mutation. Its
-  structured duplicate refusal points to qualified `workspaces.open`, explicitly disclosing focus change
+  structured duplicate refusal points to `workspaces.open`, explicitly disclosing focus change
   and a shell if tabs are missing. A failed list write after an observed mkdir is indeterminate, with the
   created-directory evidence retained, never a clean pre-effect rejection or an automatic filesystem undo.
 - `workspaces.remove` reuses the existing owned-layout plan: remaining listed owners keep their layouts.

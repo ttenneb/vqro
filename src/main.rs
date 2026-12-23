@@ -57,7 +57,7 @@ enum Cmd {
         #[arg(long)]
         legacy_interaction: bool,
     },
-    /// Run a command with strict script interaction, independent of TTY.
+    /// Run a command with script interaction (no chooser), independent of TTY.
     Run {
         name: String, args: Option<String>,
         /// Emit a structured JSON error to stderr; successful output is unchanged.
@@ -219,19 +219,15 @@ async fn await_cli_hello<T>(connection: impl std::future::Future<Output = Result
     }
 }
 
-async fn call(method: &str, mut params: Value, strict: bool) -> Result<()> {
-    let script = method == "command.invoke" && (strict || params["interaction"] == "script");
-    // Strict script errors are exactly two stderr lines (or one JSON object), including slow hello.
+async fn call(method: &str, mut params: Value, script_default: bool) -> Result<()> {
+    let script = method == "command.invoke" && (script_default || params["interaction"] == "script");
+    // Script errors are exactly two stderr lines (or one JSON object), including slow hello.
     // The connection still waits for liveness, without a new timeout or a progress side channel.
-    let (peer, _incoming, hello) = if script { client::connect_tool(&paths::socket_path()?, "cli").await? } else { connect_cli().await? };
+    let (peer, _incoming, _) = if script { client::connect_tool(&paths::socket_path()?, "cli").await? } else { connect_cli().await? };
     if script {
-        let Some(object) = params.as_object_mut() else { bail!(vqro::provider::rejected("invalid", "command.invoke needs an object; command not invoked")); };
-        if object.get("interaction").is_some_and(|value|value!="script") {
-            bail!(vqro::provider::rejected("invalid", "CLI commands use script interaction; use --legacy-interaction explicitly for compatibility"));
-        }
-        if !hello["provides"].as_array().is_some_and(|abilities|abilities.iter().any(|value|value==vqro::commands::INTERACTION_ABILITY)) {
-            bail!(vqro::commands::script_unsupported(params["name"].as_str().unwrap_or("command")));
-        }
+        if !params.is_object() { bail!(vqro::provider::rejected("invalid", "command.invoke needs an object; command not invoked")); }
+        // Older cores may ignore this context. Keep dispatch compatible and still catch their
+        // popup results below; never infer a clean pre-effect refusal from a returned popup.
         params["interaction"] = serde_json::json!("script");
     }
     // Snapshot recovery is read-only and should report promptly. Keep the existing

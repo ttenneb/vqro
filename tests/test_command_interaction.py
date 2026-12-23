@@ -31,31 +31,28 @@ class CommandInteraction(unittest.TestCase):
         sent.clear()
         return peer, sent
 
-    def test_strict_old_core_refuses_without_dispatch_even_through_raw_sdk(self):
+    def test_old_core_does_not_gate_dispatch_even_through_raw_sdk(self):
         peer, sent = self.peer(())
-        with self.assertRaises(VqroError) as raised:
-            peer.call('command.invoke', {'name': 'fixture', 'interaction': 'script'})
-        self.assertEqual(raised.exception.kind, 'unsupported')
-        self.assertEqual(raised.exception.data['outcome'], 'rejected')
-        self.assertEqual(sent, [])
+        peer.call('command.invoke', {'name': 'fixture', 'interaction': 'script'})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['params'], {'name': 'fixture', 'interaction': 'script'})
 
-    def test_nested_script_propagates_and_explicit_interactive_cannot_downgrade(self):
+    def test_nested_script_propagates_without_rejecting_legacy_interactive_calls(self):
         peer, sent = self.peer()
         peer._command_context.interaction = 'outer'
         seen = []
         def handler(method, params):
             seen.append(Extension.script_mode(SimpleNamespace(vqro=peer)))
             peer.call('command.invoke', {'name': 'nested', 'args': {}})
-            with self.assertRaises(VqroError):
-                peer.call('command.invoke', {'name': 'nested', 'interaction': 'interactive'})
+            peer.call('command.invoke', {'name': 'nested', 'interaction': 'interactive'})
             return {}
         peer.handler = handler
         peer._dispatch({'id': 42, 'method': 'command.invoke', 'params': {
             'interaction': 'script', 'args': {'context': {'interaction': 'interactive'}}}})
         self.assertEqual(seen, [True])
         invokes = [m for m in sent if m.get('method') == 'command.invoke']
-        self.assertEqual(len(invokes), 1)
-        self.assertEqual(invokes[0]['params']['interaction'], 'script')
+        self.assertEqual(len(invokes), 2)
+        self.assertTrue(all(call['params']['interaction'] == 'script' for call in invokes))
         self.assertEqual(peer._command_context.interaction, 'outer')
 
     def test_popup_after_dispatch_is_unknown_not_rejected(self):
@@ -97,10 +94,8 @@ class CommandInteraction(unittest.TestCase):
         ext.invoke('safe', interaction='script')
         self.assertEqual(calls[-1][1]['interaction'], 'script')
         ext.info = {}
-        before = list(calls)
-        with self.assertRaises(VqroError):
-            ext.invoke('safe', interaction='script')
-        self.assertEqual(calls, before)
+        ext.invoke('safe', interaction='script')
+        self.assertEqual(calls[-1][1]['interaction'], 'script')
 
 
 if __name__ == '__main__':

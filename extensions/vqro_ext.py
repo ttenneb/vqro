@@ -387,14 +387,9 @@ class Vqro:
         if method == 'command.invoke' and isinstance(params, dict):
             inherited = getattr(getattr(self, '_command_context', None), 'interaction', None)
             if inherited == 'script':
-                if params.get('interaction', 'script') != 'script':
-                    raise VqroError('nested command cannot downgrade script interaction; command not invoked', 'invalid',
-                                    data={'outcome': 'rejected'})
+                # Legacy nested calls still dispatch; the callback context keeps chooser handling
+                # in script mode even if the nested call explicitly requested interactive behavior.
                 params = dict(params, interaction='script')
-            if params.get('interaction') == 'script' and 'ability/vqro.command-interaction@1' not in (getattr(self, '_core_abilities', ()) or ()):
-                raise VqroError('core does not support strict script interaction; command not invoked', 'unsupported',
-                                data={'outcome': 'rejected', 'next': {'text': 'inspect command help; --legacy-interaction allows choosers without script safety guarantees',
-                                      'argv': ['vqro', 'help', params.get('name', '')]}})
         # A nested command acts on the same window's layout as the command that runs it.
         layout = getattr(getattr(self, "_command_context", None), "layout", None)
         if layout and method == "command.invoke" and isinstance(params, dict) and isinstance(params.get("args", {}), dict) \
@@ -434,9 +429,6 @@ class Vqro:
                 kind = data.get("kind") if isinstance(data, dict) else None
                 raise VqroError(error.get("message"), kind, data=data, wire_error=error)
             result = msg.get("result")
-            if method == 'hello':
-                abilities = result.get('provides') if isinstance(result, dict) else None
-                self._core_abilities = abilities if isinstance(abilities, list) else []
             if method == "hello" and getattr(self, "_observation_only", False):
                 if not observation_verified(result):
                     raise VqroError("core did not verify pane observation binding; no fallback authentication", "unsupported")
@@ -792,8 +784,8 @@ class Extension:
         args_schema is a descriptive JSON Schema object, not a core argument validator.
         examples is a list of {args: object, description?: string}, never shell fragments.
         careful is one optional short impact warning (at most 512 UTF-8 bytes), not core policy.
-        execution={'script': True} qualifies a handler that never opens script choosers.
-        That qualification is lean discovery data; descriptive metadata is detailed-only.
+        execution={'script': True} is an optional discovery hint for script-aware handlers.
+        It never gates invocation. Descriptive metadata is detailed-only.
         The core bounds each field and the registering extension's total metadata.
         """
         def deco(fn):
@@ -962,9 +954,6 @@ class Extension:
         if interaction is not None:
             if interaction not in ('script', 'interactive'):
                 raise VqroError('interaction must be script or interactive', 'invalid', data={'outcome': 'rejected'})
-            abilities = getattr(self, 'info', {}).get('provides')
-            if not isinstance(abilities, list) or 'ability/vqro.command-interaction@1' not in abilities:
-                raise VqroError('core does not support strict command interaction; command not invoked', 'unsupported', data={'outcome': 'rejected'})
             params['interaction'] = interaction
         if owner is not None:
             if 'ability/vqro.command-owner@1' not in getattr(self, 'info', {}).get('provides', []):

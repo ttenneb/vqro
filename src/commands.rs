@@ -1,4 +1,4 @@
-//! Command declarations, execution qualifications and opt-in discovery; no argument semantics or policy.
+//! Command declarations, optional execution hints and opt-in discovery; no argument semantics or policy.
 use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ pub const PAGE_BYTES: usize = 32 * 1024;
 const METADATA_DEPTH: usize = 16;
 pub const INTERACTION_ABILITY: &str = "ability/vqro.command-interaction@1";
 
-/// An explicit qualification by the handler, not an inference from documentation or TTYs.
+/// An optional handler-authored hint, never an invocation admission check.
 #[derive(Default, Deserialize, Serialize)]
 pub struct Execution {
     #[serde(default)]
@@ -24,12 +24,6 @@ pub enum Interaction {
     #[default]
     Interactive,
     Script,
-}
-
-pub fn script_unsupported(name: &str) -> RpcError {
-    let mut error = crate::provider::rejected("unsupported", format!("{name}: script interaction not supported; command not invoked"));
-    error.data.as_mut().unwrap()["next"] = json!({"text":"inspect command help; --legacy-interaction allows choosers without script safety guarantees", "argv":["vqro","help",name]});
-    error
 }
 
 /// Opaque documentation. Core bounds representation, but interprets no schema keywords.

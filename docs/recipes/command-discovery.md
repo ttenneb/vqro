@@ -56,14 +56,17 @@ argument vector, never a shell command to evaluate.
 Do not concatenate these values into an executable shell string. Only run an example after
 substituting your actual observed selection and checking its effects.
 
-## Strict script invocation
+## Non-breaking script invocation
 
-`vqro run` and `vqro call command.invoke` select explicit script interaction regardless
-of TTY or layout context. Old cores or undeclared handlers refuse **before dispatch**;
-required chooser/confirmation paths return structured refusals rather than popups.
-Use the explicitly named `--legacy-interaction` compatibility flag only when accepting
-the former chooser behavior and its lack of script safety guarantees. Other raw calls
-remain ordinary recovery/diagnostic primitives.
+`vqro run` and `vqro call command.invoke` select script interaction regardless
+of TTY or layout context. Every command still dispatches without a script declaration;
+there is no strict variant or qualification admission check. Script-aware handlers refuse
+required choices before effects. Otherwise a returned chooser request becomes an error,
+not an opened picker or an unanswered wait. That generic refusal retains the original
+result and reports effects unknown: it cannot undo earlier handler work or claim nothing happened.
+Older cores may ignore script context; the CLI still refuses their returned chooser requests.
+Use `--legacy-interaction` when an interactive client should receive the former chooser
+result. Other raw calls remain ordinary recovery/diagnostic primitives.
 
 An error has one message line and one display-only `next:` line. `run --json` instead
 returns one structured error object to stderr, nonzero exit and no stdout. Next actions
