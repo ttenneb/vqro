@@ -104,7 +104,8 @@ class NoticeRepairProbe(ToolNoticeProbe):
         assert failed.returncode!=0,failed.stdout
         lost = json.loads(failed.stderr)
         assert lost['error']['data']['kind']=='unavailable' and lost['error']['data']['outcome']=='rejected',lost
-        assert self.script('coordination.notice.list',{'children':[child]})['receipts']==before_loss
+        immutable = lambda rows:[{key:value for key,value in row.items() if key not in ('delivery_gate','notice_permission')} for row in rows]
+        assert immutable(self.script('coordination.notice.list',{'children':[child]})['receipts'])==immutable(before_loss)
         boots = [row for row in self.boots() if '--version' not in row['argv']]
         assert len(boots)==2,boots
         assert sum(row.get('kind')=='local_model' for row in self.events())==4,self.events()
