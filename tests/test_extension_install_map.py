@@ -119,6 +119,24 @@ class ExtensionInstallMap(unittest.TestCase):
                 self.assertEqual([(r['destination'], r['source']) for r in rows],
                                  sorted((destination, source) for source, destination in expected.items()))
 
+    def test_installed_launchers_import_notice_repair_helpers_without_checkout(self):
+        installer = load_installer()
+        helpers = ('agent_notice_continuity.py', 'agent_notice_repair.py', 'pi_notice_repair.py')
+        for platform in ('unix', 'windows'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                installed = root / 'installed'
+                installer.install(ROOT, installed, platform=platform)
+                for helper in helpers:
+                    self.assertTrue((installed / helper).is_file(), 'unmapped runtime helper: ' + helper)
+                    self.assertEqual((installed / helper).read_bytes(), (ROOT / 'extensions' / helper).read_bytes())
+                result = subprocess.run([sys.executable, '-I', '-B', '-c',
+                    'import sys;sys.path.insert(0,sys.argv[1]);'
+                    'import agent_notice_continuity,agent_notice_repair,pi_notice_repair;'
+                    'import agent_launch,pi,codex,claude_code', str(installed)],
+                    cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(os.name == 'posix', 'legacy Unix cp/umask semantics; not a Windows ACL oracle')
     def test_legacy_shell_matches_package_producers_for_umasks_and_existing_outputs(self):
         # The full installer now validates/starts a real core and freezes snapshots.
