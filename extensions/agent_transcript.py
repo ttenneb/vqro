@@ -2119,6 +2119,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 row.pop(key, None)
             row.setdefault("menu", []).append({"label": "Tools of this turn as a table…", "command": "agents.tools",
                                               "args": {"resource": names.agent, "selected_resource": names.agent, "run": run}})
+        if note := tool_record_output(value):
+            # Show has no Output cell. Keep this display-only hint inside the
+            # same tool block, independently dim, never in its copy/output data.
+            row.setdefault('children', []).append({'type': 'text', 'text': note, 'style': 'dim', 'wrap': True})
+            row['expanded'] = True
         return row
 
     def turn(items, boundary, latest=False):

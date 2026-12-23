@@ -64,10 +64,10 @@ class OversizedPiNotice(unittest.TestCase):
 
 
 class RecordPlacement(unittest.TestCase):
-    def render(self, entries, tools='summary'):
+    def render(self, entries, tools='summary', presentation=True):
         names = Names({'r2': {'id': 'r2', 'kind': 'agent', 'name': 'Pi',
                              'data': {'agent': {'v': 0, 'state': 'idle'}}}}, 'r2', 'owner')
-        return rows(entries, names, 'tail', view=view_settings({'tools': tools}), presentation=True)
+        return rows(entries, names, 'tail', view=view_settings({'tools': tools}), presentation=presentation)
 
     def test_tool_record_note_is_only_in_tool_use_output_cells(self):
         legacy = '1127 KB in Pi (oversized native record)'
@@ -84,6 +84,27 @@ class RecordPlacement(unittest.TestCase):
             self.assertEqual(row['columns'][output], '1.1 MB · full output in Pi')
             self.assertEqual(row['column_styles'][output], 'dim')
             self.assertNotIn('badges', row)
+
+    def test_show_tool_keeps_size_inside_own_output_block_in_both_presentations(self):
+        note = '1.1 MB · full output in Pi'
+        value = {'position': 1, 'title': 'read', 'status': 'completed',
+                 'content': [{'type': 'text', 'text': 'Kept output'}],
+                 'native': {'toolCallId': 'large', 'record_bytes': 1153433}, 'incomplete': ['content']}
+        def descendants(row):
+            yield row
+            for child in row.get('children', []):
+                yield from descendants(child)
+        for presentation in (True, False):
+            with self.subTest(presentation=presentation):
+                rendered = self.render({('tool', 't1'): (1, value)}, 'show', presentation)
+                tool = next(row for row in rendered if row.get('id') == 't:t1')
+                notes = [row for row in descendants(tool) if row.get('text') == note]
+                self.assertEqual(len(notes), 1)
+                self.assertEqual(notes[0]['style'], 'dim')
+                self.assertTrue(tool['expanded'])
+                self.assertEqual(tool.get('copy'), 'Kept output')
+                self.assertNotIn(note, tool.get('copy', ''))
+                self.assertNotIn(note, [row.get('text') for row in rendered])
 
     def test_assistant_native_record_marker_is_dim_inside_its_reply(self):
         note = 'Reply continues in Pi'

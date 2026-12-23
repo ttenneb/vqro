@@ -96,6 +96,8 @@ fn relay129_aggregate_is_display_silent_but_keeps_turn_recovery(){
         "data":{"isStreaming":false,"isCompacting":false}}));
     relay114_observe(&mut agent,json!({"type":"agent_start"}));
     let run=agent.run.clone().unwrap();
+    // Only a native message stop reason, not the omitted aggregate, names the completion.
+    relay114_observe(&mut agent,json!({"type":"message_end","message":{"role":"assistant","content":"before","stopReason":"stop"}}));
     relay114_observe(&mut agent,json!({"type":"native_record_omitted","record_type":"agent_end","bytes":1203630,"limit":1048576}));
     assert!(agent.journal.entity("notice","native-record-size").is_none(),"a duplicate aggregate is not a missing conversation item");
     assert_eq!(agent.run.as_deref(),Some(run.as_str()));
