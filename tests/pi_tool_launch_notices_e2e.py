@@ -260,6 +260,7 @@ class ToolNoticeProbe(base.Probe):
         for row in self.boots(): self.tracked.append(identity(row['pid']))
         source_files = ('extensions/pi.py','extensions/agent_notices_setup.py','extensions/agent_notices.py',
             'extensions/agent_launch.py','extensions/agent_launch_wait.py','extensions/coordination_launch_notices.py',
+            'extensions/coordination_engine.py','extensions/coordination.py',
             'extensions/agent_context.py','extensions/agent_notices_auto.py','tests/pi_tool_launch_notices_e2e.py',
             'tests/fixtures/pi_tool_launch_provider.ts','tests/fixtures/pi_tool_launch_prompt.mjs','tests/pi_requested_finish_e2e.py')
         self.log.append({'changed_path':'real Pi native bash -> strict CLI pi.new required notices -> real child settlement -> parent native turn',
