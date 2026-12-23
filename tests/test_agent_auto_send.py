@@ -1,4 +1,4 @@
-"""A retained busy-Auto choice cannot reopen after another action consumes its revision."""
+"""A retained delivery choice cannot reopen after another action consumes its revision."""
 import threading
 import unittest
 from unittest.mock import patch
@@ -57,7 +57,8 @@ class AutoSendTests(unittest.TestCase):
                 armed.append(True)
                 lock.action = lambda: action(record)
         with patch.object(self.agents, 'queue_mode_picker', side_effect=picker):
-            reply = self.agents.compose(self.args())
+            # Explicit retained choice keeps exercising the original race after Auto becomes non-modal.
+            reply = self.agents.compose(dict(self.args(), mode=None))
         return reply, self.agents.send_queue.records.get(reply['delivery'])
 
     def test_inline_choice_accepted_before_original_auto_reply_drops_the_late_popup(self):
@@ -91,9 +92,9 @@ class AutoSendTests(unittest.TestCase):
         self.assertNotIn('popup', reply.get('client', {}))
         self.assertEqual(self.native(), [])
 
-    def test_unchanged_busy_auto_still_requests_the_existing_choice(self):
+    def test_unchanged_explicit_retained_choice_still_requests_the_existing_popup(self):
         self.resource['data']['agent']['state'] = 'running'
-        reply = self.agents.compose(self.args())
+        reply = self.agents.compose(dict(self.args(), mode=None))
         self.assertEqual(reply['client']['popup']['view'], 'agents-send-r2')
         self.assertEqual(self.agents.send_queue.records[reply['delivery']]['stage'], 'choosing')
         self.assertEqual(self.native(), [])

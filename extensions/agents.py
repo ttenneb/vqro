@@ -319,6 +319,7 @@ PANE_KEYS = {
 # then scrolls; clients that can't grow draw it at this height.
 COMPOSER_ROWS = 8
 COMPOSER_COMMAND_HELP = "/exact-name invokes a command (idle auto/start only)"
+COMPOSER_AUTO_HELP = "Auto: start when idle; Queue after work when busy. Without native Queue, hold locally and choose inline. Steer sends new input; it cannot move a queued message."
 # Public Pi TUI registry, inspected for these exact versions; UI guidance only.
 # Source/artifact citations: docs/research/pi-terminal-commands.md.
 PI_TERMINAL_COMMAND_VERSIONS = frozenset(("0.87.0", "1.5.2"))
@@ -1471,6 +1472,7 @@ class Agents:
         elif agent_session.reported(r):
             items.append(agent_session.settings_row(r))
         items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
+        items.append({"type": "text", "style": "dim", "wrap": True, "text": COMPOSER_AUTO_HELP})
         modes = self.modes(r)
         queue = agent_facts(r).get("queue")
         items.append({"type": "header", "text": "Delivery details", "style": "heading"})
@@ -2704,7 +2706,7 @@ class Agents:
                     if rid != r['id'] and rid in self.ext.resources:
                         self.publish_panel(self.ext.resources[rid])
                 self.send_queue.pruned_resources.clear()
-                if args.get('_choose') is True:
+                if args.get('_choose') is True and args.get('mode') != 'auto':
                     self.send_queue.update(record, 'choosing')
                     self.queue_mode_picker(r, record)
                     self.publish_panel(r)
@@ -2730,7 +2732,7 @@ class Agents:
                         # Existing chooser settles this same entry, not an untracked send.
                         self.queue_mode_picker(r, record)
                         choice_revision = record['revision']
-                    else:
+                    elif result.get('stage') != 'choosing':
                         operation_ok = not operation or self.send_queue.set_operation(record, operation)
                         immediate = record.get('command') and not operation and result.get('outcome') == 'observed'
                         if immediate:
@@ -3131,7 +3133,21 @@ class Agents:
         if mode == "auto":
             mode = self.auto_mode(r)
             if mode is None:
-                return self.choose_mode(r, text)
+                # No native settle declaration means an unsent local choice, not an emulated queue.
+                # Auto never opens a popup and later state observations never execute this entry.
+                with timing.held(self.lock):
+                    record = self.send_queue.records.get(timing.delivery)
+                    if record is None and timing.delivery is not None:
+                        raise VqroError('this submission was replaced; nothing sent', 'stale',
+                                        data={'outcome': 'rejected', 'sent': False})
+                    if record is None:
+                        record = self.send_queue.admit(r, text, 'auto', principal=self.submitting_principal())
+                        timing.delivery = record['delivery']
+                    self.send_queue.update(record, 'choosing')
+                    self.queue_mode_picker(r, record)
+                    status = self.send_queue.status(record)
+                    self.publish_panel(r)
+                return status
         if "caps_rev" in args and args["caps_rev"] != caps(r).get("rev"):
             # Chosen from a popup whose declaration has changed: show the current choice, never rebind consent.
             self.choose_mode(r, text)
@@ -3139,10 +3155,11 @@ class Agents:
         return self.send_mode(r, mode, text, _timing=timing)
 
     def auto_mode(self, resource):
-        """Auto's extension policy: evidenced idle starts; otherwise request an explicit choice."""
-        if not busy(resource) and 'start' in self.modes(resource):
+        """Auto starts when evidenced idle, otherwise selects declared native follow-up only."""
+        modes = self.modes(resource)
+        if not busy(resource) and 'start' in modes:
             return 'start'
-        return None
+        return 'settle' if 'settle' in modes else None
 
     def report_status(self, args):
         """agents.status {terminal, app, state, seq, facts?}: a tier-1 plugin's report for its own terminal.

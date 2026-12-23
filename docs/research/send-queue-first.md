@@ -35,8 +35,9 @@ Core teardown removes live publications, so a new extension activation starts a 
 recovery or replay is promised. Mutable record growth and pruning metadata are included in the byte budget.
 
 Retry explicitly creates a fresh delivery of the retained text under current fences. Retrying unknown input
-first warns that it may run twice and requires a separate confirmation click. Busy auto keeps one unsent
-entry with explicit declared-mode choices; a choice consumes that entry once, cancellation sends nothing.
+first warns that it may run twice and requires a separate confirmation click. Busy Auto now selects declared
+native settle/follow-up without a popup (relay-137, human decision). Without that declaration it keeps one unsent
+entry with inline declared-mode choices and no popup; a choice consumes it once, cancellation sends nothing.
 Retry keeps the same visible row while retiring its prior retained delivery lookup; the native delivery id is
 always fresh. Edit opens a dedicated prefilled popup composer, leaving the main draft untouched. The text
 starts focused with the cursor at its end; Cancel sends nothing. Save is only for locally held Waiting-for-mode

@@ -56,6 +56,16 @@ class ComposerHelp(unittest.TestCase):
         section = next(i for i, row in enumerate(rows) if row.get('text') == 'Agent')
         self.assertEqual(rows[section + 1], {'type': 'text', 'style': 'dim', 'text': HELP})
 
+    def test_auto_help_explains_native_queue_and_steer_without_changing_the_placeholder(self):
+        rows = self.agents.gear_panel(self.resource)['items']
+        help_row = next(row for row in rows if row.get('text') == agents.COMPOSER_AUTO_HELP)
+        self.assertEqual((help_row['type'], help_row['style']), ('text', 'dim'))
+        self.assertTrue(help_row['wrap'])
+        self.assertIn('Queue after work', help_row['text'])
+        self.assertIn('cannot move a queued message', help_row['text'])
+        self.assertNotIn(agents.COMPOSER_AUTO_HELP, self.composer()['placeholder'])
+        self.assertFalse(any(key in help_row for key in ('command', 'actions', 'options')))
+
     def test_no_draft_hook_or_unagreed_conditional_hint_field_is_emitted(self):
         row = self.composer()
         self.assertEqual(set(row), {'type', 'id', 'pin', 'text', 'command', 'args', 'placeholder', 'rows',

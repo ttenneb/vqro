@@ -14,7 +14,14 @@
   button is **⚙** at the bottom, beside the composer's Input button (a composer `button` control; a one-chip row at
   the bottom on clients without composer buttons) and `agents.pane` opens a popup with the view filters (thinking, tools, system, senders, layout, summary fields,
   make default; the pane keys t/T/s still cycle them), then Agent settings…, Bridge terminal and Stop agent… (also in
-  the pane menu). The composer has one **Input** button (the delivery mode: auto, steer, follow-up) and Enter sends.
+  the pane menu). The composer has one **Send option** control and Enter sends. **Auto** starts when the agent is
+  evidenced idle; otherwise it uses the runtime's declared **Queue after work** (`settle`; Pi native follow-up),
+  without opening a chooser. The queue row names that mode. If native settle/capabilities are not declared, Auto
+  holds one unsent local row with inline choices and no popup; later idle observations never send it automatically.
+  **Steer** remains available in the composer's existing control for new input and as an inline choice on locally
+  held rows. An already native-queued Pi message cannot be converted to Steer here: Pi 1.5.2 declares only native
+  queue list/clear, not per-message move/replace. Its row offers no convert, resend or clear action; it says the
+  message waits in the agent for after current work. Explicit delivery choices never fall back to another mode.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
 - **Clear** on the message-queue header (menu: **Clear failed and unconfirmed…**) removes failed/not-sent entries from
   vqro's list. Unconfirmed selections ask once, Cancel first. For **message rows**, delivered messages, locally Waiting

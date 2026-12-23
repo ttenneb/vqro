@@ -1499,7 +1499,7 @@ class AgentPane(unittest.TestCase):
         gear = self.gear()
         self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
                                                          "Summary…",
-                                                         "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
+                                                         "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP, agents_module.COMPOSER_AUTO_HELP,
                                                          "Delivery details", agents_module.RETENTION_NOTE, "Message queue…",
                                                          "Bridge terminal (pi-bridge-1)", "Restart agent…", "Stop agent…"])
         self.core.calls.clear()
@@ -1531,8 +1531,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(sent["render"], ["user", "attributed_user"], "plain user words when the owner is proven")
 
     def test_an_admit_only_agent_is_still_reachable_from_the_composer(self):
-        """prim-opus-review: with admit hidden from the chips, auto on an admit-only agent (Codex) asks, and the choice
-        still offers admit, labelled weaker."""
+        """Auto on an admit-only agent holds locally and exposes its declared Admit inline, without a popup."""
         self.core.providers["items"]["capabilities"].update({"agent.send": {"modes": {"admit": {}}}})
         self.core.resources["r2"]["data"] = {"agent": {"v": 0, "state": "idle", "lifecycle": "live", "epoch": "e1",
                                                        "caps": {"rev": 1, "agent.send": {"modes": {"admit": {}}}}}}
@@ -1542,18 +1541,22 @@ class AgentPane(unittest.TestCase):
         self.assertEqual([c["value"] for c in composer["controls"][0]["options"]], ["auto"])
         self.assertEqual(composer["rows"], 8, "grows up to about a third of the pane")
         reply = self.core.handlers["agents.send"](dict(composer["args"], mode="auto", text="hi"))
-        rows = [r for r in self.core.live[reply["client"]["popup"]["view"]]["items"] if r.get("command") == "agents.send"]
-        self.assertEqual([(r["args"]["mode"], "weaker" in r.get("description", "")) for r in rows], [("admit", True)])
-        self.core.handlers["agents.send"](rows[0]["args"])
+        self.assertNotIn('popup', reply.get('client', {}))
+        rows = self.agents.send_queue.rows('r2', self.agents.modes(self.core.resources['r2']))
+        choices = [action for action in rows[0]['menu'] if action['command'] == 'agents.send_choose']
+        self.assertEqual([action['args']['mode'] for action in choices], ['admit'])
+        self.core.handlers['agents.send_choose'](choices[0]['args'])
         self.assertEqual([p for m, p in self.core.calls if m == "resource.invoke"][-1]["args"]["mode"], "admit")
 
-    def test_auto_on_a_busy_agent_asks_and_sends_nothing(self):
+    def test_auto_on_a_busy_agent_uses_declared_native_settle_without_a_popup(self):
         items = self.make_v0(state="running")
         composer = next(r for r in items if r.get("type") == "composer")
         before = len([1 for m, _ in self.core.calls if m == "resource.invoke"])
         reply = self.core.handlers["agents.send"](dict(composer["args"], mode="auto", text="go"))
-        self.assertEqual(reply["client"]["popup"]["view"], "agents-send-r2")
-        self.assertEqual(len([1 for m, _ in self.core.calls if m == "resource.invoke"]), before)
+        self.assertNotIn('popup', reply.get('client', {}))
+        native = [args for method, args in self.core.calls if method == 'resource.invoke']
+        self.assertEqual(len(native), before + 1)
+        self.assertEqual(native[-1]['args']['mode'], 'settle')
 
     def test_live_notices_are_shown_newest_last_and_bounded(self):
         """agent-v0 section 4 notice records (live, no seq) were dropped by the pane."""

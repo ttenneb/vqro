@@ -390,6 +390,7 @@ class SendQueue:
                            'Compacting…' if command == 'compact' and stage == 'running' else
                            'Compacted' if command == 'compact' and stage == 'handled' else
                            'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
+            mode = None if command else {'start': 'Prompt', 'boundary': 'Steer', 'settle': 'Queue', 'admit': 'Admit'}.get(record['mode'])
             args = {'resource': rid, 'delivery': delivery}
             delivered = stage in ('inserted', 'read', 'completed')
             actions = [{'text': 'Edit', 'command': 'agents.send_edit', 'args': args}] if self.editable(record) else []
@@ -411,6 +412,8 @@ class SendQueue:
             elif command and stage == 'unknown':
                 preview = ('/' + command + ': no answer from Pi yet — next: check the conversation; do not resend' if record.get('reporting_deadline') else
                            '/' + command + ' not confirmed — next: check Pi before trying again.')
+            elif not command and record['mode'] == 'settle':
+                preview = 'Queue · ' + preview  # Show the native mode without widening State at narrow widths.
             style = ('dim' if no_change else 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
@@ -419,8 +422,14 @@ class SendQueue:
                                'Edit opens this locally held message.' if stage == 'choosing' else
                                'Edit opens this row; sending again may duplicate an earlier attempt.' if self.editable(record) else
                                'Already being sent; waiting for delivery evidence.'}]
+            if mode:
+                detail.append({'type': 'text', 'style': 'dim', 'text': 'Send option: ' +
+                               ('Queue (when work finishes)' if record['mode'] == 'settle' else mode)})
             if stage in ('admitted', 'accepted'):
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'Accepted by agent; not yet seen in conversation.'})
+            if not command and stage == 'queued' and record['mode'] == 'settle':
+                detail.append({'type': 'text', 'style': 'dim', 'wrap': True,
+                               'text': 'Queued in the agent for after its current work. This row cannot move it to Steer or send it again.'})
             if stage == 'unknown':
                 detail.append({'type': 'text', 'style': 'dim', 'text': 'The message may have arrived. It was not automatically sent again.'})
             if record.get('error'):
