@@ -29,6 +29,64 @@ class UpgradeTests(unittest.TestCase):
             with self.subTest(capture=capture), self.assertRaises(AssertionError):
                 upgrade.ansi_label_foregrounds(capture, 'Thinking')
 
+    def test_working_fixture_registers_view_atomically_and_restores_public_entries(self):
+        name = 'upgrade-working-animation'
+        view_key, layout_key = 'view/' + name, 'layout/' + name
+        for existing in (False, True):
+            for fail_launch in (False, True):
+                with self.subTest(existing=existing, fail_launch=fail_launch), tempfile.TemporaryDirectory() as directory:
+                    entries = ({view_key: {'value': {'kind': 'panel', 'items': [{'text': 'old definition'}]}},
+                                layout_key: {'value': {'view': name}}} if existing else {})
+                    live = {name: {'kind': 'panel', 'items': [{'text': 'old live content'}]}} if existing else {}
+                    before_entries, before_live = copy.deepcopy(entries), copy.deepcopy(live)
+                    fixture = object.__new__(upgrade.Upgrade)
+                    fixture.root = fixture.evidence = fixture.bin = Path(directory)
+                    fixture.env, fixture.tools = {}, {'tmux': '/unused/tmux'}
+                    fixture.snapshot = lambda: {'entries': copy.deepcopy(entries), 'live': copy.deepcopy(live)}
+                    operations = []
+                    def apply(ops):
+                        operations.append(copy.deepcopy(ops))
+                        candidate = copy.deepcopy(entries)
+                        for op in ops:
+                            self.assertIn(op['op'], ('set', 'delete'), 'public transaction spelling; never del')
+                            if op['op'] == 'set':
+                                candidate[op['key']] = {'value': copy.deepcopy(op['value'])}
+                            else:
+                                candidate.pop(op['key'], None)
+                        if layout_key in candidate:
+                            self.assertIn('view/' + candidate[layout_key]['value']['view'], candidate)
+                        entries.clear(); entries.update(candidate)
+                    fixture.apply = apply
+                    def publish(method, params):
+                        self.assertEqual(method, 'view.publish')
+                        self.assertIn(view_key, entries, 'publish follows registered view/layout transaction')
+                        if params['content'] is None:
+                            live.pop(name, None)
+                        else:
+                            live[name] = copy.deepcopy(params['content'])
+                    fixture.call = publish
+                    glyphs, current = iter(('X', 'Y', 'Z')), ['X']  # fake frame tokens, not native glyph evidence
+                    def screen():
+                        current[0] = next(glyphs)
+                        return 'Pi\nThinking\nTool Use\n' + current[0] + ' Working\nMessage'
+                    fixture.screen = screen
+                    def tmux(command, *args, **kwargs):
+                        if command == 'new-session' and fail_launch:
+                            raise RuntimeError('injected launch failure')
+                        return SimpleNamespace(stdout='Pi\nThinking\nTool Use\n' + current[0] + ' Working\nMessage')
+                    fixture.tmux = tmux
+                    fixture.check = Mock()
+                    fixture.rust_working_animation()
+                    self.assertEqual({op['key'] for op in operations[0]}, {view_key, layout_key})
+                    self.assertEqual(entries, before_entries)
+                    self.assertEqual(live, before_live)
+                    failures = [call for call in fixture.check.call_args_list if not call.args[1]]
+                    self.assertEqual(len(failures), int(fail_launch))
+                    if fail_launch:
+                        self.assertIn('injected launch failure', str(failures[0]))
+                    else:
+                        self.assertEqual(len(fixture.check.call_args_list), 7)
+
     def test_opentui_matrix_default_and_environment(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(upgrade.argument_parser().parse_args(['--receipt', '/private/r']).opentui_matrix, 'smoke')

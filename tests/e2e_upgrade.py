@@ -872,7 +872,10 @@ class Upgrade:
         """relay-133: real Rust timer/full-redraw frames, one bottom glyph and stable label colour."""
         name = 'upgrade-working-animation'
         key = 'layout/' + name
-        saved = self.snapshot()['entries'].get(key)
+        view_key = 'view/' + name
+        snapshot = self.snapshot()
+        saved = {entry_key: snapshot['entries'].get(entry_key) for entry_key in (key, view_key)}
+        saved_live = snapshot.get('live', {}).get(name)
         panel = {'kind': 'panel', 'title': 'Animation proof', 'items': [
             {'id': 'turn:u', 'type': 'message', 'title': 'Pi', 'body': '', 'style': 'agent'},
             {'id': 'thinking:one', 'text': 'Thinking', 'style': 'dim'},
@@ -882,8 +885,11 @@ class Upgrade:
         self.harness = [self.tools['tmux'], '-S', str(self.root / 't-working'), '-f', '/dev/null']
         frames = []
         try:
+            # Live content does not register a workspace view. Define the view and
+            # its occurrence atomically before publishing or launching the client.
+            self.apply([{'op': 'set', 'key': view_key, 'value': {'kind': 'panel', 'items': []}},
+                        {'op': 'set', 'key': key, 'value': {'view': name}}])
             self.call('view.publish', {'view': name, 'content': panel})
-            self.apply([{'op': 'set', 'key': key, 'value': {'view': name}}])
             env = dict(self.env, VQRO_TUI_LAYOUT=name)
             launch = '/usr/bin/env -i ' + shlex.join(
                 [f'{key}={value}' for key, value in env.items()] + [str(self.bin / 'vqro'), 'tui'])
@@ -921,13 +927,14 @@ class Upgrade:
                 previous = glyph
             self.check('rust working animation: three successive animated frame observations',
                        len(frames) == 3 and all(a['glyph'] != b['glyph'] for a, b in zip(frames, frames[1:])), frames)
-        except AssertionError as error:
+        except (AssertionError, RuntimeError) as error:
             self.check('rust working animation native proof', False, error)
         finally:
             self.tmux('kill-server', check=False)
-            self.call('view.publish', {'view': name, 'content': None})
-            self.apply([{'op': 'set', 'key': key, 'value': saved['value']} if saved
-                        else {'op': 'del', 'key': key}])
+            self.call('view.publish', {'view': name, 'content': saved_live})
+            self.apply([{'op': 'set', 'key': entry_key, 'value': entry['value']} if entry
+                        else {'op': 'delete', 'key': entry_key}
+                        for entry_key, entry in saved.items()])
             (self.evidence / 'rust-working-frames.json').write_text(json.dumps(frames, indent=2))
 
     def legacy_collection_renders(self):
