@@ -2,6 +2,7 @@
 """Heavy-gated real Pi repair: actual deferred spawn, no registration, no late pair."""
 import hashlib
 import json
+import os
 import shlex
 import sys
 from extension_layout import install_extensions
@@ -60,6 +61,7 @@ class NoticeRepairProbe(ToolNoticeProbe):
             'start=invoke("pi.new",'+repr(child_args)+',5000)\n'
             'assert start["state"]=="starting" and start["outcome"]=="observed",start\n'
             '(root/"child-starting.json").write_text(json.dumps(start))\n'
+            'with (root/"child-ready.fifo").open() as ready: assert ready.readline()=="ready\\n"\n'
             'finish=invoke("pi.finish_launch",{"host":start["host"]})\n'
             'assert finish["error"]["data"]["kind"]=="notice_incomplete",finish\n'
             'child=finish["error"]["data"]["result"]["agent"]\n'
@@ -71,11 +73,24 @@ class NoticeRepairProbe(ToolNoticeProbe):
             '(root/"child-launch.stdout").write_text(json.dumps(repair))\n'
             '(root/"repair-done").write_text("done")\n')
         (self.root/'launch-command.sh').write_text(shlex.quote(sys.executable)+' '+shlex.quote(str(helper)))
-        parent_reply = self.script('pi.new',{'runtime':'parent','account':'normal','cwd':str(self.root/'work')})
-        parent = parent_reply['agent']
-        self.prepare_parent_gate(parent)  # explicit owner pause, never an inferred default
-        self.script('agents.send',{'resource':parent,'mode':'start','text':'Run the private native repair fixture.'})
-        self.wait(lambda:(self.root/'repair-done').exists(),'native bash repairs original never-registered child',timeout=55)
+        ready_path = self.root/'child-ready.fifo'
+        os.mkfifo(ready_path,0o600)
+        ready_fd = os.open(ready_path,os.O_RDWR|os.O_NONBLOCK)
+        try:
+            parent_reply = self.script('pi.new',{'runtime':'parent','account':'normal','cwd':str(self.root/'work')})
+            parent = parent_reply['agent']
+            self.prepare_parent_gate(parent)  # explicit owner pause, never an inferred default
+            self.script('agents.send',{'resource':parent,'mode':'start','text':'Run the private native repair fixture.'})
+            self.wait(lambda:(self.root/'child-starting.json').exists(),'native bash observes its deferred original host',timeout=15)
+            original = json.loads((self.root/'child-starting.json').read_text())
+            # Readiness only, no fabricated origin/registration and no partial-callback retry.
+            self.wait(lambda:len([row for row in self.call('resource.list')['resources']
+                if row.get('kind')=='agent' and row.get('host')==original['host'] and row.get('available')])==1,
+                'unique original child registered before its FIRST finish callback',timeout=15)
+            os.write(ready_fd,b'ready\n')
+        finally:
+            os.close(ready_fd)
+        self.wait(lambda:(self.root/'repair-done').exists(),'native bash repairs original never-registered child',timeout=35)
         repaired = json.loads((self.root/'child-launch.stdout').read_text()); child = repaired['agent']
         assert repaired['parent']['id']==parent and repaired['recipient']=='original_parent',repaired
         relation = self.script('coordination.notice.list',{'children':[child]})['receipts']
