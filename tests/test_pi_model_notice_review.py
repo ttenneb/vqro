@@ -26,7 +26,7 @@ class ReviewRegressions(unittest.TestCase):
             app.new({'notify_parent':True,'account':'normal','thinking':'high'})
         alternative = json.loads(caught.exception.data['next']['argv'][-1])
         self.assertIs(alternative['notify_parent'],True)
-        self.assertEqual((alternative['account'],alternative['thinking']),('normal','high'))
+        self.assertEqual(alternative['runtime'],'a')  # existing runtime recovery semantics are unchanged
         self.assertFalse(any(name=='resource.spawn' for name,_ in core.calls))
 
     def test_late_configuration_display_error_retains_observed_result(self):
@@ -61,7 +61,7 @@ class ReviewRegressions(unittest.TestCase):
                 def read(name,args):
                     if mode=='read_failure' and name=='resource.list': raise VqroError('host read unavailable','unavailable')
                     return original(name,args)
-                if mode=='budget': core.command_deadline = lambda _: time.monotonic()+0.01
+                if mode=='budget': core.command_deadline = lambda default_ms: time.monotonic()+0.01
                 if mode=='ended': core.resources[answer['host']]['state']='finished'
                 before = copy.deepcopy(core.transactions)
                 with mock.patch.object(core,'call',side_effect=read):

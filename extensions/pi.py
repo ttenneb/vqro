@@ -140,7 +140,7 @@ def runtime_choices(options):
             for row in options]
 
 
-def check_model_provider(argv, requested, options, runtime, *, script=False):
+def check_model_provider(argv, requested, options, runtime, *, script=False, recovery_args=None):
     """Refuse evidenced conflicts; unknown selectors still belong to native Pi."""
     provider = native_selection(argv).get('provider')
     model = requested.get('model')
@@ -158,6 +158,8 @@ def check_model_provider(argv, requested, options, runtime, *, script=False):
         else:
             message = 'model provider conflicts with runtime ' + json.dumps(runtime['name'])
             alternative = {'runtime': runtime['name']}  # keep its configured model, do not guess a new provider
+        if recovery_args is not None and 'notify_parent' in recovery_args:
+            alternative['notify_parent'] = recovery_args['notify_parent']
         raise VqroError(message + ('; nothing launched.' if script else ' — next: ' + json.dumps(alternative)), 'conflict',
             data={'kind': 'conflict', 'outcome': 'rejected', 'runtimes': runtime_choices(options), 'model': model, 'provider': provider,
                   'next': {'text': json.dumps(alternative), 'argv': ['vqro', 'run', 'pi.new', json.dumps(alternative)]}})
@@ -231,6 +233,8 @@ class Pi:
         if runtime is None and selection_source is None:
             if self.ext.script_mode():
                 alternative = {'runtime': options[0]['name']}
+                if 'notify_parent' in args:
+                    alternative['notify_parent'] = args['notify_parent']
                 self.ext.refuse('pi.new: runtime required; nothing launched.', json.dumps(alternative),
                                 argv=['vqro', 'run', 'pi.new', json.dumps(alternative)],
                                 runtimes=runtime_choices(options))
@@ -243,7 +247,7 @@ class Pi:
         if args.get('fresh') is True: require_fresh('pi', runtime['argv'])
         # Configuration-proven conflicts precede account policy selection/writes.
         if qualified is None:
-            check_model_provider(runtime['argv'], requested, options, runtime, script=self.ext.script_mode())
+            check_model_provider(runtime['argv'], requested, options, runtime, script=self.ext.script_mode(), recovery_args=args)
         selection = {'runtime': runtime['name'], 'source': selection_source}
         if qualified:
             selection['provider'] = qualified[0]
@@ -261,7 +265,7 @@ class Pi:
                 native_argv = pi_launch_argv(bound_argv, requested, provider_override=qualified[0])
                 native_argv[native_argv.index('--model') + 1] = qualified[1]
             else:
-                check_model_provider(bound_argv, requested, options, runtime, script=self.ext.script_mode())
+                check_model_provider(bound_argv, requested, options, runtime, script=self.ext.script_mode(), recovery_args=args)
                 native_argv = pi_launch_argv(bound_argv, requested)
             # Account/model admission is pure and runs first. The chooser calls
             # this hook BEFORE any AUTO cursor write, so required notice
@@ -299,6 +303,13 @@ class Pi:
                         placement_args=args, before_spawn=before_spawn,
                         launch_context={'launch_selection': selection}, launch_label=label(runtime['name'], 64))
         require_notice_result(self.ext, answer)
+        try:
+            return self._observe_new_launch(answer, requested, testing)
+        except Exception as error:
+            from agent_launch_wait import raise_observed_launch_error
+            raise_observed_launch_error(error, answer, phase='configuration')
+
+    def _observe_new_launch(self, answer, requested, testing):
         if not answer.get('agent') or answer.get('ready') is False:
             # The shared launcher has already budgeted its reply. Do not spend
             # the exhausted callback on readback/notifications after starting.

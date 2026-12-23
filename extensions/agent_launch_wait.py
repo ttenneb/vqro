@@ -127,6 +127,21 @@ def finish(ext, args):
         return ext.invoke(command, {'host': host}, owner='ext:' + launcher)
 
 
+def raise_observed_launch_error(error, answer, *, phase='setup'):
+    """Attach observed child facts without changing the original error disposition."""
+    original_data = copy.deepcopy(getattr(error, 'data', None))
+    data = dict(original_data) if isinstance(original_data, dict) else {}
+    outcome = 'indeterminate' if data.get('outcome') in ('unknown','indeterminate') else answer.get('outcome')
+    data.update(outcome=outcome, phase=phase, result=copy.deepcopy(answer),
+                finish_notice=copy.deepcopy(answer.get('finish_notice')),
+                next=copy.deepcopy(answer.get('next')),
+                setup_error={'kind':getattr(error, 'kind', 'extension'), 'data':original_data})
+    if isinstance(error, VqroError):
+        error.data = data
+        raise error
+    raise VqroError(str(error), 'extension', data=data) from error
+
+
 class Launches:
     def __init__(self, ext):
         install_timing(ext)
@@ -589,17 +604,7 @@ class Launches:
             if not isinstance(error, VqroError) or error.kind not in ('timeout', 'unavailable', 'disconnected'):
                 # The original invocation needs the same evidence as its archive,
                 # even when the underlying setup error must still escape.
-                original_data = copy.deepcopy(getattr(error, 'data', None))
-                data = dict(original_data) if isinstance(original_data, dict) else {}
-                outcome = 'indeterminate' if data.get('outcome') in ('unknown','indeterminate') else answer['outcome']
-                data.update(outcome=outcome, phase='setup', result=copy.deepcopy(answer),
-                            finish_notice=copy.deepcopy(answer.get('finish_notice')),
-                            next=copy.deepcopy(answer.get('next')),
-                            setup_error={'kind':getattr(error, 'kind', 'extension'), 'data':original_data})
-                if isinstance(error, VqroError):
-                    error.data = data
-                    raise
-                raise VqroError(str(error), 'extension', data=data) from error
+                raise_observed_launch_error(error, answer)
             return answer
         with self.changed:
             self._archive(record, answer)
@@ -615,17 +620,24 @@ class Launches:
             answer['popup_omitted'] = True
             answer['next'] = {'text': 'inspect the original delivery; do not resend.',
                               'argv': ['vqro', 'call', 'resource.list', json.dumps({'id': host})]}
+        def observed_status(message, **fields):
+            # Retain the launch-time warning without presenting its gate as a
+            # current host/control read when the current status is unavailable.
+            prior = answer.get('notice')
+            if 'finish_notice' in answer and isinstance(prior, str):
+                message += ' Launch-time notice: ' + prior
+            return dict(answer, ready=False, notice=message, **fields)
         if deadline - time.monotonic() <= REPLY_MARGIN:
-            return dict(answer, ready=False, notice='Already attempted; callback budget exhausted before host status read.')
+            return observed_status('Already attempted; callback budget exhausted before host status read.')
         try:
             with rpc_budget(self.ext, deadline):
                 rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
             current = next((row for row in rows if row.get('id') == host), None)
         except VqroError:
-            return dict(answer, ready=False, notice='Already attempted; current host status is unconfirmed; nothing repeated.')
+            return observed_status('Already attempted; current host status is unconfirmed; nothing repeated.')
         state = self.host_state(record['host'], current)
         if state != 'live':
-            return dict(answer, ready=False, state=state, notice='Host ' + host + ' ' + state + '; nothing repeated.')
+            return observed_status('Host ' + host + ' ' + state + '; nothing repeated.', state=state)
         if record['stage'] == 'set_up':
             answer.update(state='already_set_up')
             if 'finish_notice' in answer:
