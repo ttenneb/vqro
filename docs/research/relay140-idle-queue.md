@@ -1,13 +1,23 @@
 # Idle native queue observations and composer copy (relay140)
 
-A normal Pi input invalidates the bridge's queue observation (`main.rs` calls
-`invalidate_queue`; `state.rs` stores `queue=None`). A later `agent_settled`
-transition does not itself provide a new queue list. Thus current idle/live
-facts can legitimately contain `queue:null`, list/clear capabilities, and no
-explicit queue incompleteness flag. This is unknown, not an empty native queue
-and not proof of an unsupported/old bridge.
+Pi input invalidates the bridge's queue observation (`main.rs` calls
+`invalidate_queue`; `state.rs` stores `queue=None`). This does NOT imply it stays
+unknown: a real `get_state` response with `pendingMessageCount:0` restores known
+`[]` (`state.rs`, get_state handler). The post-ACK admission fence requests that
+state if it has not yet observed a native start (`admission.rs::fence`). A later
+`agent_settled` transition itself supplies no queue list. The authorized live
+idle/null combination below is real, but its originating observation/timing is
+not established. Null is unknown, not empty and not proof of an unsupported bridge.
 
-The authorized read-only live case confirmed that combination. A guarded
+The first private real-Pi qualification attempt completed a normal assistant turn,
+but a post-input `get_state` had already restored known `[]`. Its assertion that
+idle must still have `None` timed out: a failed harness premise, not an accepted
+runtime reproduction of idle/unknown. Cleanup passed; downstream E2Es did not run.
+No longer timeout, forced state, dropped event or runtime-guard change is justified.
+The approved fallback qualifies actual ordinary/contextual states and keeps unknown
+branch proof explicitly model-level if real idle/unknown is not reproduced.
+
+The authorized read-only live case confirmed the idle/null combination. A guarded
 `agent.queue` **list** query also returned `outcome:observed`, `queue:null` and
 `incomplete:true`; the read interface works, but has no current observation.
 No input, clear, restart or configuration change was made. Restart-to-enable is
