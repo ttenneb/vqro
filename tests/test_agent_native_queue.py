@@ -283,6 +283,15 @@ class NativeQueueRows(unittest.TestCase):
         self.assertIn('start requires evidenced readiness and does not wait', help_text)
         self.assertNotIn('"mode":"start"', help_text)
         self.assertIn('without sending again', help_text)
+        self.assertIn('Scripts require explicit mode', help_text)
+        self.assertIn('auto may refuse and never opens a script chooser', help_text)
+        self.assertIn('Interactively, omit mode', help_text)
+        metadata = self.core.command_metadata['agents.send']
+        self.assertEqual(metadata['examples'][0]['args']['mode'], 'settle')
+        self.assertIn('only if declared', metadata['examples'][0]['description'])
+        self.assertIn('explicit mode in scripts', metadata['careful'])
+        self.assertEqual(metadata['execution'], {'script': True})
+        self.assertEqual(set(metadata['args_schema']['properties']), {'resource', 'mode', 'text', 'delivery'})
 
     def test_known_prewrite_refusal_is_distinct_from_unconfirmed_delivery(self):
         self.make_v0(queue=[])
