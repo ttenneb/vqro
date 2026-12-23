@@ -142,4 +142,4 @@ class ToolNoticeProbe(base.Probe):
 
 if __name__ == '__main__':
     base.Probe = ToolNoticeProbe
-    base.main()
+    base.main(entrypoint=__file__)

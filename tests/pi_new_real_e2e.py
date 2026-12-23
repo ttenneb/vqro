@@ -415,7 +415,7 @@ class Probe(E2E):
             'native_launches':2, 'model_turns':0, 'result':'PASS'})
 
 
-def main():
+def main(*, entrypoint=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', action='store_true', required=True)
     parser.add_argument('--bin', type=Path, required=True)
@@ -435,7 +435,8 @@ def main():
         args.scratch_parent.mkdir(parents=True, exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix='n-', dir=args.scratch_parent)); root.chmod(0o700)
         (root/'.private-e2e').touch(); (root/'home').mkdir()
-        command = ['/usr/bin/unshare','-Urn', sys.executable, str(Path(__file__).resolve()), *sys.argv[1:],
+        # A derived producer must select its class again after exec into isolation.
+        command = ['/usr/bin/unshare','-Urn', sys.executable, str(Path(entrypoint or __file__).resolve()), *sys.argv[1:],
             '--isolated-root',str(root),'--parent-net',os.readlink('/proc/self/ns/net')]
         child = subprocess.run(command, env={'HOME':str(root/'home'),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}, cwd=root, timeout=240 if args.model_routing else 150)
         print(json.dumps({'code':child.returncode,'receipt':str(root/'receipt.json')}), flush=True)
