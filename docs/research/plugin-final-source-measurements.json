@@ -6,8 +6,8 @@
   "assets": [
     {
       "path": "extensions/pi_accounts/index.mjs",
-      "sha256": "0a0bda9a62636ad4bbdd175c768548666e0e88d952d0e085bf41abac7184cd92",
-      "size": 9482,
+      "sha256": "68ca2d1ab49635112cd3456301a67d744c0f87733a277e4df69ff1e61e07ea6a",
+      "size": 10583,
       "staged_source_mode": 420,
       "native_asset_mode": 384
     },
