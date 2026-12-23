@@ -1,10 +1,11 @@
 """Membership plans commit against the exact list snapshot, never a later cache version.
 
-The plan-before-save injection is adapted from rev-cli/workspace_probes.py. Only current
-main's paths are exercised here; cli123 owns its newer only_this integration probe.
+The plan-before-save injection is adapted from rev-cli/workspace_probes.py. It forwards
+snapshot-fence kwargs and exercises the real retry loop, including strict only_this.
 """
 import copy
 import inspect
+import json
 import types
 import unittest
 from unittest import mock
@@ -49,6 +50,33 @@ class WorkspaceListFence(unittest.TestCase):
         for key, value in before.items():
             if key.startswith(("layout/", "doc/layout/", "view/")):
                 self.assertEqual(self.core.entries.get(key), value, key)
+
+    def test_guarded_only_this_never_loses_a_concurrent_other_listing(self):
+        self.scan(self.repo)
+        self.layouts(self.repo, self.node, self.models)
+        self.core._command_context.interaction = 'script'
+        with self.assertRaises(VqroError) as refusal:
+            self.remove(self.repo)
+        alternative = json.loads(refusal.exception.data['next']['argv'][-1])
+        self.assertTrue(alternative['only_this'])
+        before = copy.deepcopy(self.core.entries)
+        resources = copy.deepcopy(self.core.resources)
+        concurrent = [{'path':str(self.repo)}, {'path':str(self.node)}]
+        patch, injected = self.inject_before_save(concurrent)
+        caught = None
+        with patch:
+            try:
+                self.core.handlers['workspaces.remove'](alternative)
+            except VqroError as error:
+                caught = error
+        self.assertTrue(injected)
+        self.assertEqual(self.core.value(self.ws['LIST'])['items'], concurrent)
+        self.assertIsNotNone(caught, 'observed alternative must refuse the changed membership')
+        self.assertEqual(caught.kind, 'conflict')
+        self.assertEqual(self.core.resources, resources)
+        for key, entry in before.items():
+            if key != self.ws['LIST']:
+                self.assertEqual(self.core.entries.get(key), entry, key)
 
     def test_observed_confirmation_refuses_after_a_membership_race_without_any_deletes(self):
         self.scan(self.repo)
