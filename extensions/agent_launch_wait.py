@@ -140,6 +140,8 @@ class Launches:
         self.retiring, self.index_pending, self.index_confirmed, self.index_gone = set(), set(), set(), set()
         self.serial = self.snapshot_generation = self.journal_floor = 0
         self.removals = collections.deque(maxlen=JOURNAL_LIMIT)
+        self.notice_observations = collections.deque(maxlen=JOURNAL_LIMIT)
+        self.notice_observation_floor = 0
         self.work_generation = 0
         self.wake = threading.Event()
         self.snapshot_wake = threading.Event()
@@ -212,6 +214,18 @@ class Launches:
         # durable cleanup stay on the worker, never the serial event thread.
         with self.changed:
             self.serial += 1
+            observed = None
+            if kind=='resource':
+                from agent_notice_repair import child_observation
+                observed = child_observation(data.get('resource',data))
+            elif kind=='resource.removed':
+                rid = data.get('id')
+                observed = {'removed':rid} if isinstance(rid,str) and len(rid)<=4096 else {'unknown':True}
+            if observed is not None:
+                if observed.get('unknown'): self.notice_observation_floor = self.serial
+                if len(self.notice_observations)==self.notice_observations.maxlen:
+                    self.notice_observation_floor = max(self.notice_observation_floor,self.notice_observations[0][0])
+                self.notice_observations.append((self.serial,observed))
             if kind == 'resource.removed':
                 if len(self.removals) == self.removals.maxlen:
                     self.journal_floor = self.removals[0][0]
@@ -233,6 +247,10 @@ class Launches:
                     if state=='ready': seal_child(self,record,resource)
                     elif origin['child'] is not None and state not in ('unknown',):
                         origin['invalid'] = 'observed_child_disappeared_or_ambiguous'
+                # Completed records retain authority too; disappearance must
+                # fence them before an identical pin can reappear later.
+                for record in self.completed.values():
+                    if record.get('notice_origin'): observe_child(self,record)
             self.changed.notify_all()
         self.wake.set()
 

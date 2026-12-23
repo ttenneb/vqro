@@ -322,7 +322,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             if origin and (not continuous(launches,record,origin) or origin.get('invalid') or origin['child'] is None):
                 raise VqroError('Original observed child/launcher continuity changed; finish refused, never relaunch.',
                     'notice_incomplete',data={'outcome':'observed','phase':'notice_origin',
-                        'result':{'host':host,'agent':(origin.get('child') or {}).get('id'),'ready':False,
+                        'result':{'host':host,'agent':(origin.get('child') or origin.get('first_seen') or {}).get('id'),'ready':False,
                                   'setup_confirmed':False,'notices':{'state':'unknown','reason':'original witness fenced'}}})
         setup_step(record, 'route')
         checkpoint()
