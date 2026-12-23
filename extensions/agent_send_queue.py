@@ -120,8 +120,9 @@ class SendQueue:
         self.records[record['delivery']] = record
         # A new admitted submission retires earlier OK command reports in this pane only.
         for old in self.records.values():
-            if old is not record and old.get('panel') == record['panel'] and self.command_ok(old):
+            if old is not record and old.get('panel') == record['panel'] and self.command_ok(old) and not old.get('pin_retired'):
                 old['pin_retired'] = True
+                self.touch(old)
         return record
 
     def get(self, rid, delivery):
@@ -172,6 +173,7 @@ class SendQueue:
             if (self.command_ok(record) and not record.get('pin_retired') and 'settled_mono' in record
                     and now - record['settled_mono'] >= COMMAND_PIN_NS):
                 record['pin_retired'] = True
+                self.touch(record)
                 resources.add(record['resource'])
         return resources
 

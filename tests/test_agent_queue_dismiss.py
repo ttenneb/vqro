@@ -174,6 +174,42 @@ class QueueDismiss(unittest.TestCase):
         self.assertTrue(self.agents.send_queue.prunable(row), 'bounded history pruning is not user dismissal')
         self.no_native_effect()
 
+    def test_same_pane_pin_retirement_invalidates_settled_clear_preview_once(self):
+        row = self.fixture.command_record()
+        self.command_control(native_success=True)
+        preview = self.dismiss(states=['settled'], preview=True)
+        revision = row['revision']
+        self.agents.send_queue.admit(self.resource, 'next submission', 'start', panel=row['panel'])
+        self.assertTrue(row['pin_retired'])
+        self.assertGreater(row['revision'], revision)
+        retired_revision = row['revision']
+        self.agents.send_queue.admit(self.resource, 'another submission', 'start', panel=row['panel'])
+        self.assertEqual(row['revision'], retired_revision, 'already retired pin does not churn revisions')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'queue list changed'):
+            self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.no_native_effect()
+
+    def test_timed_pin_retirement_invalidates_settled_clear_preview_once(self):
+        with mock.patch('agents.threading.Timer'), mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+            row = self.fixture.command_record()
+            self.command_control(native_success=True)
+            preview = self.dismiss(states=['settled'], preview=True)
+            revision = row['revision']
+            clock.return_value += 600 * 1000000000
+            self.assertEqual(self.agents.send_queue.retire_due(), {'r2'})
+            self.assertTrue(row['pin_retired'])
+            self.assertGreater(row['revision'], revision)
+            retired_revision = row['revision']
+            self.assertEqual(self.agents.send_queue.retire_due(), set())
+            self.assertEqual(row['revision'], retired_revision)
+            before = copy.deepcopy(self.agents.send_queue.records)
+            with self.assertRaisesRegex(VqroError, 'queue list changed'):
+                self.agents.queue_dismiss(preview['apply_args'])
+            self.assertEqual(self.agents.send_queue.records, before)
+        self.no_native_effect()
+
     def test_failed_filter_removes_only_failed_local_rows(self):
         failed = self.record('rejected')
         others = [self.record(stage) for stage in ('unknown', 'inserted', 'choosing', 'admitted')]
