@@ -24,7 +24,7 @@ RECIPE_COMMANDS = {
     'coordination.inbox.get', 'coordination.inbox.op', 'coordination.inbox.window', 'coordination.scope',
     'coordination.inbox.send', 'coordination.inbox.edit', 'panes.make_group',
     'tabs.new_in_group', 'tabs.move_to_group', 'tabs.convert_to_stack',
-    'tabs.convert_to_tabs', 'tabs.move_stack_child', 'tabs.move_to_workspace',
+    'tabs.convert_to_tabs', 'tabs.move_stack_child', 'tabs.move_to_workspace', 'workspaces.open',
 }
 COMMON_COMMANDS = {'pi.new', 'agents.send', 'tabs.open', 'workspaces.add', 'agents.stop'}
 
@@ -127,6 +127,9 @@ class Recipes(E2E):
         self.run_command('tabs.open',{'argv':['/bin/sh'],'cwd':str(self.root/'work')})
         self.run_command('workspaces.add',{'path':str(self.root/'work'/'new-folder')})
         assert (self.root/'work'/'new-folder').is_dir()
+        # docs/recipes/launch-placement.md: placement target only, never a popup or shell.
+        placed = self.run_command('workspaces.open',{'path':str(self.root/'work'/'new-folder'),'materialize':True})
+        assert self.layout(placed['layout']), placed
         launched = self.run_command('pi.new',{'runtime':'pi','model':'fixture/fake-large','thinking':'high',
             'account':'normal','cwd':str(self.root/'work')})
         rid = launched['agent']
