@@ -31,6 +31,13 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(result['notice_binding'], observed)
         invoke.assert_called_once_with('coordination.notice.parent', {})
 
+    def test_notice_binding_preserves_protected_parent_hold_reason(self):
+        observed = {'state':'held','reason':'exact restart-continuity hold',
+                    'parent':{'id':'r2'},'pin':{'session':'s2'}}
+        with mock.patch.object(self.core, 'invoke', return_value=observed):
+            result = self.query()
+        self.assertEqual(result['notice_binding'], observed)
+
     def bind(self, principal='p:worker'):
         self.core.caller_record = dict(author='client:boot:7', actor=principal, principal=principal, initiator=principal)
         self.core.resources['r2']['data']['agent'].update(principal=principal, session={'id': 's1'})

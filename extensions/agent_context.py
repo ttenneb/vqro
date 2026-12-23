@@ -134,7 +134,7 @@ def query(ext):
     notice_binding = {'state':'unknown','reason':'protected notice resolver unavailable'}
     try:
         resolved = ext.invoke('coordination.notice.parent', {})
-        if (isinstance(resolved, dict) and resolved.get('state') in ('bound','owner','unbound','ambiguous','unsupported','unknown')
+        if (isinstance(resolved, dict) and resolved.get('state') in ('bound','held','owner','unbound','ambiguous','unsupported','unknown')
                 and len(json.dumps(resolved, ensure_ascii=True).encode()) <= 4096):
             notice_binding = resolved
     except Exception:
