@@ -5,8 +5,10 @@ start a core/agent, acquire permissions or infer completion. Runtime todos remai
 
 ## Board
 
-`vqro run tasking.open '{}'` (or the tasks status-menu item) opens the workspace-readable board. It publishes
-only derived content; canonical records still change solely through task transactions. Generic list/detail clients
+The tasks status-menu item opens the workspace-readable board. `vqro run tasking.open '{}'` requests that
+same popup, so script mode refuses it with a next action rather than opening a picker or waiting for input.
+Only a client deliberately consuming interactive popup JSON should use `--legacy-interaction`.
+The board publishes only derived content; canonical records still change solely through task transactions. Generic list/detail clients
 show exact report/acceptance/history and declared native references; plain clients can activate a row to inspect
 its exact version. A changed version offers no stale inspector actions. Long raw JSON is segmented, not silently
 truncated by client text bounds. Parent/prerequisite ids are explicit; no missing archived graph is invented.

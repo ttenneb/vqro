@@ -37,7 +37,7 @@ class CodexLaunch(E2E):
             'value': {'enabled': True, 'kind': kind, 'argv': [python(), str(self.root / 'ext' / file)]}}
             for name, kind, file in [('tabs', 'interface', 'tabs.py'), ('agents', 'management', 'agents.py'),
                 ('coord', 'management', 'coordination.py'), ('codex', 'runtime', 'codex.py')]], 'note': 'Private Codex launch fixture'})
-        required = {'codex.new', 'coord.request_route', 'agents.show', 'agents.prompt', 'tabs.show'}
+        required = {'codex.new', 'coord.request_route', 'agents.show', 'agents.send', 'tabs.show'}
         self.wait(lambda: required <= {row['name'] for row in self.call('command.list')['commands'] if row.get('available')}, 'launcher/public UI commands')
         profile = self.root / 'profile'; (profile / 'home').mkdir(parents=True); (profile / 'config').mkdir()
         sentinel = self.root / 'home/.codex/untouched'
@@ -122,14 +122,14 @@ class CodexLaunch(E2E):
         for row in created: assert json.dumps(layouts).count('agents-' + row['agent'] + '"') == 1, layouts
         assert {str(path): path.read_bytes() for path in sentinel.parent.iterdir()} == before
         self.delayed_finish(parent)
-        # An actual user command can prompt the newly-created session; still ONLY fake native.
+        # Scripts choose an advertised mode up front: agents.prompt means start, which Codex
+        # does not declare, so its interactive fallback would require a delivery-mode chooser.
         first = created[0]
-        choice = self.call('command.invoke', {'name': 'agents.prompt', 'args': {'resource': first['agent'], 'text': 'synthetic launcher hello'}})
-        popup = choice['client']['popup']['view']
-        content = self.wait(lambda: self.snapshot().get('live', {}).get(popup), 'actual native-mode chooser')
-        send, = [row for row in content['items'] if row.get('command') == 'agents.send' and row.get('args', {}).get('mode') == 'admit']
+        modes = self.resource(first['agent'])['data']['agent']['caps']['agent.send']['modes']
+        assert 'admit' in modes and 'start' not in modes, modes
         assert not any(json.loads(line).get('method') == 'turn/start' for line in (self.root / 'dedicated-native.jsonl').read_text().splitlines())
-        self.call('command.invoke', {'name': send['command'], 'args': send['args']})
+        self.call('command.invoke', {'name': 'agents.send', 'args': {
+            'resource': first['agent'], 'mode': 'admit', 'text': 'synthetic launcher hello'}})
         def prompted():
             rows = [json.loads(line) for line in (self.root / 'dedicated-native.jsonl').read_text().splitlines()]
             return rows if any(row.get('method') == 'turn/start' for row in rows) else None

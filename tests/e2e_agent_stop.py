@@ -50,6 +50,11 @@ def node_at(node, path):
 
 
 class StopE2E(base.E2E):
+    def interactive(self, name, args):
+        """Only deliberate UI/legacy fixtures receive choosers; ordinary calls stay script-mode."""
+        return self.command([str(self.args.vqro), 'call', '--legacy-interaction', 'command.invoke',
+                             json.dumps({'name': name, 'args': args})])
+
     def layout(self):
         snap = self.snapshot()
         name = snap['entries']['workspace/active']['value']['layout']
@@ -85,7 +90,8 @@ class StopE2E(base.E2E):
         terminal = self.hc('get', backend_ref)
         bridge = base.identity(terminal['pid'])
         self.tracked.append(bridge)
-        asked = self.call('command.invoke', {'name': 'agents.stop', 'args': {'context': {'view': 'agents-'+rid}}})
+        # This fixture deliberately inspects consent before executing its observed action.
+        asked = self.interactive('agents.stop', {'context': {'view': 'agents-'+rid}})
         assert asked['client']['popup']['view'] == 'agents-stop-'+rid, asked
         assert self.resource(host)['state'] == 'live' and base.live(bridge), 'asking must not kill'
         popup = self.snapshot()['live']['agents-stop-'+rid]
@@ -144,9 +150,14 @@ class StopE2E(base.E2E):
             name, version, root = self.layout()
             tabs = node_at(root, path)['tabs']
             last = len(tabs) == 1
-            # `keep`: close only (batch 6's "keep running"); the default stops them (below, and test_close_kill.py).
-            self.call('command.invoke', {'name': 'tabs.close', 'args': {'keep': True, 'context': {
-                'layout': name, 'layout_version': version, 'tab_path': path, 'tab_index': 0}}})
+            # Keep-only non-last tabs are ordinary script calls. The last-tab compatibility
+            # fixture explicitly accepts the interactive replacement-shell behavior.
+            selection = {'keep': True, 'context': {
+                'layout': name, 'layout_version': version, 'tab_path': path, 'tab_index': 0}}
+            if last:
+                self.interactive('tabs.close', selection)
+            else:
+                self.call('command.invoke', {'name': 'tabs.close', 'args': selection})
             closed += 1
             if last:
                 break

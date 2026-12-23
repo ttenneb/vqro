@@ -31,6 +31,11 @@ runtime/account/model choices. There is no second launch pipeline.
 vqro run tabs.new_in_group '{"context":{"layout":"main","layout_version":1,"tab_path":[1]}}'
 ```
 
+Without an explicit `launch`, that CLI example requests the action picker and script mode refuses it with
+`next:`. A script can instead supply a currently available `launch` such as `tabs.open` up front; use the
+interactive group menu when a human should choose. `--legacy-interaction` is only for a client deliberately
+consuming the chooser result, not permission to infer a choice.
+
 `tab_path` addresses the group's node, not a tab's content. Every group-menu row retains that exact
 layout, path and version through subsequent launcher choices. Stale selection refuses before spawn;
 post-spawn placement conflict reports the existing resource, never relaunches it. A shared popup
@@ -112,7 +117,9 @@ membership list. Its source context is `layout`, `layout_version`, `stack_path`,
 vqro run tabs.move_stack_child '{"context":{"layout":"main","layout_version":2,"stack_path":[],"stack_id":"observed-stack-id","stack_entry_id":"observed-child-id"}}'
 ```
 
-The picker explicitly labels **Stack: title** versus **Tab group** destinations. The tab move picker
+With no destination, that CLI example requests a picker and script mode refuses it with `next:`; scripts
+should supply the observed destination fields below instead. The interactive picker explicitly labels
+**Stack: title** versus **Tab group** destinations. The tab move picker
 can also choose an explicitly labelled Stack. Default new-tab placement still skips Stacks.
 An explicit move accepts `destination`, `destination_version`, `destination_path` just like
 `tabs.move_to_group`. A Stack destination also needs its observed `destination_stack_id`; the labelled
