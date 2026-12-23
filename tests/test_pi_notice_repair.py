@@ -22,6 +22,8 @@ class RepairCore(LaunchCore):
             'incarnation':'host-r13','available':True,'state':'live','bridge':True,'principal':'p:parent'}
         self.repair_failure = None
         self.status_failure = False
+        self.before_guard = None
+        self.guarded_writes = []
     def call(self,method,params):
         result = super().call(method,params)
         if method=='resource.spawn':
@@ -33,6 +35,13 @@ class RepairCore(LaunchCore):
             child.update(endpoint(child['id'],principal,host))
             result['resource'] = copy.deepcopy(self.resources[host])
         return result
+    def guarded_call(self,method,params,guard):
+        # In-memory physical-write model: observer seam BEFORE guard; receiver
+        # and receipt run AFTER guard release, just like the actual SDK writer.
+        if self.before_guard: self.before_guard()
+        with guard(): self.guarded_writes.append((method,copy.deepcopy(params)))
+        self.assert_guard_released = True
+        return self.invoke(params['name'],params['args'])
     def invoke(self,name,args=None,**kwargs):
         if name=='agent-notices.prepare':
             parent = binding(self.resources,'r3')

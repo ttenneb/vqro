@@ -50,6 +50,23 @@ class CoreBirthStamp(unittest.TestCase):
                 self.assertEqual(row['launcher']['agent']['id'],'r3')
                 self.assertFalse(service.engine.launch_notices.requested_pairs)
 
+    def test_loss_before_the_actual_submission_guard_never_writes(self):
+        core,app,launched = self.start(); service = protected_policy(core); invoke = core.invoke; fired = []
+        def loss():
+            if fired: return
+            fired.append(True)
+            original = copy.deepcopy(core.resources['r3'])
+            sdk_event(core,'resource.removed',{'id':'r3'}); sdk_event(core,'resource',original)
+        core.before_guard = loss
+        def old_or_new_dispatch(name,args=None,**kwargs):
+            if name=='coordination.notice.repair': loss()  # old unguarded path's same pre-submit seam
+            return invoke(name,args,**kwargs)
+        core.invoke = old_or_new_dispatch
+        with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+        self.assertEqual(fired,[True])
+        self.assertFalse(core.guarded_writes)
+        self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+
     def test_stamp_is_not_a_late_reverse_or_other_identity_exception(self):
         for case,rid in [(case,'r1') for case in ('wrong','identity','generation','host','epoch','unavailable','repeat','late')]+[('healthy','r13'),('healthy','r2')]:
             with self.subTest(case=case,rid=rid):
