@@ -1,0 +1,88 @@
+"""A2: requested typed-finish authority never opens the parent's general gate."""
+import copy
+import unittest
+import test_coordination_launch_notices as fixture
+
+
+class RequestedFinishPermission(unittest.TestCase):
+    def setUp(self):
+        self.base = fixture.LaunchNoticeTests()
+        self.base.setUp()
+        self.engine = self.base.service.engine
+        self.wakes = []
+        self.engine.wake = lambda agent,count:self.wakes.append((agent,count))
+
+    def requested(self, witness=None):
+        witness = witness or self.base.command('notice.parent',{})
+        return self.base.launch(requested_finish={key:copy.deepcopy(witness[key]) for key in ('parent','pin')})
+
+    def notice(self, registered):
+        receipt = registered['receipt']
+        arm = self.base.arm(receipt)['arm']
+        self.base.native(1)
+        return self.base.settled(receipt,arm,1)
+
+    def pause(self):
+        preview = self.engine.scope_preview('agent:r1')
+        return self.base.command('scope',self.base.fresh(action='pause',scope='agent:r1',expect=preview['expect'],
+            reason='default_closed'),'p:owner')  # free text cannot impersonate default policy
+
+    def effects(self):
+        return [args for method,args in self.base.ext.vqro.calls if method=='resource.invoke']
+
+    def test_requested_canonical_rpc_delivers_without_opening_general_gate(self):
+        registered = self.requested()
+        self.assertEqual(registered['notice_permission']['state'],'eligible')
+        sent = self.notice(registered)
+        record = self.engine.get(sent['delivery'])
+        self.assertIsNone(self.engine._eligibility(record,self.engine.policy()))
+        self.assertTrue(self.wakes)
+        self.engine.dispatch_one('r1')
+        self.assertEqual(len(self.effects()),1)
+        self.assertEqual(self.effects()[0]['resource'],'r1')
+        self.assertFalse(self.engine.permits)
+        self.assertFalse(self.engine.scope_preview('agent:r1')['gates']['r1']['open'])
+        self.assertFalse(any(key.startswith('doc/agents/grants/') for key in self.base.ext.entries))
+
+    def test_omitted_request_keeps_phase_a_notice_held(self):
+        self.notice(self.base.launch())
+        self.engine.dispatch_one('r1')
+        self.assertFalse(self.effects())
+        self.assertFalse(self.wakes)
+
+    def test_explicit_pause_before_creation_wins_even_with_default_reason_text(self):
+        self.pause()
+        registered = self.requested()
+        self.assertEqual(registered['notice_permission']['state'],'blocked')
+        self.notice(registered)
+        self.engine.dispatch_one('r1')
+        self.assertFalse(self.effects())
+
+    def test_explicit_pause_after_creation_prevents_native_submission(self):
+        self.notice(self.requested())
+        self.pause()
+        self.engine.dispatch_one('r1')
+        self.assertFalse(self.effects())
+
+    def test_missing_permit_is_not_proof_of_default_pause(self):
+        self.engine._close_admission(['r1'])
+        registered = self.requested()
+        self.assertEqual(registered['notice_permission']['state'],'blocked')
+        self.notice(registered)
+        self.engine.dispatch_one('r1')
+        self.assertFalse(self.effects())
+
+    def test_prepared_parent_pin_cannot_be_substituted(self):
+        witness = self.base.command('notice.parent',{})
+        witness['pin']['session'] = 'replacement'
+        with self.assertRaises(fixture.fixture.PolicyError): self.requested(witness)
+
+    def test_forged_content_cannot_use_the_pair_gate(self):
+        sent = self.notice(self.requested())
+        record = self.engine.get(sent['delivery'])
+        record['content'] = [{'type':'text','text':'unrelated task'}]
+        self.assertIsNotNone(self.engine._eligibility(record,self.engine.policy()))
+        self.assertFalse(self.effects())
+
+
+if __name__=='__main__': unittest.main()
