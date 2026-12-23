@@ -28,6 +28,23 @@ class SendQueueTests(unittest.TestCase):
         return [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
                 for row in group['children'] if row.get('id', '').startswith('send:')]
 
+    def test_relay126_immediately_observed_command_is_done_without_waiting_for_an_operation(self):
+        self.resource['data']['agent']['commands'] = [{'name': 'get_state'}]
+        original = self.core.call
+        def observed(method, args):
+            if method == 'resource.invoke':
+                self.assertEqual(args['op'], 'agent.command')
+                return {'outcome': 'observed', 'data': {'idle': True}}
+            return original(method, args)
+        with mock.patch.object(self.core, 'call', side_effect=observed):
+            reply = self.agents.compose(self.args('/get_state'))
+        record = self.agents.send_queue.records[reply['delivery']]
+        self.assertEqual(record['stage'], 'handled')
+        self.assertEqual(record['command'], 'get_state')
+        self.assertEqual(len(self.queue()), 1)
+        self.assertIn('Done', self.queue()[0]['text'])
+        self.assertFalse(any(row.get('type') == 'notice' for row in self.queue()))
+
     def command_record(self):
         record = self.agents.send_queue.admit(self.resource, '/compact', 'start', principal='owner')
         self.agents.send_queue.set_operation(record, 'command-compact')

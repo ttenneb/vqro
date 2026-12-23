@@ -2696,7 +2696,11 @@ class Agents:
                         self.queue_mode_picker(r, record)
                     else:
                         operation_ok = not operation or self.send_queue.set_operation(record, operation)
-                        stage = receipt.get('stage') or ('rejected' if result.get('outcome') == 'rejected' else
+                        immediate = record.get('command') and not operation and result.get('outcome') == 'observed'
+                        if immediate:
+                            record['command_final'] = True
+                        stage = receipt.get('stage') or ('handled' if immediate else
+                                'rejected' if result.get('outcome') == 'rejected' else
                                 'admitted' if result.get('outcome') in ('accepted', 'observed') else 'dispatched')
                         if operation_ok:
                             self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
@@ -2983,6 +2987,10 @@ class Agents:
             error.data = {**(error.data or {}), 'outcome': 'rejected', 'composer_refusal': True}
             raise
         if native is not None:
+            with self.lock:
+                record = self.send_queue.records.get(timing.delivery)
+                if record is not None:
+                    record['command'] = native['name']
             try:
                 with timing.stage("invoke"):
                     result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})

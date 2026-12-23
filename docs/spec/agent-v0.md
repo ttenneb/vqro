@@ -742,6 +742,8 @@ concatenated.
   response. Missing/malformed result evidence stays unconfirmed; no receipt is reconstructed or replayed.
   A matching retained result may settle a reporting row despite unrelated incomplete control inventory;
   it never authorizes an input or a control. Wrong source epochs cannot report progress for the current row.
+  A synchronously `observed` explicit command without an operation ID (for example Pi's native status read)
+  settles its existing composer row immediately; acceptance alone still does not prove completion.
 
 ### 3.3 `agent.interrupt`
 
