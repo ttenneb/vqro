@@ -5,7 +5,7 @@
   "requires":{"protocol":1,"client_features":["items","tree","chips","menu"]},
   "provides":["command/sidebar.toggle","command/sidebar.width","command/sidebar.resize","command/sidebar.convert_width","command/sidebar.view","command/sidebar.show","command/sidebar.kill","command/sidebar.preset","command/sidebar.page",
               "command/sidebar.close_ended","command/sidebar.show_ended","command/sidebar.layout","command/sidebar.tab","command/sidebar.worktrees","command/sidebar.worktrees_more","command/sidebar.worktrees_fewer","command/sidebar.expand","command/sidebar.collapse","command/sidebar.place","command/sidebar.pages","command/sidebar.ended","command/sidebar.search",
-              "view/sidebar","view/sidebar.view","view/sidebar.search","data/settings.page.sidebar","doc/settings/sidebar","doc/sidebar/fixed-width-migration"],
+              "view/sidebar","data/sidebar","view/sidebar.view","view/sidebar.search","data/settings.page.sidebar","doc/settings/sidebar","doc/sidebar/fixed-width-migration"],
   "needs":[{"cap":"command/tabs.show","suggest":"tabs","why":"Show opens a terminal or agent in a tab"}],
   "works_with":[{"cap":"data/workspaces","suggest":"workspaces","without":"Terminals are listed without workspace and worktree groups"},
                 "command/workspaces.open","command/workspaces.shell","command/workspaces.add","command/workspaces.remove","command/workspaces.worktree","command/workspaces.refresh",

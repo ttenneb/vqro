@@ -8,6 +8,7 @@
               "command/workspaces.startup","command/workspaces.project_dir","doc/settings/workspaces","data/settings.page.workspaces",
               "data/workspaces","data/workspaces.switch","view/workspaces.switch","doc/workspaces/list"],
   "works_with":[{"cap":"view/sidebar","suggest":"sidebar","without":"New Scratch starts without its sidebar"},
+                {"cap":"data/sidebar","suggest":"sidebar","without":"Automatic Git facts wait for visible sidebar rows; explicit refresh still reads all facts"},
                 {"cap":"doc/settings/sidebar","suggest":"sidebar","without":"New sidebar frames use the default 30 columns"},
                 {"cap":"command/sidebar.resize","suggest":"sidebar","without":"Sidebar resizes change only the current layout"},
                 {"cap":"ability/vqro.terminals","suggest":"herdr","without":"A workspace opened for the first time cannot start its shell"},
