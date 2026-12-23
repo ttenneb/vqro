@@ -92,8 +92,16 @@ def ahead_of(wt, branch):
     return {"ahead": int(out)} if out is not None and out.strip().isdigit() else {}
 
 
+def membership_snapshot():
+    """One coherent list/version observation; later cache events cannot restamp this plan."""
+    with ext.cache_lock:
+        entry = ext.entries.get(LIST)
+        value = (entry or {}).get("value") or {}
+        return copy.deepcopy(value.get("items", [])), entry["version"] if entry else 0
+
+
 def entries():
-    return list((ext.value(LIST) or {}).get("items", []))
+    return membership_snapshot()[0]
 
 
 def norm(path):
@@ -189,8 +197,11 @@ def on_event(t, d):
         decorate_scratch()
 
 
-def save(items, note, extra=()):
-    ext.apply([{"op": "set", "key": LIST, "value": {"items": items}, "expect": ext.version(LIST)}, *extra], note)
+def save(items, note, extra=(), *, expect):
+    # Required: every caller must bind its plan to the membership snapshot that produced it.
+    if type(expect) is not int or expect < 0:
+        raise TypeError("expect must be the workspace list snapshot version")
+    ext.apply([{"op": "set", "key": LIST, "value": {"items": items}, "expect": expect}, *extra], note)
 
 
 # -- layouts --------------------------------------------------------------------------------------
@@ -483,9 +494,10 @@ def add(args):
     ext.fresh()
     bare = not raw.startswith("~") and not any(sep in raw for sep in ("/", os.sep, os.altsep) if sep)
     path = norm(os.path.join(project_dir(), raw) if bare else raw)
-    if any(os.path.realpath(item["path"]) == os.path.realpath(path) for item in entries()):
+    listed, _ = membership_snapshot()
+    if any(os.path.realpath(item["path"]) == os.path.realpath(path) for item in listed):
         raise VqroError("already added", "conflict")
-    refuse_listed_worktree(path, entries())
+    refuse_listed_worktree(path, listed)
     created = False
     if not os.path.isdir(path):
         try:
@@ -497,12 +509,12 @@ def add(args):
     def attempt():
         # From the cache, which may not have seen a write that just happened (two adds in a row): a conflict
         # reloads it and tries again, so the list is never written without an entry it already has.
-        items = entries()
+        items, version = membership_snapshot()
         if any(os.path.realpath(i["path"]) == os.path.realpath(path) for i in items):
             return False
         refuse_listed_worktree(path, items)
         items.append({"path": path})
-        save(items, "workspaces: add")
+        save(items, "workspaces: add", expect=version)
         return True
     if not ext.retrying(attempt):
         raise VqroError("already added", "conflict")
@@ -549,7 +561,7 @@ def remove(args):
 
     def attempt():
         ext.fresh()
-        listed = entries()
+        listed, version = membership_snapshot()
         if not any(norm(i["path"]) == path for i in listed):
             raise VqroError("workspace is not listed", "not_found")
         items = [i for i in listed if norm(i["path"]) != path]
@@ -563,8 +575,13 @@ def remove(args):
                 doomed.remove(active)  # nowhere to go: it stays, listed with the other layouts
             else:
                 extra += select(MAIN)
-        guard = {key: ext.version(key) for key in [LIST, *(f"layout/{n}" for n in doomed)]}
-        if args.get("_remove_guard") is not None and args["_remove_guard"] != guard:
+        guard = {LIST: version, **{f"layout/{n}": ext.version(f"layout/{n}") for n in doomed}}
+        observed = args.get("_remove_guard")
+        if isinstance(observed, dict) and observed.get(LIST) != version:
+            impact = "the workspace list changed; nothing removed"
+            raise VqroError(f"{impact} — next: try again", "conflict",
+                            data={"impact": impact, "next": "try again", "confirm_args": None})
+        if observed is not None and observed != guard:
             raise VqroError("workspace layouts changed; reopen removal confirmation", "conflict")
         if any(n != layout_name(path) for n in doomed) and not args.get("confirm"):
             tabs = sum(len(node.get("tabs", [])) for n in doomed for node in walk(ext.value(f"layout/{n}")))
@@ -595,7 +612,7 @@ def remove(args):
                 extra.append({"op": "delete", "key": f"doc/layout/{n}", "expect": ext.version(f"doc/layout/{n}")})
         extra += [{"op": "delete", "key": f"view/{v}", "expect": ext.version(f"view/{v}")}
                   for v in sorted(gone - kept) if ext.value(f"view/{v}") is not None and not is_panel(v)]
-        save(items, "workspaces: remove", extra)
+        save(items, "workspaces: remove", extra, expect=version)
         return {"client": {"close": True}}
     return ext.retrying(attempt)
 
