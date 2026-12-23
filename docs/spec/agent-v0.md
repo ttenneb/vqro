@@ -744,6 +744,13 @@ concatenated.
   it never authorizes an input or a control. Wrong source epochs cannot report progress for the current row.
   A synchronously `observed` explicit command without an operation ID (for example Pi's native status read)
   settles its existing composer row immediately; acceptance alone still does not prove completion.
+  The existing caller deadline also bounds command **reporting**: if no native answer arrives after a
+  possibly started write, the correlated item reports `outcome: unknown, reporting_deadline: true`.
+  The composer shows one “no answer from Pi yet” line and a next step to check the conversation, not resend.
+  This does not release a mutation/start fence, cancel a started effect, or retry anything. The same
+  native request remains awaited and its actual late result may settle the same row. If the request can
+  still be cancelled before writing, it is instead rejected without an uncertain-effect claim. Later
+  progress cannot replace deadline uncertainty; only a native result settles it.
 
 ### 3.3 `agent.interrupt`
 

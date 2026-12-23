@@ -311,15 +311,22 @@ impl Agent {
     }
     pub fn invalidate_queue(&mut self) {self.queue=None;self.queue_version=self.queue_version.wrapping_add(1);}
     pub fn control_result(&mut self,id:&str,value:Value) {
-        if value["native_success"].is_boolean(){if let Some(p)=self.pending_command.as_mut().filter(|p|p.operation==id){p.settled=true;}}
+        if value["native_success"].is_boolean(){if let Some(p)=self.pending_command.as_mut().filter(|p|p.operation==id){p.settled=true;p.phase="finishing";}}
         self.store("_control",id,value,true);
     }
     pub fn begin_command(&mut self,name:&str,operation:&str,epoch:&str){
-        self.pending_command=Some(super::commands::Pending{name:name.into(),operation:operation.into(),epoch:epoch.into(),phase:"dispatched",settled:false});
+        self.pending_command=Some(super::commands::Pending{name:name.into(),operation:operation.into(),epoch:epoch.into(),phase:"dispatched",settled:false,reporting_expired:false});
         self.control_result(operation,json!({"command":name,"source_epoch":epoch,"phase":"dispatched"}));
     }
     pub fn finish_command(&mut self,operation:&str){
         if self.pending_command.as_ref().is_some_and(|p|p.operation==operation){self.pending_command=None;}
+    }
+    pub fn command_reporting_deadline(&mut self,name:&str,operation:&str,epoch:&str){
+        // A reporting deadline neither cancels a started effect nor erases an actual reply.
+        if self.journal.entity("_control",operation).is_some_and(|(_,v)|v["native_success"].is_boolean() || v["outcome"]=="rejected"){return;}
+        if let Some(p)=self.pending_command.as_mut().filter(|p|p.operation==operation){p.reporting_expired=true;p.phase="unconfirmed";}
+        self.control_result(operation,json!({"command":name,"source_epoch":epoch,"outcome":"unknown","reporting_deadline":true,
+            "error":{"message":"No answer from Pi yet."}}));
     }
     fn lose_command(&mut self,message:&str){
         if let Some(p)=self.pending_command.take(){if !p.settled{
@@ -330,7 +337,7 @@ impl Agent {
         let start=matches!(record["type"].as_str(),Some("compaction_start"|"auto_compaction_start"));
         let manual=matches!(record["type"].as_str(),Some("compaction_start"|"compaction_end")) && record["reason"]=="manual";
         if let Some(p)=self.pending_command.as_mut().filter(|p|p.name=="compact" && manual){
-            if p.settled{return;}
+            if p.settled || p.reporting_expired{return;}
             p.phase=if start{"running"}else{"finishing"};
             let (name,operation,epoch,phase)=(p.name.clone(),p.operation.clone(),p.epoch.clone(),p.phase);
             self.control_result(&operation,json!({"command":name,"source_epoch":epoch,"phase":phase}));

@@ -81,7 +81,10 @@
   already-compacted/nothing-to-compact reasons display dim **No change**, not an error or a retry prompt;
   the actual native failure is preserved. A stream gap invalidates old in-progress reporting.
   Unconfirmed transport
-  or result evidence says to check Pi before trying again; no command is automatically resent. Settled
+  or result evidence says to check Pi before trying again; no command is automatically resent.
+  An unanswered command reaches **No answer** at its caller deadline with “check the conversation; do not
+  resend”. Its original native operation and mutation fence remain in place; a late native result updates
+  that same row. This is a reporting deadline, not proof that Pi stopped or a reason to send another command. Settled
   command rows remain visible until the existing bounded ledger prunes them, rather than disappearing
   as if they were ordinary text consumed by a hook.
 - Prefix `P` (Shift-p) opens Agent settings for the agent in the focused pane (`binding/agents.config`, same `when`).

@@ -67,6 +67,18 @@ fn relay126_lost_native_evidence_stops_reporting_unconfirmed_command_as_compacti
     assert!(result["error"]["message"].as_str().unwrap().contains("check Pi"));
 }
 #[test]
+fn relay126_reporting_deadline_is_not_revoked_by_progress_or_applied_after_a_result(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());let epoch=agent.epoch().to_owned();
+    agent.begin_command("compact","command-private",&epoch);
+    relay114_observe(&mut agent,json!({"type":"compaction_start","reason":"manual"}));
+    agent.command_reporting_deadline("compact","command-private",&epoch);
+    relay114_observe(&mut agent,json!({"type":"compaction_end","reason":"manual","aborted":false}));
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["reporting_deadline"],true);
+    agent.control_result("command-private",json!({"command":"compact","source_epoch":epoch,"native_success":true}));
+    agent.command_reporting_deadline("compact","command-private",&epoch);
+    assert_eq!(agent.journal.entity("_control","command-private").unwrap().1["native_success"],true);
+}
+#[test]
 fn stop_report_keeps_native_death_observation_distinct_from_failed_wait(){
     let covers = [json!("foreground"), json!("queued")];
     let lost = native::Exit {code:None,success:false,observed:false};
@@ -667,6 +679,46 @@ async fn relay126_builtin_commands_return_epoch_bound_result_after_admission(){
         let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();assert_eq!(rows.iter().filter(|row|row["type"]==name).count(),1);assert!(!rows.iter().any(|row|row["type"]=="prompt"));
         dispose(&shared,&provider).await;
     }
+}
+#[tokio::test]
+async fn relay126_reporting_deadline_keeps_mutation_fenced_and_accepts_late_compact_result(){
+    let root=tempfile::tempdir().unwrap();
+    let script=format!(r#"import sys,json,time,pathlib
+root=pathlib.Path({root})
+for line in sys.stdin:
+ row=json.loads(line)
+ with (root/'ledger').open('a') as out:out.write(json.dumps(row)+'\n')
+ if row['type']=='compact':
+  print(json.dumps({{'type':'compaction_start','reason':'manual'}}),flush=True)
+  (root/'written').touch()
+  while not (root/'go').exists():time.sleep(.002)
+  data={{'summary':'Late native summary','firstKeptEntryId':'entry','tokensBefore':123}}
+  print(json.dumps({{'type':'compaction_end','reason':'manual','result':data,'aborted':False}}),flush=True)
+ elif row['type']=='get_state':data={{'sessionId':'fixture','isStreaming':False,'isCompacting':False,'steeringMode':'one-at-a-time','followUpMode':'all'}}
+ else:data={{}}
+ print(json.dumps({{'type':'response','id':row['id'],'command':row['type'],'success':True,'data':data}}),flush=True)
+"#,root=json!(root.path().to_string_lossy()));
+    let (shared,provider,mut core)=fixture_native(root.path(),&["/usr/bin/python3".into(),"-c".into(),script]).await;
+    let deadline=Instant::now()+Duration::from_secs(1);
+    let Outcome::Dispatched(Some(data))=command(&shared,&provider,&json!({"name":"compact"}),deadline).await.unwrap()else{panic!("local command admission");};
+    let operation=data["operation"].as_str().unwrap().to_owned();
+    tokio::time::sleep_until(deadline+Duration::from_millis(50)).await;
+    let early=shared.agent.lock().unwrap().journal.entity("_control",&operation).unwrap().1.clone();
+    let written=root.path().join("written").exists();
+    let fenced=shared.agent.lock().unwrap().configuration.pending;
+    let overlap=configure(&shared,&provider,&json!({"id":"steering_mode","value":"all"}),Instant::now()+Duration::from_secs(1)).await.unwrap();
+    std::fs::write(root.path().join("go"),"").unwrap();
+    let facts=core.recv().await;assert_eq!(facts["method"],"resource.upsert");
+    let fence=core.recv().await;core.reply(&fence,json!({"resources":[]})).await;
+    let late=shared.agent.lock().unwrap().journal.entity("_control",&operation).unwrap().1.clone();
+    let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();
+    dispose(&shared,&provider).await;
+    assert_eq!(early["outcome"],"unknown","the caller deadline ends reporting wait, not the mutation fence");
+    assert!(written,"the held native command must actually be written before testing its reply deadline");
+    assert_eq!(early["reporting_deadline"],true);assert!(fenced);
+    assert!(matches!(overlap,Outcome::Rejected{kind,..} if kind=="busy"));
+    assert_eq!(late["native_success"],true,"the actual late response settles the same operation");
+    assert_eq!(ledger.lines().filter(|line|serde_json::from_str::<Value>(line).unwrap()["type"]=="compact").count(),1,"no retry");
 }
 #[tokio::test]
 async fn explicit_native_prompt_command_shares_start_gate_and_returns_only_local_admission(){

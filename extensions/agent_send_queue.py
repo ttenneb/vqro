@@ -41,7 +41,7 @@ def queue_columns(rows):
 
 
 MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
-                     'command', 'command_final', 'command_phase'))
+                     'command', 'command_final', 'command_phase', 'reporting_deadline'))
 
 
 def size(value):
@@ -146,7 +146,7 @@ class SendQueue:
 
     @staticmethod
     def retryable(record):
-        return not SendQueue.no_change(record) and record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
+        return not record.get('reporting_deadline') and not SendQueue.no_change(record) and record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
 
     @classmethod
     def editable(cls, record):
@@ -236,6 +236,10 @@ class SendQueue:
         stage = control_stage(control)
         if record.get('command_final') and stage not in ('handled', 'rejected'):
             return
+        if control.get('reporting_deadline') is True:
+            record['reporting_deadline'] = True
+        elif type(control.get('native_success')) is bool:
+            record.pop('reporting_deadline', None)
         if control.get('phase') in ('dispatched', 'running', 'finishing'):
             record['command_phase'] = control['phase']
         error = control.get('error')
@@ -324,7 +328,7 @@ class SendQueue:
             command = record.get('command')
             no_change = self.no_change(record)
             if command:
-                caption = ('No change' if no_change else 'Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
+                caption = ('No change' if no_change else 'No answer' if stage == 'unknown' and record.get('reporting_deadline') else 'Finishing…' if stage == 'running' and record.get('command_phase') == 'finishing' else
                            'Compacting…' if command == 'compact' and stage == 'running' else
                            'Compacted' if command == 'compact' and stage == 'handled' else
                            'Done' if stage == 'handled' else 'Requested' if stage == 'dispatched' else caption)
@@ -347,7 +351,8 @@ class SendQueue:
                 reason = plain(record.get('error') or 'Pi reported that the command failed.').replace('\n', ' ')
                 preview = '/' + command + ': ' + reason[:100] + ('… — next: review Details.' if len(reason) > 100 else '')
             elif command and stage == 'unknown':
-                preview = '/' + command + ' not confirmed — next: check Pi before trying again.'
+                preview = ('/' + command + ': no answer from Pi yet — next: check the conversation; do not resend' if record.get('reporting_deadline') else
+                           '/' + command + ' not confirmed — next: check Pi before trying again.')
             style = ('dim' if no_change else 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             detail = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': preview},
@@ -377,8 +382,9 @@ class SendQueue:
                          'Pi is compacting the conversation.' if command == 'compact' and stage == 'running' else
                          'Pi is running the command.' if stage == 'running' else
                          'Pi reported command failure.' if stage == 'rejected' else
+                         'Pi has not reported its result yet. It may still be running. Check the conversation; do not resend.' if stage == 'unknown' and record.get('reporting_deadline') else
                          'It may have run. It was not repeated automatically. Check Pi before trying again.' if stage == 'unknown' else
-                         'Requested from Pi; waiting for native progress or its result.')
+                         'Requested from Pi; waiting for it to start or report its result.')
                 command_details = [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': words}]
                 if record.get('error') and not no_change:
                     command_details.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': record['error']})

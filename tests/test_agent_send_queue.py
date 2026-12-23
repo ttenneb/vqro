@@ -160,6 +160,21 @@ class SendQueueTests(unittest.TestCase):
         self.assertNotIn('— next:', row['text'])
         self.assertEqual(row['actions'], [])
 
+    def test_relay126_reporting_deadline_is_one_unconfirmed_line_and_accepts_late_result(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            outcome='unknown', reporting_deadline=True, error={'message': 'No answer from Pi yet.'})}))
+        row = self.queue()[0]
+        self.assertEqual(record['stage'], 'unknown')
+        self.assertIn('/compact: no answer from Pi yet — next: check the conversation; do not resend', row['text'])
+        self.assertNotIn('Compacting', row['text'])
+        self.assertEqual(row['actions'], [], 'a timed-out report must not offer resend')
+        self.assertEqual(len(self.queue()), 1)
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
+        self.assertEqual(record['stage'], 'handled')
+        self.assertIn('Compacted', self.queue()[0]['text'])
+        self.assertEqual(len(self.queue()), 1)
+
     def test_relay126_wrong_epoch_command_progress_does_not_claim_native_work(self):
         record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): {

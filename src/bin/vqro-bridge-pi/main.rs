@@ -581,14 +581,28 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
         commands::Prepared::Prompt{message}=>{
             let operation=format!("command-{}",fresh());let weak=Arc::downgrade(shared);let op=operation.clone();let command_name=name.to_string();
             let source_epoch=shared.agent.lock().unwrap().epoch().to_owned();
+            let report_epoch=source_epoch.clone();let report_name=command_name.clone();
+            let (finished,mut finish_notice)=tokio::sync::oneshot::channel();
+            let finished=Arc::new(Mutex::new(Some(finished)));
             let receipt:admission::Receipt=Arc::new(move|native,result|{if let Some(shared)=weak.upgrade(){
                 let mut value=json!({"command":command_name,"source_epoch":source_epoch,"native_id":native});
                 match result{Ok(reply)=>{value["native_success"]=json!(reply.success);if !reply.success{value["error"]=json!({"message":native_message(&reply).chars().take(300).collect::<String>()});}if vqro::limits::encoded_bytes(&reply.data)<=48*1024{value["result"]=reply.data;}else{value["incomplete"]=json!(["result"]);}},Err(error)=>{value["outcome"]=json!(if error.may_have_acted{"unknown"}else{"rejected"});value["error"]=json!({"kind":error.kind,"message":error.message.chars().take(300).collect::<String>()});}}
                 shared.agent.lock().unwrap().control_result(&op,value);shared.wake();
+                if let Some(finished)=finished.lock().unwrap().take(){let _=finished.send(());}
             }});
             // A command's prompt has no core-bound sender: its response must not resolve anyone's origin.
             let weak=Arc::downgrade(shared);let arm:admission::Arm=Box::new(move||{if let Some(shared)=weak.upgrade(){shared.agent.lock().unwrap().origins.arm(None);}});
-            match shared.starts.get().unwrap().admit_queued_armed(json!({"message":message}),deadline,receipt,arm).await{
+            let admission=shared.starts.get().unwrap().admit_queued_armed(json!({"message":message}),deadline,receipt,arm).await;
+            if matches!(&admission,Admission::Queued{..}|Admission::Dispatched{..}) || matches!(&admission,Admission::Acknowledged{reply,..} if reply.success){
+                let weak=Arc::downgrade(shared);let operation=operation.clone();
+                tokio::spawn(async move{tokio::select!{biased;
+                    _=&mut finish_notice=>{},
+                    _=tokio::time::sleep_until(deadline)=>{if let Some(shared)=weak.upgrade(){
+                        shared.agent.lock().unwrap().command_reporting_deadline(&report_name,&operation,&report_epoch);shared.wake();
+                    }}
+                }});
+            }
+            match admission{
                 Admission::Acknowledged{reply,..} if reply.success=>Ok(Outcome::Accepted(Some(json!({"name":name,"operation":operation})))),
                 Admission::Acknowledged{reply,..}=>Err(ProviderError::new("backend",native_message(&reply))),
                 Admission::Queued{..}|Admission::Dispatched{..}=>Ok(Outcome::Dispatched(Some(json!({"name":name,"operation":operation})))),
@@ -606,7 +620,20 @@ async fn dispatch_mutation(shared:&Arc<Shared>,provider:&Provider,mut change:Mut
         change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return native_failure(error);}};
     if queued {
         let (s,p)=(shared.clone(),provider.clone());
-        tokio::spawn(async move{let reply=ticket.reply().await;let _=finish_mutation(s,p,change,reply).await;});
+        tokio::spawn(async move{
+            let reply=tokio::select!{biased;reply=ticket.reply()=>Some(reply),_=tokio::time::sleep_until(deadline)=>None};
+            let reply=match reply{Some(reply)=>reply,None=>{
+                if ticket.cancel_before_write(){Err(native::Error::new("timeout","command deadline elapsed before native write"))}
+                else{
+                    if let (Some(operation),Some(epoch))=(change.operation(),change.source_epoch()){
+                        s.agent.lock().unwrap().command_reporting_deadline(change.command_name(),operation,epoch);s.wake();
+                    }
+                    // Keep the original mutation and guard alive: no reissue, even with an open silent pipe.
+                    ticket.reply().await
+                }
+            }};
+            let _=finish_mutation(s,p,change,reply).await;
+        });
         return Ok(Outcome::Dispatched(Some(json!({"id":id,"operation":operation,"value_evidence":"unknown"}))));
     }
     let reply=tokio::select!{biased;reply=ticket.reply()=>Some(reply),_=tokio::time::sleep_until(deadline)=>None};
