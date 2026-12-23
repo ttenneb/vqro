@@ -90,6 +90,32 @@ class SourceContinuity(unittest.TestCase):
             release.set(); thread.join(3)
         self.assertFalse(thread.is_alive())
 
+    def test_resource_replacement_before_spawn_reply_is_fenced(self):
+        for wrapped in (False,True):
+            with self.subTest(wrapped=wrapped):
+                core = RepairCore(); app = pi.Pi(core); call = core.call
+                def during_spawn(method,args):
+                    result = call(method,args)
+                    if method=='resource.spawn':
+                        manager = core._agent_launches
+                        original = copy.deepcopy(core.resources['r2'])
+                        manager.event('resource',{'resource':original} if wrapped else original)
+                        successor = copy.deepcopy(original)
+                        successor['incarnation'] = 'before-reply-successor'
+                        successor['data']['agent']['epoch'] = 'before-reply-epoch'
+                        successor['data']['agent']['session']['id'] = 'before-reply-session'
+                        core.resources['r2'] = successor
+                        manager.event('resource',{'resource':copy.deepcopy(successor)} if wrapped else copy.deepcopy(successor))
+                    return result
+                core.call = during_spawn
+                with mock.patch('agent_launch_wait.SETUP_RESERVE',3600): launched = app.new({'account':'normal','notify_parent':True})
+                try: core._agent_launches.finish({'host':launched['host']})
+                except VqroError: pass
+                service = protected_policy(core)
+                with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+                self.assertFalse(any(key.startswith(RECEIPTS) for key in service.engine.store.view()))
+                self.assertFalse(any(name=='coordination.notice.repair' for name,_ in core.calls))
+
     def test_real_snapshot_reload_fences_even_without_missed_event(self):
         core,_,_,manager,record = self.starting()
         self.reload(core)
