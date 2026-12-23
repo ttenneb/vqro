@@ -450,6 +450,13 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'inserted', 'exact current message proves placement without complete control inventory')
         self.assertTrue(record['echoed'])
         self.assertEqual(self.queue(), [])
+        self.assertEqual(self.agents.send_queue.rows('r2', {}, section='settled'), [],
+                         'exact placement removes the duplicate from history UI too')
+        retained = self.agents.send_queue.status(record)
+        self.assertEqual((retained['delivery'], retained['stage']), (delivery, 'inserted'))
+        self.assertTrue(any(row['delivery'] == delivery and row['echoed']
+                            for row in self.agents.send_queue.export('r2')),
+                        'UI suppression is not deletion of the bounded retained status')
 
     def test_relay100_partial_inventory_still_requires_a_matching_clean_stream(self):
         for mismatch in ('epoch', 'ended', 'pending', 'invalid'):

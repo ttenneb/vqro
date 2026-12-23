@@ -58,6 +58,17 @@ assistant body was nonempty. The historical screenshot has no message id to bind
 retroactively, so it is compatible with that in-progress placeholder; it does not
 prove a persistent blank leftover. No transcript/header behavior is changed here.
 
+A positive earlier send report is not guaranteed to stay pinned after native work.
+`SendQueue.reconcile` marks a record echoed/inserted only on an exact final user
+message with the same delivery id. `rows` excludes echoed records from both pinned
+and history UI; the bounded retained status API can still report that record.
+Queue consumption alone is not that exact placement evidence. The second native
+harness wrongly required a report after consumption and later in history; it did
+not save the actual post-consumption status/link, so that runtime cause cannot be
+retroactively certified. A qualification must save the public delivery status and
+actual pane first, then check the appropriate linked or still-unlinked branch,
+without changing product lifetime rules or matching by text/count/order.
+
 This is extension presentation only. Receipt ownership, unknown fences, native
 queue knowledge, mode arguments, Clear authority and no-uncertain-replay semantics
 are unchanged. The regression and producer fixtures are model coverage; actual
