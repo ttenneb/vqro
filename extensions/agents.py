@@ -28,7 +28,7 @@ import agent_work
 import agent_context
 import agent_model_settings
 import agent_session
-from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, MAX_ENTRIES
+from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES
 from coordination_store import OperationalStore
 import vqro_send_timing
 
@@ -817,7 +817,7 @@ class Agents:
                                 ("delivery_status", self.delivery_status, "Read your own retained delivery status, or any as workspace owner, without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
-                                ("queue_dismiss", self.queue_dismiss, "Clear failed/local unconfirmed rows only; never the native queue"),
+                                ("queue_dismiss", self.queue_dismiss, "Clear local message rows or command reports; never native work"),
                                 ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
                                 ("send_edit", self.send_edit, "Edit a retained queue row without sending"),
                                 ("send_edit_cancel", self.send_edit_cancel, "Cancel editing without sending"),
@@ -2797,10 +2797,10 @@ class Agents:
 
     def queue_dismiss(self, args):
         """Forget selected live reporting rows, never invoke any native queue operation."""
-        states = args.get('states', list(DISMISS_STATES))
+        states = args.get('states', list(DISMISS_DEFAULT_STATES))
         if (not isinstance(states, list) or not 1 <= len(states) <= len(DISMISS_STATES)
                 or any(not isinstance(state, str) or state not in DISMISS_STATES for state in states)):
-            raise VqroError('Not cleared: invalid states — next: choose failed, not_sent or unconfirmed.', 'invalid')
+            raise VqroError('Not cleared: invalid states — next: choose failed, not_sent, unconfirmed or settled command reports.', 'invalid')
         states = list(dict.fromkeys(states))
         if any(key in args for key in ('deliveries', 'expected_unconfirmed')):
             raise VqroError('Not cleared: selection has no row revisions — next: preview again and use apply_args.', 'stale')
@@ -2828,7 +2828,7 @@ class Agents:
         except VqroError as error:
             raise VqroError('Not cleared: agent selection is unavailable — next: select the original queue again.',
                             error.kind, data={'outcome': 'rejected'}) from error
-        stages = set().union(*(DISMISS_STATES[state] for state in states))
+        stages = set().union(*(DISMISS_STATES[state] for state in states if state != 'settled'))
         with self.lock:
             if args.get('value') is False:
                 return {'resource': r['id'], 'removed': [], 'would_remove': [], 'outcome': 'observed',
@@ -2839,7 +2839,8 @@ class Agents:
             owner = self.ext.owner()
             records = [record for record in self.send_queue.records.values()
                        if record['resource'] == r['id'] and self.send_queue.dismissible(record)
-                       and record['stage'] in stages
+                       and ((record['stage'] in stages and not self.send_queue.command_ok(record))
+                            or ('settled' in states and self.send_queue.command_settled(record)))
                        and (principal == owner or record.get('principal') == principal)]
             snapshot = [{'delivery': record['delivery'], 'revision': self.send_queue.revision(record)} for record in records]
             actual = {row['delivery']: row['revision'] for row in snapshot}
@@ -2848,11 +2849,13 @@ class Agents:
             details = [{'delivery': record['delivery'], 'stage': record['stage'],
                         'text': label(record['text'].replace('\n', ' '), 80)} for record in records]
             risk = sum(record['stage'] == 'unknown' for record in records)
+            command_risk = any(record.get('command') and not self.send_queue.command_settled(record) for record in records)
+            risk_words = 'may still finish' if command_risk else 'may have arrived'
             apply = {'resource': r['id'], 'states': states, 'selection': snapshot, 'confirm': True}
             result = {'resource': r['id'], 'removed': [], 'would_remove': details, 'selection': snapshot,
                       'apply_args': apply, 'confirmation_required': bool(risk), 'outcome': 'observed'}
             if args.get('preview') is True:
-                warning = f'; {risk} may have arrived' if risk else ''
+                warning = f'; {risk} {risk_words}' if risk else ''
                 return dict(result, message=f'Would clear {len(records)} from the queue list{warning} — next: invoke with apply_args.')
             if risk and not confirmed:
                 target = 'agents-queue-dismiss-' + r['id']
@@ -2860,14 +2863,24 @@ class Agents:
                 name = 'Pi' if isinstance(runtime, dict) and runtime.get('name') == 'Pi' else 'The agent'
                 body = f"This only clears them from vqro's list. {name}'s own queue and messages it already received are not changed."
                 noun = 'message' if risk == 1 else 'messages'
-                self.publish(target, selected_panel({'title': f'{risk} {noun} may have arrived — clear anyway?', 'items': [
+                title = f'{risk} {noun} may have arrived — clear anyway?'
+                if command_risk:
+                    commands = sum(record.get('command') is not None and record['stage'] == 'unknown' for record in records)
+                    noun = ('command' if risk == 1 else 'commands') if commands == risk else 'entries'
+                    title = f'{risk} {noun} may still finish in ' + ('Pi' if name == 'Pi' else 'the agent') + ' — clear anyway?'
+                    body = ('This only clears reports from vqro’s list, not native work. It may still finish; '
+                            'a late result is retained in history and is never automatically resent.')
+                self.publish(target, selected_panel({'title': title, 'items': [
                     {'text': 'Cancel', 'command': 'agents.queue_dismiss', 'args': dict(apply, value=False)},
                     {'type': 'text', 'wrap': True, 'text': body},
                     {'text': 'Clear from list', 'command': 'agents.queue_dismiss', 'args': dict(apply, value=True)}]}))
-                return dict(result, outcome='recorded', message=f'Not cleared: {risk} {noun} may have arrived — next: confirm clearing from the list.',
+                return dict(result, outcome='recorded', message=f'Not cleared: {risk} {noun} {risk_words} — next: confirm clearing from the list.',
                             client={'popup': {'view': target}})
             for record in records:
-                del self.send_queue.records[record['delivery']]
+                if record.get('command'):
+                    self.send_queue.dismiss_command(record)
+                else:
+                    del self.send_queue.records[record['delivery']]
             result.update(removed=details, would_remove=[], confirmation_required=False,
                           message=f'Cleared {len(records)} from the queue list — next: review the remaining queue.')
             try:

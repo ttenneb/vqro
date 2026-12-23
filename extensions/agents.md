@@ -17,8 +17,15 @@
   the pane menu). The composer has one **Input** button (the delivery mode: auto, steer, follow-up) and Enter sends.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
 - **Clear** on the message-queue header (menu: **Clear failed and unconfirmed…**) removes failed/not-sent entries from
-  vqro's list. Unconfirmed selections ask once, Cancel first. The agent's own queue, delivered messages, locally Waiting
+  vqro's list. Unconfirmed selections ask once, Cancel first. For **message rows**, delivered messages, locally Waiting
   drafts and every retained positive native handoff are unchanged, including after a disconnect changes its label.
+  **Command reports** follow their own lifecycle: settled native failures can be cleared from the pinned list even
+  after native acceptance; Compacted/Done/No change reports can be explicitly cleared with `states:["settled"]`
+  (a command-only filter), or retire automatically as below. No answer after observed command progress requires
+  confirmation, Cancel first: **may still finish in Pi — clear anyway?** Clearing never stops or resends native work.
+  Cleared commands retain their correlation in the bounded ledger; a late actual result appears only in retained
+  history, never repinned or resent. Until it settles, that hidden correlation is not capacity-pruned; clearing
+  reporting does not release native mutation fences or guarantee free ledger capacity.
   Scripts use `agents.queue_dismiss {resource, states:["failed","not_sent","unconfirmed"], preview:true}`, then invoke
   the returned **`apply_args` object unchanged**. It includes exact ids and row revisions; `confirm:true` alone refuses.
   Any changed/new/missing matching row refuses atomically with a next step. Replies list removed entries and a one-line
@@ -87,8 +94,9 @@
   that same row. This is a reporting deadline, not proof that Pi stopped or a reason to send another command.
   Settled OK command reports (**Compacted**, **No change**, **Done**) leave the pinned queue on the next
   admitted message or command from that same pane, or after ten minutes, whichever comes first; the bounded
-  settled history retains them. **Failed**, **No answer**, and **Not confirmed** stay until cleared and are
-  never silently pruned to admit more commands. The Action column appears only when a visible row has actions.
+  settled history retains them. **Failed**, **No answer**, and **Not confirmed** stay until explicitly cleared and
+  are never silently pruned to admit more commands. Cleared final reports may be pruned with bounded history;
+  cleared unsettled commands keep their late-result correlation. The Action column appears only when a visible row has actions.
 - Prefix `P` (Shift-p) opens Agent settings for the agent in the focused pane (`binding/agents.config`, same `when`).
 - Prefix `p` prompts the agent in the focused pane (`binding/agents.prompt`, `when: {"resource_kind": "agent"}`): on any other pane the key does nothing and says so, before asking for text. A keymap profile's `p` still wins when selected.
 - Prompt-like actions use input. Answer opens a pending-request picker: confirm/select choices, input/editor text, explicit cancellation. Editor uses existing single-line input, not a new multiline editor.

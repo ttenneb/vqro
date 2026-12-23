@@ -25,9 +25,11 @@ QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'min_width':
 RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript message (no expiry timer); '
                   f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
                   'Restart clears this live history; unresolved sends are never automatically resent.')
+# Reporting/history completion is not permission to prune or Clear: those use separate evidence checks.
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
+DISMISS_DEFAULT_STATES = ('failed', 'not_sent', 'unconfirmed')
 DISMISS_STATES = {'failed': frozenset(('rejected',)), 'not_sent': frozenset(('rejected', 'cancelled')),
-                  'unconfirmed': frozenset(('unknown',))}
+                  'unconfirmed': frozenset(('unknown',)), 'settled': SETTLED}
 CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending', 'running': 'Running',
             'admitted': 'Accepted', 'accepted': 'Accepted',
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
@@ -42,7 +44,7 @@ def queue_columns(rows):
 
 
 MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
-                     'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired'))
+                     'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired', 'command_cleared'))
 
 
 def size(value):
@@ -154,9 +156,14 @@ class SendQueue:
         return bool(record.get('command')) and (record['stage'] == 'handled' or SendQueue.no_change(record))
 
     @staticmethod
+    def command_settled(record):
+        return bool(record.get('command')) and record['stage'] in SETTLED
+
+    @staticmethod
     def prunable(record):
         if record.get('command'):
-            return SendQueue.command_ok(record) or record['stage'] in ('cancelled', 'supplied')
+            return (SendQueue.command_ok(record) or record['stage'] in ('cancelled', 'supplied') or
+                    (record.get('command_cleared') and SendQueue.command_settled(record)))
         return record['stage'] in SETTLED
 
     def retire_due(self):
@@ -183,13 +190,23 @@ class SendQueue:
 
     @staticmethod
     def dismissible(record):
-        return (not record.get('echoed') and record['stage'] in ('rejected', 'cancelled', 'unknown')
+        if record.get('echoed'):
+            return False
+        if record.get('command'):
+            return not record.get('command_cleared') and (SendQueue.command_settled(record) or record['stage'] == 'unknown')
+        return (record['stage'] in ('rejected', 'cancelled', 'unknown')
                 and record.get('native_outcome') not in ('accepted', 'observed'))
 
+    def dismiss_command(self, record):
+        # Keep unresolved correlation: a late native result becomes history, never a new pinned report or retry.
+        record['command_cleared'] = record['pin_retired'] = True
+        self.touch(record)
+
     def dismiss_action(self, rid):
-        if any(record['resource'] == rid and self.dismissible(record) for record in self.records.values()):
+        if any(record['resource'] == rid and self.dismissible(record) and not self.command_ok(record)
+               and record['stage'] in ('rejected', 'cancelled', 'unknown') for record in self.records.values()):
             return {'text': 'Clear', 'command': 'agents.queue_dismiss',
-                    'args': {'resource': rid, 'selected_resource': rid, 'states': list(DISMISS_STATES)}}
+                    'args': {'resource': rid, 'selected_resource': rid, 'states': list(DISMISS_DEFAULT_STATES)}}
         return None
 
     @staticmethod
@@ -261,12 +278,14 @@ class SendQueue:
 
     def command_result(self, record, control):
         """Correlated native command reporting, not a retry instruction or permission."""
-        name = control.get('command')
-        if isinstance(name, str) and name and len(name.encode()) <= 128:
-            record['command'] = plain(name)
         stage = control_stage(control)
         if record.get('command_final') and stage not in ('handled', 'rejected'):
             return
+        fields = ('command', 'command_final', 'command_phase', 'reporting_deadline')
+        before = tuple(record.get(key) for key in fields)
+        name = control.get('command')
+        if isinstance(name, str) and name and len(name.encode()) <= 128:
+            record['command'] = plain(name)
         if control.get('reporting_deadline') is True:
             record['reporting_deadline'] = True
         elif type(control.get('native_success')) is bool:
@@ -280,6 +299,8 @@ class SendQueue:
         if record.get('command') and type(control.get('native_success')) is bool:
             record['command_final'] = True
         self.update(record, stage, detail)
+        if before != tuple(record.get(key) for key in fields):
+            self.touch(record)  # exact-revision Clear previews include command-only reporting changes
 
     def reconcile(self, resource, entities, ready):
         for record in list(self.records.values()):
@@ -344,7 +365,8 @@ class SendQueue:
 
     def rows(self, rid, modes, section='all', pager=None):
         # Receipt delivery stays visible until exact native linkage supplies the conversation row.
-        records = [r for r in self.records.values() if r['resource'] == rid and not r.get('echoed')]
+        records = [r for r in self.records.values() if r['resource'] == rid and not r.get('echoed')
+                   and not (r.get('command_cleared') and not self.command_settled(r))]
         rows = []
         if section == 'settled':
             records = [r for r in records if r['stage'] in SETTLED]
@@ -352,7 +374,8 @@ class SendQueue:
                 rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
                              'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
         elif section == 'pinned':
-            records = [r for r in records if (r['stage'] not in ('cancelled', 'handled', 'supplied') or r.get('command'))
+            records = [r for r in records if not r.get('command_cleared')
+                       and (r['stage'] not in ('cancelled', 'handled', 'supplied') or r.get('command'))
                        and not (self.command_ok(r) and (r.get('pin_retired') or
                            ('settled_mono' in r and time.monotonic_ns() - r['settled_mono'] >= COMMAND_PIN_NS)))]
         for record in records:

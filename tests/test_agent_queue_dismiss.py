@@ -1,6 +1,7 @@
 """Local queue dismissal is never the native queue-clear effect."""
 import copy
 import unittest
+from unittest import mock
 
 import test_agent_send_queue as queue_tests
 from vqro_ext import VqroError
@@ -23,6 +24,155 @@ class QueueDismiss(unittest.TestCase):
 
     def no_native_effect(self):
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
+    def command_control(self, **fields):
+        self.fixture.feed(queue_tests.pane.snapshot({('_control', 'command-compact'):
+            self.fixture.command_control(**fields)}))
+
+    def test_failed_command_without_native_acceptance_can_be_cleared(self):
+        row = self.fixture.command_record()
+        self.command_control(native_success=False, error={'message': 'private native refusal'})
+        self.assertEqual(row['stage'], 'rejected')
+        preview = self.dismiss(states=['failed'], preview=True)
+        self.assertEqual(preview['selection'][0]['delivery'], row['delivery'])
+        result = self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual([entry['delivery'] for entry in result['removed']], [row['delivery']])
+        self.no_native_effect()
+
+    def test_no_answer_command_without_native_acceptance_can_be_cleared(self):
+        row = self.fixture.command_record()
+        self.command_control(outcome='unknown', reporting_deadline=True)
+        preview = self.dismiss(states=['unconfirmed'], preview=True)
+        self.assertTrue(preview['confirmation_required'])
+        result = self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual([entry['delivery'] for entry in result['removed']], [row['delivery']])
+        self.no_native_effect()
+
+    def test_command_ok_results_can_be_explicitly_cleared_into_history(self):
+        for success, fields in [(True, {}), (False, {'error': {'message': 'Already compacted'}})]:
+            with self.subTest(native_success=success):
+                row = self.fixture.command_record()
+                self.command_control(native_success=success, **fields)
+                preview = self.dismiss(states=['settled'], preview=True)
+                self.assertIn(row['delivery'], [entry['delivery'] for entry in preview['selection']])
+                result = self.agents.queue_dismiss(preview['apply_args'])
+                self.assertIn(row['delivery'], [entry['delivery'] for entry in result['removed']])
+                self.assertTrue(row['command_cleared'])
+                self.assertIn('send:' + row['delivery'], [entry['id'] for entry in self.agents.send_queue.rows('r2', [])])
+                self.assertNotIn('send:' + row['delivery'], [entry['id'] for entry in self.fixture.queue()])
+        self.no_native_effect()
+
+    def test_accepted_no_answer_requires_confirmation_and_late_result_stays_in_history(self):
+        row = self.fixture.command_record()
+        self.command_control(phase='running')
+        self.command_control(outcome='unknown', reporting_deadline=True)
+        self.assertEqual(row['native_outcome'], 'accepted')
+        question = self.dismiss()
+        self.assertEqual(question['removed'], [])
+        self.assertFalse(row.get('command_cleared'))
+        popup = self.core.live[question['client']['popup']['view']]
+        self.assertIn('may still finish', popup['title'])
+        self.assertEqual(popup['items'][0]['text'], 'Cancel')
+        self.assertIs(popup['items'][0]['args']['value'], False)
+        self.agents.queue_dismiss(popup['items'][0]['args'])
+        self.assertFalse(row.get('command_cleared'))
+        self.agents.queue_dismiss(popup['items'][-1]['args'])
+        self.assertTrue(row['command_cleared'])
+        self.assertEqual(row['native_outcome'], 'accepted', 'clearing reporting cannot erase native evidence')
+        self.assertFalse(self.agents.send_queue.prunable(row), 'retain the unresolved operation for its late result')
+        self.assertNotIn('send:' + row['delivery'], [entry['id'] for entry in self.agents.send_queue.rows('r2', [])])
+        self.command_control(native_success=True)
+        self.assertEqual(row['stage'], 'handled')
+        self.assertIn('send:' + row['delivery'], [entry['id'] for entry in self.agents.send_queue.rows('r2', [], section='settled')])
+        self.assertNotIn('send:' + row['delivery'], [entry['id'] for entry in self.fixture.queue()])
+        self.assertTrue(self.agents.send_queue.prunable(row))
+        self.no_native_effect()
+
+    def test_settled_failed_command_with_acceptance_can_be_cleared_without_pending_warning(self):
+        row = self.fixture.command_record()
+        self.command_control(phase='running')
+        self.command_control(native_success=False, error={'message': 'private failure after start'})
+        self.assertEqual(row['native_outcome'], 'accepted')
+        self.assertFalse(self.agents.send_queue.prunable(row))
+        preview = self.dismiss(states=['failed'], preview=True)
+        self.assertFalse(preview['confirmation_required'])
+        result = self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual([entry['delivery'] for entry in result['removed']], [row['delivery']])
+        self.assertTrue(row['command_cleared'])
+        self.assertTrue(self.agents.send_queue.prunable(row))
+        self.no_native_effect()
+
+    def test_settled_filter_is_command_only_and_cannot_clear_message_acceptance(self):
+        failed_message = self.record('rejected')
+        handled_message = self.record('handled')
+        accepted_message = self.record('accepted')
+        self.agents.send_queue.update(accepted_message, 'unknown')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        preview = self.dismiss(states=['settled'], preview=True)
+        self.assertEqual(preview['selection'], [])
+        self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual(set(self.agents.send_queue.records), set(before), 'the settled filter removes no message rows')
+        self.assertEqual(handled_message['native_outcome'], 'observed')
+        self.assertEqual(accepted_message['native_outcome'], 'accepted')
+        self.assertFalse(self.agents.send_queue.dismissible(handled_message))
+        self.assertFalse(self.agents.send_queue.dismissible(accepted_message))
+        self.assertTrue(self.agents.send_queue.dismissible(failed_message))
+        self.no_native_effect()
+
+    def test_cleared_pending_command_is_never_replayed_or_capacity_pruned(self):
+        row = self.fixture.command_record()
+        self.command_control(phase='running')
+        self.command_control(outcome='unknown', reporting_deadline=True)
+        preview = self.dismiss(preview=True)
+        self.agents.queue_dismiss(preview['apply_args'])
+        with mock.patch('agent_send_queue.MAX_ENTRIES', 1):
+            with self.assertRaises(VqroError):
+                self.agents.send_queue.admit(self.resource, 'must not evict unresolved correlation', 'start')
+        self.assertTrue(row['command_cleared'])
+        self.assertIn(row['delivery'], self.agents.send_queue.records)
+        self.assertEqual(self.dismiss(preview=True)['selection'], [])
+        self.no_native_effect()
+
+    def test_command_reporting_metadata_changes_invalidate_exact_revision_preview(self):
+        row = self.fixture.command_record()
+        self.command_control(outcome='unknown')
+        preview = self.dismiss(preview=True)
+        revision = row['revision']
+        self.command_control(outcome='unknown')
+        self.assertEqual(row['revision'], revision, 'identical native reporting is stable')
+        self.command_control(outcome='unknown', reporting_deadline=True)
+        self.assertGreater(row['revision'], revision, 'No answer rendering changed without a stage change')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'queue list changed'):
+            self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.no_native_effect()
+
+    def test_failed_command_blocks_capacity_until_an_exact_clear(self):
+        row = self.fixture.command_record()
+        self.command_control(native_success=False, error={'message': 'private native refusal'})
+        self.assertFalse(self.agents.send_queue.prunable(row))
+        with mock.patch('agent_send_queue.MAX_ENTRIES', 1):
+            with self.assertRaises(VqroError):
+                self.agents.send_queue.admit(self.resource, 'next submission', 'start')
+            preview = self.dismiss(preview=True)
+            self.agents.queue_dismiss(preview['apply_args'])
+            self.agents.send_queue.admit(self.resource, 'next submission', 'start')
+        self.assertNotIn(row['delivery'], self.agents.send_queue.records)
+        self.no_native_effect()
+
+    def test_late_compacted_result_invalidates_an_unconfirmed_command_clear_preview(self):
+        row = self.fixture.command_record()
+        self.command_control(outcome='unknown', reporting_deadline=True)
+        preview = self.dismiss(preview=True)
+        self.command_control(native_success=True)
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'queue list changed'):
+            self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.assertEqual(row['stage'], 'handled')
+        self.assertTrue(self.agents.send_queue.prunable(row), 'bounded history pruning is not user dismissal')
+        self.no_native_effect()
 
     def test_failed_filter_removes_only_failed_local_rows(self):
         failed = self.record('rejected')
