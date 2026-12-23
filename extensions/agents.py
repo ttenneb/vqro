@@ -22,7 +22,7 @@ from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
-from agent_wording import COMMAND_HELP, delivery_words, send_words
+from agent_wording import COMMAND_HELP, delivery_label, delivery_words, send_words
 from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
@@ -167,7 +167,7 @@ def mode_evidence(mode, descriptor, stage=None):
 
 def mode_label(mode, descriptor):
     """Human label only; delivery_words also retains the exact declared policy for disclosure."""
-    return delivery_words(mode, descriptor)['summary']
+    return delivery_label(mode, descriptor)
 
 
 def busy(resource):
@@ -1830,7 +1830,11 @@ class Agents:
                          "autofocus": True, "clear_on_submit": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
                          # Then the pane's ⚙ (the human, 17:00: no top bar; the settings button at the bottom).
-                         "controls": [{"type": "select", "arg": "mode", "text": "Send option", "value": "auto", "options": options},
+                         "controls": [{"type": "select", "arg": "mode", "text": "Send option", "value": "auto", "options": options,
+                                       "options_title": "When to send",
+                                       "options_description": "\n".join([
+                                           "Auto: sends when ready; otherwise asks how to send.",
+                                           *[delivery_words(m, modes[m])['summary'] for m in modes if m not in ("start", "admit")]])},
                                       {"type": "button", **gear}],
                          "fallback": {"text": f"Message {name}…", "command": "agents.compose",
                                       "args": {"resource": rid, "mode": "auto", "caps_rev": caps(r).get("rev"),
@@ -2686,6 +2690,7 @@ class Agents:
         items = [{"type": "text", "text": "Choose when the agent should read this message:"}]
         for mode, descriptor in modes.items():
             row = {"text": mode_label(mode, descriptor), "command": "agents.send",
+                   "description": delivery_words(mode, descriptor)['summary'],
                    "args": {"resource": rid, "mode": mode, "caps_rev": caps(r).get("rev")}}
             if mode == "admit":
                 row["description"] = "The agent decides when to read it."

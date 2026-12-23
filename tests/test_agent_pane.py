@@ -1678,7 +1678,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(queue["text"], "Messages · 1 held by Pi")
         self.assertNotIn('pin', queue)
         self.assertEqual(queue["menu"][0]["command"], "agents.clear_queue")
-        self.assertIn('Queue:', queue['children'][0]['text'])
+        self.assertIn('Queue (timing unknown)', queue['children'][0]['text'])
         self.assertNotIn('trigger=', queue['children'][0]['text'])
 
     def test_native_queue_summary_separates_known_empty_from_unavailable(self):

@@ -164,9 +164,9 @@ class SendEvidenceTests(unittest.TestCase):
                 details = self.core.live['agents-pane-r2']['items']
                 for mode, descriptor in modes.items():
                     row = next(row for row in details if row.get('id') == 'delivery-mode-' + mode)
-                    from agent_wording import delivery_words
+                    from agent_wording import delivery_label, delivery_words
                     wording = delivery_words(mode, descriptor)
-                    self.assertEqual(row['text'], wording['summary'])
+                    self.assertEqual(row['text'], delivery_label(mode, descriptor))
                     self.assertNotIn('trigger=', row['text'])
                     self.assertIn('trigger=' + descriptor.get('point', 'unknown'), str(wording['technical']))
                     self.assertIn('idle=' + descriptor.get('idle', 'unknown'), str(wording['technical']))
@@ -180,8 +180,8 @@ class SendEvidenceTests(unittest.TestCase):
         rows = self.core.live['agents-send-r2']['items']
         for mode in modes:
             row = next(row for row in rows if row.get('args', {}).get('mode') == mode)
-            from agent_wording import delivery_words
-            self.assertEqual(row['text'], delivery_words(mode, modes[mode])['summary'])
+            from agent_wording import delivery_label
+            self.assertEqual(row['text'], delivery_label(mode, modes[mode]))
             self.assertNotIn('trigger=', row['text'])
             self.assertNotIn('idle=', row['text'])
         self.core.resources['r2']['data']['agent']['queue'] = [{'mode': 'settle', 'preview': 'waiting'}]
@@ -190,7 +190,7 @@ class SendEvidenceTests(unittest.TestCase):
         options = composer['controls'][0]['options']
         for mode in ('boundary', 'settle'):
             option = next(option for option in options if option['value'] == mode)
-            self.assertEqual(option['label'], delivery_words(mode, modes[mode])['summary'])
+            self.assertEqual(option['label'], delivery_label(mode, modes[mode]))
             self.assertNotIn('idle=', option['label'])
         summary = next(row for row in bottom if row.get('id') == 'send-native-queue')
         self.assertIn('reports 1', summary['text'])
@@ -201,7 +201,7 @@ class SendEvidenceTests(unittest.TestCase):
         self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
         details = self.agents.gear_panel(self.core.resources['r2'])
         queue = next(row for row in details['items'] if row.get('id') == 'queue')
-        self.assertIn('about to finish', queue['children'][0]['text'])
+        self.assertIn('Queue (before it stops)', queue['children'][0]['text'])
         self.assertNotIn('trigger=', queue['children'][0]['text'])
 
 

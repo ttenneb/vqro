@@ -19,6 +19,17 @@ class WordingTests(unittest.TestCase):
         self.assertIn('not reported when', words.delivery_words('boundary', {'point': '_future'})['summary'])
         self.assertIn('_future', str(words.delivery_words('boundary', {'point': '_future'})['technical']))
 
+    def test_picker_labels_are_short_and_do_not_embed_policy_sentences(self):
+        for mode, descriptor, expected in (
+                ('boundary', {'point': 'after_tool_calls'}, 'Steer (after tool calls)'),
+                ('settle', {'point': 'settled'}, 'Queue (when work finishes)'),
+                ('settle', {'point': 'would_stop'}, 'Queue (before it stops)'),
+                ('boundary', {}, 'Steer (timing unknown)'),
+                ('settle', {'point': '_future'}, 'Queue (timing unknown)'),
+                ('preempt', {}, 'Stop and send')):
+            self.assertEqual(words.delivery_label(mode, descriptor), expected)
+            self.assertLessEqual(len(expected), 26)
+
     def test_idle_policy_is_not_inferred_from_the_mode_name(self):
         for idle, expected in (('start', 'Starts new work when ready'), ('park', 'waits for later work'),
                                ('reject', 'Not sent when the agent is idle'), (None, 'not reported what happens when idle')):
@@ -102,6 +113,21 @@ class WordingTests(unittest.TestCase):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_picker_has_short_labels_and_plain_context_for_only_declared_options(self):
+        import test_agent_send_queue as queue_tests
+        fixture = queue_tests.SendQueueTests('test_path_starting_send_rejection_is_failed_not_unconfirmed')
+        fixture.setUp()
+        fixture.resource['data']['agent']['caps']['agent.send']['modes'] = {
+            'start': {'busy': 'reject'}, 'boundary': {'point': 'after_tool_calls', 'idle': 'start'}}
+        composer = next(row for row in fixture.agents.bottom_rows(fixture.resource) if row.get('type') == 'composer')
+        picker = composer['controls'][0]
+        self.assertEqual(picker['options'], [{'label': 'Auto', 'value': 'auto'},
+                                           {'label': 'Steer (after tool calls)', 'value': 'boundary'}])
+        self.assertEqual(picker['options_title'], 'When to send')
+        self.assertIn('after tool calls finish', picker['options_description'])
+        self.assertNotIn('Queue:', picker['options_description'])
+        self.assertNotIn('trigger=', str(picker))
+
     def test_real_shaped_rejection_reaches_plain_reason_and_keeps_raw_details(self):
         import test_agent_send_queue as queue_tests
         from unittest import mock

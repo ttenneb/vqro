@@ -18,6 +18,16 @@ def text_row(text):
     return {'type': 'text', 'style': 'dim', 'wrap': True, 'text': text}
 
 
+def delivery_label(mode, descriptor):
+    """Short choice labels also fit on the composer's selected-value control line."""
+    if mode == 'boundary':
+        return 'Steer (after tool calls)' if descriptor.get('point') == 'after_tool_calls' else 'Steer (timing unknown)'
+    if mode == 'settle':
+        return {'settled': 'Queue (when work finishes)', 'would_stop': 'Queue (before it stops)'}.get(
+            descriptor.get('point'), 'Queue (timing unknown)')
+    return {'start': 'Prompt', 'admit': 'Let agent choose', 'preempt': 'Stop and send'}.get(mode, 'Timing unknown')
+
+
 def delivery_words(mode, descriptor):
     """Explain only declared boundaries; unfamiliar declarations keep their exact diagnostics."""
     name = MODE_NAMES.get(mode, label(str(mode), 40))
