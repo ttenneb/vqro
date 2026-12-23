@@ -132,6 +132,7 @@ class Launches:
     def __init__(self, ext):
         install_timing(ext)
         self.notice_instance = 'launch-manager:'+uuid.uuid4().hex
+        self.notice_snapshot_generation = 0  # only the synchronous cache-lock hook writes this
         self.ext, self.command = ext, ext.name + '.finish_launch'
         self.changed = threading.Condition()
         self.records, self.completed = collections.OrderedDict(), collections.OrderedDict()
@@ -147,7 +148,7 @@ class Launches:
         ext.on_event(self.event)
         # Snapshot hooks hold cache_lock: only signal an Event, never changed.
         # The RPC-free notifier is independent of potentially busy locator RPCs.
-        ext.on_snapshot(lambda _: self.snapshot_wake.set())
+        ext.on_snapshot(self._notice_snapshot)
         # The idle worker holds no strong reference to an abandoned test facade.
         weakref.finalize(self, self.wake.set)
         weakref.finalize(self, self.snapshot_wake.set)
@@ -156,6 +157,13 @@ class Launches:
         threading.Thread(target=self._snapshot_notifier, args=(weakref.ref(self), self.snapshot_wake), daemon=True,
                          name='launch-snapshots-' + ext.name).start()
         self.wake.set()  # reconcile previous-lifetime rows using positive facts only
+
+    def _notice_snapshot(self, _snapshot):
+        # SDK calls this BEFORE replacing its cache, while holding cache_lock.
+        # Fence private provenance synchronously; never acquire changed here.
+        # Locator reconciliation keeps its existing asynchronous wake path.
+        self.notice_snapshot_generation += 1
+        self.snapshot_wake.set()
 
     @staticmethod
     def _worker(reference, wake):
@@ -215,6 +223,16 @@ class Launches:
                                        if row.get('key', '').startswith(PREFIX) and row.get('value') is None
                                        and row['key'][len(PREFIX):] in (self.index_pending | self.retiring | self.index_confirmed))
             self.work_generation += 1
+            if kind in ('resource','resource.removed'):
+                from agent_notice_repair import seal_child,observe_child
+                for record in self.records.values():
+                    origin = record.get('notice_origin')
+                    if not origin: continue
+                    observe_child(self,record)
+                    state, resource = self.state(record)
+                    if state=='ready': seal_child(self,record,resource)
+                    elif origin['child'] is not None and state not in ('unknown',):
+                        origin['invalid'] = 'observed_child_disappeared_or_ambiguous'
             self.changed.notify_all()
         self.wake.set()
 
@@ -253,7 +271,9 @@ class Launches:
             if len(durable | set(self.records) | self.retiring) + len(self.tickets) >= LIMIT:
                 raise VqroError('unfinished launch/index capacity; wait for lifecycle cleanup; nothing spawned', 'overloaded')
             caller = self.ext.caller() or {}
-            ticket = (self.serial, self.snapshot_generation, object(), caller.get('principal'), caller.get('initiator'))
+            with self.ext.cache_lock:
+                ticket = (self.serial, self.snapshot_generation, object(), caller.get('principal'), caller.get('initiator'),
+                          self.notice_snapshot_generation)
             self.tickets.add(ticket)
             return ticket
 
@@ -271,6 +291,7 @@ class Launches:
                       'callback_active': True, 'complete': complete, 'failure': failure, 'deadline': deadline,
                       'outcome': outcome, 'cancel': threading.Event(), 'terminal': None, 'notification': None,
                       'ticket_serial': ticket[0], 'snapshot_generation': ticket[1], 'probed_generation': -1,
+                      'notice_snapshot_generation': ticket[5],
                       'uncertain': ticket[0] < self.journal_floor or ticket[1] != self.snapshot_generation,
                       'observation_error': None, 'observed_host': copy.deepcopy(spawned), 'progress': {}}
             if any(rid == host for _, rid in self.removals):
@@ -524,7 +545,12 @@ class Launches:
             with rpc_budget(self.ext, record['deadline']):
                 with phase(self.ext, 'registration', record['host']['id']), self.changed:
                     while True:
+                        from agent_notice_repair import observe_child
+                        observe_child(self,record)
                         state, resource = self.state(record)
+                        if state=='ready':
+                            from agent_notice_repair import seal_child
+                            seal_child(self,record,resource)  # BEFORE any ready-but-deferred return
                         if state not in ('starting', 'ready', 'unknown'):
                             return record['failure'](state, record['observed_host'],
                                 report=record['deadline'] - time.monotonic() > REPLY_MARGIN + 1)

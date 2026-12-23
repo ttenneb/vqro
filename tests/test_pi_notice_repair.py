@@ -8,10 +8,11 @@ from agent_launch_wait import Launches
 from coordination_launch_notices import binding,pin
 from test_agent_notices_launch import Core as LaunchCore
 from test_coordination_launch_notices import endpoint
-from vqro_ext import VqroError
+from vqro_ext import Extension,VqroError
 
 
 class RepairCore(LaunchCore):
+    degraded = Extension.degraded  # real SDK degraded projection for the facade
     def __init__(self):
         super().__init__()
         self.epoch = 'fixture-core'

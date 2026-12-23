@@ -55,34 +55,73 @@ def capture(manager, record, spawned, parent):
                 'original_principal':record['principal'],'original_initiator':record['initiator'],
                 'spawn':{'outcome':'observed','effect':spawned['effect'],'host':host},
                 'parent':copy.deepcopy(parent['parent']),'parent_pin':copy.deepcopy(parent['pin']),
-                'child':None,'child_pin':None,'snapshot_generation':record['snapshot_generation'],
-                'ticket_serial':record['ticket_serial'],
+                'child':None,'child_pin':None,'first_seen':None,'snapshot_generation':record['snapshot_generation'],
+                'ticket_serial':record['ticket_serial'],'notice_snapshot_generation':record['notice_snapshot_generation'],
                 'registration':{'state':'unattempted','op':None,'args':None,'disposition':None},
                 'repair':{'op':None,'attempted':False,'baseline_attempted':False}}
     except (AttributeError,KeyError,TypeError): return None
 
 
 def continuous(manager, record, origin):
-    return (origin and origin['manager']==manager.notice_instance and origin['core_epoch']==manager.ext.epoch
-            and origin['snapshot_generation']==manager.snapshot_generation and origin['ticket_serial']>=manager.journal_floor
-            and not origin.get('invalid') and not record.get('uncertain') and not record.get('terminal'))
+    # changed -> cache_lock is the established waiter order. Snapshot hooks
+    # write their separate generation under cache_lock, never taking changed.
+    with manager.ext.cache_lock:
+        return (origin and origin['manager']==manager.notice_instance and origin['core_epoch']==manager.ext.epoch
+                and origin['snapshot_generation']==manager.snapshot_generation and origin['ticket_serial']>=manager.journal_floor
+                and origin['notice_snapshot_generation']==manager.notice_snapshot_generation
+                and not manager.ext.degraded and not manager.ext.__dict__.get('_snapshot_replacing',False)
+                and not origin.get('invalid') and not record.get('uncertain') and not record.get('terminal'))
+
+
+def observe_child(manager, record):
+    """Fence even a pre-ready physical predecessor; no authority from partial facts."""
+    origin = record.get('notice_origin')
+    if not origin: return
+    with manager.ext.cache_lock:
+        if not continuous(manager,record,origin): return
+        rows = [row for row in manager.ext.resources.values() if row.get('kind')=='agent'
+                and row.get('host')==origin['spawn']['host']['id']]
+        if len(rows)!=1:
+            if rows or origin['first_seen'] is not None: origin['invalid'] = 'observed_child_lost_or_ambiguous'
+            return
+        row = rows[0]; native = (row.get('data') or {}).get('agent') or {}
+        seen = {key:row.get(key) for key in ('id','incarnation','provider','instance')}
+        seen.update(epoch=native.get('epoch'),session=(native.get('session') or {}).get('id'))
+        if any(not isinstance(seen[key],str) or not seen[key] for key in ('id','incarnation','provider','instance')):
+            origin['invalid'] = 'incomplete_first_physical_child'; return
+        if origin['first_seen'] is None: origin['first_seen'] = seen
+        else:
+            for key,value in seen.items():
+                prior = origin['first_seen'].get(key)
+                if prior is not None and prior!=value:
+                    origin['invalid'] = 'first_observed_child_changed'; return
+                if value is not None: origin['first_seen'][key] = value
 
 
 def seal_child(manager, record, resource):
     origin = record.get('notice_origin')
-    if not origin or not continuous(manager,record,origin): return
+    if not origin: return
+    observe_child(manager,record)
     try:
-        with manager.ext.cache_lock: resources = copy.deepcopy(manager.ext.resources)
-        resources[resource['id']] = copy.deepcopy(resource)
-        host = resources.get(origin['spawn']['host']['id'],{})
-        if host_identity(host)!=origin['spawn']['host'] or host.get('available') is not True: return
-        children = [row for row in resources.values() if row.get('kind')=='agent' and row.get('host')==host['id'] and row.get('available') is True]
-        if len(children)!=1 or children[0]['id']!=resource['id']:
-            origin['invalid'] = 'ambiguous_child'; return
-        child = binding(resources,resource['id']); child_pin = pin(resources,child,origin['core_epoch'])
-        if child.get('host',{}).get('id')!=host['id']: return
-        if origin['child'] is None: origin['child'],origin['child_pin'] = child,child_pin
-        elif origin['child']!=child or origin['child_pin']!=child_pin: origin['invalid'] = 'child_changed'
+        # Seal against the SAME cache/continuity cut, not a later callback view.
+        with manager.ext.cache_lock:
+            if not continuous(manager,record,origin): return
+            resources = copy.deepcopy(manager.ext.resources)
+            host = resources.get(origin['spawn']['host']['id'],{})
+            if host_identity(host)!=origin['spawn']['host'] or host.get('available') is not True:
+                origin['invalid'] = 'observed_host_changed'; return
+            children = [row for row in resources.values() if row.get('kind')=='agent' and row.get('host')==host['id'] and row.get('available') is True]
+            if len(children)!=1 or children[0]['id']!=resource['id']:
+                origin['invalid'] = 'ambiguous_child'; return
+            child = binding(resources,resource['id']); child_pin = pin(resources,child,origin['core_epoch'])
+            observed = dict(resources); observed[resource['id']] = resource
+            observed_child = binding(observed,resource['id'])
+            if observed_child!=child or pin(observed,observed_child,origin['core_epoch'])!=child_pin:
+                origin['invalid'] = 'observed_child_cut_changed'; return
+            if child.get('host',{}).get('id')!=host['id']:
+                origin['invalid'] = 'child_host_changed'; return
+            if origin['child'] is None: origin['child'],origin['child_pin'] = child,child_pin
+            elif origin['child']!=child or origin['child_pin']!=child_pin: origin['invalid'] = 'child_changed'
     except Exception: origin['invalid'] = 'child_witness_unavailable'
 
 

@@ -1,6 +1,7 @@
 """rev-db RED controls: actual SDK cuts and real protected coordinator, no effects."""
 import copy
 import unittest
+import threading
 from unittest import mock
 import pi
 from vqro_ext import Extension,VqroError
@@ -60,6 +61,34 @@ class SourceContinuity(unittest.TestCase):
         core.resources['r2'] = core._hidden_child
         manager.event('resource',{'resource':copy.deepcopy(core.resources['r2'])})
         self.assertEqual(record['notice_origin']['child'],binding(core.resources,'r2'))
+
+    def test_pre_ready_physical_predecessor_cannot_become_a_successor(self):
+        core,app,launched,manager,record = self.starting(empty=True)
+        core.resources['r2'] = core._hidden_child
+        core.resources['r2']['available'] = False
+        manager.event('resource',{'resource':copy.deepcopy(core.resources['r2'])})
+        self.assertIsNone(record['notice_origin']['child'])
+        self.assertEqual(record['notice_origin']['first_seen']['incarnation'],'i-r2')
+        core.resources['r2']['available'] = True
+        core.resources['r2']['incarnation'] = 'successor'
+        manager.event('resource',{'resource':copy.deepcopy(core.resources['r2'])})
+        with self.assertRaises(VqroError): app.repair_launch_notices({'host':launched['host']})
+        self.assertIsNone(record['notice_origin']['child'])
+        self.assertFalse(any(name=='coordination.notice.repair' for name,_ in core.calls))
+
+    def test_snapshot_hook_never_takes_changed_while_holding_cache_lock(self):
+        core,_,_,manager,_ = self.starting(); entered,release = threading.Event(),threading.Event()
+        def hold_changed():
+            with manager.changed:
+                entered.set(); release.wait(3)
+        thread = threading.Thread(target=hold_changed); thread.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            self.reload(core)  # synchronously returns despite another thread holding changed
+            self.assertTrue(thread.is_alive())
+        finally:
+            release.set(); thread.join(3)
+        self.assertFalse(thread.is_alive())
 
     def test_real_snapshot_reload_fences_even_without_missed_event(self):
         core,_,_,manager,record = self.starting()
