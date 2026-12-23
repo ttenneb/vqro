@@ -1700,8 +1700,12 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
   script-aware `agents.finish_launch` → owner-fenced `pi.finish_launch` chain; it finishes only the
   already-spawned host. Cached interactive popup requests are omitted on script receipt reads, never
   replayed. Other launchers' finish handlers retain their own interaction behavior.
-- `agents.send` requires an explicit mode in script interaction. `auto` may use its existing evidenced-idle
-  start path, but cannot open a chooser; stale mode choices refuse without publication or native send.
+- `agents.send` requires an explicit mode in script interaction (`auto` is explicit). Auto starts when
+  evidenced idle; otherwise it selects only a declared native `settle` mode. If neither is available or
+  capabilities are unknown, scripts refuse with a next action before local admission rather than leave
+  an unsent entry requiring a human choice. The same check runs in composer preflight before its initial
+  admission. Ordinary interactive Auto still retains its one local inline-choice row, with no popup or
+  automatic later send. Script `agents.send` caps_rev mismatches still refuse before publication/native send.
 - `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement
   shell for a last tab. Scripts preserve main's chooser-free behavior: an idle-shell default close may stop
   it and open a replacement; `keep:true` keeps programs running but still replaces a last tab; explicit

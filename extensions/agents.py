@@ -3117,7 +3117,19 @@ class Agents:
                     and isinstance(runtime.get("version"), str) and runtime["version"] in PI_TERMINAL_COMMAND_VERSIONS
                     and name in PI_TERMINAL_COMMANDS):
                 raise VqroError(pi_terminal_message(name), 'unsupported')
+        if self.ext.script_mode():
+            if mode is None:
+                self._refuse_send_mode('explicit delivery mode required')
+            if args.get('_choose') is True and mode != 'auto':
+                self._refuse_send_mode('pass an explicit mode without requesting a chooser')
+            if mode == 'auto' and self.auto_mode(r) is None:
+                self._refuse_send_mode('auto requires an explicit mode for this agent')
         return None
+
+    def _refuse_send_mode(self, reason):
+        self.ext.refuse('agents.send: ' + reason + '; nothing sent.',
+                        'pass an explicit declared mode (inspect choices with vqro help agents.send)',
+                        argv=['vqro', 'help', 'agents.send'])
 
     def send(self, args, _timing=None):
         """Literal data only; an explicit composer invocation never changes this public command's semantics."""
@@ -3136,12 +3148,8 @@ class Agents:
                 raise VqroError('not sent: the agent changed', 'stale')
         text, mode = args.get("text"), args.get("mode")
         script = self.ext.script_mode()
-        def refuse_mode(reason):
-            self.ext.refuse('agents.send: ' + reason + '; nothing sent.',
-                            'inspect declared modes and choose one explicitly (vqro help agents.send)',
-                            argv=['vqro', 'help', 'agents.send'])
         if mode is None and script:
-            refuse_mode('explicit delivery mode required')
+            self._refuse_send_mode('explicit delivery mode required')
         if mode is None:
             return self.choose_mode(r, text if isinstance(text, str) and text.strip() else None)
         if not isinstance(text, str) or not text.strip():
@@ -3150,7 +3158,7 @@ class Agents:
             mode = self.auto_mode(r)
             if mode is None:
                 if script:
-                    refuse_mode('auto requires an explicit mode for this agent')
+                    self._refuse_send_mode('auto requires an explicit mode for this agent')
                 # No native settle declaration means an unsent local choice, not an emulated queue.
                 # Auto never opens a popup and later state observations never execute this entry.
                 with timing.held(self.lock):
@@ -3168,7 +3176,7 @@ class Agents:
                 return status
         if "caps_rev" in args and args["caps_rev"] != caps(r).get("rev"):
             if script:
-                refuse_mode('delivery modes changed; inspect the current declaration')
+                self._refuse_send_mode('delivery modes changed; inspect the current declaration')
             # Chosen from a popup whose declaration has changed: show the current choice, never rebind consent.
             self.choose_mode(r, text)
             raise VqroError("this agent's delivery modes changed since they were shown; choose again. Nothing sent.", "stale")
