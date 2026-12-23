@@ -21,7 +21,7 @@ from pi_provider_e2e import E2E, REPO, identity
 RECIPE_COMMANDS = {
     'tasking.open', 'tasking.status', 'claude-code.new', 'agent-notices.status', 'agent-notices.setup',
     'pi.new', 'agents.configure', 'agents.context', 'coordination.inbox.list',
-    'coordination.inbox.get', 'coordination.inbox.op', 'coordination.inbox.window',
+    'coordination.inbox.get', 'coordination.inbox.op', 'coordination.inbox.window', 'coordination.scope',
     'coordination.inbox.send', 'coordination.inbox.edit', 'panes.make_group',
     'tabs.new_in_group', 'tabs.move_to_group', 'tabs.convert_to_stack',
     'tabs.convert_to_tabs', 'tabs.move_stack_child', 'tabs.move_to_workspace',
@@ -130,7 +130,13 @@ class Recipes(E2E):
         launched = self.run_command('pi.new',{'runtime':'pi','model':'fixture/fake-large','thinking':'high',
             'account':'normal','cwd':str(self.root/'work')})
         rid = launched['agent']
-        self.run_command('pi.new',{'runtime':'pi','thinking':'high','account':'normal','cwd':str(self.root/'work')})
+        spare = self.run_command('pi.new',{'runtime':'pi','thinking':'high','account':'normal','cwd':str(self.root/'work')})
+        # Exercise the documented owner inspect/resume path on the unused child;
+        # keep rid paused for the pending-message inspection controls below.
+        scope = 'agent:' + spare['agent']
+        preview = self.run_command('coordination.scope',{'action':'inspect','scope':scope})
+        gate_window = self.run_command('coordination.inbox.window')['epoch']
+        self.run_command('coordination.scope',{'op':gate_window+':recipe-resume','action':'resume','scope':scope,'expect':preview['expect']})
         agent = self.wait(lambda: (row if (row := self.resource(rid)) and row.get('data',{}).get('agent',{}).get('config') else None),'fake Pi config')
         for setting in ('model','thinking_level'):
             option = next(row for row in agent['data']['agent']['config'] if row['id']==setting)

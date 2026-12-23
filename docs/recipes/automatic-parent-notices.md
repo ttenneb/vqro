@@ -41,16 +41,34 @@ Omitting the flag keeps best effort, not a promise. A partial reply preserves th
 
 You do not need commit-message prefixes, marker files or a polling loop:
 
-1. Keep the returned resource id (for example `r2`) and check `finish_notice.state:"armed"` / `recipient:"caller"`. If inspection is needed, read once: `vqro run agent-notices.status '{"agent":"r2"}'`.
-2. **End your own turn.** When the child settles, the notice is delivered to you as
+1. Keep the returned child resource id (for example `r2`) and check `finish_notice.state:"armed"` / `recipient:"caller"`, **and** `finish_notice.delivery_gate.state`. Read once if needed: `vqro run agent-notices.status '{"agent":"r2"}'`.
+2. If delivery is **paused**, ask the owner to resume the observed parent scope using the explicit steps below. Arming alone does not open it. A workspace resume applies only to agents that existed at that moment; newly created agents start closed. `notify_parent:true` requires ARM readiness, not permission to bypass a closed gate.
+3. **End your own turn.** When the child settles, the notice is delivered to you as
    a new message, which starts your next turn. It is delivered only while **you** are
    idle: if you are busy at that moment (including a tool call that sleeps or polls),
    it is skipped, not queued (**notice skipped: parent busy**).
-3. On the notice, read the child's actual result: its explicit report (see the
+4. On the notice, read the child's actual result: its explicit report (see the
    [return-report recipe](assigned-work-report.md)) or its conversation. The notice
    says only **settled**; it never asserts that the work is complete or correct.
 
-If a notice may have been skipped (you were busy) or was never armed, inspect
+### Owner-controlled delivery resume
+
+An armed result with `delivery_gate.state:"paused"` says **finish notice armed but delivery is paused** and supplies a read-only scope-inspection `next.argv`. It does not automatically resume, add a grant or replay setup. With the observed parent `r1` (replace it with the actual protected parent id), the owner first reads:
+
+```sh
+vqro run coordination.inbox.window '{}'
+vqro run coordination.scope '{"action":"inspect","scope":"agent:r1"}'
+```
+
+Verify that the preview selects that parent. Then use the returned window epoch and **all three fresh preview `expect` fields**, replacing the placeholder strings and `0` below:
+
+```sh
+vqro run coordination.scope '{"op":"<window epoch>:resume-parent","action":"resume","scope":"agent:r1","expect":{"control_epoch":"<preview control_epoch>","control_revision":0,"membership_revision":"<preview membership_revision>"}}'
+```
+
+A stale preview refuses rather than changing another scope. Only the owner or an already-authorized scope controller can do this. An open gate is still not a delivery promise: Off, identity changes, busy parents and expiry remain applicable. Status refreshes the current gate read-only; launch replies and archived finishes retain their launch-time observation.
+
+If a notice may have been skipped (you were busy), held by a paused gate, or was never armed, inspect
 `agent-notices.status` and your inbox (`vqro run coordination.inbox.list
 '{"target":"<your id>"}'`, read-only; see the
 [identity/inbox recipe](agent-identity-inbox.md)) once, rather than polling.

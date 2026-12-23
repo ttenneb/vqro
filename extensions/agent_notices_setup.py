@@ -109,12 +109,29 @@ def describe_notices(answer, *, required=False):
              if notices.get('outcome') == 'unknown' or notices.get('state') in ('unknown','unconfirmed','witnessed') else 'not_armed')
     recipient = notices.get('recipient', 'workspace' if notices.get('owner') else
                             'caller' if notices.get('parent') else 'none') if state == 'armed' else 'none'
-    answer['finish_notice'] = {'required':required,'state':state,'recipient':recipient,'observation':'launch_setup'}
+    gate = notices.get('delivery_gate')
+    if not isinstance(gate, dict) or gate.get('state') not in ('open','paused','workspace','unknown'):
+        gate = {'state':'workspace' if recipient == 'workspace' else 'unknown'}
+    gate = copy.deepcopy(gate)
+    if gate['state'] in ('open','paused') and (not isinstance(gate.get('scope'), str) or not gate['scope'].startswith('agent:')):
+        gate = {'state':'unknown'}
+    answer['finish_notice'] = {'required':required,'state':state,'recipient':recipient,'observation':'launch_setup','delivery_gate':gate}
     rid = answer['agent']
     if state == 'unknown':
         message, action = 'finish notice unconfirmed', 'inspect the original operation; do not resend'
     elif state != 'armed':
         message, action = 'no finish notice will reach you', 'inspect notices for ' + rid
+    elif gate['state'] == 'paused':
+        message = ('setup incomplete; ' if not answer.get('setup_confirmed', True) else '') + 'finish notice armed but delivery is paused'
+        action = 'ask the owner to resume ' + gate['scope']
+        gate_next = {'text':action + '; inspect the current scope first',
+                     'argv':['vqro','run','coordination.scope',json.dumps({'action':'inspect','scope':gate['scope']})]}
+        if answer.get('next') and answer['next'] != gate_next:
+            answer.setdefault('setup_next', copy.deepcopy(answer['next']))
+        answer['next'] = gate_next
+    elif gate['state'] == 'unknown':
+        message = ('setup incomplete; ' if not answer.get('setup_confirmed', True) else '') + 'finish notice armed; delivery gate unconfirmed'
+        action = 'inspect finish-notice delivery for ' + rid
     elif not answer.get('setup_confirmed', True):
         message, action = 'setup incomplete; finish notice armed', 'inspect launch setup for ' + rid
     else:

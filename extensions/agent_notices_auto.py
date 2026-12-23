@@ -172,6 +172,10 @@ class AutomaticNotices:
         elif arm and not arm.get('active') and result.get('enabled'):
             outcome = arm.get('outcome')
             result.update(state='skipped: gap' if 'gap' in str(outcome) else 'not set up', reason=str(outcome)[:512])
+        gate = (self.receipts.get(rid) or {}).get('delivery_gate')
+        if self.receipts_error or not isinstance(gate, dict) or gate.get('state') not in ('open','paused','workspace','unknown'):
+            gate = {'state':'unknown','reason':'current delivery gate unavailable'}
+        result['delivery_gate'] = copy.deepcopy(gate)
         return result
 
     def publish(self):

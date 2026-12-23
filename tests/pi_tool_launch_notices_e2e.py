@@ -75,13 +75,6 @@ class ToolNoticeProbe(base.Probe):
         (self.root/'launch-command.sh').write_text(command)
         parent_reply = self.script('pi.new', {'runtime':'parent','account':'normal','cwd':str(self.root/'work')})
         parent = parent_reply['agent']
-        # Scope consent is for current agents, not future launches. Explicitly
-        # resume only this private parent after it exists; never mint a grant.
-        scope = 'agent:' + parent
-        preview = self.interactive('coord.scope', {'action':'inspect','scope':scope})
-        window = self.interactive('coord.inbox.window')['epoch']
-        resumed = self.interactive('coord.scope', {'op':window+':fixture-resume','action':'resume','scope':scope,'expect':preview['expect']})
-        assert resumed['targets'] == [parent], resumed
         self.script('agents.send', {'resource':parent,'mode':'start','text':'Run the private native bash launch fixture.'})
         self.wait(lambda:(self.root/'child-launch.exit').exists(), 'actual parent bash runs CLI child launch', timeout=55)
         assert (self.root/'unbound.exit').read_text() != '0'
@@ -98,6 +91,8 @@ class ToolNoticeProbe(base.Probe):
         child_reply = json.loads((self.root/'child-launch.stdout').read_text())
         child = child_reply['agent']
         assert child_reply['finish_notice']['state']=='armed' and child_reply['finish_notice']['recipient']=='caller', child_reply
+        assert child_reply['finish_notice']['delivery_gate']['state']=='paused', child_reply
+        assert 'finish notice armed but delivery is paused' in child_reply['notice'], child_reply
         if child_reply.get('setup_confirmed') is False:
             assert 'setup incomplete; finish notice armed' in child_reply['notice'], child_reply
         context = json.loads((self.root/'tool-context.stdout').read_text())
@@ -107,10 +102,20 @@ class ToolNoticeProbe(base.Probe):
         assert context['identity']['initiator']==original, context
         status = self.script('agent-notices.status', {'agent':child})
         assert status['agents'][child]['state']=='armed' and status['agents'][child]['parent']==parent, status
+        assert status['agents'][child]['delivery_gate']['state']=='paused', status
         def parent_idle():
             row = (self.resource(parent) or {}).get('data',{}).get('agent',{})
             return row.get('state')=='idle' and row.get('queue')==[] and row.get('settled')
         self.wait(parent_idle, 'parent ends its real turn before child settles')
+        # Launch while default-paused to qualify the loud result, then explicitly
+        # open only this private parent before producing fresh child observations.
+        scope = 'agent:' + parent
+        preview = self.interactive('coord.scope', {'action':'inspect','scope':scope})
+        window = self.interactive('coord.inbox.window')['epoch']
+        resumed = self.interactive('coord.scope', {'op':window+':fixture-resume','action':'resume','scope':scope,'expect':preview['expect']})
+        assert resumed['targets'] == [parent], resumed
+        open_status = self.script('agent-notices.status', {'agent':child})
+        assert open_status['agents'][child]['delivery_gate']['state']=='open', open_status
         self.script('agents.send', {'resource':orphan,'mode':'start','text':'Settle the unbound best-effort fixture once.'})
         self.wait(lambda:(self.resource(orphan) or {}).get('data',{}).get('agent',{}).get('settled'), 'unbound child genuinely settles')
         assert self.script('coordination.notice.list', {'children':[orphan]})['receipts']==[]
@@ -133,12 +138,14 @@ class ToolNoticeProbe(base.Probe):
         for row in self.boots(): self.tracked.append(identity(row['pid']))
         source_files = ('extensions/pi.py','extensions/agent_notices_setup.py','extensions/agent_notices.py',
             'extensions/agent_launch.py','extensions/agent_launch_wait.py','extensions/coordination_launch_notices.py',
-            'extensions/agent_context.py','tests/fixtures/pi_tool_launch_provider.ts','tests/fixtures/pi_tool_launch_prompt.mjs')
+            'extensions/agent_context.py','extensions/agent_notices_auto.py','tests/pi_tool_launch_notices_e2e.py',
+            'tests/fixtures/pi_tool_launch_provider.ts','tests/fixtures/pi_tool_launch_prompt.mjs')
         self.log.append({'changed_path':'real Pi native bash -> strict CLI pi.new required notices -> real child settlement -> parent native turn',
             'parent':parent,'child':child,'best_effort_child':orphan,'tool_principal':original,'native_bash':True,
             'unbound_required_refused_before_spawn':True,'unbound_best_effort_loud_without_receipt':True,
             'no_general_grants_created':True,'observed_bridge_hosts':sorted(bridge_hosts),
             'child_finish_notice':child_reply['finish_notice'],'child_setup_confirmed':child_reply.get('setup_confirmed'),
+            'launch_delivery_paused':True,'owner_resumed_only_parent':scope,'delivery_gate_after_resume':'open',
             'child_system_prompt_setup_testing_free':True,'system_prompt_sha256':[row['system_prompt_sha256'] for row in child_prompts],
             'native_agents':3,'paid_or_network_model_calls':0,'local_provider_calls':5,
             'source_sha256':{name:hashlib.sha256((REPO/name).read_bytes()).hexdigest() for name in source_files},

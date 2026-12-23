@@ -429,7 +429,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
             ext.notify(resource['id'] + (' started' if answer['setup_confirmed']
                        else ' started · setup unconfirmed') + (' · ' + launch_label if launch_label else '') + ' · ' + answer['notice'],
-                       'ok' if answer['setup_confirmed'] and answer['finish_notice']['state'] == 'armed' else 'warn')
+                       'ok' if answer['setup_confirmed'] and answer['finish_notice']['state'] == 'armed'
+                       and answer['finish_notice']['delivery_gate']['state'] in ('open','workspace') else 'warn')
         setup_step(record, 'record_confirm')
         return answer
 

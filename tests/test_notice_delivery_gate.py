@@ -30,6 +30,19 @@ class DeliveryGateTests(unittest.TestCase):
         self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'open')
         self.assertEqual(f.ext.vqro.store.snapshot(),before)
 
+    def test_projection_does_not_open_or_bypass_the_paused_parent(self):
+        f = protected.LaunchNoticeTests(); f.setUp()
+        receipt = f.launch()['receipt']; arm = f.arm(receipt)
+        f.command('notice.parent', {})
+        f.command('notice.list', {'children':['r2']})
+        f.native(1)
+        offered = f.settled(receipt,arm['arm'],1)
+        message = f.service.engine.get(offered['delivery'])
+        self.assertEqual(message['state'],'held')
+        self.assertEqual(message['reason'],'paused')
+        self.assertIsNone(message['attempt'])
+        self.assertFalse(f.service.engine.scope_preview('agent:r1')['gates']['r1']['open'])
+
     def test_owner_workspace_notice_is_not_subject_to_an_agent_gate(self):
         f = protected.LaunchNoticeTests(); f.setUp()
         f.command('notice.launch',f.fresh(child='r2',spawn='r10',effect='e:owner'),'p:owner')
@@ -48,6 +61,7 @@ class DeliveryGateTests(unittest.TestCase):
         self.assertEqual(status['arms'][0]['delivery_gate']['state'],'paused')
         ext.receipt_rows[0]['delivery_gate'] = {'state':'open','reason':'resume','scope':'agent:r2'}
         self.assertEqual(service.status({'agent':'r1'})['agents']['r1']['delivery_gate']['state'],'open')
+        service.auto.reconcile('diagnostic gate refresh')
         self.assertEqual((service.arms,service.queue),before)
         self.assertTrue(ext.calls)
         self.assertTrue(all(name=='coordination.notice.list' for name,_ in ext.calls))

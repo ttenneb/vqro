@@ -232,11 +232,24 @@ class LaunchNotices:
                     continue
             except PolicyError:
                 continue
-            result.append(copy.deepcopy(record))
+            result.append(dict(copy.deepcopy(record), delivery_gate=self.delivery_gate(record['launcher'])))
         if len(result) > 32:
             fail('too_large', 'select at most 32 current launch children')
         return {'receipts': sorted(result, key=lambda r: r['receipt']), 'capacity': MAX_RECEIPTS,
                 'continuity': self.engine.restart_continuity.status()}
+
+    def delivery_gate(self, launcher, work=None):
+        """Derived control observation only, never receipt authority or consent."""
+        if launcher.get('kind') == 'owner':
+            return {'state':'workspace'}
+        parent = (launcher.get('agent') or {}).get('id')
+        if not isinstance(parent, str):
+            return {'state':'unknown','reason':'protected parent unavailable'}
+        control = work.get('control') if work is not None else (self.engine.store.get('control') or {}).get('value')
+        if not isinstance(control, dict):
+            return {'state':'unknown','reason':'coordination control unavailable'}
+        gate = self.engine._gate_state(control, parent)
+        return {'state':'open' if gate['open'] else 'paused','reason':gate['reason'],'scope':'agent:' + parent}
 
     def parent_matches(self, initiator, policy, resources, current, work, exclude=None):
         """Existing launch authority only: explicit association or protected prior child."""
@@ -282,12 +295,13 @@ class LaunchNotices:
             current_pin = pin(resources, descriptor, self.engine.core_epoch)
         except PolicyError as error:
             return {'state':'unsupported','reason':error.kind}
+        gate = self.delivery_gate({'kind':'agent','agent':descriptor}, work)
         if self.engine.restart_continuity.source_held(descriptor, work):
-            return {'state':'held','reason':'exact restart-continuity hold','parent':descriptor,'pin':current_pin}
+            return {'state':'held','reason':'exact restart-continuity hold','parent':descriptor,'pin':current_pin,'delivery_gate':gate}
         retained = [row['value'] for key, row in work.rows.items() if key.startswith((RECEIPTS, RETIRED))]
         count = sum(row.get('initiator') == initiator for row in retained)
         arms = sum(key.startswith(ARMS) for key in work.rows)
-        return {'state':'bound','parent':descriptor,'pin':current_pin,
+        return {'state':'bound','parent':descriptor,'pin':current_pin,'delivery_gate':gate,
                 'source':'protected_launch_receipt' if rid in protected else 'principal_association',
                 'capacity':{'available':len(retained) < MAX_RECEIPTS and count < MAX_PER_LAUNCHER and arms < MAX_NOTICE_ARMS,
                             'receipts':len(retained),'limit':MAX_RECEIPTS,'caller_receipts':count,'caller_limit':MAX_PER_LAUNCHER,

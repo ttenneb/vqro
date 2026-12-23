@@ -13,8 +13,8 @@ import pi_tool_launch_notices_e2e as tool
 
 
 class FixtureControls(unittest.TestCase):
-    def test_resume_selects_the_actual_parent_after_spawn_before_first_prompt(self):
-        class FirstPrompt(Exception): pass
+    def test_paused_launch_is_observed_then_only_parent_resumes_before_children_settle(self):
+        class ChildPrompt(Exception): pass
         with tempfile.TemporaryDirectory(prefix='notice-control-') as directory:
             root = Path(directory); (root/'empty').mkdir()
             probe = object.__new__(tool.ToolNoticeProbe)
@@ -23,11 +23,29 @@ class FixtureControls(unittest.TestCase):
             probe.hc = mock.Mock(return_value={'pid':os.getpid()})
             probe.start = probe.set = probe.wait = mock.Mock()
             probe.snapshot = mock.Mock(return_value={'entries':{}})
+            probe.resource = mock.Mock(return_value={'data':{'agent':{'tool_principal':'fixture-principal'}}})
             timeline = []
+            def resumed(): return any(name=='coord.scope' and args['action']=='resume' for name,args in timeline)
             def script(name,args):
                 timeline.append((name,args))
                 if name == 'pi.new': return {'agent':'fixture-parent'}
-                if name == 'agents.send': raise FirstPrompt()
+                if name == 'agents.send':
+                    if args['resource']!='fixture-parent': raise ChildPrompt()
+                    self.assertFalse(resumed(),'the real launch must observe the default paused gate')
+                    # Unit-only captured artifacts. No CLI, native process or core
+                    # is invoked; the real producer gets these from actual bash.
+                    files = {'unbound.exit':'1','unbound.stdout':'','best-effort.exit':'0','child-launch.exit':'0',
+                        'unbound.stderr':json.dumps({'error':{'data':{'outcome':'rejected','child_created':False,'next':{'text':'inspect'}}}}),
+                        'best-effort.stdout':json.dumps({'agent':'orphan','finish_notice':{'state':'not_armed'},'notice':'no finish notice will reach you'}),
+                        'child-launch.stdout':json.dumps({'agent':'child','finish_notice':{'state':'armed','recipient':'caller','delivery_gate':{'state':'paused'}},
+                            'notice':'finish notice armed but delivery is paused'}),
+                        'tool-context.stdout':json.dumps({'notice_binding':{'state':'bound','parent':{'id':'fixture-parent'}},'identity':{'initiator':'fixture-principal'}}),
+                        'tool-principal':'fixture-principal'}
+                    for filename,text in files.items(): (root/filename).write_text(text)
+                    return {}
+                if name=='coordination.notice.list': return {'receipts':[]}
+                if name=='agent-notices.status': return {'agents':{'child':{'state':'armed','parent':'fixture-parent',
+                    'delivery_gate':{'state':'open' if resumed() else 'paused'}}}}
                 raise AssertionError(name)
             def interactive(name,args=None):
                 timeline.append((name,args))
@@ -36,14 +54,15 @@ class FixtureControls(unittest.TestCase):
                 if name == 'coord.scope': return {'state':'accepted','targets':['fixture-parent']}
                 raise AssertionError(name)
             probe.script, probe.interactive = script, interactive
-            with mock.patch.object(tool,'install_extensions'), self.assertRaises(FirstPrompt): probe.run()
+            with mock.patch.object(tool,'install_extensions'), self.assertRaises(ChildPrompt): probe.run()
             resumes = [(i,args) for i,(name,args) in enumerate(timeline) if name=='coord.scope' and args['action']=='resume']
             self.assertEqual(len(resumes),1)
             index, args = resumes[0]
             self.assertEqual(args['scope'],'agent:fixture-parent')
             self.assertEqual(args['expect'],{'revision':1})
-            self.assertGreater(index,next(i for i,(name,_) in enumerate(timeline) if name=='pi.new'))
-            self.assertLess(index,next(i for i,(name,_) in enumerate(timeline) if name=='agents.send'))
+            prompts = [i for i,(name,_) in enumerate(timeline) if name=='agents.send']
+            self.assertGreater(index,prompts[0])
+            self.assertLess(index,prompts[1])
 
     @unittest.skipUnless(shutil.which('node'),'Node needed for the private prompt helper')
     def test_provider_capture_uses_normalized_system_messages_and_sections(self):

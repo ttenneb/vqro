@@ -242,6 +242,9 @@ class AgentNotices:
         resources, entries = self.capture()
         result, agents = [], {}
         with self.lock:
+            # Refresh only bounded protected read projections: never reconcile,
+            # refresh_cut, re-arm or clear pending offers in a status command.
+            self.auto.refresh_receipts(resources)
             for rid in dict.fromkeys((*self.arms, *self.auto.states)):
                 if args.get('agent') not in (None, rid):
                     continue
@@ -254,7 +257,8 @@ class AgentNotices:
                 arm = self.arms.get(rid)
                 if arm:
                     result.append({'agent': rid, 'to': copy.deepcopy(arm['to']), 'active': arm['active'],
-                                   'after_seq': arm['seq'], 'outcome': arm['outcome']})
+                                   'after_seq': arm['seq'], 'outcome': arm['outcome'],
+                                   'delivery_gate':copy.deepcopy(self.auto.detail(rid)['delivery_gate'])})
         return {'arms': result, 'agents': agents,
                 'capacity': MAX_ARMS, 'queued': len(self.queue), 'persistent': False,
                 'preferences_persistent': True}
