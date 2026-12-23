@@ -117,7 +117,8 @@
             "sortable": true
           },
           {
-            "width": 9,
+            "width": 26,
+            "min_width": 6,
             "align": "right",
             "priority": 2,
             "sortable": true
