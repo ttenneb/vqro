@@ -26,8 +26,10 @@ visible, not a promise of model availability or authentication.
 
 `account:"normal"` explicitly uses shared native login. Omit account to retain
 existing ask/capacity/round-robin policy, now restricted to named accounts declaring
-the requested base provider. No compatible account never silently chooses shared
-login. A named account uses base `provider/id` plus its separate account ID; the
+the requested base provider. With no registered Pi accounts and default ask policy,
+omitted account retains the existing shared-login default, not an authentication
+claim. A nonempty Pi registry with no compatible account instead asks/refuses,
+never silently choosing shared login. A named account uses base `provider/id` plus its separate account ID; the
 native plugin selects that model on its account alias. Account aliases are not
 another public launch spelling and do not infer an account.
 
