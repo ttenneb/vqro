@@ -5,6 +5,35 @@ use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,Wr
 fn relay114_observe(agent:&mut Agent,record:Value){
     let event=native::Event::Record(record);agent.signals.observe(&event);agent.observe(&event);
 }
+// Pi1.5.2 AgentSession.compact emits these manual event names and reason fields.
+#[test]
+fn relay126_manual_compaction_reports_known_work_during_pending_command(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,
+        "data":{"sessionId":"fixture","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}}));
+    agent.configuration_pending(true);
+    relay114_observe(&mut agent,json!({"type":"compaction_start","reason":"manual"}));
+    assert_eq!(agent.signals.current().compacting,Some(true));
+    assert_eq!(agent.state(),"running","positive native compaction is not unknown configuration work");
+    assert_eq!(agent.facts("fixture",".")["status"]["state"],"working");
+    relay114_observe(&mut agent,json!({"type":"compaction_end","reason":"manual","result":{
+        "summary":"Local summary","firstKeptEntryId":"entry","tokensBefore":1024},"aborted":false,"willRetry":false}));
+    assert_eq!(agent.signals.current().compacting,Some(false));
+}
+#[test]
+fn relay126_manual_failure_and_legacy_auto_end_clear_compacting(){
+    for (start,end) in [("compaction_start","compaction_end"),("auto_compaction_start","auto_compaction_end")]{
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+        relay114_observe(&mut agent,json!({"type":"response","command":"get_state","success":true,
+            "data":{"isStreaming":false,"isCompacting":false}}));
+        relay114_observe(&mut agent,json!({"type":start,"reason":"manual"}));
+        assert_eq!(agent.state(),"running");
+        relay114_observe(&mut agent,json!({"type":end,"reason":"manual","aborted":false,
+            "willRetry":false,"errorMessage":"Compaction failed: Nothing to compact (session too small)"}));
+        assert_eq!(agent.signals.current().compacting,Some(false));
+        assert_eq!(agent.state(),"idle");
+    }
+}
 #[test]
 fn stop_report_keeps_native_death_observation_distinct_from_failed_wait(){
     let covers = [json!("foreground"), json!("queued")];
@@ -574,7 +603,7 @@ async fn new_session_keeps_endpoint_and_host_and_fences_one_new_epoch_before_rep
     }
 }
 #[tokio::test]
-async fn builtin_commands_return_admission_then_publish_readback_without_model_headers(){
+async fn relay126_builtin_commands_return_epoch_bound_result_after_admission(){
     for name in ["cycle_model","compact"]{
         let root=tempfile::tempdir().unwrap();let (shared,provider,mut core)=fixture(root.path(),true).await;
         let (s,p)=(shared.clone(),provider.clone());let task=tokio::spawn(async move{command(&s,&p,&json!({"name":name}),Instant::now()+Duration::from_secs(3)).await});
@@ -585,7 +614,8 @@ async fn builtin_commands_return_admission_then_publish_readback_without_model_h
         let agent=shared.agent.lock().unwrap();
         let operation=data["operation"].as_str().unwrap();
         let (_,result)=agent.journal.entity("_control",operation).expect("asynchronous native result");
-        assert_eq!(result["native_success"],true);assert!(!result.to_string().contains("fixture-secret"));drop(agent);
+        assert_eq!(result["native_success"],true);assert!(!result.to_string().contains("fixture-secret"));
+        assert_eq!(result["source_epoch"],agent.epoch(),"a retained command result needs exact source scope even with partial control inventory");drop(agent);
         let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();assert_eq!(rows.iter().filter(|row|row["type"]==name).count(),1);assert!(!rows.iter().any(|row|row["type"]=="prompt"));
         dispose(&shared,&provider).await;
     }

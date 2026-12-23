@@ -28,6 +28,57 @@ class SendQueueTests(unittest.TestCase):
         return [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
                 for row in group['children'] if row.get('id', '').startswith('send:')]
 
+    def command_record(self):
+        record = self.agents.send_queue.admit(self.resource, '/compact', 'start', principal='owner')
+        self.agents.send_queue.set_operation(record, 'command-compact')
+        self.agents.send_queue.update(record, 'dispatched')
+        return record
+
+    def command_control(self, **fields):
+        return {'command': 'compact', 'source_epoch': 'e1', **fields}
+
+    def test_relay126_observed_compaction_progress_replaces_sending(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
+        self.assertEqual(record['stage'], 'running')
+        self.assertEqual(len(self.queue()), 1)
+        self.assertIn('Compacting…', self.queue()[0]['text'])
+        self.assertFalse(self.queue()[0]['expanded'])
+
+    def test_relay126_success_is_one_retained_settled_line_not_missing_or_sending(self):
+        record = self.command_record()
+        control = self.command_control(native_success=True, native={'result': {
+            'summary': 'Local summary', 'firstKeptEntryId': 'entry', 'tokensBefore': 1024}})
+        self.feed(pane.snapshot({('_control', 'command-compact'): control}))
+        self.assertEqual(record['stage'], 'handled')
+        self.assertEqual(len(self.queue()), 1, 'one command result remains visible without requiring another popup')
+        self.assertIn('Compacted', self.queue()[0]['text'])
+        self.assertEqual(self.queue()[0]['children'][0]['text'], 'Details')
+        self.assertFalse(self.queue()[0]['children'][0]['expanded'])
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
+        self.assertEqual(record['stage'], 'handled', 'late progress cannot reopen a settled result')
+        self.assertEqual(len(self.queue()), 1)
+
+    def test_relay126_native_failure_has_reason_and_next_step_without_duplicate_notice(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            native_success=False, error={'message': 'Nothing to compact (session too small)'})}))
+        self.assertEqual(record['stage'], 'rejected')
+        self.assertIn('Nothing to compact', record.get('error', ''))
+        self.assertEqual(len(self.queue()), 1)
+        self.assertIn('Nothing to compact', self.queue()[0]['text'])
+        self.assertIn('— next:', self.queue()[0]['text'])
+        self.assertEqual(self.agents.send_queue.status_rows('r2'), [], 'the result row is the only settled notice')
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
+        self.assertEqual(record['stage'], 'rejected', 'late progress cannot erase a native command failure')
+
+    def test_relay126_wrong_epoch_command_progress_does_not_claim_native_work(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): {
+            'command': 'compact', 'source_epoch': 'other', 'phase': 'running'}}))
+        self.assertEqual(record['stage'], 'dispatched')
+        self.assertNotIn('Compacting', str(self.queue()))
+
     def test_queue_state_column_leaves_the_message_room_at_forty_columns(self):
         # relay-105 follow-up (c): a fixed 16-cell State column starved the message preview at 40
         # columns. State sizes to its (short, plain) captions and never exceeds the longest one
