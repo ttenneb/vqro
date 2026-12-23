@@ -737,6 +737,7 @@ class Upgrade:
                     (self.evidence / f'{kind}-{width}x{height}-last.txt').write_text(self.screen())
                     self.tmux('kill-server', check=False)
         self.rust_agent_beside_collection()
+        self.rust_sidebar_drag()
         # UI tab activation was deliberate test input, not a restart migration.
         self.apply([{'op': 'set', 'key': 'layout/' + name, 'value': layout} for name, layout in self.layouts.items()])
 
@@ -790,6 +791,74 @@ class Upgrade:
             (self.evidence / 'rust-beside-collection.ansi').write_text(
                 self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N').stdout)
             self.tmux('kill-server', check=False)
+
+    def rust_sidebar_drag(self):
+        """relay-120: one delegated Rust drag on the upgraded, ordinary-pane workspace."""
+        layout = FIXTURE['layouts'][0]['name']
+        def width_state():
+            return {key: entry['value'] for key, entry in self.snapshot()['entries'].items()
+                    if key.startswith('layout/') or key in ('doc/settings/sidebar', 'workspace/active')}
+        before = width_state()
+        self.harness = [self.tools['tmux'], '-S', str(self.root / 't-resize'), '-f', '/dev/null']
+        try:
+            # Use the bundled public frame mechanism; retain the original mixed native pane tree.
+            self.call('command.invoke', {'name': 'sidebar.toggle', 'args': {'context': {'layout': layout}}})
+            prepared = width_state()
+            root = prepared['layout/' + layout]
+            assert root['children'][0]['view'] == 'sidebar' and root['resize']['command'] == 'sidebar.resize'
+            initial = root['sizes'][0]['cells']
+            env = dict(self.env, VQRO_PRINCIPAL='owner')
+            launch = '/usr/bin/env -i ' + shlex.join([f'{key}={value}' for key, value in env.items()] + [str(self.bin / 'vqro'), 'tui'])
+            self.tmux('new-session', '-d', '-s', 'upgrade', '-x', '160', '-y', '50',
+                      launch + ' 2>' + shlex.quote(str(self.evidence / 'rust-sidebar-drag.err')))
+            self.tmux('set-option', '-g', 'status', 'off')
+            wait(lambda: 'vqro' in self.screen(), 15)
+            self.tmux('send-keys', '-t', 'upgrade', 'C-g')
+            wait(lambda: 'vqro (' in self.screen(), 8)
+            self.tmux('send-keys', '-t', 'upgrade', 'e')
+            def marker():
+                return next(((y, line.index('Upgrade fixture')) for y, line in enumerate(self.screen().splitlines())
+                             if 'Upgrade fixture' in line), None)
+            y, column = wait(marker, 8)
+            def shifted(cells):
+                found = marker()
+                return found is not None and found[1] == column + cells - initial
+            start = max(txn['id'] for txn in self.call('workspace.history', {'limit': 200})['txns'])
+            def mouse(code, cells, suffix='M'):
+                self.tmux('send-keys', '-t', 'upgrade', '-l', f'\x1b[<{code};{cells};{y+1}{suffix}')
+            mouse(0, initial)
+            for cells in (initial + 2, initial + 5, initial + 8):
+                mouse(32, cells)
+                wait(lambda: shifted(cells), 5)
+                txns = [txn for txn in self.call('workspace.history', {'limit': 200})['txns'] if txn['id'] > start]
+                self.check('rust upgraded sidebar drag tracks locally before commit: ' + str(cells), not txns, txns)
+            mouse(0, cells, 'm')
+            def saved():
+                rows = [txn for txn in self.call('workspace.history', {'limit': 200})['txns'] if txn['id'] > start]
+                return rows if any(txn.get('note') == 'sidebar: resize' for txn in rows) else None
+            txns = wait(saved, 10)
+            self.check('rust upgraded sidebar drag submits exactly one save', len(txns) == 1 and txns[0]['note'] == 'sidebar: resize', txns)
+            wait(lambda: shifted(cells), 5)
+            self.call('command.invoke', {'name': 'vqro.revert', 'args': {}})
+            wait(lambda: width_state() == prepared, 10)
+            wait(lambda: shifted(initial), 5)
+            self.check('rust upgraded sidebar drag restores all widths/preferences in one Undo', True)
+        except AssertionError as error:
+            self.check('rust upgraded sidebar drag', False, error)
+        finally:
+            (self.evidence / 'rust-sidebar-drag.txt').write_text(
+                self.tmux('capture-pane', '-p', '-t', 'upgrade', check=False).stdout)
+            self.tmux('kill-server', check=False)
+            current = self.snapshot()['entries']
+            ops = []
+            for key in sorted(set(before) | {key for key in current if key.startswith('layout/') or key in ('doc/settings/sidebar', 'workspace/active')}):
+                entry = current.get(key)
+                if key in before and (entry is None or entry['value'] != before[key]):
+                    ops.append({'op': 'set', 'key': key, 'value': before[key], 'expect': entry['version'] if entry else None})
+                elif key not in before and entry is not None:
+                    ops.append({'op': 'del', 'key': key, 'expect': entry['version']})
+            if ops:
+                self.apply(ops)
 
     def stable_entries(self):
         entries = self.snapshot()['entries']

@@ -140,7 +140,7 @@ async fn exact_reveal_expands_every_collapsed_ancestor_before_reply_focus() {
     paint(&mut app, 80, 30);
     assert!(app.leaves.is_empty());
     let target = f["nested"]["occurrence"].clone();
-    app.on_msg(Msg::CommandReply{connection:app.connection,name:"show.exact".into(),ctx:json!({"layout":"main"}),composer:None,result:Ok(json!({"client":{"reveal":{"occurrence":target},"focus":{"view":"a","occurrence":target}}}))});
+    app.on_msg(Msg::CommandReply{connection:app.connection,name:"show.exact".into(),ctx:json!({"layout":"main"}),composer:None,resize:None,result:Ok(json!({"client":{"reveal":{"occurrence":target},"focus":{"view":"a","occurrence":target}}}))});
     paint(&mut app, 80, 30);
     assert_eq!(app.leaves.len(), 1);
     assert_eq!(app.ctx_leaf(app.focus)["occurrence"], target);

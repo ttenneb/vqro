@@ -235,7 +235,7 @@ enum Msg {
     /// A command finished: say so unless something newer took the status line.
     Done(String),
     /// Apply reply hints and composer completion together, fenced to the originating connection.
-    CommandReply { connection: u64, name: String, ctx: Value, composer: Option<ComposerSend>, result: crate::rpc::RpcResult },
+    CommandReply { connection: u64, name: String, ctx: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, result: crate::rpc::RpcResult },
     Snapshot { generation: u64, result: crate::rpc::RpcResult },
     ClearOverrides,
     /// A command's reply asked this client to show a view as a popup, optionally revealing a row.
@@ -288,6 +288,13 @@ struct Paint<'a>(&'a mut Buffer);
 impl Paint<'_> {
     fn buffer_mut(&mut self) -> &mut Buffer { self.0 }
     fn render_widget(&mut self, widget: impl ratatui::widgets::Widget, area: Rect) { widget.render(area,self.0); }
+}
+
+#[derive(Debug)]
+struct ResizePreview {
+    generation: u64,
+    layout: String,
+    path: Vec<usize>,
 }
 
 struct Drag {
@@ -364,6 +371,7 @@ struct App {
     hit: Hit,
     spinner: crate::ui_model::spinner::Clock,
     drag: Option<Drag>,
+    resize_generation: u64,
     stacks: HashMap<String, stack::State>,
     occurrences: HashMap<String, stack::Occurrence>,
     occurrence_generations: HashMap<String,u64>,
@@ -783,7 +791,7 @@ impl App {
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
-            drag: None, stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
+            drag: None, resize_generation: 0, stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), input_fences: HashMap::new(), terminal_sizes: HashMap::new(), next_terminal_resize:0, next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, pending_view_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
             quit: false, connected: true, connection: 0,
@@ -793,6 +801,8 @@ impl App {
 
     fn disconnected(&mut self) {
         let captured=self.child_capture();self.cancel_child_capture("core disconnected");
+        self.drag = None;
+        self.overrides.clear(); // Unconfirmed geometry belongs to the lost connection, not the saved layout.
         fn end_sends(st: &mut panel::State) -> bool {
             let mut pending = false;
             for retired in &st.retired_composers{let mut c=retired.input.lock().unwrap();for recovery in &mut c.recoveries{recovery.pending=false;}let queued=c.sending.as_ref().is_some_and(|row|row["clear_on_submit"]==true);if c.sending.take().is_some(){c.notice=if queued{None}else{Some(COMPOSER_UNKNOWN.into())};pending |= !queued;}}
@@ -1152,8 +1162,17 @@ impl App {
                 }
             }
             Msg::ClearOverrides => {self.overrides.clear();self.pending_focus=None;},
-            Msg::CommandReply { connection, name, ctx, composer, result } => {
-                if connection != self.connection || !self.connected { return; }
+            Msg::CommandReply { connection, name, ctx, composer, resize, result } => {
+                if connection != self.connection { return; }
+                let resized = resize.is_some();
+                if let Some(preview) = resize {
+                    // A late reply owns only its released gesture, never a newer drag/window.
+                    if preview.generation == self.resize_generation
+                        && self.window.shown(&self.ws).as_deref() == Some(preview.layout.as_str()) {
+                        self.overrides.remove(&preview.path);
+                    }
+                }
+                if !self.connected { return; }
                 if let Some(sent) = composer {
                     let Some(root) = self.pstate.get_mut(&sent.key) else { return };
                     let retired=root.retired_composers.iter().find(|old|old.owner.as_deref()==sent.detail_for.as_deref()&&old.row==sent.row&&{let c=old.input.lock().unwrap();c.send_id==sent.send_id||c.recoveries.iter().any(|r|r.id==sent.send_id)}).map(|old|old.input.clone());
@@ -1229,7 +1248,9 @@ impl App {
                         if r["client"]["zoom"].is_object(){self.run_command("client.zoom",r["client"]["zoom"].clone(),navigation,None);}
                         self.on_msg(Msg::Done(name));
                     }
-                    Err(e) => self.message = format!("{name}: {e}"),
+                    Err(e) => self.message = if resized {
+                        format!("{name}: {}", e.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+                    } else { format!("{name}: {e}") },
                 }
             }
             Msg::Popup { view, width, ctx, reveal } => self.open_popup(view, width, ctx, reveal),
@@ -3597,6 +3618,7 @@ impl App {
                         if self.child_capture(){self.message="Finish the current mouse gesture before resizing".into();return true;}
                         let sizes = div.children.iter().map(|r| if div.side_by_side { r.width } else { r.height }).collect();
                         self.invalidate_all_inputs("viewport resize preview began",true);
+                        self.resize_generation = self.resize_generation.wrapping_add(1);
                         self.drag = Some(Drag { div, sizes, moved: false, source: self.hit.source.clone() });
                         return true;
                     }
@@ -4105,9 +4127,9 @@ impl App {
         let key = format!("layout/{name}");
         let expect = d.source.1;
         if let Some(command) = command {
-            self.overrides.remove(&d.div.path); // a refused/uncertain callback must not strand preview geometry
-            self.invoke(&command, json!({"sizes": sizes, "divider_index": d.div.index,
-                "context": {"layout": name, "layout_version": expect, "path": d.div.path}}));
+            let preview = ResizePreview { generation: self.resize_generation, layout: name.clone(), path: d.div.path.clone() };
+            self.invoke_with_preview(&command, json!({"sizes": sizes, "divider_index": d.div.index,
+                "context": {"layout": name, "layout_version": expect, "path": d.div.path}}), None, Some(preview));
         } else {
             node["sizes"] = json!(sizes);
             self.apply("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), crate::store::Durability::Durable);
@@ -4133,6 +4155,10 @@ impl App {
 
     /// Invoke asynchronously; the app applies a reply only on its originating connection.
     fn invoke_then(&mut self, name: &str, args: Value, composer: Option<ComposerSend>) {
+        self.invoke_with_preview(name, args, composer, None);
+    }
+
+    fn invoke_with_preview(&mut self, name: &str, args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>) {
         #[cfg(test)] self.command_submissions.push((name.into(), args.clone()));
         let (peer, tx, name, connection) = (self.peer.clone(), self.tx.clone(), name.to_string(), self.connection);
         self.message = format!("running {name}…");
@@ -4142,7 +4168,7 @@ impl App {
             let ctx = args["context"].clone();
             let result = peer.call("command.invoke", json!({"name": name, "args": args})).await;
             if let Some(mut timing) = timing { timing.mark(crate::send_timing::Stage::Reply); timing.finish(); }
-            let _ = tx.send(Msg::CommandReply { connection, name, ctx, composer, result });
+            let _ = tx.send(Msg::CommandReply { connection, name, ctx, composer, resize, result });
         });
     }
 
@@ -5456,6 +5482,103 @@ mod tests {
             let lengths: Vec<_> = hit.leaves.iter().map(|(_, r, _)| if axis == "h" { r.width } else { r.height }).collect();
             assert_eq!(lengths, want, "{axis} {span}");
         }
+    }
+
+    fn rendered_split_hit(app: &App) -> Hit {
+        let (_, root) = app.active_layout().unwrap();
+        let area = Rect::new(0, 0, 160, 10);
+        let mut hit = Hit::default();
+        walk(&root, area, &mut vec![], &app.overrides, &[], &crate::ui_model::tabbar::Style::from_setting(None),
+            &mut hit, &mut Buffer::empty(area), &Palette::default(), &Icons::new(None, false));
+        hit
+    }
+
+    #[tokio::test]
+    async fn delegated_drag_keeps_rendered_preview_until_commit_or_reply() {
+        for outcome in ["commit", "refused", "noop", "disconnect"] {
+            let (a, b) = tokio::io::duplex(8192);
+            let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+            let (peer, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut app = App::new(peer, tx);
+            let root = json!({"split":"h", "children":[{"view":"side"},{"view":"body"}],
+                "sizes":[{"cells":38},1], "resize":{"command":"example.resize"}});
+            app.load(&json!({"epoch":"e","seq":0,"entries":{
+                "layout/main":{"value":root.clone(),"version":7},
+                "view/side":{"value":{"kind":"panel"},"version":1},
+                "view/body":{"value":{"kind":"panel"},"version":1}}}));
+            app.ws.commands.insert("example.resize".into(), json!({"available":true}));
+            app.hit.source = (Some("main".into()), Some(7));
+            app.hit.dividers = rendered_split_hit(&app).dividers;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 37, 3);
+            for width in [40, 44, 48, 52] {
+                app.drag_to(Position::new(width - 1, 3));
+                assert_eq!(rendered_split_hit(&app).leaves[0].1.width, width);
+                assert!(incoming.try_recv().is_err(), "motion must not submit a request");
+            }
+            app.end_drag();
+            let request = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv()).await.unwrap().unwrap();
+            let Incoming::Request { id, method, params, .. } = request else { panic!("resize request") };
+            assert_eq!(method, "command.invoke");
+            assert_eq!(params["name"], "example.resize");
+            for _ in 0..3 {
+                assert_eq!(rendered_split_hit(&app).leaves[0].1.width, 52, "released preview survives a delayed callback");
+                assert!(incoming.try_recv().is_err(), "one request for the whole gesture");
+                tokio::task::yield_now().await;
+            }
+            if outcome == "commit" {
+                let mut committed = root.clone();
+                committed["sizes"] = json!([{"cells":52},1]);
+                app.on_event_record(&json!({"epoch":"e","seq":1,"type":"entries","data":{"txn":1,
+                    "changes":[{"key":"layout/main","value":committed,"version":8}]}}));
+                assert!(app.overrides.is_empty(), "committed geometry replaces the local preview");
+                assert_eq!(rendered_split_hit(&app).leaves[0].1.width, 52);
+            }
+            if outcome == "disconnect" {
+                app.disconnected();
+                assert_eq!(rendered_split_hit(&app).leaves[0].1.width, 38);
+            }
+            server.respond(id, if outcome == "refused" || outcome == "disconnect" {
+                Err(crate::rpc::RpcError::new("refused", "fixture refused\nnext: resize again"))
+            } else { Ok(json!({})) });
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+            assert!(matches!(reply, Msg::CommandReply { .. }));
+            app.on_msg(reply);
+            assert!(app.overrides.is_empty(), "a reply must not strand a preview, including no-op replies");
+            assert_eq!(rendered_split_hit(&app).leaves[0].1.width, if outcome == "commit" {52} else {38});
+            if outcome == "refused" {
+                assert!(app.message.contains("fixture refused"));
+                assert!(!app.message.contains('\n'), "refusal reason is one line");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn delegated_drag_late_reply_cannot_clear_a_newer_gesture() {
+        let (a, b) = tokio::io::duplex(8192);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (peer, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut app = App::new(peer, tx);
+        app.ws.entries.insert("layout/main".into(), json!({"split":"h", "children":[{"view":"side"},{"view":"body"}],
+            "sizes":[{"cells":38},1], "resize":{"command":"example.resize"}}));
+        app.ws.versions.insert("layout/main".into(), 7);
+        app.ws.commands.insert("example.resize".into(), json!({"available":true}));
+        app.hit.source = (Some("main".into()), Some(7));
+        app.hit.dividers = rendered_split_hit(&app).dividers;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 37, 3);
+        app.drag_to(Position::new(51, 3));
+        app.end_drag();
+        let request = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv()).await.unwrap().unwrap();
+        let Incoming::Request { id, .. } = request else { panic!("first resize request") };
+        app.hit.dividers = rendered_split_hit(&app).dividers;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 51, 3);
+        app.drag_to(Position::new(55, 3));
+        assert_eq!(rendered_split_hit(&app).leaves[0].1.width, 56);
+        server.respond(id, Err(crate::rpc::RpcError::new("refused", "older resize refused")));
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        app.on_msg(reply);
+        assert_eq!(rendered_split_hit(&app).leaves[0].1.width, 56, "old callback does not own the newer preview");
     }
 
     #[tokio::test]
@@ -8469,7 +8592,7 @@ mod tests {
             app.composer_command(&json!({"panel":"p","row":"c"}),&json!({}));
             if newer {app.pstate.get_mut("p").unwrap().composers.get_mut("c").unwrap().editor.insert("newer");}
             app.overlay=Some(Overlay::Popup {view:"queue".into(),width:70,ctx:json!({})});
-            app.on_msg(Msg::CommandReply {connection:app.connection,name:"agents.send_edit".into(),ctx:json!({"panel":"@popup","panel_view":"queue"}),composer:None,
+            app.on_msg(Msg::CommandReply {connection:app.connection,name:"agents.send_edit".into(),ctx:json!({"panel":"@popup","panel_view":"queue"}),composer:None,resize:None,
                 result:Ok(json!({"client":{"composer":{"panel":"p","row":"c","action":"edit","text":"restored"}}}))});
             assert_eq!(app.pstate["p"].composers["c"].editor.string(),if newer {"newer"}else{"restored"});
             if newer {assert!(matches!(app.overlay,Some(Overlay::Popup{..})));}
@@ -8519,7 +8642,7 @@ mod tests {
             c.send_id=2;c.editor.insert("B");c.begin_send(&row).unwrap();
             for id in if reverse {[2,1]}else{[1,2]} {
                 let result=if id==1 {Err(crate::rpc::RpcError::new("overloaded","not admitted"))}else{Ok(json!({"outcome":"recorded"}))};
-                app.on_msg(Msg::CommandReply {connection:app.connection,name:"fixture.queue".into(),ctx:json!({}),
+                app.on_msg(Msg::CommandReply {connection:app.connection,name:"fixture.queue".into(),ctx:json!({}),resize:None,
                     composer:Some(ComposerSend {key:"p".into(),row:"c".into(),text:if id==1{"A"}else{"B"}.into(),send_id:id,detail_for:None,queued:true}),result});
             }
             let c=&app.pstate["p"].composers["c"];
