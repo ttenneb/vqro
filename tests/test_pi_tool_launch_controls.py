@@ -41,7 +41,7 @@ class FixtureControls(unittest.TestCase):
                         'child-launch.stdout':json.dumps({'agent':'child','finish_notice':{'state':'armed','recipient':'caller','delivery_gate':{'state':'paused'}},
                             'launch_selection':{'runtime':'child','source':'explicit','provider':'tool-launch-local'},
                             'configuration':{'requested':{'model':'tool-launch-local/child'}},
-                            'notice':'finish notice armed but delivery is paused [runtime "child"]'}),
+                            'outcome':'observed','notice':'finish notice armed but delivery is paused · child'}),
                         'tool-context.stdout':json.dumps({'notice_binding':{'state':'bound','parent':{'id':'fixture-parent'}},'identity':{'initiator':'fixture-principal'}}),
                         'tool-principal':'fixture-principal'}
                     for filename,text in files.items(): (root/filename).write_text(text)

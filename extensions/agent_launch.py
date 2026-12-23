@@ -428,9 +428,13 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             setup_step(record, 'notify')
             # Short plain toast (relay-105/109): no internal evidence words; nothing was sent either way.
             ext.notify(resource['id'] + (' started' if answer['setup_confirmed']
-                       else ' started · setup unconfirmed') + (' · ' + launch_label if launch_label else '') + ' · ' + answer['notice'],
-                       'ok' if answer['setup_confirmed'] and answer['finish_notice']['state'] == 'armed'
-                       and answer['finish_notice']['delivery_gate']['state'] in ('open','workspace') else 'warn')
+                       else ' started · setup unconfirmed') + (' · ' + launch_label if launch_label else ''),
+                       'ok' if answer['setup_confirmed'] else 'warn')
+            # Completion and notice permission are independent observations.
+            # Keep the plain completion state while retaining D's loud warning.
+            if (answer['finish_notice']['state'] != 'armed'
+                    or answer['finish_notice']['delivery_gate']['state'] not in ('open','workspace')):
+                ext.notify(answer['notice'], 'warn')
         setup_step(record, 'record_confirm')
         return answer
 

@@ -83,7 +83,7 @@ class ReviewTests(unittest.TestCase):
                 core.invoke = lambda name,args=None,**kw: prepared() if name == 'agent-notices.prepare' else original(name,args)
                 notify = core.notify
                 def fail(text, style=None):
-                    if text.startswith('Child '): raise raised
+                    if text.partition(' · ')[0] == 'r2 started': raise raised
                     return notify(text,style)
                 core.notify = fail
                 with self.assertRaises(VqroError) as caught: pi.Pi(core).new({'account':'normal','notify_parent':True})

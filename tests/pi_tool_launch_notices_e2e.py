@@ -92,7 +92,7 @@ class ToolNoticeProbe(base.Probe):
         child = child_reply['agent']
         assert child_reply['launch_selection']=={'runtime':'child','source':'explicit','provider':'tool-launch-local'}, child_reply
         assert child_reply['configuration']['requested']['model']=='tool-launch-local/child', child_reply
-        assert 'runtime "child"' in child_reply['notice'], child_reply
+        assert child_reply.get('outcome') in ('observed','dispatched'), child_reply
         assert child_reply['finish_notice']['state']=='armed' and child_reply['finish_notice']['recipient']=='caller', child_reply
         assert child_reply['finish_notice']['delivery_gate']['state']=='paused', child_reply
         assert 'finish notice armed but delivery is paused' in child_reply['notice'], child_reply
