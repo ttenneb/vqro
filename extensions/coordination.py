@@ -491,7 +491,8 @@ class CoordinationService:
         context = callback_context(params)
         if command == 'notice.parent':
             self.ext.fresh()  # read current evidence without registering or sweeping a relation
-        if command in ('notice.launch', 'notice.arm', 'notice.settled') or command.startswith('notice.restart.'):
+        if (command in ('notice.launch', 'notice.arm', 'notice.settled') or command.startswith('notice.restart.')
+                or command == 'notice.list' and context.get('actor') == 'extension:agent-notices'):
             # Labels are not proof. Join the core-stamped actual connection to
             # its authenticated supervision actor, never fields in command args.
             clients = self.rpc('client.list', {}).get('clients', [])
@@ -501,9 +502,10 @@ class CoordinationService:
             if (isinstance(actor, str) and actor.startswith('extension:')
                     and source.get('author') == 'ext:' + actor[len('extension:'):]):
                 context['verified_extension'] = actor[len('extension:'):]
-            self.ext.fresh()
-            if getattr(self.ext, 'degraded', None):
-                raise PolicyError('unavailable', 'launch observation inventory is degraded')
+            if command != 'notice.list':
+                self.ext.fresh()
+                if getattr(self.ext, 'degraded', None):
+                    raise PolicyError('unavailable', 'launch observation inventory is degraded')
         # Derive endpoint origin only from an explicit principal association in core
         # facts/configuration. Shared hosts are never guessed to be the first child.
         matches = []
@@ -582,7 +584,7 @@ class CoordinationService:
         if command == 'notice.launch':
             return engine.launch_notices.register(args, context)
         if command == 'notice.list':
-            return engine.launch_notices.listing(args)
+            return engine.launch_notices.listing(args, context)
         if command == 'notice.parent':
             return engine.launch_notices.parent(args, context)
         if command == 'notice.arm':

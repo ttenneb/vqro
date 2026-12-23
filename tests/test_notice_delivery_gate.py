@@ -81,7 +81,7 @@ class DeliveryGateTests(unittest.TestCase):
     def test_owner_workspace_notice_is_not_subject_to_an_agent_gate(self):
         f = protected.LaunchNoticeTests(); f.setUp()
         f.command('notice.launch',f.fresh(child='r2',spawn='r10',effect='e:owner'),'p:owner')
-        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'workspace')
+        self.assertEqual(f.command('notice.list',{'children':['r2']},'p:owner')['receipts'][0]['delivery_gate']['state'],'workspace')
 
     def test_status_refreshes_gate_only_without_rearm_or_offer_loss(self):
         ext = AutoExt(); service = AgentNotices(ext)
@@ -100,6 +100,9 @@ class DeliveryGateTests(unittest.TestCase):
         self.assertEqual((service.arms,service.queue),before)
         self.assertTrue(ext.calls)
         self.assertTrue(all(name=='coordination.notice.list' for name,_ in ext.calls))
+        ext.receipt_rows[0]['delivery_gate'] = {'state':'unknown','reason':'coordinator owner fenced'}
+        self.assertEqual(service.status({'agent':'r1'})['agents']['r1']['delivery_gate']['state'],'unknown')
+        self.assertIsNone(service.auto.receipts_error)  # unknown is a valid successful read, not an exception fallback
         original = ext.invoke
         def unavailable(name,args):
             if name=='coordination.notice.list': raise VqroError('read unavailable','timeout')

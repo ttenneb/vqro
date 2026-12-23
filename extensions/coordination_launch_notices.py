@@ -211,13 +211,18 @@ class LaunchNotices:
     def effective(self, receipt):
         return self.engine.restart_continuity.effective(self.get(receipt))
 
-    def listing(self, args):
+    def listing(self, args, context=None):
         if set(args) - {'children'}:
             fail('invalid', 'notice.list accepts only bounded children')
         children = args.get('children')
         if children is not None and (not isinstance(children, list) or len(children) > 32 or any(not isinstance(r, str) for r in children)):
             fail('invalid', 'at most 32 child resource ids')
         resources = self.engine.resources()
+        context = context or {}
+        caller = context.get('initiator')
+        known = isinstance(caller, str) and caller not in ('','undeclared','owner-unset')
+        owner = self.engine.policy().owner
+        notifier = context.get('verified_extension') == NOTIFIER and context.get('actor') == 'extension:' + NOTIFIER
         result = []
         retired = self.engine.restart_continuity.retired_epoch_receipts()
         for key, row in self.engine.store.view().items():
@@ -232,7 +237,12 @@ class LaunchNotices:
                     continue
             except PolicyError:
                 continue
-            result.append(dict(copy.deepcopy(record), delivery_gate=self.delivery_gate(record['launcher'])))
+            projected = copy.deepcopy(record)
+            # Receipt visibility is pre-existing; the NEW gate diagnostic is
+            # restricted to its original launcher/owner or verified consumer.
+            if notifier or known and caller in (owner, record.get('initiator')):
+                projected['delivery_gate'] = self.delivery_gate(record['launcher'])
+            result.append(projected)
         if len(result) > 32:
             fail('too_large', 'select at most 32 current launch children')
         return {'receipts': sorted(result, key=lambda r: r['receipt']), 'capacity': MAX_RECEIPTS,
@@ -240,6 +250,8 @@ class LaunchNotices:
 
     def delivery_gate(self, launcher, work=None):
         """Derived control observation only, never receipt authority or consent."""
+        if not self.engine.current:
+            return {'state':'unknown','reason':'coordinator owner fenced'}
         if launcher.get('kind') == 'owner':
             return {'state':'workspace'}
         parent = (launcher.get('agent') or {}).get('id')
@@ -249,6 +261,8 @@ class LaunchNotices:
         if not isinstance(control, dict):
             return {'state':'unknown','reason':'coordination control unavailable'}
         gate = self.engine._gate_state(control, parent)
+        if gate['open'] and (parent not in self.engine.permits or control.get('reconciling', {}).get(parent)):
+            return {'state':'unknown','reason':'delivery admission fenced','scope':'agent:' + parent}
         return {'state':'open' if gate['open'] else 'paused','reason':gate['reason'],'scope':'agent:' + parent}
 
     def parent_matches(self, initiator, policy, resources, current, work, exclude=None):
@@ -274,6 +288,8 @@ class LaunchNotices:
         """Read-only launch-parent evidence; never a grant, reservation or parent claim."""
         if args:
             fail('invalid', 'notice.parent takes no parent or identity arguments')
+        if not self.engine.current:
+            fail('unavailable', 'coordination owner is fenced')
         if not self.current_inventory():
             fail('unavailable', 'launch observation inventory is degraded')
         policy, resources, work = self.engine.policy(), self.engine.resources(), Working(self.engine)

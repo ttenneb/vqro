@@ -181,8 +181,11 @@ class AutomaticNotices:
     def publish(self):
         publish = getattr(self.ext, 'publish', None)
         if not publish: return
-        content = {'data': {'default': True, 'agents': {rid: self.detail(rid) for rid in self.states}},
-                   'items': [{'type': 'text', 'text': 'Runtime settlement observations; never work completion.'}]}
+        agents = {rid: self.detail(rid) for rid in self.states}
+        for detail in agents.values():
+            detail.pop('delivery_gate', None)  # cached live view is not a current control read
+        content = {'data': {'default': True, 'agents': agents},
+                   'items': [{'type': 'text', 'text': 'Runtime settlement observations; never work completion. Armed is not delivery permission; read agent-notices.status for the current gate.'}]}
         if content == self.last_publication: return
         try:
             publish('agent-notices', content)
