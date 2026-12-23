@@ -2240,15 +2240,18 @@ New row types, components and view kinds are progressive enhancements: every cli
   attempt may still arrive: replacement is not cancellation or evidence of non-delivery. Retired/stale replacement ids
   refuse rather than becoming fresh submissions. Cancel sends nothing and leaves the main draft untouched.
   **Local queue dismissal:** `agents.queue_dismiss {resource, states?:["failed","not_sent","unconfirmed"],
-  preview?:bool, confirm?:bool, deliveries?:[id], expected_unconfirmed?:[id]}` removes only retained local ledger
-  rows owned by the submitting principal or current owner. `failed` selects rejected rows; `not_sent` selects
-  rejected/cancelled rows; `unconfirmed` selects unknown rows. Waiting, accepted/queued and delivered/echoed rows
-  are not selected. Preview lists `would_remove` plus the selection ids without mutation; removal lists `removed`.
-  Replies include one-line `message` with a next step. Unknown/possibly admitted rows require confirmation
-  (`confirm:true` for scripts); the UI uses one Cancel-default question. Confirmation pins the selected delivery
-  ids and previously disclosed uncertain ids, so later arrivals/delivery or a newly uncertain row cannot be silently
-  cleared by an older question. A new uncertainty refuses with a next step; delivered-meanwhile rows remain.
-  **Clear failed** on the queue header uses this command. It never sends, replays or calls `agent.queue`;
+  preview?:bool, confirm?:bool, selection?:[{delivery,revision}]}` removes only retained reporting rows owned
+  by the submitting principal or current owner. `failed` selects rejected rows; `not_sent` selects rejected/cancelled
+  rows; `unconfirmed` selects unknown rows **without retained native admission evidence**. A positive native
+  admission/observation is never dismissible, even after placement loss changes the label to unknown. Waiting and
+  delivered/echoed rows also remain. Preview returns `would_remove` and ready-to-invoke `apply_args`, containing
+  the exact matching delivery ids and monotonic row revisions (opaque decimal strings). Scripts must pass
+  `apply_args` unchanged; `confirm:true` without a snapshot refuses. New, missing or changed matching rows cause
+  an atomic stale refusal with a next step, including delivery meanwhile or an ABA state change; nothing is partly
+  removed. Direct failed/not-sent clearing without an earlier preview remains one locked operation. Identical
+  observations do not churn revisions. Unknown selections get one Cancel-default question. Removal lists `removed`
+  and replies include one-line `message` with a next step. **Clear** on the queue header (long label in its menu)
+  uses this command. It never sends, replays or calls `agent.queue`;
   `agents.clear_queue` retains its separate native queue-clear meaning. Clearing a row does not cancel its native
   work or prove non-delivery; a later native user message can still appear.
   Local command/loading refusals happen before ledger admission and show one input-local line, not a queue row

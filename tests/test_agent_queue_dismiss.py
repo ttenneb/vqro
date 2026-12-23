@@ -43,7 +43,7 @@ class QueueDismiss(unittest.TestCase):
         self.assertEqual(self.agents.send_queue.records, before)
         question = self.dismiss()
         popup = self.core.live[question['client']['popup']['view']]
-        self.assertIn('1 may have arrived', popup['title'])
+        self.assertIn('1 message may have arrived', popup['title'])
         self.assertEqual(popup['items'][0]['text'], 'Cancel')
         cancel = self.agents.queue_dismiss(popup['items'][0]['args'])
         self.assertEqual(cancel['removed'], [])
@@ -56,10 +56,14 @@ class QueueDismiss(unittest.TestCase):
         question = self.dismiss()
         popup = self.core.live[question['client']['popup']['view']]
         new = self.record('unknown')
-        result = self.agents.queue_dismiss(popup['items'][-1]['args'])
-        self.assertEqual([row['delivery'] for row in result['removed']], [old['delivery']])
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, '— next:'):
+            self.agents.queue_dismiss(popup['items'][-1]['args'])
+        self.assertEqual(self.agents.send_queue.records, before)
+        preview = self.dismiss(preview=True)
+        result = self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual({row['delivery'] for row in result['removed']}, {old['delivery'], new['delivery']})
         self.assertIn(delivered['delivery'], self.agents.send_queue.records)
-        self.assertIn(new['delivery'], self.agents.send_queue.records)
         self.no_native_effect()
 
     def test_delivered_meanwhile_is_kept_and_new_risk_refuses(self):
@@ -72,7 +76,8 @@ class QueueDismiss(unittest.TestCase):
             self.agents.queue_dismiss(confirm)
         self.assertEqual(self.agents.send_queue.records, before)
         self.agents.send_queue.update(unknown, 'inserted')
-        result = self.dismiss(confirm=True)
+        preview = self.dismiss(preview=True)
+        result = self.agents.queue_dismiss(preview['apply_args'])
         self.assertEqual([row['delivery'] for row in result['removed']], [failed['delivery']])
         self.assertIn(unknown['delivery'], self.agents.send_queue.records)
         self.no_native_effect()
@@ -120,11 +125,69 @@ class QueueDismiss(unittest.TestCase):
         self.assertIn(other['delivery'], self.agents.send_queue.records)
         self.no_native_effect()
 
+    def test_positive_ack_is_never_dismissible_after_placement_loss(self):
+        for stage in ('admitted', 'accepted', 'queued'):
+            with self.subTest(stage=stage):
+                self.resource['available'] = True
+                row = self.record(stage)
+                self.resource['available'] = False
+                self.agents.send_queue.reconcile(self.resource, {}, True)
+                self.assertEqual((row['stage'], row['native_outcome']), ('unknown', 'accepted'))
+                preview = self.dismiss(preview=True)
+                self.assertEqual(preview['would_remove'], [])
+                self.agents.queue_dismiss(preview['apply_args'])
+                self.assertIn(row['delivery'], self.agents.send_queue.records)
+                self.assertEqual(self.agents.delivery_status({'resource': 'r2', 'delivery': row['delivery']})['outcome'], 'accepted')
+        self.no_native_effect()
+
+    def test_script_apply_requires_snapshot_and_refuses_new_rows(self):
+        self.record('unknown')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'preview is required'):
+            self.dismiss(confirm=True)
+        self.assertEqual(self.agents.send_queue.records, before)
+        preview = self.dismiss(preview=True)
+        self.assertIsInstance(preview['apply_args']['selection'][0]['revision'], str)
+        self.record('unknown')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'queue list changed'):
+            self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.no_native_effect()
+
+    def test_confirm_refuses_delivered_member_atomically(self):
+        unknown, failed = self.record('unknown'), self.record('rejected')
+        question = self.dismiss()
+        apply = self.core.live[question['client']['popup']['view']]['items'][-1]['args']
+        self.agents.send_queue.update(unknown, 'inserted')
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'queue list changed'):
+            self.agents.queue_dismiss(apply)
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.assertIn(failed['delivery'], self.agents.send_queue.records)
+        self.no_native_effect()
+
+    def test_revision_refuses_aba_but_identical_observations_are_stable(self):
+        row = self.record('unknown')
+        preview = self.dismiss(preview=True)
+        revision = row['revision']
+        self.agents.send_queue.update(row, 'unknown')
+        self.assertEqual(row['revision'], revision)
+        self.agents.send_queue.update(row, 'rejected')
+        self.agents.send_queue.update(row, 'unknown')
+        self.assertGreater(row['revision'], revision)
+        before = copy.deepcopy(self.agents.send_queue.records)
+        with self.assertRaisesRegex(VqroError, 'queue list changed'):
+            self.agents.queue_dismiss(preview['apply_args'])
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.no_native_effect()
+
     def test_header_uses_one_existing_action_and_confirmation_view_is_predeclared(self):
         self.record('unknown')
         self.agents.publish_panel(self.resource)
         group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        self.assertEqual([action['text'] for action in group['actions']], ['Clear failed'])
+        self.assertEqual([action['text'] for action in group['actions']], ['Clear'])
+        self.assertEqual(group['menu'][0]['label'], 'Clear failed and unconfirmed…')
         self.assertEqual(group['actions'][0]['command'], 'agents.queue_dismiss')
         self.assertEqual(self.core.value('view/agents-queue-dismiss-r2')['kind'], 'panel')
         self.no_native_effect()

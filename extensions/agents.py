@@ -2556,7 +2556,9 @@ class Agents:
                 timing.delivery = queued['delivery']
             if not self.send_queue.matches(queued, r):
                 raise VqroError('not sent: the agent changed', 'stale')
-            queued['mode'] = mode
+            if queued['mode'] != mode:
+                queued['mode'] = mode
+                self.send_queue.touch(queued)
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
                   "delivery": timing.delivery, "correlation": timing.correlation,
                   # Allow the runtime's declared user/attributed rendering. Owner classification is not a human
@@ -2597,6 +2599,7 @@ class Agents:
                 if notification:
                     with timing.held(self.lock):
                         queued['notification'] = notification
+                        self.send_queue.touch(queued)
         return {**result, 'delivery': timing.delivery,
                 **({'notification': notification} if notification else {}),
                 "delivery_evidence": evidence, "client": {"close": True}}
@@ -2728,7 +2731,10 @@ class Agents:
 
     def queue_mode_picker(self, r, record):
         revision = caps(r).get('rev')
-        record['choice_caps_rev'] = revision if type(revision) is int and 0 <= revision < 2 ** 64 else None
+        value = revision if type(revision) is int and 0 <= revision < 2 ** 64 else None
+        if 'choice_caps_rev' not in record or record['choice_caps_rev'] != value:
+            record['choice_caps_rev'] = value
+            self.send_queue.touch(record)
         items = [{'text': 'Choose how this queued message joins the agent’s work:'}]
         items += [{'text': mode_label(mode, descriptor), 'command': 'agents.send_choose',
                    'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode,
@@ -2739,7 +2745,7 @@ class Agents:
     def queue_panel(self, r):
         clear = self.send_queue.dismiss_action(r['id'])
         return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
-                               'items': ([{'type': 'chips', 'chips': [clear]}] if clear else []) + [
+                               'items': ([{'type': 'chips', 'chips': [dict(clear, text='Clear failed and unconfirmed…')]}] if clear else []) + [
                                    {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
                                    *self.send_queue.rows(r['id'], self.modes(r))]})
 
@@ -2757,10 +2763,21 @@ class Agents:
         if (not isinstance(states, list) or not 1 <= len(states) <= len(DISMISS_STATES)
                 or any(not isinstance(state, str) or state not in DISMISS_STATES for state in states)):
             raise VqroError('Not cleared: invalid states — next: choose failed, not_sent or unconfirmed.', 'invalid')
-        for key in ('deliveries', 'expected_unconfirmed'):
-            if key in args and (not isinstance(args[key], list) or len(args[key]) > MAX_ENTRIES
-                    or any(not isinstance(value, str) or not 1 <= len(value) <= 128 for value in args[key])):
-                raise VqroError('Not cleared: invalid selection — next: preview the queue again.', 'invalid')
+        states = list(dict.fromkeys(states))
+        if any(key in args for key in ('deliveries', 'expected_unconfirmed')):
+            raise VqroError('Not cleared: selection has no row revisions — next: preview again and use apply_args.', 'stale')
+        expected = None
+        if 'selection' in args:
+            selection = args['selection']
+            if (not isinstance(selection, list) or len(selection) > MAX_ENTRIES
+                    or any(not isinstance(row, dict) or not isinstance(row.get('delivery'), str)
+                           or not 1 <= len(row['delivery']) <= 128 or not isinstance(row.get('revision'), str)
+                           or not 1 <= len(row['revision']) <= 20 or not row['revision'].isascii()
+                           or not row['revision'].isdecimal() for row in selection)):
+                raise VqroError('Not cleared: invalid selection — next: preview again and use apply_args.', 'invalid')
+            expected = {row['delivery']: row['revision'] for row in selection}
+            if len(expected) != len(selection):
+                raise VqroError('Not cleared: duplicate selection — next: preview again and use apply_args.', 'invalid')
         if type(args.get('preview', False)) is not bool:
             raise VqroError('Not cleared: invalid preview — next: use preview:true or preview:false.', 'invalid')
         principal = self.submitting_principal()
@@ -2774,46 +2791,52 @@ class Agents:
             raise VqroError('Not cleared: agent selection is unavailable — next: select the original queue again.',
                             error.kind, data={'outcome': 'rejected'}) from error
         stages = set().union(*(DISMISS_STATES[state] for state in states))
-        ids = set(args['deliveries']) if 'deliveries' in args else None
         with self.lock:
+            if args.get('value') is False:
+                return {'resource': r['id'], 'removed': [], 'would_remove': [], 'outcome': 'observed',
+                        'message': 'Nothing cleared — next: keep using the queue list.', 'client': {'close': True}}
+            confirmed = args.get('confirm') is True or args.get('value') is True
+            if confirmed and expected is None:
+                raise VqroError('Not cleared: preview is required — next: preview:true, then use its apply_args.', 'stale')
             owner = self.ext.owner()
             records = [record for record in self.send_queue.records.values()
                        if record['resource'] == r['id'] and self.send_queue.dismissible(record)
-                       and record['stage'] in stages and (ids is None or record['delivery'] in ids)
+                       and record['stage'] in stages
                        and (principal == owner or record.get('principal') == principal)]
+            snapshot = [{'delivery': record['delivery'], 'revision': self.send_queue.revision(record)} for record in records]
+            actual = {row['delivery']: row['revision'] for row in snapshot}
+            if expected is not None and expected != actual:
+                raise VqroError('Not cleared: the queue list changed — next: preview again and use apply_args.', 'stale')
             details = [{'delivery': record['delivery'], 'stage': record['stage'],
                         'text': label(record['text'].replace('\n', ' '), 80)} for record in records]
-            risk = [record['delivery'] for record in records if record['stage'] == 'unknown'
-                    or record.get('native_outcome') in ('accepted', 'observed')]
-            result = {'resource': r['id'], 'removed': [], 'would_remove': details,
-                      'deliveries': [record['delivery'] for record in records],
-                      'expected_unconfirmed': risk, 'confirmation_required': bool(risk), 'outcome': 'observed'}
+            risk = sum(record['stage'] == 'unknown' for record in records)
+            apply = {'resource': r['id'], 'states': states, 'selection': snapshot, 'confirm': True}
+            result = {'resource': r['id'], 'removed': [], 'would_remove': details, 'selection': snapshot,
+                      'apply_args': apply, 'confirmation_required': bool(risk), 'outcome': 'observed'}
             if args.get('preview') is True:
-                return dict(result, message=f'Would clear {len(records)} local rows — next: '
-                            + ('repeat with confirm:true to clear these rows only.' if risk else 'repeat without preview to clear local rows.'))
-            if args.get('value') is False:
-                return dict(result, message='Nothing cleared — next: keep using the queue.', client={'close': True})
-            if risk and args.get('confirm') is not True and args.get('value') is not True:
-                selection = {'resource': r['id'], 'states': states, 'deliveries': result['deliveries'],
-                             'expected_unconfirmed': risk}
+                warning = f'; {risk} may have arrived' if risk else ''
+                return dict(result, message=f'Would clear {len(records)} from the queue list{warning} — next: invoke with apply_args.')
+            if risk and not confirmed:
                 target = 'agents-queue-dismiss-' + r['id']
-                self.publish(target, selected_panel({'title': f'{len(risk)} may have arrived — clear anyway?', 'items': [
-                    {'text': 'Cancel', 'command': 'agents.queue_dismiss', 'args': dict(selection, value=False)},
-                    {'type': 'text', 'wrap': True, 'text': 'Only local rows are removed. The agent’s native queue and delivered messages are unchanged.'},
-                    {'text': 'Clear local rows', 'command': 'agents.queue_dismiss', 'args': dict(selection, value=True)}]}))
-                return dict(result, outcome='recorded', message=f'Not cleared: {len(risk)} may have arrived — next: confirm clearing local rows.',
+                runtime = self.invocation_inventory(r)[2].get('runtime')
+                name = 'Pi' if isinstance(runtime, dict) and runtime.get('name') == 'Pi' else 'The agent'
+                body = f"This only clears them from vqro's list. {name}'s own queue and messages it already received are not changed."
+                noun = 'message' if risk == 1 else 'messages'
+                self.publish(target, selected_panel({'title': f'{risk} {noun} may have arrived — clear anyway?', 'items': [
+                    {'text': 'Cancel', 'command': 'agents.queue_dismiss', 'args': dict(apply, value=False)},
+                    {'type': 'text', 'wrap': True, 'text': body},
+                    {'text': 'Clear from list', 'command': 'agents.queue_dismiss', 'args': dict(apply, value=True)}]}))
+                return dict(result, outcome='recorded', message=f'Not cleared: {risk} {noun} may have arrived — next: confirm clearing from the list.',
                             client={'popup': {'view': target}})
-            if 'expected_unconfirmed' in args and not set(risk) <= set(args['expected_unconfirmed']):
-                raise VqroError('Not cleared: selected rows changed — next: reopen Clear failed.', 'stale')
             for record in records:
                 del self.send_queue.records[record['delivery']]
             result.update(removed=details, would_remove=[], confirmation_required=False,
-                          message=f'Cleared {len(records)} local rows — next: review the remaining queue.')
+                          message=f'Cleared {len(records)} from the queue list — next: review the remaining queue.')
             try:
                 self.publish_panel(r)
             except Exception as error:
                 result['publication'] = {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
-                result['message'] = f'Cleared {len(records)} local rows; display refresh unconfirmed — next: reopen the queue.'
+                result['message'] = f'Cleared {len(records)} from the queue list; display refresh unconfirmed — next: reopen the queue.'
             if args.get('value') is True:
                 result['client'] = {'close': True}
             return result
@@ -2848,6 +2871,7 @@ class Agents:
             if mode not in self.modes(r):
                 raise VqroError('delivery mode changed; nothing sent', 'stale')
             record['mode'], record['stage'] = mode, 'recorded'
+            self.send_queue.touch(record)
             self.publish_panel(r)
         stamp, _, _, epoch, _ = self.invocation_inventory(r)
         return self.compose_record({'resource': r['id'], 'text': record['text'], 'mode': mode,

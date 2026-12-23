@@ -272,21 +272,33 @@ def run(args):
 
             def clear_click():
                 screen = test.ui('capture-pane', '-p', '-t', 'ui:0.0').splitlines()
-                y, line = next((y, line) for y, line in enumerate(screen) if 'Clear failed' in line)
+                y, line = next((y, line) for y, line in enumerate(screen) if 'Queue ·' in line and 'Clear' in line)
                 # This header's prefix contains only single-cell borders/ASCII/queue punctuation.
-                x = line.index('Clear failed') + 3
+                x = line.index('Clear') + 2
                 test.ui('send-keys', '-t', 'ui:0.0', '-l', f'\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m')
 
             for width in (80, 40):
                 test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
-                test.ui_frame('queue-dismiss-before-' + str(width), 'Clear failed')
+                name = 'queue-clear-' + str(width)
+                screen = test.ui_frame(name, 'not confirmed', 'Clear')
+                header = next(line for line in screen.splitlines() if 'Queue ·' in line and 'Clear' in line)
+                assert 'not confirmed' in header, header  # condition words and action must both fit at 40
+                (root / ('ui-' + name + '.ansi')).write_text(test.ui('capture-pane', '-p', '-e', '-t', 'ui:0.0'))
+                receipt['captures'].append({'width': width, 'file': 'ui-' + name + '.txt',
+                                            'ansi': 'ui-' + name + '.ansi', 'kind': 'queue-clear-header'})
             clear_click()
-            test.ui_frame('queue-dismiss-confirm-40', '1 may have arrived', 'Cancel', 'Clear local rows')
+            for width in (80, 40):
+                test.ui('resize-window', '-t', 'ui:0', '-x', str(width), '-y', '24')
+                name = 'queue-clear-confirm-' + str(width)
+                test.ui_frame(name, '1 message may have arrived', 'Cancel', 'Clear from list')
+                (root / ('ui-' + name + '.ansi')).write_text(test.ui('capture-pane', '-p', '-e', '-t', 'ui:0.0'))
+                receipt['captures'].append({'width': width, 'file': 'ui-' + name + '.txt',
+                                            'ansi': 'ui-' + name + '.ansi', 'kind': 'queue-clear-confirmation'})
             test.ui('send-keys', '-t', 'ui:0.0', 'Enter')  # default Cancel
             test.wait(lambda: 'may have arrived' not in test.ui('capture-pane', '-p', '-t', 'ui:0.0'), 'Cancel closes only confirmation')
             assert len(effect('agents.queue_dismiss', {'resource': rid, 'preview': True})['would_remove']) == 2
             clear_click()
-            test.ui_frame('queue-dismiss-again', '1 may have arrived', 'Cancel', 'Clear local rows')
+            test.ui_frame('queue-dismiss-again', '1 message may have arrived', 'Cancel', 'Clear from list')
             test.ui('send-keys', '-t', 'ui:0.0', 'Down', 'Enter')
             test.wait(lambda: len(queue(rid)) == 1 and save_path in queue(rid)[0]['text'], 'confirmed dismissal removes failed and unknown only')
             after = effect('agents.queue_dismiss', {'resource': rid, 'preview': True})

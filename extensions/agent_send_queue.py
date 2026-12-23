@@ -40,7 +40,7 @@ def queue_columns(rows):
     return columns
 
 
-MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome'))
+MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision'))
 
 
 def size(value):
@@ -61,6 +61,18 @@ class SendQueue:
         self.history_gap = True
         self.pruned_resources = set()  # drained by the admitting caller before publishing; <=MAX_ENTRIES
 
+    @staticmethod
+    def touch(record):
+        revision = record.get('revision', 0)
+        record['revision'] = revision + 1 if type(revision) is int and 0 <= revision < 2 ** 64 - 1 else 2 ** 64
+
+    @staticmethod
+    def revision(record):
+        revision = record.get('revision', 0)
+        if type(revision) is not int or not 0 <= revision < 2 ** 64:
+            raise VqroError('Not cleared: row revision is unavailable — next: reopen the queue.', 'stale')
+        return str(revision)  # opaque decimal string, exact in every JSON client
+
     def storage_bytes(self):
         return size({'records': self.records, 'pruned': self.pruned, 'history_gap': self.history_gap})
 
@@ -80,7 +92,7 @@ class SendQueue:
         record = {'resource': resource['id'], 'delivery': 'd:' + uuid.uuid4().hex, 'text': text, 'principal': principal,
                   'mode': mode or 'auto', 'epoch': facts.get('epoch'),
                   'session': (facts.get('session') or {}).get('id'), 'incarnation': resource.get('incarnation'),
-                  'caps_rev': revision if type(revision) is int and 0 <= revision < 2 ** 64 else None,
+                  'caps_rev': revision if type(revision) is int and 0 <= revision < 2 ** 64 else None, 'revision': 0,
                   'panel': panel or 'agents-' + resource['id'], 'composer': composer, 'stage': 'recorded',
                   'created_ms': time.time_ns() // 1_000_000}
         if replace is not None:
@@ -133,11 +145,12 @@ class SendQueue:
 
     @staticmethod
     def dismissible(record):
-        return not record.get('echoed') and record['stage'] in ('rejected', 'cancelled', 'unknown')
+        return (not record.get('echoed') and record['stage'] in ('rejected', 'cancelled', 'unknown')
+                and record.get('native_outcome') not in ('accepted', 'observed'))
 
     def dismiss_action(self, rid):
         if any(record['resource'] == rid and self.dismissible(record) for record in self.records.values()):
-            return {'text': 'Clear failed', 'command': 'agents.queue_dismiss',
+            return {'text': 'Clear', 'command': 'agents.queue_dismiss',
                     'args': {'resource': rid, 'selected_resource': rid, 'states': list(DISMISS_STATES)}}
         return None
 
@@ -158,7 +171,10 @@ class SendQueue:
         if record.get('native_outcome') == 'observed' or (
                 record.get('native_outcome') == 'accepted' and outcome != 'observed'):
             return
-        record['native_outcome'] = outcome if outcome in ('accepted', 'observed', 'dispatched', 'rejected') else 'indeterminate'
+        value = outcome if outcome in ('accepted', 'observed', 'dispatched', 'rejected') else 'indeterminate'
+        if record.get('native_outcome') != value:
+            record['native_outcome'] = value
+            SendQueue.touch(record)
 
     @staticmethod
     def matches(record, resource):
@@ -171,10 +187,13 @@ class SendQueue:
         if not isinstance(operation, str) or len(operation.encode()) > 128:
             self.update(record, 'unknown', 'operation identifier clipped; delivery correlation unavailable')
             return False
-        record['operation'] = operation
+        if record.get('operation') != operation:
+            record['operation'] = operation
+            self.touch(record)
         return True
 
     def update(self, record, stage, error=None):
+        before = (record['stage'], record.get('error'), record.get('native_outcome'))
         if stage in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             self.note_outcome(record, 'observed')
         elif stage in ('admitted', 'accepted', 'queued'):
@@ -196,6 +215,8 @@ class SendQueue:
             record.pop('operation', None)
             record['stage'] = 'unknown'
             record['error'] = 'delivery detail clipped to the queue limit'
+        if before != (record['stage'], record.get('error'), record.get('native_outcome')):
+            self.touch(record)
         assert self.storage_bytes() <= MAX_BYTES
 
     def reconcile(self, resource, entities, ready):
@@ -220,11 +241,14 @@ class SendQueue:
             if isinstance(receipt, dict) and receipt.get('delivery', record['delivery']) == record['delivery']:
                 self.update(record, receipt.get('stage'))
             # Keep a witnessed match even when the bounded native history later drops that message.
-            record['echoed'] = record.get('echoed', False) or any(
+            echoed = record.get('echoed', False) or any(
                 kind == 'message' and isinstance(value, dict) and value.get('role') == 'user'
                 and value.get('final') is True and value.get('delivery') == record['delivery']
                 for (kind, _), (_, value) in entities.items())
-            if record['echoed']:
+            if record.get('echoed') != echoed:
+                record['echoed'] = echoed
+                self.touch(record)
+            if record.get('echoed'):
                 self.update(record, 'inserted')  # Exact adapter-proved linkage, never text resemblance.
             if isinstance(control, dict):
                 self.update(record, control_stage(control))
@@ -319,7 +343,7 @@ class SendQueue:
         unconfirmed = sum(r['stage'] == 'unknown' for r in records)
         clear = self.dismiss_action(rid)
         return [{'id': 'send-queue', 'pin': 'bottom',
-                 **({'actions': [clear], 'menu': [{'label': clear['text'], **clear}]} if clear else {}),
+                 **({'actions': [clear], 'menu': [dict(clear, text='Clear failed and unconfirmed…', label='Clear failed and unconfirmed…')]} if clear else {}),
                  'text': f'Queue · {len(records)}' +
                  (f' · {unconfirmed} not confirmed' if unconfirmed else ''), 'expanded': False,
                  'child_table': {'columns': queue_columns(children), 'max_width': 128},
