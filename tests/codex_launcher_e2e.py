@@ -241,7 +241,18 @@ class CodexLaunch(E2E):
         assert finished['agent'] == rid and finished['setup_confirmed'] is True, finished
         assert finished['request_route'] == {'configured': 'human', 'route': 'human', 'confirmed': True}, finished
         assert finished['session'] == {'confirmed': True, 'created': True}, finished
-        assert again['state'] == 'already_set_up' and again['notice'] == 'already set up', again
+        assert again['state'] == 'already_set_up', again
+        assert again['agent'] == finished['agent'] and again['host'] == finished['host'], again
+        assert finished['finish_notice'] == {
+            'state':'not_armed','recipient':'none','required':False,'observation':'launch_setup',
+            'delivery_gate':{'state':'unknown'}}, finished
+        assert again['finish_notice'] == finished['finish_notice'], again
+        # The independent notice warning survives a cached setup-success read.
+        assert again['notice'] == finished['notice'] and 'no finish notice will reach you' in again['notice'], again
+        assert again['next'] == finished['next'], again
+        assert again['next']['text'] == f'inspect notices for {rid}' and again['next']['text'] in again['notice'], again
+        assert again['next']['argv'][:3] == ['vqro','run','agent-notices.status'], again
+        assert len(again['next']['argv']) == 4 and json.loads(again['next']['argv'][3]) == {'agent':rid}, again
         snapshot = self.snapshot()
         assert snapshot['entries']['doc/agents/request-routes/' + rid]['version'] == route_version, snapshot['entries']
         assert 'doc/agents/members/' + rid not in snapshot['entries'], snapshot['entries']
