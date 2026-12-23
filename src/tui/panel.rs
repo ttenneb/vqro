@@ -420,11 +420,22 @@ fn badge_style(b: &Value, pal: &Palette) -> Style {
 
 /// Draw the panel into `area`. Keeps the selection visible and returns hit areas.
 pub fn render(buf: &mut NativeBuffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
-    let mut hits=render_clipped(&mut Buffer::borrowed(buf),area,v,st,focused,pal,icons,key_labels);hits.page=st.page;hits.input_current=true;hits
+    render_surface(buf, area, v, st, focused, pal, icons, key_labels, true)
+}
+
+/// Popups retain their ordinary start/cursor; current markers do not move their selection.
+#[allow(clippy::too_many_arguments)]
+pub fn render_popup(buf: &mut NativeBuffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
+    render_surface(buf, area, v, st, focused, pal, icons, key_labels, false)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
+fn render_surface(buf: &mut NativeBuffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>, track_current: bool) -> Hits {
+    let mut hits=render_clipped(&mut Buffer::borrowed(buf),area,v,st,focused,pal,icons,key_labels,track_current);hits.page=st.page;hits.input_current=true;hits
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>, track_current: bool) -> Hits {
     let mut hits = Hits { area, spinner_frame: st.spinner_frame, ..Default::default() };
     if area.width < 6 || area.height <= 2 {
         // Recovery gets the tiny body before list/pin allocation: the normal bottom-pin path
@@ -450,7 +461,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
         return hits;
     }
     st.keep_page(v);
-    st.sync_current_selection(v, SUPPORTED, focused);
+    if track_current { st.sync_current_selection(v, SUPPORTED, focused); }
     let mut area = area;
 
     // Page bar.
@@ -532,7 +543,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
                 let mut child=st.detail.take().unwrap_or_default();
                 child.spinner_frame = st.spinner_frame;
                 hits.detail_owner=Some(id.clone());
-                hits.detail=Some(Box::new(render(buf,body,&Arc::new(value),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
+                hits.detail=Some(Box::new(render_surface(buf,body,&Arc::new(value),&mut child,focused&&st.detail_focus,pal,icons,key_labels,track_current)));
                 st.detail=Some(child);hits.detail_area=Some(detail);
             }else{buf.set_string(detail.x,detail.y,"Select an item for details",pal.style(Some("dim")));}
         }

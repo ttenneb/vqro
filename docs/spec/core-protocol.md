@@ -2134,7 +2134,9 @@ popup behavior is unchanged.
   `accent` role; other windows draw two spaces. The label retains its original style. The gutter stays reserved
   whether current or not, so changing layouts never shifts the label or its wrapping. The marker remains outside
   the truncatable label. Repeated appearances of the same layout get the same current marker. The Rust client
-  follows a declared current row when it changes or navigation ends: keyboard navigation temporarily moves
+  follows a declared current row in panels shown in panes (including the sidebar), when it changes or
+  navigation ends. Popups retain their existing start position and independent cursor; current markers
+  remain visible there but do not move the selection band. In pane panels, keyboard navigation temporarily moves
   the selection band independently; Enter activates the selected row, and Esc or leaving the panel returns
   the band to current. A row-body click selects and invokes its command; carets retain their expansion-only
   action. A tab-row command that transfers focus out of the panel therefore returns its neutral band to the

@@ -3828,7 +3828,8 @@ impl App {
         let scrolling = state.manual_scroll;
         let detail_scrolling = state.detail.as_ref().map(|detail| (state.detail_for.clone(), detail.manual_scroll));
         self.hold_panel_selection(key, state);
-        let mut hits = panel::render(buf, area, value, state, focused, pal, icons,
+        let render = if key == "@popup" { panel::render_popup } else { panel::render };
+        let mut hits = render(buf, area, value, state, focused, pal, icons,
             self.ws.entries.get("doc/settings/tui").and_then(|s| s["key_labels"].as_str()));
         hits.revision=self.panel_revision_for(key);
         if holding {

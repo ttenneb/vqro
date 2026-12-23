@@ -61,6 +61,34 @@ fn click(app: &mut App, id: &str) {
 }
 
 #[tokio::test]
+async fn relay124_switch_workspace_popup_starts_first_and_down_enter_selects_a() {
+    let mut app = fixture("b", false);
+    app.ws.entries.insert("view/switcher".into(), json!({"kind":"panel","title":"Switch workspace","items":[
+        {"id":"main","text":"main","current_when":{"layout":"main"},"command":"client.layout","args":{"name":"main"}},
+        {"id":"a","text":"a","current_when":{"layout":"a"},"command":"client.layout","args":{"name":"a"}},
+        {"id":"b","text":"b","current_when":{"layout":"b"},"command":"client.layout","args":{"name":"b"}},
+        {"type":"separator"},
+        {"id":"add","text":"Add workspace…","command":"workspace.add"}
+    ]}));
+    app.open_popup("switcher".into(), 60, json!({}), None);
+    let buffer = draw(&mut app);
+    let value = app.panel_value_for("@popup", "switcher");
+    let rows = panel::rows(&value, &app.pstate["@popup"]);
+    assert_eq!(rows[app.pstate["@popup"].sel].id, "main", "popups retain their first-row start, not the current row");
+    assert!(rows.iter().any(|row| row.id == "b" && row.item["current"] == true), "current marker remains independent of popup selection");
+    let hits = &app.hit.panels["@popup"];
+    let index = *hits.row_ids.iter().find(|(_, id)| id.as_str() == "b").unwrap().0;
+    let rect = hits.rows.iter().find(|(_, row)| *row == index).unwrap().0;
+    assert!((rect.x..rect.right()).any(|x| buffer[(x, rect.y)].symbol() == "*"), "popup still paints the current marker");
+    app.on_popup_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    draw(&mut app);
+    app.on_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    draw(&mut app);
+    assert_eq!(app.window.shown(&app.ws).as_deref(), Some("a"), "Down then Enter must switch to a, not activate Add workspace");
+    assert_eq!(selected(&app), "a", "pane navigation still follows current after the switch");
+}
+
+#[tokio::test]
 async fn relay124_initial_selection_follows_current_row_not_first_row() {
     let app = fixture("c", false);
     assert_eq!(selected(&app), "c");
