@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 import agent_launch
+from agent_launch_wait import Launches
 import test_pi_resume_bindings as fixtures
 from agent_restart import AgentRestarts
 from pi import Pi
@@ -13,6 +14,8 @@ from vqro_ext import VqroError
 
 class ObservedLaunch:
     """Replace only native spawn/wait; run the actual shared completion callback."""
+    describe = staticmethod(Launches.describe)
+
     def __init__(self, core):self.core=core
     def reserve(self):return 'private-presentation-ticket'
     def cancel_reservation(self, ticket):pass

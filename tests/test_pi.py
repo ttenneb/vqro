@@ -30,11 +30,14 @@ class PiTests(unittest.TestCase):
 
     def test_registered_trial_example_launches_only_the_fake_runtime(self):
         args = json.loads(self.core.titles['pi.new'].split(' Example: ', 1)[1])
-        self.assertEqual(args, {'runtime': 'pi', 'cwd': './project'})
+        self.assertEqual(args, {'model': 'anthropic/claude-sonnet-4-5', 'account': 'normal'})
         result = self.command('new', **args)
         self.assertEqual(result['agent'], 'r2')
         self.assertEqual(len(self.native()), 1)
-        self.assertEqual(self.native()[0][1]['cwd'], './project')
+        self.assertEqual(self.native()[0][1]['argv'][-4:],
+                         ['--provider', 'anthropic', '--model', 'claude-sonnet-4-5'])
+        self.assertEqual(result['launch_selection'],
+                         {'runtime': 'pi', 'source': 'provider_neutral', 'provider': 'anthropic'})
 
     def test_defaults_and_owned_launcher_only(self):
         self.assertEqual(self.core.value(SETTINGS), DEFAULTS)
