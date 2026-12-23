@@ -66,6 +66,18 @@ class ModelRouting(unittest.TestCase):
             self.assertTrue(any('chosen' in text and 'started' in text for text, _ in core.notices))
             self.assertFalse(any(method == 'resource.invoke' for method, _ in core.calls))
 
+    def test_launch_notice_is_plain_and_selection_stays_structured(self):
+        for name, confirmed, status in (('Pi (Opus 5.5)', True, 'started'),
+                                        ('fake', False, 'started · setup unconfirmed')):
+            with self.subTest(name=name, confirmed=confirmed):
+                core, app = self.fixture([profile(name, 'p')])
+                with mock.patch.object(app, 'initialize_request_route', return_value={'confirmed': confirmed}):
+                    answer = app.new({'model': 'p/m'})
+                self.assertEqual(answer['launch_selection'], {'runtime': name, 'source': 'provider', 'provider': 'p'})
+                self.assertEqual(answer['setup_confirmed'], confirmed)
+                self.assertIn((answer['agent'] + ' ' + status + ' · ' + name,
+                               'ok' if confirmed else 'warn'), core.notices)
+
     def test_model_only_uses_unique_neutral_including_default(self):
         for profiles in ([profile('normal')], [profile('other', 'q'), profile('normal')]):
             core, app = self.fixture(profiles)
@@ -232,7 +244,7 @@ class ModelRouting(unittest.TestCase):
         answer = app.new({'model': 'p/m'})
         self.assertEqual(answer['state'], 'starting')
         self.assertEqual(answer['launch_selection']['runtime'], 'captured')
-        self.assertIn('captured', answer['notice'])
+        self.assertTrue(answer['notice'].endswith(' · captured'), answer['notice'])
         core.apply([{'op': 'set', 'key': pi.SETTINGS, 'value': {'runtimes': [profile('changed', 'q')]}}], 'changed')
         core.add_agent()
         core.command_deadline = lambda default_ms: time.monotonic() + 30
@@ -251,7 +263,7 @@ class ModelRouting(unittest.TestCase):
         result = core._agent_launches.finish({'host': result['host']})
         self.assertEqual(result['state'], 'ended')
         self.assertEqual(result['launch_selection']['runtime'], 'chosen')
-        self.assertIn('chosen', result['notice'])
+        self.assertTrue(result['notice'].endswith(' · chosen'), result['notice'])
         self.spawn(core)
 
     def test_setup_cut_short_keeps_selection(self):
@@ -260,7 +272,7 @@ class ModelRouting(unittest.TestCase):
             result = app.new({'model': 'p/m'})
         self.assertEqual(result['state'], 'partial')
         self.assertEqual(result['launch_selection']['runtime'], 'chosen')
-        self.assertIn('chosen', result['notice'])
+        self.assertTrue(result['notice'].endswith(' · chosen'), result['notice'])
         self.spawn(core)
 
     def test_no_model_ui_picker_and_explicit_legacy_selectors_remain(self):

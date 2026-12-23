@@ -86,15 +86,30 @@ class Readiness(unittest.TestCase):
                     self.assertEqual(observed['reason'], probe.reason)
                 self.assertEqual(probe.assert_launch[-1], 15, 'runtime labels do not extend the startup budget')
 
+    def test_plain_notice_uses_leading_state_not_display_name(self):
+        for name in ('Pi (Opus 5.5)', 'fake', 'setup unconfirmed'):
+            for confirmed, status in ((True, 'started'), (False, 'started · setup unconfirmed')):
+                with self.subTest(name=name, confirmed=confirmed):
+                    probe = StartupProbe()
+                    probe.completion = status + ' · ' + name
+                    if not confirmed:
+                        probe.reason = 'Pi agent r2 exists; request route initialization unconfirmed (coordination command is unavailable).'
+                    with patch.object(e2e, 'identity', return_value=None), self.assertRaises(StartupDone):
+                        probe.ui_launch()
+                    observed = next(row['ui_launch_completion'] for row in probe.log if 'ui_launch_completion' in row)
+                    self.assertEqual(observed['setup_confirmed'], confirmed)
+                    self.assertEqual(probe.assert_launch[-1], 15)
+
     def test_labelled_unconfirmed_completion_still_requires_a_reason(self):
         probe = StartupProbe()
-        probe.completion = 'started; setup unconfirmed. [runtime "fake"]'
+        probe.completion = 'started · setup unconfirmed · fake'
         with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'unconfirmed launcher completion has no reason'):
             probe.ui_launch()
 
     def test_labelled_completion_requires_the_stable_completed_state(self):
         for text in ('started.again [runtime "fake"]', 'started. trailing',
-                     'started but failed. [runtime "fake"]', 'created (observed). [runtime "fake"]'):
+                     'started but failed. [runtime "fake"]', 'created (observed). [runtime "fake"]',
+                     'startedness · fake', 'started but failed · fake'):
             with self.subTest(text=text):
                 probe = StartupProbe(); probe.completion = text
                 with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'truthful launcher completion was not accepted'):
@@ -148,7 +163,7 @@ class Readiness(unittest.TestCase):
 
     def test_coordination_case_does_not_upgrade_labelled_unconfirmed_completion(self):
         probe = self.coordinated_probe()
-        probe.completion = 'started; setup unconfirmed. [runtime "fake"]'
+        probe.completion = 'started · setup unconfirmed · fake'
         probe.reason = 'Pi agent r2 exists; request route initialization unconfirmed (coordination command is unavailable).'
         with patch.object(e2e, 'identity', return_value=None), self.assertRaises(AssertionError):
             probe.ui_launch()
@@ -156,7 +171,7 @@ class Readiness(unittest.TestCase):
     def test_unavailable_agent_does_not_complete_from_a_labelled_notice(self):
         probe = StartupProbe()
         probe.agent_record['available'] = False
-        probe.completion = 'started. [runtime "fake"]'
+        probe.completion = 'started · fake'
         with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'truthful launcher completion was not accepted'):
             probe.ui_launch()
 
