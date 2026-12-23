@@ -1,0 +1,217 @@
+"""Pi launcher routing: literal profile evidence, native argv, no policy in core."""
+import copy
+import json
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agent_fixture import FakeCore
+from vqro_ext import VqroError
+import pi
+
+
+def profile(name, provider=None, model='old', thinking='medium'):
+    argv = ['pi1', '--mode', 'rpc', '--model', model, '--thinking', thinking]
+    if provider is not None:
+        argv += ['--provider', provider]
+    return {'name': name, 'argv': argv}
+
+
+def account(ident, provider='p', alias=None):
+    return {'id': ident, 'label': ident.upper(), 'runtime': 'pi', 'kind': 'subscription',
+            'provider': provider, 'native_provider': alias or 'vqro-account-' + ident}
+
+
+class ModelRouting(unittest.TestCase):
+    def fixture(self, profiles, accounts=(), mode='ask', script=True):
+        core = FakeCore('pi'); app = pi.Pi(core)
+        core.apply([{'op': 'set', 'key': pi.SETTINGS, 'value': {'runtimes': profiles}},
+                    {'op': 'set', 'key': 'doc/settings/accounts', 'value': {'accounts': list(accounts)}},
+                    {'op': 'set', 'key': 'doc/settings/accounts-policy', 'value': {'new_agents': mode}}], 'fixture')
+        core._command_context.interaction = 'script' if script else 'interactive'
+        return core, app
+
+    def spawn(self, core):
+        rows = [args for method, args in core.calls if method == 'resource.spawn']
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def refusal(self, core, app, args, kind='conflict'):
+        before = copy.deepcopy((core.entries, core.live, core.transactions))
+        with self.assertRaises(VqroError) as caught:
+            app.new(args)
+        error = caught.exception
+        self.assertEqual(error.kind, kind)
+        self.assertEqual(error.data['outcome'], 'rejected')
+        self.assertEqual((core.entries, core.live, core.transactions), before)
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+        self.assertIn('next', error.data)
+        return error
+
+    def test_model_only_uses_specific_not_neutral_and_never_edits_settings(self):
+        for profiles in ([profile('other', 'q'), profile('normal'), profile('chosen', 'p')],
+                         [profile('chosen', 'p'), profile('normal'), profile('other', 'q')]):
+            core, app = self.fixture(profiles)
+            before = core.value(pi.SETTINGS)
+            answer = app.new({'model': 'p/namespace/id', 'thinking': 'high'})
+            self.assertEqual(answer['launch_selection'], {'runtime': 'chosen', 'source': 'provider', 'provider': 'p'})
+            native = self.spawn(core)['argv']
+            self.assertEqual(native[-6:], ['--provider', 'p', '--model', 'namespace/id', '--thinking', 'high'])
+            self.assertEqual(answer['configuration']['requested'], {'model': 'p/namespace/id', 'thinking': 'high'})
+            self.assertEqual(core.value(pi.SETTINGS), before)
+            self.assertTrue(any('chosen' in text and 'started' in text for text, _ in core.notices))
+            self.assertFalse(any(method == 'resource.invoke' for method, _ in core.calls))
+
+    def test_model_only_uses_unique_neutral_including_default(self):
+        for profiles in ([profile('normal')], [profile('other', 'q'), profile('normal')]):
+            core, app = self.fixture(profiles)
+            answer = app.new({'model': 'p/m'})
+            self.assertEqual(answer['launch_selection'], {'runtime': 'normal', 'source': 'provider_neutral', 'provider': 'p'})
+            argv = self.spawn(core)['argv']
+            self.assertIn('medium', argv)  # omitted thinking preserves selected profile
+            self.assertEqual(argv[-4:], ['--provider', 'p', '--model', 'm'])
+
+    def test_two_specifics_refuse_even_with_neutral_and_preserve_next_request(self):
+        core, app = self.fixture([profile('one', 'p'), profile('two', 'p'), profile('normal')])
+        request = {'model': 'p/m', 'thinking': 'high', 'account': 'normal', 'cwd': './project',
+                   'context': {'layout': 'main'}}
+        error = self.refusal(core, app, request)
+        self.assertIn('several runtimes', str(error))
+        self.assertEqual([row['name'] for row in error.data['runtimes']], ['one', 'two'])
+        alternative = json.loads(error.data['next']['argv'][-1])
+        self.assertEqual({key: alternative[key] for key in ('model', 'thinking', 'account', 'cwd')},
+                         {key: request[key] for key in ('model', 'thinking', 'account', 'cwd')})
+        self.assertEqual(alternative['runtime'], 'one')
+
+    def test_neutral_ambiguity_and_no_match_refuse_without_ui_or_rotation(self):
+        for profiles, phrase in (([profile('one'), profile('two')], 'provider-neutral'),
+                                 ([profile('wrong', 'q')], 'no configured runtime')):
+            for script in (False, True):
+                core, app = self.fixture(profiles, [account('a')], 'round_robin', script)
+                error = self.refusal(core, app, {'model': 'p/m', 'context': {'layout': 'main'}})
+                self.assertIn(phrase, str(error))
+                if len(profiles) == 1:
+                    self.assertEqual(error.data['next']['argv'], ['vqro', 'help', 'pi.configure'])
+
+    def test_ambiguity_text_is_short_full_candidate_list_is_retained(self):
+        profiles = [profile('runtime-' + str(index), 'p') for index in range(8)]
+        core, app = self.fixture(profiles)
+        error = self.refusal(core, app, {'model': 'p/m'})
+        self.assertEqual(len(error.data['runtimes']), 8)
+        self.assertIn('5 more', str(error))
+        self.assertNotIn('runtime-7', str(error))
+
+    def test_explicit_runtime_accepts_neutral_but_never_changes_pin(self):
+        core, app = self.fixture([profile('chosen'), profile('specific', 'p')])
+        answer = app.new({'runtime': 'chosen', 'model': 'p/m', 'account': 'normal'})
+        self.assertEqual(answer['launch_selection']['source'], 'explicit')
+        self.assertEqual(self.spawn(core)['argv'][-4:], ['--provider', 'p', '--model', 'm'])
+        core, app = self.fixture([profile('wrong', 'q'), profile('right', 'p')])
+        error = self.refusal(core, app, {'runtime': 'wrong', 'model': 'p/m'})
+        self.assertIn('conflicts', str(error))
+        self.assertEqual(json.loads(error.data['next']['argv'][-1])['model'], 'p/m')
+
+    def test_equals_forms_are_literal_evidence_not_profile_label_or_default_model(self):
+        chosen = {'name': 'not-a-model', 'argv': ['pi1', '--mode=rpc', '--provider=p', '--model=old']}
+        core, app = self.fixture([profile('p/m', 'q', 'm'), chosen])
+        answer = app.new({'model': 'p/m'})
+        self.assertEqual(answer['launch_selection']['runtime'], 'not-a-model')
+        self.assertEqual(self.spawn(core)['argv'][-4:], ['--provider', 'p', '--model', 'm'])
+
+    def test_malformed_qualified_models_refuse_before_reading(self):
+        core, app = self.fixture([profile('normal')])
+        core.calls.clear()
+        self.refusal(core, app, {'model': 'p/'}, 'invalid')
+        self.assertFalse(core.calls)
+
+    def test_broken_provider_options_never_become_neutral_candidates(self):
+        for suffix in (['--provider'], ['--provider='], ['--provider', '--model', 'm'],
+                       ['--provider', 'p', '--provider=q'], ['--', '--provider', 'p']):
+            row = {'name': 'broken', 'argv': ['pi1', '--mode', 'rpc', *suffix]}
+            core, app = self.fixture([row])
+            self.refusal(core, app, {'model': 'p/m'}, 'invalid')
+
+    def test_round_robin_filters_provider_before_admission_and_commits_once(self):
+        core, app = self.fixture([profile('normal')], [account('foreign', 'q'), account('a'), account('b')], 'round_robin')
+        answer = app.new({'model': 'p/m'})
+        self.assertEqual(answer['launch_selection']['runtime'], 'normal')
+        self.assertEqual(core.value('doc/accounts/round-robin/pi'), {'last': 'a'})
+        env = self.spawn(core)['env']
+        self.assertEqual(json.loads(env['VQRO_PI_ACCOUNT'])['id'], 'a')
+        writes = [op for tx in core.transactions for op in tx if op['key'] == 'doc/accounts/round-robin/pi']
+        self.assertEqual(len(writes), 1)
+
+    def test_no_compatible_account_does_not_silently_use_normal(self):
+        for mode in ('ask', 'round_robin', 'most_remaining_capacity'):
+            core, app = self.fixture([profile('normal')], [account('foreign', 'q')], mode)
+            error = self.refusal(core, app, {'model': 'p/m'}, 'invalid')
+            self.assertEqual(error.data['accounts'], [{'account': 'normal', 'label': 'Shared runtime login'}])
+            alternative = json.loads(error.data['next']['argv'][-1])
+            self.assertEqual(alternative['model'], 'p/m')
+            self.assertEqual(alternative['account'], 'normal')
+
+    def test_foreign_explicit_account_refuses_without_consuming_rotation(self):
+        core, app = self.fixture([profile('normal')], [account('foreign', 'q')], 'round_robin')
+        self.refusal(core, app, {'model': 'p/m', 'account': 'foreign'})
+
+    def test_account_picker_filters_and_keeps_qualified_model_and_thinking(self):
+        core, app = self.fixture([profile('normal')], [account('foreign', 'q'), account('a')], script=False)
+        result = app.new({'model': 'p/m', 'thinking': 'high', 'cwd': './work'})
+        rows = core.live[result['client']['popup']['view']]['items']
+        choices = [row['args'] for row in rows if row.get('command')]
+        self.assertEqual([row['account'] for row in choices], ['normal', 'a'])
+        for row in choices:
+            self.assertEqual((row['runtime'], row['model'], row['thinking'], row['cwd']), ('normal', 'p/m', 'high', './work'))
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in core.calls))
+
+    def test_alias_model_syntax_is_corrected_not_used_to_infer_an_account(self):
+        core, app = self.fixture([profile('normal')], [account('a')])
+        error = self.refusal(core, app, {'model': 'vqro-account-a/m'})
+        alternative = json.loads(error.data['next']['argv'][-1])
+        self.assertEqual((alternative['model'], alternative['account']), ('p/m', 'a'))
+
+    def test_stale_account_revision_still_refuses(self):
+        core, app = self.fixture([profile('normal')], [account('a')], 'round_robin')
+        self.refusal(core, app, {'model': 'p/m', '_account_revision': 999}, 'stale')
+
+    def test_starting_and_late_finish_keep_captured_runtime_without_extra_spawn(self):
+        core, app = self.fixture([profile('captured', 'p')])
+        core.make_agent = False
+        core.command_deadline = lambda default_ms: time.monotonic() + 1
+        answer = app.new({'model': 'p/m'})
+        self.assertEqual(answer['state'], 'starting')
+        self.assertEqual(answer['launch_selection']['runtime'], 'captured')
+        self.assertIn('captured', answer['notice'])
+        core.apply([{'op': 'set', 'key': pi.SETTINGS, 'value': {'runtimes': [profile('changed', 'q')]}}], 'changed')
+        core.add_agent()
+        core.command_deadline = lambda default_ms: time.monotonic() + 30
+        result = core._agent_launches.finish({'host': answer['host']})
+        self.assertEqual(result['launch_selection']['runtime'], 'captured')
+        self.assertEqual(core._agent_launches.finish({'host': answer['host']})['launch_selection'], result['launch_selection'])
+        self.spawn(core)
+
+    def test_setup_cut_short_keeps_selection(self):
+        core, app = self.fixture([profile('chosen', 'p')])
+        with mock.patch.object(app, 'initialize_request_route', side_effect=VqroError('lost', 'unavailable')):
+            result = app.new({'model': 'p/m'})
+        self.assertEqual(result['state'], 'partial')
+        self.assertEqual(result['launch_selection']['runtime'], 'chosen')
+        self.assertIn('chosen', result['notice'])
+        self.spawn(core)
+
+    def test_no_model_ui_picker_and_explicit_legacy_selectors_remain(self):
+        core, app = self.fixture([profile('one'), profile('two')], script=False)
+        result = app.new({'thinking': 'high', 'context': {'layout': 'main'}})
+        self.assertEqual(result['client']['popup']['view'], 'pi-runtimes')
+        self.assertEqual(core.live['pi-runtimes']['items'][1]['args']['thinking'], 'high')
+        answer = app.new({'value': 'two', 'model': 'native-selector', 'account': 'normal'})
+        self.assertEqual(answer['launch_selection']['runtime'], 'two')
+        self.assertEqual(self.spawn(core)['argv'][-2:], ['--model', 'native-selector'])
+
+
+if __name__ == '__main__':
+    unittest.main()
