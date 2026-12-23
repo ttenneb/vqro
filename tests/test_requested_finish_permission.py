@@ -98,6 +98,20 @@ class RequestedFinishPermission(unittest.TestCase):
         self.engine.launch_notices.sweep()
         self.assertIsNone(self.engine._eligibility(record,self.engine.policy()))
 
+    def test_second_live_parent_is_not_the_original_initiator_parent(self):
+        from coordination_launch_notices import binding, pin
+        resources = self.base.ext.resources
+        resources['r3'] = fixture.endpoint('r3','p:third','r13')
+        resources['r13'] = dict(resources['r11'],id='r13',principal='p:third',incarnation='host-r13')
+        other = binding(resources,'r3')
+        with self.assertRaises(fixture.fixture.PolicyError):
+            self.requested({'parent':other,'pin':pin(resources,other,self.engine.core_epoch)})
+        sent = self.notice(self.requested())
+        changed = self.engine.get(sent['delivery'])
+        changed['to'].update(agent='r3',incarnation='i-r3',session='session-r3')
+        self.assertFalse(self.engine._rpc_admitted(changed))
+        self.assertFalse(self.effects())
+
     def test_raw_foreign_and_malformed_requests_cannot_create_permission(self):
         witness = self.base.command('notice.parent',{})
         request = {key:witness[key] for key in ('parent','pin')}
