@@ -1776,6 +1776,11 @@ class Agents:
         pager.finish()
         self.schedule_queue_retirement()
         # Native occurrences and earlier local reports stay independent, including identical text/ACKs.
+        # Put the one speculative history link under the native header, not beyond the pinned pager.
+        if native_visible:
+            reports = [row for row in groups if row.get('id') == 'send-reports']
+            native[0]['children'] = reports + native[0]['children']
+            groups = [row for row in groups if row.get('id') != 'send-reports']
         rows = self.send_queue.status_rows(rid) + native + groups
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)

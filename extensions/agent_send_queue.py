@@ -509,7 +509,7 @@ class SendQueue:
             # report remains independent. Actual report rows are available only in sent history.
             title = f'{len(reports)} sent earlier' + (' may be among these' if native_items_visible else '')
             groups.append({'id': 'send-reports', 'type': 'text', 'pin': 'bottom', 'style': 'dim',
-                           'text': title, 'description': 'Sent history', 'focusable': True,
+                           'text': title, 'wrap': True, 'focusable': True,
                            'command': 'agents.send_queue', 'args': {'resource': rid}})
         if manage_pager:
             pager.finish()

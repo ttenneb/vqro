@@ -56,6 +56,27 @@ class NativeQueueRows(unittest.TestCase):
         self.assertNotIn('Queued at', rendered, 'native enqueue time was not reported')
         self.assertFalse(any(item.get('actions') or item.get('menu') or item.get('command') for item in walk(items)))
 
+    def test_native_rows_start_collapsed_with_hint_under_header_and_composer_after_queue(self):
+        self.make_v0(queue=[])
+        self.report()
+        rows = self.bottom([{'mode': 'settle', 'preview': f'Preview {i}'} for i in range(5)])
+        native = self.native_group(rows)
+        hint = native['children'][0]
+        self.assertEqual(hint['id'], 'send-reports')
+        self.assertNotIn('description', hint)
+        self.assertEqual(hint['command'], 'agents.send_queue')
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in rows))
+        items = self.native_items(rows)
+        self.assertEqual(len(items), 2)
+        for index, item in enumerate(items):
+            self.assertIs(item['expanded'], False)
+            self.assertIn(f'Preview {index}', item['text'])
+            self.assertTrue(any(child.get('text') == 'Details' for child in item['children']))
+        composer = next(i for i, row in enumerate(rows) if row.get('type') == 'composer')
+        self.assertGreater(composer, rows.index(native))
+        # Header + hint + two collapsed items + pager; actual80/40x32 remains a separate gate.
+        self.assertEqual(1 + len(native['children']), 5)
+
     def test_compact_native_pager_leaves_room_for_the_40_column_report(self):
         # Actual Pi/TUI R2 at40x32 wrapped the redundant "native items" label,
         # clipping the separate sent-history hint. This model guard is not pixel proof.
@@ -66,7 +87,7 @@ class NativeQueueRows(unittest.TestCase):
         self.assertEqual(pager['text'], '1–2 of 5 items')
         self.assertLessEqual(len('   '.join(chip['text'] for chip in pager['chips'])), 38)
         self.assertEqual(len(self.native_items(rows)), 2)
-        self.assertTrue(any(row.get('id') == 'send-reports' for row in rows))
+        self.assertTrue(any(row.get('id') == 'send-reports' for row in walk(rows)))
 
     def test_identical_native_occurrences_and_local_ack_never_merge(self):
         self.make_v0(queue=[])
@@ -74,7 +95,7 @@ class NativeQueueRows(unittest.TestCase):
         entry = {'id': record['delivery'], 'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}
         rows = self.bottom([copy.deepcopy(entry), copy.deepcopy(entry)])
         self.assertEqual(len(self.native_items(rows)), 2, 'even guessed/shared-looking IDs confer no association here')
-        earlier = next(row for row in rows if row.get('id') == 'send-reports')
+        earlier = next(row for row in walk(rows) if row.get('id') == 'send-reports')
         self.assertEqual(earlier['text'], '1 sent earlier may be among these')
         self.assertFalse(earlier.get('children'))
         self.assertEqual(earlier['command'], 'agents.send_queue')
@@ -105,7 +126,7 @@ class NativeQueueRows(unittest.TestCase):
         self.make_v0(queue=[])
         record = self.report()
         rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
-        summary = next(row for row in rows if row.get('id') == 'send-reports')
+        summary = next(row for row in walk(rows) if row.get('id') == 'send-reports')
         before = copy.deepcopy(self.agents.send_queue.records)
         self.core.calls.clear()
         result = self.core.handlers[summary['command']](summary['args'])
@@ -194,7 +215,7 @@ class NativeQueueRows(unittest.TestCase):
         record = self.report('admitted')
         self.agents.send_queue.update(record, 'unknown')
         rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
-        earlier = next(row for row in rows if row.get('id') == 'send-reports')
+        earlier = next(row for row in walk(rows) if row.get('id') == 'send-reports')
         self.assertEqual(earlier['text'], '1 sent earlier may be among these')
         self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
         local = next(row for row in self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
