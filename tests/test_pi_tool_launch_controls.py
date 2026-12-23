@@ -40,7 +40,8 @@ class FixtureControls(unittest.TestCase):
                     files = {'unbound.exit':'1','unbound.stdout':'','best-effort.exit':'0','child-launch.exit':'0',
                         'unbound.stderr':json.dumps({'error':{'data':{'outcome':'rejected','child_created':False,'next':{'text':'inspect'}}}}),
                         'best-effort.stdout':json.dumps({'agent':'orphan','finish_notice':{'state':'not_armed'},'notice':'no finish notice will reach you'}),
-                        'child-launch.stdout':json.dumps({'agent':'child','finish_notice':{'state':'armed','recipient':'caller','delivery_gate':{'state':'paused'}},
+                        'child-launch.stdout':json.dumps({'agent':'child','finish_notice':{'state':'armed','recipient':'caller','delivery_gate':{'state':'paused'},
+                            'notice_permission':{'state':'blocked','scope':'typed_child_parent'}},
                             'launch_selection':{'runtime':'child','source':'explicit','provider':'tool-launch-local'},
                             'configuration':{'requested':{'model':'tool-launch-local/child'}},
                             'outcome':'observed','notice':'finish notice armed but delivery is paused · child'}),
@@ -62,10 +63,13 @@ class FixtureControls(unittest.TestCase):
             with mock.patch.object(tool,'install_extensions'), self.assertRaises(ChildPrompt): probe.run()
             resumes = [(i,args) for i,(name,args) in enumerate(timeline) if name=='coord.scope' and args['action']=='resume']
             self.assertEqual(len(resumes),1)
+            pauses = [i for i,(name,args) in enumerate(timeline) if name=='coord.scope' and args['action']=='pause']
+            self.assertEqual(len(pauses),1)
             index, args = resumes[0]
             self.assertEqual(args['scope'],'agent:fixture-parent')
             self.assertEqual(args['expect'],{'revision':1})
             prompts = [i for i,(name,_) in enumerate(timeline) if name=='agents.send']
+            self.assertLess(pauses[0],prompts[0])  # explicit owner pause denies the pair before original launch
             self.assertGreater(index,prompts[0])
             self.assertLess(index,prompts[1])
 
