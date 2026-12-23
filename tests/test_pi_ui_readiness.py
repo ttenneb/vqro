@@ -146,6 +146,20 @@ class Readiness(unittest.TestCase):
         proof = next(row['ui_setup_verified'] for row in probe.log if 'ui_setup_verified' in row)
         self.assertEqual(proof, {'agent': 'r2', 'route': 'human', 'session': 's1', 'prompts': 0})
 
+    def test_coordination_case_does_not_upgrade_labelled_unconfirmed_completion(self):
+        probe = self.coordinated_probe()
+        probe.completion = 'started; setup unconfirmed. [runtime "fake"]'
+        probe.reason = 'Pi agent r2 exists; request route initialization unconfirmed (coordination command is unavailable).'
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaises(AssertionError):
+            probe.ui_launch()
+
+    def test_unavailable_agent_does_not_complete_from_a_labelled_notice(self):
+        probe = StartupProbe()
+        probe.agent_record['available'] = False
+        probe.completion = 'started. [runtime "fake"]'
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'truthful launcher completion was not accepted'):
+            probe.ui_launch()
+
     def test_coordination_case_refuses_an_unconfirmed_route(self):
         probe = self.coordinated_probe(route=None)
         with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'request route is not confirmed'):

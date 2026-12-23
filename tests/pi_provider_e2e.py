@@ -412,6 +412,11 @@ class E2E:
                     prefix, text = f"Pi agent {agent['id']}", data.get('text', '')
                     if text.startswith(prefix + ' exists;'):
                         reasons[agent['id']] = text
+                    # This fixture configures runtime "fake". A1 adds its display label;
+                    # keep exact completion matching, not a broad "started" prefix.
+                    suffix = ' [runtime "fake"]'
+                    if text.endswith(suffix):
+                        text = text[:-len(suffix)]
                     confirmed = text == agent['id'] + ' started.'
                     unconfirmed = text == agent['id'] + ' started; setup unconfirmed.'
                     if agent.get('available') and (confirmed or unconfirmed):
