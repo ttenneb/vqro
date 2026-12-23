@@ -3,11 +3,11 @@ import copy
 import unittest
 from unittest import mock
 
+from test_agent_notices_auto import AutoExt
 from agent_launch import launch
 from agent_notices import AgentNotices
 from agent_notices_setup import describe_notices, finish_launch, require_notice_result
 from test_agent_notices import resource, receipt
-from test_agent_notices_auto import AutoExt
 from test_agent_notices_launch import Core
 import test_coordination_restart_continuity as continuity
 from test_required_parent_notices import prepared
