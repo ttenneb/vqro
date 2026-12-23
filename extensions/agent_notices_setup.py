@@ -1,6 +1,7 @@
 """Default migration, presentation hints and one-shot trusted launch attestation.
 
-No grant is minted. The coordination owner independently verifies the managed
+No general grant is minted. Requested typed-finish consent is confined to the
+original trusted Pi callback; the coordination owner independently verifies the managed
 launcher connection and the original core-stamped initiator, then stores authority
 in its protected domain. Ordinary restore records are only presentation metadata.
 """
@@ -180,6 +181,8 @@ def finish_launch(ext, resource, spawn_result, *, requested_finish=None):
     Child and host come from the local return values, never a parent/receipt/spawn
     argument supplied to pi.new, restore or another launch command. The public
     coordination handler rejects callers not verified as the managed launcher.
+    requested_finish is supplied only by Pi's private prepared-parent callable,
+    never saved arguments, a deferred finish or arbitrary placement/restore data.
     """
     op, receipt = None, None
     try:

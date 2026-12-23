@@ -42,7 +42,7 @@ Omitting the flag keeps best effort, not a promise. A partial reply preserves th
 You do not need commit-message prefixes, marker files or a polling loop:
 
 1. Keep the returned child resource id (for example `r2`) and check `finish_notice.state:"armed"` / `recipient:"caller"`, **and** `finish_notice.delivery_gate.state`. Read once if needed: `vqro run agent-notices.status '{"agent":"r2"}'`.
-2. If delivery is **paused**, ask the owner to resume the observed parent scope using the explicit steps below. Arming alone does not open it. A workspace resume applies only to agents that existed at that moment; newly created agents start closed. `notify_parent:true` requires ARM readiness, not permission to bypass a closed gate.
+2. Inspect the independent `finish_notice.notice_permission`. `notify_parent:true` also requests only this child's typed RPC finish notice; `eligible` may admit that exact observation while general delivery stays **paused** and ordinary messages stay held. This is not arrival or a future guarantee. If the permission is blocked/unavailable, ask the owner to inspect/resume the observed parent scope using the steps below. Arming alone never opens it; new agents start closed, even after an earlier workspace resume. Explicit owner pause always overrides the requested pair.
 3. **End your own turn.** When the child settles, the notice is delivered to you as
    a new message, which starts your next turn. It is delivered only while **you** are
    idle: if you are busy at that moment (including a tool call that sleeps or polls),
@@ -53,7 +53,7 @@ You do not need commit-message prefixes, marker files or a polling loop:
 
 ### Owner-controlled delivery resume
 
-An armed result with `delivery_gate.state:"paused"` says **finish notice armed but delivery is paused** and supplies a read-only scope-inspection `next.argv`. It does not automatically resume, add a grant or replay setup. With the observed parent `r1` (replace it with the actual protected parent id), the owner first reads:
+An armed result with `delivery_gate.state:"paused"` and no effective typed-pair permission says **finish notice armed but delivery is paused** and supplies a read-only scope-inspection `next.argv`. It does not automatically resume, add a grant or replay setup. With the observed parent `r1` (replace it with the actual protected parent id), the owner first reads:
 
 ```sh
 vqro run coordination.inbox.window '{}'
