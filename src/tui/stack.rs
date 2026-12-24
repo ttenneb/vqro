@@ -1932,6 +1932,53 @@ impl App {
         )
     }
 
+    /// Explain a refused context using measured local omissions; never change admission or reveal targets.
+    pub(super) fn panel_context_notice(&self, key: &str) -> &'static str {
+        fn collect(value: &Arc<Value>, state: &panel::State, hits: &panel::Hits, flags: &mut (bool, bool, bool)) {
+            let fallback;
+            let rows = if let Some(prepared) = &state.prepared { &prepared.rows } else {
+                fallback = panel::rows(value, state); &fallback
+            };
+            let active = if state.detail_focus { None } else {
+                state.editing.as_deref().or_else(|| rows.get(state.sel)
+                    .filter(|row| panel::kind(&row.item) == "composer").map(|row| row.id.as_str()))
+            };
+            for row in rows.iter() {
+                if hits.local_history_omissions.contains(&row.id) { continue; }
+                let required = row.item["essential"] == true
+                    || matches!(row.item["style"].as_str(), Some("warn" | "error"))
+                    || panel::kind(&row.item) == "composer" && active == Some(row.id.as_str());
+                if !required { continue; }
+                match hits.context_omissions.get(&row.id) {
+                    Some(panel::ContextOmission::Above) => flags.0 = true,
+                    Some(panel::ContextOmission::Below) => flags.1 = true,
+                    Some(panel::ContextOmission::TooSmall) => flags.2 = true,
+                    None => {},
+                }
+            }
+            if state.detail_focus {
+                if let (Some((_, detail)), Some(state), Some(hits)) =
+                    (panel::selected_detail(value, state), state.detail.as_deref(), hits.detail.as_deref()) {
+                    collect(&Arc::new(detail), state, hits, flags);
+                }
+            }
+        }
+        if self.view_kind(key) != "panel" { return panel::PANE_TOO_SMALL; }
+        let Some(hits) = self.hit.panels.get(key) else { return panel::CONTEXT_REPAINT };
+        if !hits.input_current || hits.revision != self.panel_revision_for(key) { return panel::CONTEXT_REPAINT; }
+        if hits.area.width < 6 || hits.area.height == 0 { return panel::PANE_TOO_SMALL; }
+        let state = self.pstate.get(key).cloned().unwrap_or_default();
+        let mut flags = (false, false, false);
+        collect(&self.panel_value(key), &state, hits, &mut flags);
+        match flags {
+            (_, _, true) => panel::PANE_TOO_SMALL,
+            (true, true, _) => panel::CONTEXT_OUTSIDE,
+            (true, false, _) => panel::CONTEXT_ABOVE,
+            (false, true, _) => panel::CONTEXT_BELOW,
+            _ => panel::CONTEXT_HIDDEN,
+        }
+    }
+
     pub(super) fn record_stack_safety(&mut self, key: &str, viewport: &Viewport) {
         use crate::ui_model::stack::{
             clipped_input_decision, context_fits, InputDecision, Rect as ContextRect,
@@ -2124,6 +2171,7 @@ impl App {
             return false;
         }
         if v.safe {
+            if panel::is_context_notice(&self.message) { self.message.clear(); }
             return true;
         }
         if v.fits {
@@ -2132,7 +2180,7 @@ impl App {
                 "Input paused — reveal focused child; key consumed, press again after repaint"
                     .into();
         } else {
-            self.message = panel::PANE_TOO_SMALL.into();
+            self.message = self.panel_context_notice(key).into();
         }
         false
     }

@@ -43,6 +43,7 @@ class ComposerHelp(unittest.TestCase):
         self.assertEqual(help_row['text'], HELP)
         self.assertEqual(help_row['type'], 'text')
         self.assertEqual(help_row['style'], 'dim')
+        self.assertTrue(help_row['wrap'])
         for key in ('command', 'args', 'input', 'options', 'actions'):
             self.assertNotIn(key, help_row)
         self.assertEqual(sum(row.get('text') == HELP for row in rows), 1)
@@ -54,7 +55,7 @@ class ComposerHelp(unittest.TestCase):
         rows = self.agents.gear_panel(self.resource)['items']
         self.assertFalse(any(row.get('command') == 'agents.config' for row in rows))
         section = next(i for i, row in enumerate(rows) if row.get('text') == 'Agent')
-        self.assertEqual(rows[section + 1], {'type': 'text', 'style': 'dim', 'text': HELP})
+        self.assertEqual(rows[section + 1], {'type': 'text', 'style': 'dim', 'wrap': True, 'text': HELP})
 
     def test_auto_help_explains_native_queue_and_steer_without_changing_the_placeholder(self):
         rows = self.agents.gear_panel(self.resource)['items']

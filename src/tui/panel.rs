@@ -33,6 +33,7 @@ use super::clip_buffer::Buffer;
 use ratatui::buffer::Buffer as NativeBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 use serde_json::Value;
 
 use super::icons::{self, Icons, truncate};
@@ -68,6 +69,14 @@ pub fn selected_detail(v: &Arc<Value>, st: &State) -> Option<(String, Value)> {
 }
 
 pub(super) const PANE_TOO_SMALL: &str = "Pane too small — zoom to use";
+pub(super) const CONTEXT_ABOVE: &str = "Required context above — scroll up or Zoom";
+pub(super) const CONTEXT_BELOW: &str = "Required context below — scroll down or Zoom";
+pub(super) const CONTEXT_OUTSIDE: &str = "Required context above/below — scroll or Zoom";
+pub(super) const CONTEXT_HIDDEN: &str = "Required context hidden — reveal or Zoom";
+pub(super) const CONTEXT_REPAINT: &str = "Required context stale — wait for repaint";
+pub(super) fn is_context_notice(message: &str) -> bool {
+    matches!(message, PANE_TOO_SMALL | CONTEXT_ABOVE | CONTEXT_BELOW | CONTEXT_OUTSIDE | CONTEXT_HIDDEN | CONTEXT_REPAINT)
+}
 pub(super) const SIZE_DETAILS_VIEW: &str = "@size-details";
 pub(super) fn status_control(items: &[Value], width: usize, narrow: bool, icons: &Icons) -> Option<Value> {
     let mut item=items.first()?.clone();let original=item.clone();
@@ -93,6 +102,9 @@ pub(super) fn title_recovery(value: &Value) -> Value {
     }
     let mut value=value.clone();walk(&mut value);value
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextOmission { Above, Below, TooSmall }
 
 #[derive(Default)]
 pub struct Hits {
@@ -140,6 +152,9 @@ pub struct Hits {
     pub surfaces: Vec<(Rect,usize,bool)>,
     /// Ordinary history omitted by this panel's own scroll, before ancestor clipping.
     pub local_history_omissions: HashSet<String>,
+    /// Required rows omitted by this panel's measured local scroll, before ancestor clipping.
+    /// Diagnostic evidence only: this never grants input or removes a required surface.
+    pub context_omissions: HashMap<String, ContextOmission>,
     /// Copyable text from the same rendered cells, excluding panel chrome.
     pub text: super::panel_selection::Text,
 }
@@ -222,6 +237,67 @@ pub(super) fn passive_text(item: &Value) -> bool {
 
 pub(super) use crate::ui_model::panel_body::wrap_text;
 
+/// Width of one bracketed title action, including its leading separator.
+fn title_action_width(action: &Value) -> u32 {
+    u32::from(icons::width(action["text"].as_str().unwrap_or(""))) + 3
+}
+
+/// Keep a fitting prefix and make the remaining original actions reachable through one local menu.
+/// Optional status controls fall back inline when dropped; they are never replaced by a bare ellipsis.
+pub(super) fn fit_title_actions(actions: &[Value], budget: u16) -> Vec<Value> {
+    let budget = u32::from(budget);
+    if actions.iter().map(title_action_width).sum::<u32>() <= budget { return actions.to_vec(); }
+    if budget < 4 { return Vec::new(); }
+    let mut used = 0;
+    let mut kept = Vec::new();
+    for action in actions {
+        let width = title_action_width(action);
+        if used + width + 4 > budget { break; }
+        kept.push(action.clone());
+        used += width;
+    }
+    let dropped: Vec<Value> = actions[kept.len()..].iter()
+        .filter(|action| !action["_status_glyph"].is_string()).cloned().collect();
+    if !dropped.is_empty() {
+        kept.push(serde_json::json!({"text":"…","style":"control","_tui_title_overflow":dropped}));
+    }
+    kept
+}
+
+pub(super) struct TitleControls {
+    pub spans: Vec<Span<'static>>,
+    pub spots: Vec<(u16, u16, Value)>,
+    pub width: u16,
+}
+
+/// Shared pane/popup paint and hit offsets. Input/menus remain the original action declarations.
+pub(super) fn title_controls(actions: &[Value], status: &str, status_style: Option<&str>, zoom_hint: bool, pal: &Palette) -> TitleControls {
+    let mut out = TitleControls { spans: Vec::new(), spots: Vec::new(), width: 0 };
+    for action in actions {
+        let label = format!("[{}]", action["text"].as_str().unwrap_or(""));
+        let width = icons::width(&label);
+        out.spans.push(Span::raw(" "));
+        out.spots.push((out.width.saturating_add(1), width, action.clone()));
+        let style = pal.style(Some(action["style"].as_str().unwrap_or("accent")));
+        if let Some(glyph) = action["_status_glyph"].as_str() {
+            out.spans.push(Span::styled("[", style));
+            out.spans.push(Span::styled(glyph.to_string(), pal.style(action["_status_style"].as_str())));
+            out.spans.push(Span::styled(label[1 + glyph.len()..].to_string(), style));
+        } else { out.spans.push(Span::styled(label, style)); }
+        out.width = out.width.saturating_add(width).saturating_add(1);
+        if zoom_hint && action["text"] == "Unzoom" {
+            out.spans.push(Span::styled(" Esc back", pal.style(Some("dim"))));
+            out.width = out.width.saturating_add(9);
+        }
+    }
+    if !status.is_empty() {
+        out.spans.push(Span::styled(format!(" {status}"), pal.style(status_style)));
+        out.width = out.width.saturating_add(icons::width(status)).saturating_add(1);
+    }
+    if !out.spans.is_empty() { out.spans.push(Span::raw(" ")); out.width = out.width.saturating_add(1); }
+    out
+}
+
 /// A chip's label: its `short` one when the row is narrow (`short`), else its text, with the icon.
 fn chip_label(c: &Value, icons: &Icons, short: bool) -> String {
     let text = if short { c["short"].as_str().or(c["text"].as_str()) } else { c["text"].as_str() };
@@ -237,6 +313,7 @@ fn chip_label(c: &Value, icons: &Icons, short: bool) -> String {
 /// those with a `short` label use it. Chips with `align: "right"` sit at the right end of the line when everything
 /// fits on one; otherwise all chips wrap in order.
 fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, bool)> {
+    if width == 0 { return Vec::new(); }
     let chips: Vec<&Value> = item["chips"].as_array().into_iter().flatten().collect();
     let widths = |short: bool| chips.iter().map(|c| icons::width(&chip_label(c, icons, short)).min(width.max(1))).collect::<Vec<u16>>();
     let line = |ws: &[u16]| ws.iter().fold(0u32, |n,w| n.saturating_add(u32::from(*w)).saturating_add(1)).saturating_sub(1);
@@ -295,6 +372,13 @@ fn current_gutter(item: &Value) -> u16 {
     if item["current_when"]["layout"].is_string() || item["current_when"]["layouts"].is_array() { 2 } else { 0 }
 }
 
+/// A chip's leading pad accounts for one tree-indent cell, so its visible label aligns with sibling
+/// text. Root controls keep their ordinary pad. Height, paint and copy use the same remaining width.
+fn chip_content(r: &Flat, width: u16) -> (u16, u16) {
+    let indent = r.depth.saturating_mul(2).saturating_sub(1).min(usize::from(width)) as u16;
+    (indent, width.saturating_sub(indent))
+}
+
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     let width = width.saturating_sub(current_gutter(&r.item));
     let painted;
@@ -309,6 +393,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     if kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) {
         return body_len(r, text_layout(r, width).width).clamp(1, u16::MAX as usize) as u16;
     }
+    let width = if kind(&r.item) == "chips" { chip_content(r, width).1 } else { width };
     lines(&r.item, width, icons)
 }
 
@@ -446,6 +531,7 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
                 st.composers.entry(row.id.clone()).or_insert_with(||crate::ui_model::composer::Composer::new(&row.item));
                 hits.row_ids.insert(index,row.id.clone());
                 hits.surfaces.push((rect,index,false));
+                hits.context_omissions.insert(row.id.clone(), ContextOmission::TooSmall);
                 draw_compact_composer(buf,rect,&row.item,index,&mut hits,pal,composer_of(st,&row,focused));
                 return hits;
             }
@@ -772,6 +858,22 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     let(mut line,mut used,mut remaining)=(0u32,0u32,tail.map(|(_,n)|n).unwrap_or(u32::MAX));let mut plan=Vec::new();
     for(j,_)in list.iter().enumerate(){let h=heights[j];if line.saturating_add(h)<=top{line=line.saturating_add(h);continue;}let skip=top.saturating_sub(line);line=line.saturating_add(h);if used>=u32::from(body.height){break;}let mut take=(h-skip).min(u32::from(body.height)-used);if budgeted[j]{take=take.min(remaining);remaining-=take;}if take>0{plan.push((j,skip,take));used+=take;}}
     let painted_anchor = plan.first().map(|(index, skip, _)| (list[*index].id.clone(), *skip));
+    let mut offset = 0u32;
+    let painted: HashMap<usize, (u32, u32)> = plan.iter().map(|(index, skip, take)| (*index, (*skip, *take))).collect();
+    for (index, row) in list.iter().enumerate() {
+        let height = heights[index];
+        if necessary_context(&row.item) {
+            let omission = match painted.get(&index) {
+                Some((skip, take)) if *skip == 0 && *take >= height => None,
+                _ if height > u32::from(body.height) => Some(ContextOmission::TooSmall),
+                Some((skip, _)) if *skip > 0 => Some(ContextOmission::Above),
+                None if offset.saturating_add(height) <= top => Some(ContextOmission::Above),
+                _ => Some(ContextOmission::Below),
+            };
+            if let Some(omission) = omission { hits.context_omissions.insert(row.id.clone(), omission); }
+        }
+        offset = offset.saturating_add(height);
+    }
     let mut y=if tail.is_some()&&v["follow"]==true&&!st.manual_scroll&&top==total.saturating_sub(scroll_height){body.bottom().saturating_sub(used as u16)}else{body.y};
     for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&!st.current_hidden&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y=y.saturating_add(take.min(u16::MAX as u32) as u16);}
 
@@ -1420,6 +1522,10 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     }
 }
 
+fn necessary_context(item: &Value) -> bool {
+    item["essential"] == true || matches!(item["style"].as_str(), Some("warn" | "error")) || kind(item) == "composer"
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     hits.row_ids.insert(i,r.id.clone());
@@ -1430,10 +1536,11 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
         &painted
     } else { r };
     let text = text_layout(r, row.width);
-    let necessary=r.item["essential"]==true||matches!(r.item["style"].as_str(),Some("warn"|"error"))||kind(&r.item)=="composer";
-    if necessary {
+    if necessary_context(&r.item) {
         let expected=if kind(&r.item)=="composer" {composer_surface_height(&r.item,comp.map(|(c,_)|c),row.width)}else if kind(&r.item)=="message"||fold(&r.item).is_some(){block_height(r,row.width,open)}else{lines(&r.item,row.width,icons)};
-        hits.surfaces.push((Rect{height:expected,..row},i,skip==0&&row.height>=expected&&r.item["_tui_tiny"]!=true));
+        let complete = skip == 0 && row.height >= expected && r.item["_tui_tiny"] != true;
+        hits.surfaces.push((Rect{height:expected,..row}, i, complete));
+        if !complete { hits.context_omissions.entry(r.id.clone()).or_insert(ContextOmission::TooSmall); }
     }
     // Multi-line text selection is a full-width card, including blank lines, indent and marker columns.
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.
@@ -1471,9 +1578,9 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
     } else { None };
     let drawn = if kind == "text" && (item["format"] == "markdown" || item["wrap"] == true) {
         body_lines(r, text.width).len().min(u16::MAX as usize) as u16
-    } else { lines(item, row.width, icons) };
+    } else { lines(item, if kind == "chips" { chip_content(r, row.width).1 } else { row.width }, icons) };
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
-        let prefix = if kind == "text" { text.indent + text.marker } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
+        let prefix = if kind == "chips" { chip_content(r, row.width).0.saturating_add(1).min(row.width) } else if kind == "text" { text.indent + text.marker } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
         let x = row.x.saturating_add(prefix).min(row.right());
         let right = hits.actions.iter().map(|(r, _, _)| r).chain(hits.action_overflows.iter().map(|(r, _)| r))
             .filter(|r| r.y == row.y + dy).map(|r| r.x.saturating_sub(1)).min().unwrap_or(row.right());
@@ -1524,7 +1631,8 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
     match kind(item) {
         "chips" => {
             let chips = item["chips"].as_array().cloned().unwrap_or_default();
-            for (ci, ((dx, dy, cw, short), c)) in chip_layout(item, row.width, icons).into_iter().zip(chips.iter()).enumerate() {
+            let (indent, width) = chip_content(r, row.width);
+            for (ci, ((dx, dy, cw, short), c)) in chip_layout(item, width, icons).into_iter().zip(chips.iter()).enumerate() {
                 if dy<skip {continue;}
                 let dy=dy-skip;
                 if dy >= row.height {break;}
@@ -1535,7 +1643,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 };
                 let style = if let Some(n) = c["style"].as_str() { style.patch(pal.style(Some(n))) } else { style };
                 let style = if c["disabled"]==true {style.patch(pal.style(Some("dim")))}else if selected && ci == chip { style.add_modifier(Modifier::REVERSED | Modifier::BOLD) } else { style };
-                let rect = Rect { x: row.x + dx, y: y + dy, width: cw, height: 1 };
+                let rect = Rect { x: row.x + indent + dx, y: y + dy, width: cw, height: 1 };
                 buf.set_string(rect.x, rect.y, truncate(&chip_label(c, icons, short), cw as usize), style);
                 hits.chips.push((rect, i, ci));
             }
@@ -1770,6 +1878,157 @@ mod tests {
     }
     use ratatui::style::Color;
     use serde_json::json;
+
+    #[test]
+    fn required_local_omissions_distinguish_above_below_and_real_size_at_80_and_40() {
+        for width in [80u16, 40] {
+            for (position, top, expected) in [(0, 8, ContextOmission::Above), (29, 0, ContextOmission::Below), (0, 0, ContextOmission::TooSmall)] {
+                let mut items: Vec<Value> = (0..30).map(|index| json!({"id":format!("row-{index}"),"type":"text","text":"History"})).collect();
+                items[position] = json!({"id":"required","type":"text","essential":true,"wrap":true,
+                    "text":if expected == ContextOmission::TooSmall { "Required line\n".repeat(40) } else { "Required row".into() }});
+                let value = Arc::new(json!({"follow":true,"list_footer":false,"items":items}));
+                let mut state = State { manual_scroll:true, top, ..Default::default() };
+                let area = Rect::new(1, 1, width - 2, 8);
+                let mut buf = Buffer::empty(area);
+                let mut hits = render(&mut buf, area, &value, &mut state, true, &Palette::default(), &Icons::default(), None);
+                assert_eq!(hits.context_omissions.get("required"), Some(&expected));
+                // This evidence belongs to local scrolling before ancestor clipping. Clipping cannot recategorise it.
+                hits.clip_translate(Rect { height:4, ..area }, 0, 0);
+                assert_eq!(hits.context_omissions.get("required"), Some(&expected));
+            }
+        }
+    }
+
+    #[test]
+    fn title_action_overflow_retains_exact_declarations_without_lifting_dropped_status() {
+        let actions = vec![
+            json!({"text":"Clear failed and unconfirmed…","command":"example.clear","args":{"resource":"r2"},"input":"Confirm"}),
+            json!({"text":"Settings","menu":[{"label":"Inspect","command":"example.inspect"}]}),
+        ];
+        assert_eq!(fit_title_actions(&actions, 70), actions);
+        let narrow = fit_title_actions(&actions, 27);
+        assert_eq!(narrow.len(), 1);
+        assert_eq!(narrow[0]["text"], "…");
+        assert_eq!(narrow[0]["_tui_title_overflow"], serde_json::json!(actions.clone()));
+        let status = json!({"text":"! Entire condition","_status_glyph":"!","command":"client.panel","args":{"action":"status"}});
+        assert!(fit_title_actions(&[status.clone()], 4).is_empty(), "unfitting optional status stays inline");
+        let with_status = vec![actions[0].clone(), status];
+        let narrow = fit_title_actions(&with_status, 4);
+        assert_eq!(narrow[0]["_tui_title_overflow"], serde_json::json!([actions[0].clone()]));
+    }
+
+    #[test]
+    fn title_action_controls_have_no_invisible_or_out_of_budget_targets() {
+        let actions = vec![json!({"text":"x".repeat(65536),"command":"example.inspect"})];
+        for budget in 0..=80 {
+            let kept = fit_title_actions(&actions, budget);
+            let controls = title_controls(&kept, "", None, false, &Palette::default());
+            assert!(u32::from(controls.width) <= u32::from(budget) + 1);
+            assert!(controls.spots.iter().all(|(x, width, _)| *width > 0 && u32::from(*x) + u32::from(*width) <= u32::from(controls.width)));
+            if budget < 4 { assert!(controls.spots.is_empty()); }
+        }
+    }
+
+    fn nested_pager(gutter: bool, short: bool) -> Arc<Value> {
+        let current = if gutter { json!({"layout":"main"}) } else { Value::Null };
+        let mut chips = vec![
+            json!({"text":"‹ Prev","short":"‹","command":"example.prev"}),
+            json!({"text":"· 1–2 of 5 items ·","short":"1–2/5","style":"dim"}),
+            json!({"text":"Next ›","short":"›","command":"example.next"}),
+        ];
+        if !short { for chip in &mut chips { chip.as_object_mut().unwrap().remove("short"); } }
+        Arc::new(json!({"list_footer":false,"items":[{"id":"queue","type":"text","text":"Queue",
+            "expanded":true,"children":[
+                {"id":"entry","type":"text","text":"first item","current_when":current.clone()},
+                {"id":"pager","type":"chips","current_when":current,"chips":chips}
+            ]}]}))
+    }
+
+    #[test]
+    fn declared_short_pager_stays_one_aligned_row_at_80_and_40() {
+        for screen_width in [80u16, 40] {
+            for gutter in [false, true] {
+                let value = nested_pager(gutter, true);
+                let mut state = State::default();
+                let flat = super::rows(&value, &state);
+                let pager = flat.iter().position(|row| row.id == "pager").unwrap();
+                let entry = flat.iter().position(|row| row.id == "entry").unwrap();
+                assert_eq!(flat[pager].depth, 1, "this fixture must exercise a genuinely indented child");
+                let area = Rect::new(1, 1, screen_width - 2, 8);
+                let icons = Icons::default();
+                assert_eq!(row_lines(&flat[pager], &state, area.width, &icons), 1);
+                let mut buf = Buffer::empty(area);
+                let hits = render(&mut buf, area, &value, &mut state, true, &Palette::default(), &icons, None);
+                let controls: Vec<_> = hits.chips.iter().filter(|(_, row, _)| *row == pager).cloned().collect();
+                assert_eq!(controls.len(), 3);
+                let y = controls[0].0.y;
+                for (index, (rect, _, chip)) in controls.iter().enumerate() {
+                    assert_eq!(*chip, index, "retain exact published chip routing");
+                    assert_eq!(rect.y, y, "pager must not split onto another row");
+                    assert!(rect.width > 0 && rect.x >= area.x && rect.right() <= area.right());
+                }
+                let entry_y = hits.rows.iter().find(|(_, row)| *row == entry).unwrap().0.y;
+                let first_x = (area.x..area.right()).find(|x| buf[(*x, entry_y)].symbol() == "f").unwrap();
+                assert_eq!(controls[0].0.x + 1, first_x, "visible chip label must align with sibling row text");
+                assert_eq!(buf[(first_x, y)].symbol(), "‹");
+                let line: String = (area.x..area.right()).map(|x| buf[(x, y)].symbol()).collect();
+                assert!(line.contains(if screen_width == 40 { "1–2/5" } else { "1–2 of 5 items" }), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_nested_chips_still_wrap_using_the_same_indented_width() {
+        let value = nested_pager(false, false);
+        let state = State::default();
+        let flat = super::rows(&value, &state);
+        let pager = flat.iter().find(|row| row.id == "pager").unwrap();
+        let icons = Icons::default();
+        assert_eq!(pager.depth, 1, "header children intentionally do not indent");
+        let (_, width) = chip_content(pager, 38);
+        let layout = chip_layout(&pager.item, width, &icons);
+        assert!(layout.iter().any(|(_, y, _, _)| *y > 0));
+        assert_eq!(row_lines(pager, &state, 38, &icons), layout.iter().map(|(_, y, _, _)| y + 1).max().unwrap());
+        assert!(layout.iter().all(|(_, _, _, short)| !short));
+    }
+
+    #[test]
+    fn chips_have_no_hits_when_indentation_consumes_the_available_width() {
+        let value = nested_pager(false, true);
+        let state = State::default();
+        let flat = super::rows(&value, &state);
+        let pager = flat.iter().find(|row| row.id == "pager").unwrap();
+        let icons = Icons::default();
+        assert_eq!(pager.depth, 1, "the indent must actually consume the test budget");
+        for width in 0..=1 {
+            let (indent, available) = chip_content(pager, width);
+            assert_eq!(indent, width);
+            assert_eq!(available, 0);
+            assert!(chip_layout(&pager.item, available, &icons).is_empty());
+        }
+    }
+
+    #[test]
+    fn header_children_keep_zero_depth_full_label_fit_and_ordinary_root_padding() {
+        let mut value = (*nested_pager(false, true)).clone();
+        value["items"][0]["type"] = json!("header");
+        let value = Arc::new(value);
+        let mut state = State::default();
+        let flat = super::rows(&value, &state);
+        let pager = flat.iter().position(|row| row.id == "pager").unwrap();
+        assert_eq!(flat[pager].depth, 0);
+        let area = Rect::new(1, 1, 38, 8);
+        let icons = Icons::default();
+        assert_eq!(chip_content(&flat[pager], area.width), (0, area.width));
+        let layout = chip_layout(&flat[pager].item, area.width, &icons);
+        assert!(layout.iter().all(|(_, y, _, short)| *y == 0 && !short), "the 38-cell full labels fit exactly at root");
+        let mut buf = Buffer::empty(area);
+        let hits = render(&mut buf, area, &value, &mut state, true, &Palette::default(), &icons, None);
+        let first = hits.chips.iter().find(|(_, row, chip)| *row == pager && *chip == 0).unwrap().0;
+        assert_eq!(first.x, area.x, "root control boundary keeps its ordinary alignment");
+        assert_eq!(buf[(first.x, first.y)].symbol(), " ");
+        assert_eq!(buf[(first.x + 1, first.y)].symbol(), "‹");
+    }
 
     fn long_conversation() -> Arc<Value> {
         let paragraph = "A synthetic reply with **bold**, *emphasis*, `code`, and a [link](https://example.org). ".repeat(40);

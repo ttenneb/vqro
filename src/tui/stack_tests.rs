@@ -216,6 +216,55 @@ async fn stack_status_composer_typing_keeps_optional_pinned_siblings() {
 }
 
 #[tokio::test]
+async fn offscreen_required_context_reports_direction_without_allowing_or_replaying_input() {
+    for width in [80u16, 40] {
+        for (position, top, expected) in [(0, 8, panel::CONTEXT_ABOVE), (29, 0, panel::CONTEXT_BELOW), (0, 0, panel::PANE_TOO_SMALL)] {
+            let mut app = setup();
+            app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","title":"Helpers",
+                "tabs":[{"id":"a","title":"Agent","size":{"cells":20},"node":{"view":"p"}}]}));
+            let mut items: Vec<Value> = (0..30).map(|index| json!({"id":format!("row-{index}"),"type":"text","text":"History"})).collect();
+            items[position] = json!({"id":"required","type":"text","essential":true,"wrap":true,
+                "text":if expected == panel::PANE_TOO_SMALL { "Required line\n".repeat(80) } else { "Required row".into() }});
+            items.push(json!({"id":"draft","type":"composer","text":"Message","essential":true,"pin":"bottom",
+                "autofocus":true,"prefill":"keep","command":"fixture.send","send_button":false}));
+            app.ws.entries.insert("view/p".into(), json!({"kind":"panel","follow":true,"list_footer":false,"items":items}));
+            paint(&mut app, width, 46);
+            let key = app.leaves[0].clone();
+            {
+                let state = app.pstate.get_mut(&key).unwrap();
+                state.manual_scroll = true;
+                state.top = top;
+            }
+            paint(&mut app, width, 46);
+            assert!(!app.panel_context_visible(&key));
+            assert!(!app.hit.viewports[&key].safe, "diagnostics must not weaken the existing admission decision");
+            app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+            assert_eq!(app.message, expected);
+            assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "keep");
+            assert!(app.command_submissions.is_empty());
+            let frame = paint(&mut app, width, 46);
+            let footer = line(&frame, 45);
+            assert!(footer.contains(if expected == panel::CONTEXT_ABOVE { "above" } else if expected == panel::CONTEXT_BELOW { "below" } else { "too small" }), "{footer}");
+            app.hit.panels.get_mut(&key).unwrap().invalidate_input();
+            assert_eq!(app.panel_context_notice(&key), panel::CONTEXT_REPAINT);
+            if expected != panel::PANE_TOO_SMALL {
+                let state = app.pstate.get_mut(&key).unwrap();
+                state.manual_scroll = true;
+                state.top = if position == 0 { 0 } else { usize::MAX };
+                paint(&mut app, width, 46);
+                assert!(app.panel_context_visible(&key));
+                assert!(app.hit.viewports[&key].safe);
+                assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "keep", "reveal must not replay the refused key");
+                app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+                assert_eq!(app.pstate[&key].composers["draft"].editor.string().matches('x').count(), 1);
+                assert!(!panel::is_context_notice(&app.message));
+                assert!(app.command_submissions.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn stack_status_context_never_bypasses_required_surfaces() {
     for width in [80, 40] { for (status, essential, height) in [(false, false, 28), (true, true, 28), (true, false, 4)] {
         let mut app = setup();

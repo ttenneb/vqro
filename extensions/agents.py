@@ -1445,7 +1445,7 @@ class Agents:
         axes = {kind: VIEW_AXES.get(kind, agent_transcript.MODES) for kind in agent_transcript.KINDS}
         return [
             *presentation_rows(view, axes, 'agents.view', {'resource': rid}),
-            row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
+            row("Senders: All" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
                 [{"label": ("hidden: " if key in hidden else "shown: ") + name, "value": key} for key, name in seen.items()]
                 or [{"label": "no senders yet", "value": ""}]),
             dict(row("Summary…", "summary",
@@ -1480,7 +1480,7 @@ class Agents:
             items.append({"text": "Agent settings…", "command": "agents.config", "args": {"resource": rid}})
         elif agent_session.reported(r):
             items.append(agent_session.settings_row(r))
-        items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
+        items.append({"type": "text", "style": "dim", "wrap": True, "text": COMPOSER_COMMAND_HELP})
         auto_help = {"id": "auto-help", "type": "text", "style": "dim", "wrap": True,
                      "text": COMPOSER_AUTO_HELP, "expanded": False,
                      "children": [{"text": "Technical details", "expanded": False, "children": auto_words()['technical']}]}

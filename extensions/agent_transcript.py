@@ -993,9 +993,9 @@ class TablePager:
         count = f"{start + 1}–{end + 1} of {total} {label}"
         before, after = action("prev", "‹ Prev"), action("next", "Next ›")
         return {"id": "pager:" + key, "type": "chips", "text": count,
-                "chips": [before if prev else {"text": "‹ Prev", "style": "dim"},
-                          {"text": "· " + count + " ·", "style": "dim"},
-                          after if next_ else {"text": "Next ›", "style": "dim"}],
+                "chips": [dict(before if prev else {"text": "‹ Prev", "style": "dim"}, short="‹"),
+                          {"text": "· " + count + " ·", "short": f"{start + 1}–{end + 1}/{total}", "style": "dim"},
+                          dict(after if next_ else {"text": "Next ›", "style": "dim"}, short="›")],
                 "menu": ([{"label": "Previous page", **before}] if prev else []) +
                         ([{"label": "Next page", **after}, {"label": "Latest page", **action("latest", "Latest")}] if next_ else [])}
 

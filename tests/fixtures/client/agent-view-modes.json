@@ -8001,15 +8001,18 @@
                       "resource": "r2",
                       "group": "g:0",
                       "direction": "prev"
-                    }
+                    },
+                    "short": "‹"
                   },
                   {
                     "text": "· 14–24 of 24 tools ·",
-                    "style": "dim"
+                    "style": "dim",
+                    "short": "14–24/24"
                   },
                   {
                     "text": "Next ›",
-                    "style": "dim"
+                    "style": "dim",
+                    "short": "›"
                   }
                 ],
                 "menu": [

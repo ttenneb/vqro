@@ -199,6 +199,8 @@ struct Item {
     group: Option<String>,
     /// Keep an option declaration intact through menu/inline/cell activation.
     options: Option<Value>,
+    /// Client-local overflow continuation: exact originating pane and captured title action, not an index.
+    title_action: Option<(String, Value)>,
 }
 
 
@@ -208,13 +210,14 @@ impl Item {
         !self.command.is_empty() && self.command == other.command && self.args == other.args
             && self.input == other.input && self.pick == other.pick && self.prefill == other.prefill
             && self.multiline == other.multiline && self.max_bytes == other.max_bytes
-            && self.options == other.options
+            && self.options == other.options && self.title_action == other.title_action
     }
 
     fn from_entry(v: &Value) -> Item {
         Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
             options: v["options"].is_array().then(||v.clone()),
+            title_action: None,
             icon: v["icon"].clone(),
             icon_after: v["icon_after"].as_bool().unwrap_or(false),
             command: v["command"].as_str().unwrap_or("").to_string(),
@@ -1583,7 +1586,7 @@ impl App {
                     (s.detail_focus && s.detail.as_deref().is_some_and(|detail|detail.editing.is_some())));
                 if typing&&!matches!(k.code,KeyCode::Esc|KeyCode::Tab|KeyCode::PageUp|KeyCode::PageDown){
                     if !self.stack_input_allowed(&view){return;}
-                    if self.has_stack_ancestor(&view)&&!self.panel_context_visible(&view){self.message=if self.hit.viewports.get(&view).is_some_and(|v|!v.fits){panel::PANE_TOO_SMALL.into()}else{"Input paused — Zoom this occurrence / resize body; draft retained".into()};return;}
+                    if self.has_stack_ancestor(&view)&&!self.panel_context_visible(&view){self.message=if self.hit.viewports.get(&view).is_some_and(|v|!v.fits){self.panel_context_notice(&view).into()}else{"Input paused — Zoom this occurrence / resize body; draft retained".into()};return;}
                 }
                 let ctx = self.ctx_leaf(self.focus);
                 // Pane- and composer-scoped bindings (D29): keys without the prefix, before the panel's own keys.
@@ -1963,7 +1966,7 @@ impl App {
         if st.current_hidden { self.pstate.insert(key.into(), save(container, st)); return true; }
         if let Some(r) = rows.get(st.sel).filter(|r| panel::kind(&r.item) == "composer") {
             let (item, id) = (r.item.clone(), r.id.clone());
-            if item["_tui_tiny"]==true||(self.has_stack_ancestor(key)&&!self.panel_context_visible(key)){self.message=panel::PANE_TOO_SMALL.into();return true;}
+            if item["_tui_tiny"]==true||(self.has_stack_ancestor(key)&&!self.panel_context_visible(key)){self.message=if item["_tui_tiny"]==true{panel::PANE_TOO_SMALL}else{self.panel_context_notice(key)}.into();return true;}
             let compact=item["_tui_compact"]==true;
             if compact{st.chip=0;}
             let buttons = if compact{Vec::new()}else{crate::ui_model::composer::buttons(&item)};
@@ -2231,7 +2234,7 @@ impl App {
         if self.overlay.is_some() { return false; }
         let Some(view) = self.leaves.get(self.focus).cloned() else { return false };
         if self.stack_title.is_some(){self.message="Paste refused: child title has focus; nothing retained or replayed".into();return true;}
-        if self.view_kind(&view)=="panel" && self.has_stack_ancestor(&view) && (!self.stack_mouse_input_allowed(&view)||!self.panel_context_visible(&view)){self.message=if self.hit.viewports.get(&view).is_some_and(|v|!v.fits){panel::PANE_TOO_SMALL.into()}else{"Paste refused: complete target/input context is not visible; nothing retained or replayed".into()};return true;}
+        if self.view_kind(&view)=="panel" && self.has_stack_ancestor(&view) && (!self.stack_mouse_input_allowed(&view)||!self.panel_context_visible(&view)){self.message=if self.hit.viewports.get(&view).is_some_and(|v|!v.fits){self.panel_context_notice(&view).into()}else{"Paste refused: complete target/input context is not visible; nothing retained or replayed".into()};return true;}
         if let Some(st) = self.pstate.get(&view) {
             if let Some(id) = st.editing.as_deref() {
                 if panel::rows(&self.panel_value(&view),st).iter().any(|row|row.id==id&&row.item["_tui_tiny"]==true) {
@@ -2290,6 +2293,7 @@ impl App {
                     max_bytes: item["max_bytes"].as_u64(),
                     group: None,
                     options: None,
+                    title_action: None,
                 }
             })
             .collect();
@@ -2343,7 +2347,17 @@ impl App {
         let mut ctx = ctx;
         ctx["panel"] = json!(view);
         ctx["panel_view"] = json!(view);
-        if action["menu"].is_array() { self.row_menu(action, ctx, at) } else { self.activate_item(Item::from_entry(action), ctx, at) }
+        if let Some(actions) = action["_tui_title_overflow"].as_array() {
+            let items = actions.iter().map(|action| {
+                let mut item = Item::from_entry(action);
+                item.label = action["text"].as_str().unwrap_or("").to_string();
+                item.title_action = Some((view.to_string(), action.clone()));
+                item
+            }).collect();
+            let mouse = at.is_some();
+            let at = at.or_else(|| self.hit.leaves.get(self.focus).map(|(_, rect, _)| Position { x: rect.x + 2, y: rect.y + 2 })).unwrap_or_default();
+            self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse, title: Some("More actions".into()), description: None });
+        } else if action["menu"].is_array() { self.row_menu(action, ctx, at) } else { self.activate_item(Item::from_entry(action), ctx, at) }
     }
 
     fn row_menu(&mut self, item: &Value, ctx: Value, at: Option<Position>) {
@@ -3096,6 +3110,10 @@ impl App {
 
     /// Run an item: prompt or pick first if it asks to.
     fn activate_item(&mut self, item: Item, ctx: Value, at: Option<Position>) {
+        if let Some((view, action)) = item.title_action.as_ref() {
+            self.title_action(view, action, ctx, at);
+            return;
+        }
         let mut ctx = ctx;
         if let Some(source) = ctx["panel_view"].as_str().and_then(|s| s.strip_prefix("@status:")).map(String::from) {
             ctx["panel"] = json!(source); ctx["panel_view"] = json!(self.real_view(&source));
@@ -3587,6 +3605,13 @@ impl App {
                         return true;
                     }
                     if let Some(Overlay::Popup { view, ctx, .. }) = self.overlay.clone_popup() {
+                        if button == MouseButton::Left {
+                            if let Some((_, _, action)) = self.hit.title_actions.iter()
+                                .find(|(rect, key, _)| key == "@popup" && rect.contains(pos)).cloned() {
+                                self.title_action(&view, &action, ctx, Some(pos));
+                                return true;
+                            }
+                        }
                         self.panel_mouse_press("@popup", &view, pos, button, ctx);
                     }
                     return true;
@@ -4701,7 +4726,7 @@ impl App {
             "panel" => {
                 let v = self.effective_panel(view,self.panel_source(view));
                 let title = v["title"].as_str().unwrap_or(view).to_string();
-                let mut block = if frame_title_visible{Block::bordered().title(format!(" {title} ")).border_style(border)}else{Block::bordered().border_style(border)};
+                let mut block = Block::bordered().border_style(border);
                 // The frame's right end: `title_actions` as small buttons, then `title_right`, a short status (an
                 // agent's state) in `title_right_style`. One right-aligned title, so the buttons' cells are known.
                 let mut actions: Vec<Value> = v["title_actions"].as_array().into_iter().flatten()
@@ -4725,42 +4750,29 @@ impl App {
                 let reserved = unicode_width::UnicodeWidthStr::width(v["title_right"].as_str().unwrap_or("")) + 10
                     + actions.iter().map(|a|unicode_width::UnicodeWidthStr::width(a["text"].as_str().unwrap_or(""))+3).sum::<usize>();
                 if let Some(control)=panel::status_control(&status,(rect.width as usize).saturating_sub(reserved),rect.width<60,icons) {actions.push(control);}
+                let right_status = v["title_right"].as_str().unwrap_or("");
+                let status_width = icons::width(right_status).saturating_add(u16::from(!right_status.is_empty()));
+                let actions = panel::fit_title_actions(&actions, rect.width.saturating_sub(6).saturating_sub(status_width));
                 let hint_width: usize = actions.iter().map(|a| unicode_width::UnicodeWidthStr::width(a["text"].as_str().unwrap_or(""))+3).sum::<usize>()
-                    + unicode_width::UnicodeWidthStr::width(v["title_right"].as_str().unwrap_or("")) + 14;
+                    + usize::from(status_width) + 14;
                 let zoom_hint = zoomed && rect.width as usize > hint_width;
+                let mut run = panel::title_controls(&actions, right_status, v["title_right_style"].as_str(), zoom_hint, pal);
+                if zoom_hint && u32::from(run.width) + 4 >= u32::from(rect.width) {
+                    run = panel::title_controls(&actions, right_status, v["title_right_style"].as_str(), false, pal);
+                }
+                let title_budget = rect.width.saturating_sub(4).saturating_sub(run.width);
                 let mut tiny_title_drawn = false;
-                let mut right: Vec<Span> = Vec::new();
-                let mut spots: Vec<(u16, u16, Value)> = Vec::new();
-                let mut at = 0u16;
-                for a in &actions {
-                    let label = format!("[{}]", a["text"].as_str().unwrap_or(""));
-                    let w = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
-                    right.push(Span::raw(" "));
-                    spots.push((at + 1, w, a.clone()));
-                    let style = pal.style(Some(a["style"].as_str().unwrap_or("accent")));
-                    if let Some(glyph) = a["_status_glyph"].as_str() {
-                        right.push(Span::styled("[", style));
-                        right.push(Span::styled(glyph.to_string(),pal.style(a["_status_style"].as_str())));
-                        right.push(Span::styled(label[1+glyph.len()..].to_string(),style));
-                    } else { right.push(Span::styled(label, style)); }
-                    at += 1 + w;
-                    if zoom_hint && a["text"]=="Unzoom" { right.push(Span::styled(" Esc back",pal.style(Some("dim")))); at+=9; }
-                }
-                if let Some(status) = v["title_right"].as_str().filter(|s| !s.is_empty()) {
-                    let style = v["title_right_style"].as_str().map(|s| pal.style(Some(s))).unwrap_or_else(|| pal.style(None));
-                    right.push(Span::styled(format!(" {status}"), style));
-                    at += 1 + unicode_width::UnicodeWidthStr::width(status) as u16;
-                }
-                if !right.is_empty() && !unframed && frame_title_visible {
-                    right.push(Span::raw(" "));
-                    at += 1;
-                    // Drawn ending one cell before the frame's corner.
-                    let start = (rect.x + rect.width).saturating_sub(1 + at);
-                    if rect.width > at + 4 {
-                        for (dx, w, a) in spots { tiny_title_drawn |= a["args"]["action"] == "size_details"; self.hit.title_actions.push((Rect::new(start + dx, rect.y, w, 1), view.to_string(), a)); }
+                if !run.spans.is_empty() && !unframed && frame_title_visible {
+                    let start = rect.right().saturating_sub(run.width.saturating_add(1));
+                    if u32::from(rect.width) > u32::from(run.width) + 4 {
+                        for (dx, w, a) in run.spots {
+                            tiny_title_drawn |= a["args"]["action"] == "size_details";
+                            self.hit.title_actions.push((Rect::new(start + dx, rect.y, w, 1), view.to_string(), a));
+                        }
                     }
-                    block = block.title(Line::from(right).right_aligned());
+                    block = block.title(Line::from(run.spans).right_aligned());
                 }
+                if frame_title_visible { block = block.title(format!(" {} ", icons::truncate(&title, usize::from(title_budget)))); }
                 if unframed {block=Block::default();}
                 let inner = block.inner(rect);
                 if let Some((_,_,hit_inner))=self.hit.leaves.iter_mut().find(|(id,_,_)|id==view){*hit_inner=inner;}
@@ -4820,12 +4832,14 @@ impl App {
             f.set_cursor_position(cursor);
             return;
         }
-        if self.message==panel::PANE_TOO_SMALL {
+        if panel::is_context_notice(&self.message) {
             // Recovery badge stays reachable; the refusal itself must precede
             // long backend/contributed segments even in a 50-column window.
             spans.truncate(1);
             if self.ws.safe_mode {spans.push(Span::styled(" SAFE MODE ",pal.badge(Some("warn"))));}
-            spans.push(Span::styled(format!(" {}",panel::PANE_TOO_SMALL),pal.style(Some("warn"))));
+            let used = spans.iter().map(|span| icons::width(&span.content)).fold(0u16, u16::saturating_add);
+            let notice = icons::truncate(&format!(" {}", self.message), usize::from(area.width.saturating_sub(used)));
+            spans.push(Span::styled(notice, pal.style(Some("warn"))));
             f.render_widget(Paragraph::new(Line::from(spans)),area);
             return;
         }
@@ -4833,7 +4847,9 @@ impl App {
             && self.ws.backend_notice.is_none() && self.ws.extensions.values().all(|e|e["status"]!="failed") && self.message.is_empty()
             && self.leaves.get(self.focus).and_then(|v|self.hit.viewports.get(v)).is_none_or(|v|v.safe) {
             spans.truncate(1);
-            spans.push(Span::styled(format!("{} menu",self.key_labels(&self.prefix())),pal.style(Some("muted"))));
+            let hint = format!("{} menu", self.key_labels(&self.prefix()));
+            let used = spans.iter().map(|span| icons::width(&span.content)).fold(0u16, u16::saturating_add);
+            spans.push(Span::styled(icons::truncate(&hint, usize::from(area.width.saturating_sub(used))), pal.style(Some("muted"))));
             f.render_widget(Paragraph::new(Line::from(spans)),area); return;
         }
         if self.ws.safe_mode {
@@ -4902,9 +4918,9 @@ impl App {
         if !self.ws.safe_mode && self.ws.backend_notice.is_none() && self.ws.backends_connected.is_empty() {
             spans.push(Span::styled(" No backend connected; prefix ! opens recovery choices.",pal.style(Some("warn"))));
         }
+        let used: u16 = spans.iter().map(|s| icons::width(&s.content)).fold(0u16, u16::saturating_add);
         let mut message = format!(" {}", self.message_label());
         if let Some((before, keys, after)) = &self.key_hint {
-            let used: u16 = spans.iter().map(|s| icons::width(&s.content)).fold(0u16, u16::saturating_add);
             // Only the structured startup hint may compact; real messages retain their meaning.
             if before == "click vqro or press " && after == " for the menu"
                 && self.message == format!("{before}{keys}{after}")
@@ -4913,7 +4929,7 @@ impl App {
                 message = format!("{gap}{} menu", self.key_labels(keys));
             }
         }
-        spans.push(Span::styled(message, pal.style(Some("muted"))));
+        spans.push(Span::styled(icons::truncate(&message, usize::from(area.width.saturating_sub(used))), pal.style(Some("muted"))));
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
@@ -4996,14 +5012,29 @@ impl App {
             cover_panel_spinners(&mut self.hit.panels, rect);
             f.render_widget(Clear, rect);
             let title = v["title"].as_str().unwrap_or(&view).to_string();
-            let block = Block::bordered()
+            let right_status = v["title_right"].as_str().unwrap_or("");
+            let status_width = icons::width(right_status).saturating_add(u16::from(!right_status.is_empty()));
+            let actions: Vec<Value> = v["title_actions"].as_array().into_iter().flatten()
+                .filter(|action| action["text"].as_str().is_some_and(|text| !text.is_empty())
+                    && (action["command"].is_string() || action["menu"].is_array())).cloned().collect();
+            let actions = panel::fit_title_actions(&actions, w.saturating_sub(6).saturating_sub(status_width));
+            let run = panel::title_controls(&actions, right_status, v["title_right_style"].as_str(), false, pal);
+            let title_budget = w.saturating_sub(4).saturating_sub(run.width);
+            let footer = if w < 60 {" Enter select · Esc close "} else if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "} else if panel::page_titles(&v).is_empty() {" ↑↓ move · Enter select · / filter · Esc close "} else {" ↑↓ move · Tab page · Enter select · / filter · Esc close "};
+            let mut block = Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
-                .title(Span::styled(format!(" {title} "), pal.style(Some("heading")).add_modifier(Modifier::BOLD)))
-                .title_bottom(Line::from(Span::styled(
-                    if w < 60 {" Enter select · Esc close "}else if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "}else if panel::page_titles(&v).is_empty() { " ↑↓ move · Enter select · / filter · Esc close " } else { " ↑↓ move · Tab page · Enter select · / filter · Esc close " },
-                    pal.style(Some("dim")),
-                )).right_aligned())
+                .title(Span::styled(format!(" {} ", icons::truncate(&title, usize::from(title_budget))), pal.style(Some("heading")).add_modifier(Modifier::BOLD)))
+                .title_bottom(Line::from(Span::styled(icons::truncate(footer, usize::from(w.saturating_sub(2))), pal.style(Some("dim")))).right_aligned())
                 .border_style(pal.border(true));
+            if !run.spans.is_empty() {
+                let start = rect.right().saturating_sub(run.width.saturating_add(1));
+                if u32::from(w) > u32::from(run.width) + 4 {
+                    for (dx, width, action) in run.spots {
+                        self.hit.title_actions.push((Rect::new(start + dx, rect.y, width, 1), "@popup".into(), action));
+                    }
+                }
+                block = block.title(Line::from(run.spans).right_aligned());
+            }
             let inner = block.inner(rect);
             f.render_widget(block, rect);
             let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
@@ -8050,6 +8081,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn narrow_title_overflow_keeps_original_input_menu_and_context_at_80_and_40() {
+        for width in [80u16, 40] {
+            let (mut app, _) = app();
+            let actions = json!([
+                {"text":"Clear failed and unconfirmed…","command":"example.clear","args":{"resource":"r2","rev":7},"input":"Confirm"},
+                {"text":"Settings","menu":[{"label":"Inspect settings","command":"example.settings","args":{"resource":"r2"}}]}
+            ]);
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel",
+                "title":format!("Long synthetic title {}", "界".repeat(40)),"title_right":"● idle",
+                "title_actions":actions.clone(),"items":[{"text":"Body"}]}}}}));
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 7)).unwrap();
+            let mut left = String::new();
+            terminal.draw(|frame| {
+                app.draw_view(frame, "p", Rect::new(0, 0, width, 7), true, &Palette::default(), &Icons::new(None, false));
+                let start = app.hit.title_actions.iter().map(|(rect, _, _)| rect.x).min().unwrap();
+                left = (0..start).map(|x| frame.buffer_mut()[(x, 0)].symbol().to_string()).collect();
+            }).unwrap();
+            app.hit.leaves = vec![("p".into(), Rect::new(0, 0, width, 7), Rect::new(1, 1, width - 2, 5))];
+            assert!(left.contains('…'), "title must mark clipping, not rely on the overflow button: {left}");
+            let hit = if width == 40 {
+                app.hit.title_actions.iter().find(|(_, _, action)| action["_tui_title_overflow"].is_array()).unwrap().clone()
+            } else {
+                app.hit.title_actions.iter().find(|(_, _, action)| action["command"] == "example.clear").unwrap().clone()
+            };
+            assert!(hit.0.width > 0 && hit.0.right() <= width);
+            app.on_mouse(MouseEvent { kind:MouseEventKind::Down(MouseButton::Left),column:hit.0.x,row:hit.0.y,modifiers:KeyModifiers::NONE });
+            if width == 40 {
+                let (items, ctx) = match &app.overlay {
+                    Some(Overlay::Menu { items, ctx, .. }) => (items.clone(), ctx.clone()),
+                    _ => panic!("overflow opens a menu, never executes an action"),
+                };
+                assert_eq!(items.len(), 2);
+                assert_eq!(ctx["panel"], "p");
+                assert_eq!(items[0].title_action, Some(("p".into(), actions[0].clone())));
+                // A publication may replace the declaration while this menu is open. Do not rebind by index.
+                app.ws.entries.get_mut("view/p").unwrap()["title_actions"][0] = json!({"text":"Other","command":"example.other"});
+                app.activate_item(items[0].clone(), ctx.clone(), None);
+                match &app.overlay {
+                    Some(Overlay::Input { item, ctx, .. }) => {
+                        assert_eq!(item.command, "example.clear");
+                        assert_eq!(item.args, json!({"resource":"r2","rev":7}));
+                        assert_eq!(ctx["panel"], "p");
+                    }
+                    _ => panic!("the original input declaration survives overflow"),
+                }
+                app.overlay = None;
+                app.activate_item(items[1].clone(), ctx, None);
+                match &app.overlay {
+                    Some(Overlay::Menu { items, ctx, .. }) => {
+                        assert_eq!(items[0].command, "example.settings");
+                        assert_eq!(ctx["panel"], "p");
+                    }
+                    _ => panic!("a dropped menu action still opens its own menu"),
+                }
+            } else {
+                assert!(matches!(&app.overlay, Some(Overlay::Input { item, .. }) if item.command == "example.clear"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn popup_title_actions_and_ellipsis_use_the_popup_context_at_80_and_40() {
+        for width in [80u16, 40] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel",
+                "title":"Long popup title ".repeat(12),"title_right":"● idle","title_actions":[{"text":"Clear failed and unconfirmed…",
+                    "command":"example.clear","args":{"resource":"r2"},"input":"Confirm"}],"items":[{"text":"Body"}]}}}}));
+            app.overlay = Some(Overlay::Popup { view:"p".into(),width,ctx:json!({"resource":"r2","layout":"main","path":[4]}) });
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 12)).unwrap();
+            let mut left = String::new();
+            terminal.draw(|frame| {
+                app.draw_popup(frame, Rect::new(0, 0, width, 12), &Palette::default(), &Icons::new(None, false), "p", width);
+                let (rect, _, _) = app.hit.title_actions.iter().find(|(_, key, _)| key == "@popup").unwrap();
+                left = (0..rect.x).map(|x| frame.buffer_mut()[(x, rect.y)].symbol().to_string()).collect();
+            }).unwrap();
+            assert!(left.contains('…'), "popup title must mark clipping: {left}");
+            let (rect, _, _) = app.hit.title_actions.iter().find(|(_, key, _)| key == "@popup").unwrap().clone();
+            app.on_mouse(MouseEvent { kind:MouseEventKind::Down(MouseButton::Left),column:rect.x,row:rect.y,modifiers:KeyModifiers::NONE });
+            if width == 40 {
+                let (item, ctx) = match &app.overlay {
+                    Some(Overlay::Menu { items, ctx, .. }) => (items[0].clone(), ctx.clone()),
+                    _ => panic!("narrow popup exposes its dropped action"),
+                };
+                app.activate_item(item, ctx, None);
+            }
+            match &app.overlay {
+                Some(Overlay::Input { item, ctx, .. }) => {
+                    assert_eq!(item.command, "example.clear");
+                    assert_eq!(ctx["panel_view"], "p");
+                    assert_eq!(ctx["resource"], "r2");
+                    assert_eq!(ctx["layout"], "main");
+                    assert_eq!(ctx["path"], json!([4]));
+                }
+                _ => panic!("popup action preserves its input and originating context"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn title_actions_sit_in_the_frame_and_run_by_click_or_key() {
         let (mut app, _) = app();
         let menu = json!([{"label":"Stop","command":"agents.stop"},{"label":"Bridge terminal","command":"agents.bridge"}]);
@@ -8457,6 +8587,24 @@ mod tests {
         let screen:String=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect();
         assert!(!screen.contains("connecting to herdr…"));
         assert!(screen.contains("herdr is not connected"),"{screen}");
+    }
+
+    #[tokio::test]
+    async fn clipped_status_message_marks_the_cut_without_replacing_its_meaning() {
+        for width in [40u16, 80] {
+            let (mut app, _) = app();
+            app.connected = true;
+            app.owner_unset = false;
+            app.ws.backends_connected.insert("fixture".into());
+            app.message = format!("Status {}", "long message ".repeat(30));
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 1)).unwrap();
+            terminal.draw(|frame| app.draw_status(frame, Rect::new(0, 0, width, 1), &Palette::default(), &Icons::default())).unwrap();
+            let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("vqro ▾") && text.contains("Status"), "recovery badge and original message start remain: {text}");
+            assert!(text.trim_end().ends_with('…'), "cut message must not look complete: {text}");
+            assert!(!text.contains(" menu"), "an actual message must not become startup guidance");
+            assert!(app.hit.badge.right() <= width);
+        }
     }
 
     #[tokio::test]

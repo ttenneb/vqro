@@ -1462,7 +1462,7 @@ class AgentPane(unittest.TestCase):
         self.core.handlers["agents.view"](dict(thinking["args"], value="hide"))
         self.assertEqual(self.core.value("doc/agents/view/r2"), {"thinking": "hide",
                          "values": {"tools": "summary", "thinking": "hide"}})
-        senders = next(c for c in toolbar if c.get("text") == "Senders: all")
+        senders = next(c for c in toolbar if c.get("text") == "Senders: All")
         self.assertIn("principal:p:lead", [o["value"] for o in senders["options"]])
         self.core.handlers["agents.view"](dict(senders["args"], value="principal:p:lead"))
         self.assertEqual(self.core.value("doc/agents/view/r2")["hidden_senders"], ["principal:p:lead"])
@@ -1536,7 +1536,7 @@ class AgentPane(unittest.TestCase):
         self.assertFalse(any(row.get('id') == 'gear' for row in items), 'one shared menu, no per-child settings row')
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
-        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: Hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'].capitalize(), "System: Show", "Senders: all",
+        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: Hide", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'].capitalize(), "System: Show", "Senders: All",
                                                          "Summary…",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Message queue…", "Delivery details",
