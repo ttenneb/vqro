@@ -1,40 +1,81 @@
-"""The OpenTUI failure path stops only this fixture's Bun clients, including a TERM-resistant one."""
+"""Standalone OpenTUI teardown shares group custody and cannot skip later cleanup."""
 import ast
+import contextlib
 import io
 from pathlib import Path
-import signal
-import types
+import subprocess
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
+
+
+def source_tree():
+    return ast.parse((Path(__file__).parent / 'e2e_opentui.py').read_text())
 
 
 class OpenTuiCleanup(unittest.TestCase):
-    def test_private_bun_cleanup_escalates_without_touching_other_clients(self):
-        source = ast.parse((Path(__file__).parent / "e2e_opentui.py").read_text())
-        node = next(n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == "stop_bun_clients")
-        env = {"HOME": "/private/home", "VQRO_SOCKET": "/private/p.sock"}
-        alive, killed, clock = {10, 11, 12}, [], [0.0]
-        def readlink(path):
-            pid = int(path.split("/")[2])
-            if pid not in alive:
-                raise FileNotFoundError
-            return "/bin/bun" if pid != 12 else "/bin/provider"
-        def opened(path, mode):
-            pid = int(path.split("/")[2])
-            values = env if pid != 11 else {"HOME": "/someone/else", "VQRO_SOCKET": "/else.sock"}
-            return io.BytesIO(b"\0".join(f"{k}={v}".encode() for k, v in values.items()))
-        def kill(pid, sig):
-            killed.append((pid, sig))
-            if sig == signal.SIGKILL:
-                alive.remove(pid)
-        namespace = {"BUN": "/bin/bun", "ENV": env, "signal": signal, "open": opened,
-                     "os": types.SimpleNamespace(listdir=lambda _: [str(p) for p in alive], readlink=readlink,
-                                                 path=types.SimpleNamespace(realpath=lambda p: p), kill=kill),
-                     "time": types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))}
-        exec(compile(ast.Module(body=[node], type_ignores=[]), "e2e_opentui.py", "exec"), namespace)
-        namespace["stop_bun_clients"]()
-        self.assertEqual(killed, [(10, signal.SIGTERM), (10, signal.SIGKILL)])
-        self.assertEqual(alive, {11, 12})
-        # The helper is called by finally, not only by the happy path.
+    def test_standalone_delegates_to_the_same_owned_group_helper(self):
+        source = source_tree()
+        node = next(n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == 'stop_bun_clients')
+        stop = Mock()
+        namespace = {'stop_ui_groups': stop}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'e2e_opentui.py', 'exec'), namespace)
+        groups = [{'group': 'owned fixture'}]
+        namespace['stop_bun_clients'](groups)
+        stop.assert_called_once_with(groups)
         final = next(n for n in source.body if isinstance(n, ast.Try)).finalbody
-        self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "stop_bun_clients"
+        self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'stop_bun_clients'
                             for statement in final for n in ast.walk(statement)))
+
+    def test_capture_precedes_tmux_exit_and_stop_precedes_other_teardown(self):
+        events, results = self.run_finally()
+        self.assertEqual(events[:4], ['capture groups', 'tmux stop', 'stop groups', 'serve stop'])
+        self.assertIn('backend stop', events)
+        self.assertTrue(all(results))
+
+    def test_capture_or_survivor_error_stays_failure_but_later_cleanup_runs(self):
+        for stage in ('capture groups', 'stop groups'):
+            with self.subTest(stage=stage):
+                events, results = self.run_finally(failed=stage)
+                self.assertIn('tmux stop', events)
+                self.assertIn('serve stop', events)
+                self.assertIn('serve reap', events)
+                self.assertIn('backend stop', events)
+                self.assertIn('nothing left running', events)
+                self.assertFalse(all(results), 'later emptiness cannot launder a failed group teardown')
+
+    def run_finally(self, failed=None):
+        events, results = [], []
+        groups = [{'group': 'owned fixture'}]
+        def action(name):
+            events.append(name)
+            if name == failed:
+                raise AssertionError('injected ' + name)
+        def capture(bun, env):
+            action('capture groups')
+            self.assertEqual(bun, '/exact/bun')
+            return groups
+        def stop(captured):
+            action('stop groups')
+            self.assertEqual(captured, [] if failed == 'capture groups' else groups)
+        def run(argv, **kwargs):
+            action('tmux stop' if argv[0] == 'private-tmux' else 'backend stop')
+        def check(name, passed, detail=''):
+            events.append(name)
+            results.append(bool(passed))
+        namespace = {'capture_bun_groups': capture, 'BUN': '/exact/bun', 'ENV': {'HOME': '/private/home'},
+                     'HARNESS': ['private-tmux'], 'HC': 'private-hc', 'stop_bun_clients': stop,
+                     'core': SimpleNamespace(terminate=lambda: action('serve stop'),
+                                             wait=lambda timeout: action('serve reap')),
+                     'subprocess': SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
+                     'check': check, 'R': '/private/fixture', 'results': results,
+                     'os': SimpleNamespace(listdir=lambda _: [], environ={'E2E_KEEP': '1'}),
+                     'time': SimpleNamespace(sleep=lambda _: None)}
+        final = next(n for n in source_tree().body if isinstance(n, ast.Try)).finalbody
+        with contextlib.redirect_stdout(io.StringIO()):
+            exec(compile(ast.Module(body=final, type_ignores=[]), 'e2e_opentui.py', 'exec'), namespace)
+        return events, results
+
+
+if __name__ == '__main__':
+    unittest.main()

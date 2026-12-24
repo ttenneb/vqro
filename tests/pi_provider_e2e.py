@@ -14,6 +14,7 @@ if __name__ == "__main__" and sys.platform != "linux":
 
 from python_interpreter import python
 from extension_layout import install_extensions
+from ui_process_cleanup import capture_ui_groups, stop_ui_groups
 from contextlib import contextmanager
 import argparse
 import hashlib
@@ -677,13 +678,27 @@ class E2E:
 
     def stop_ui(self):
         if self.ui_running:
+            errors, groups = [], []
+            try:
+                # This fixture's explicit tmux socket is ownership authority, not a process name.
+                pids = self.ui('list-panes', '-a', '-F', '#{pane_pid}').split()
+                groups = capture_ui_groups([int(pid) for pid in pids], self.env)
+            except BaseException as error:
+                errors.append({'stage': 'UI group capture', 'error': repr(error)})
             try:
                 self.ui('kill-server')
-            except (AssertionError, subprocess.SubprocessError) as error:
-                self.log.append({'ui_stop_error': str(error)})
-                raise  # cleanup() aggregates this failure and still runs later stages
+            except BaseException as error:
+                errors.append({'stage': 'tmux stop', 'error': repr(error)})
+            try:
+                # Capture preceded tmux exit: a surviving Bun remains a birth-checked group witness.
+                stop_ui_groups(groups)
+            except BaseException as error:
+                errors.append({'stage': 'owned UI groups stop', 'error': repr(error)})
             finally:
                 self.ui_running = False
+            if errors:
+                self.log.append({'ui_stop_error': errors})
+                raise RuntimeError('private UI stop failed: ' + repr(errors))
 
     # The ordinary event-observation bound includes native fixture work; the
     # original 5 s latency budget still grades only the non-native interval.

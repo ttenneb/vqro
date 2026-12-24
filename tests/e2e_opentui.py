@@ -15,7 +15,7 @@ if sys.platform != "linux":
     print("SKIP OpenTUI trial client: requires Linux /proc and namespace/process probes")
     raise SystemExit(77)
 
-import json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
+import json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time
 
 import argparse
 _args = argparse.ArgumentParser()
@@ -29,6 +29,7 @@ HC = os.path.expanduser("~/.local/bin/herdr-core")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLIENT = os.path.join(REPO, "extensions", "clients", "opentui")
 from opentui_runtime import find_bun, find_modules
+from ui_process_cleanup import capture_bun_groups, stop_ui_groups
 BUN = find_bun()
 MODULES, PROBLEM = find_modules(CLIENT, ARGS.modules)
 if not BUN or PROBLEM:
@@ -107,31 +108,9 @@ def keys(*k, literal=False):
     subprocess.run([*HARNESS, "send-keys", *(["-l"] if literal else []), *k])
 
 
-def stop_bun_clients():
-    """A failing assertion can leave Bun alive after tmux exits. Kill only this private fixture's clients."""
-    def ours(pid):
-        try:
-            if os.path.realpath(os.readlink(f"/proc/{pid}/exe")) != os.path.realpath(BUN):
-                return False
-            with open(f"/proc/{pid}/environ", "rb") as stream:
-                values = dict(item.split(b"=", 1) for item in stream.read().split(b"\0") if b"=" in item)
-            return values.get(b"HOME") == ENV["HOME"].encode() and values.get(b"VQRO_SOCKET") == ENV["VQRO_SOCKET"].encode()
-        except OSError:
-            return False
-    pids = [int(pid) for pid in os.listdir("/proc") if pid.isdigit() and ours(pid)]
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        for pid in pids:
-            if ours(pid):
-                try:
-                    os.kill(pid, sig)
-                except ProcessLookupError:
-                    pass
-        end = time.monotonic() + 1
-        while time.monotonic() < end:
-            pids = [pid for pid in pids if ours(pid)]
-            if not pids:
-                return
-            time.sleep(.05)
+def stop_bun_clients(groups):
+    """Groups were captured before tmux exit; unknown custody/survivors remain failures."""
+    stop_ui_groups(groups)
 
 
 core = None
@@ -293,8 +272,16 @@ try:
     keys("C-g", "q")
     check("client quits cleanly", bool(wait(lambda: "CLIENT-EXIT 0" in screen(), 10)), screen() + open(f"{R}/client.err").read()[-500:])
 finally:
+    groups = []
+    try:
+        groups = capture_bun_groups(BUN, ENV)
+    except BaseException as error:
+        check("owned Bun group capture", False, repr(error))
     subprocess.run([*HARNESS, "kill-server"], capture_output=True)
-    stop_bun_clients()
+    try:
+        stop_bun_clients(groups)
+    except BaseException as error:
+        check("owned Bun group shutdown", False, repr(error))
     if core:
         core.terminate()
         try:
