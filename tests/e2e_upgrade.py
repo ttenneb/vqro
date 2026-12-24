@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -290,6 +291,7 @@ class Upgrade:
 
     def receipt(self):
         result = {'base': self.args.base, 'candidate': self.args.candidate or 'working-checkout',
+                  'mode': 'collections-rewrite-only' if getattr(self.args, 'collections_rewrite_only', False) else 'full',
                   'opentui_matrix': getattr(self.args, 'opentui_matrix', 'smoke'),
                   'harness_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   'installs': self.installs, 'checks': self.rows, 'history_evidence': self.history_evidence,
@@ -639,6 +641,110 @@ class Upgrade:
                    and retained['layouts'] == {name: collapsed_stack_defaults(root) for name, root in self.layouts.items()},
                    json.dumps(retained))
 
+    def collection_migration_rewrite(self):
+        """Real new-code -> new-code replacement at a held marker, using the installer's public write.
+
+        This does not qualify an old marker-only -> new-code bootstrap interruption: legacy
+        no-backfill is deliberate. The ordinary full install remains a separate preceding check.
+        """
+        self.step.update(case='collections-declaration-rewrite', loop_index=None)
+        before = self.snapshot()['entries']
+        if before.get(COLLECTIONS_PLAN, {}).get('value', {}).get('status') == 'pending':
+            wait(lambda: self.snapshot()['entries'].get(COLLECTIONS_PLAN, {}).get('value', {}).get('status') == 'done', 15)
+            before = self.snapshot()['entries']
+        original_spec = copy.deepcopy(before['extension/collections']['value'])
+        argv = original_spec['argv']
+        assert len(argv) == 2 and argv[1].endswith('agent_collections.py'), 'unexpected private collections declaration'
+        wrapper = self.root / 'collections-marker-barrier.py'
+        shutil.copyfile(REPO / 'tests/fixtures/collections_marker_barrier.py', wrapper)
+        endpoint = self.root / 'm'
+        wrapped = dict(original_spec, argv=[python(), str(wrapper), argv[1], str(endpoint)])
+        probe_key = 'layout/upgrade-migration-restart'
+        assert probe_key not in before
+        probe = {'presentation': 'stack', 'id': 'upgrade-migration-restart-stack', 'title': 'Private migration probe',
+                 'tabs': [{'id': 'probe', 'title': 'Probe', 'expanded': True, 'node': {'view': 'upgrade-sidebar'}}]}
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(endpoint))
+        listener.listen(1)
+        listener.settimeout(20)
+        connection, pidfd = None, None
+        try:
+            self.apply([*collections_migration_reset_ops(before),
+                        {'op': 'set', 'key': probe_key, 'value': probe, 'expect': 0},
+                        {'op': 'set', 'key': 'extension/collections', 'value': wrapped,
+                         'expect': before['extension/collections']['version']}])
+            connection, _ = listener.accept()
+            connection.settimeout(5)
+            message = b''
+            while b'\n' not in message:
+                part = connection.recv(256 - len(message))
+                assert part and len(message) < 256, 'incomplete marker barrier identity'
+                message += part
+            held = json.loads(message)
+            state = self.call('extension.list')['extensions']['collections']
+            assert state.get('running') and state.get('pid') == held['pid'], 'barrier is not current supervised generation'
+            assert identity(held['pid']) == held['birth'], 'barrier process identity changed'
+            pidfd = os.pidfd_open(held['pid'])
+            assert identity(held['pid']) == held['birth'], 'barrier PID reused before rewrite'
+            marked = self.snapshot()['entries']
+            assert marked[COLLECTIONS_MIGRATION]['value'] == {'version': 1}
+            assert marked[probe_key]['value'] == probe, 'conversion crossed the held marker barrier'
+            self.check('rewrite: real generation held after marker and before layout conversion', True)
+            # Same guarded public declaration update as full-install record_baseline; no fake exit.
+            self.call('workspace.apply', {'note': 'Private installer declaration rewrite at collections marker', 'ops': [
+                {'op': 'set', 'key': 'extension/collections', 'value': original_spec,
+                 'expect': marked['extension/collections']['version']}]})
+            with selectors.DefaultSelector() as poll:
+                poll.register(pidfd, selectors.EVENT_READ)
+                assert poll.select(10), 'replaced collections generation did not exit'
+            self.check('rewrite: owned held generation exit positively observed', True)
+            observed = {}
+            def settled():
+                nonlocal observed
+                observed = self.snapshot()
+                entries = observed['entries']
+                current = self.call('extension.list')['extensions']['collections']
+                return (current.get('running') and current.get('generation', 0) > state['generation'] and
+                        current.get('pid') != held['pid'] and
+                        entries.get(probe_key, {}).get('value') == collapsed_stack_defaults(probe) and
+                        entries.get(COLLECTIONS_PLAN, {}).get('value', {}).get('status') == 'done')
+            wait(settled, 15)
+            self.check('rewrite: fresh generation finishes durable plan without marker replay', True)
+            for key, entry in before.items():
+                if key.startswith('layout/'):
+                    expected = collapsed_stack_defaults(entry['value'])
+                    assert observed['entries'][key]['value'] == expected, 'rewrite changed non-expansion layout content: ' + key
+                    if expected == entry['value']:
+                        assert observed['entries'][key] == entry, 'rewrite rewrote an already-collapsed layout: ' + key
+            self.check('rewrite: existing layout content and already-collapsed versions preserved', True)
+            self.capture_public_history('collections-declaration-rewrite')
+        finally:
+            if pidfd is not None:
+                os.close(pidfd)
+            try:
+                # Restore from a fresh private cut with CAS, never blind replay or native input.
+                current = self.snapshot()['entries']
+                ops = []
+                if current['extension/collections']['value'] == wrapped:
+                    ops.append({'op': 'set', 'key': 'extension/collections', 'value': original_spec,
+                                'expect': current['extension/collections']['version']})
+                else:
+                    assert current['extension/collections']['value'] == original_spec, 'unexpected declaration drift'
+                for key in (COLLECTIONS_MIGRATION, COLLECTIONS_PLAN, probe_key,
+                            *[key for key in before if key.startswith('layout/')]):
+                    row, original = current.get(key), before.get(key)
+                    if original is None and row is not None:
+                        ops.append({'op': 'delete', 'key': key, 'expect': row['version']})
+                    elif original is not None and (row is None or row['value'] != original['value']):
+                        ops.append({'op': 'set', 'key': key, 'value': original['value'],
+                                    'expect': row['version'] if row else 0})
+                if ops:
+                    self.apply(ops)
+            finally:
+                if connection is not None:
+                    connection.close()
+                listener.close()
+
     def collection_migration_undo(self):
         """Revert only attested, exact-scoped migration transactions; keep Undo through restart."""
         snap = self.snapshot()['entries']
@@ -651,7 +757,8 @@ class Upgrade:
             return
         changed = {'layout/' + name: root for name, root in self.layouts.items() if root != expected[name]}
         txns = [row for row in self.call('workspace.history', {'limit': 500}).get('txns', [])
-                if row.get('note') == COLLECTIONS_MIGRATION_NOTE]
+                if row.get('note') == COLLECTIONS_MIGRATION_NOTE and
+                any(change.get('key') in changed for change in row.get('changes', []))]
         keys = [row.get('changes', [{}])[0].get('key') if len(row.get('changes', [])) == 1 else None for row in txns]
         scoped = (bool(changed) and len(txns) == len(changed) and set(keys) == set(changed) and
                   all(row.get('actor') == 'extension:collections' and len(row.get('changes', [])) == 1
@@ -1362,6 +1469,8 @@ def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default=os.environ.get('VQRO_UPGRADE_BASE'))
     parser.add_argument('--candidate', help='historical proof revision; default current checkout including changes')
+    parser.add_argument('--collections-rewrite-only', action='store_true',
+                        help='focused declaration-rewrite RED/GREEN only; not full upgrade qualification')
     parser.add_argument('--target', type=Path, default=Path(os.environ.get('CARGO_TARGET_DIR', REPO / 'target')))
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--opentui-modules', type=Path, default=os.environ.get('VQRO_UPGRADE_OPENTUI_MODULES') or None)
@@ -1422,17 +1531,22 @@ def main():
             healthy = test.health('upgrade')
             test.check('upgrade: candidate real installer succeeded', rc == 0, 'see candidate-install.log')
             test.step.update(case='defaults', loop_index=None)
-            test.defaults(candidate)
-            if healthy and rc == 0:
-                test.collection_migration_undo()
-                test.startup_blocks('upgrade')
-                test.inject_view_events()
-                test.view_modes('upgrade')
-                test.step.update(case='clients', loop_index=None)
-                test.clients(candidate, modules)
-                test.health('after client matrix')
-                test.step.update(case='restart', loop_index=None)
-                test.restart()
+            if args.collections_rewrite_only:
+                assert healthy and rc == 0, 'controlled rewrite requires a healthy candidate install'
+                test.collection_migration_rewrite()
+            else:
+                test.defaults(candidate)
+                if healthy and rc == 0:
+                    test.collection_migration_rewrite()
+                    test.collection_migration_undo()
+                    test.startup_blocks('upgrade')
+                    test.inject_view_events()
+                    test.view_modes('upgrade')
+                    test.step.update(case='clients', loop_index=None)
+                    test.clients(candidate, modules)
+                    test.health('after client matrix')
+                    test.step.update(case='restart', loop_index=None)
+                    test.restart()
         except Exception as error:
             test.check('upgrade fixture completed', False, repr(error))
             import traceback

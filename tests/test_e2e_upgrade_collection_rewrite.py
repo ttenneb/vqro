@@ -1,0 +1,109 @@
+"""Cheap producer guards only; mocked PID/socket facts are never native qualification."""
+import ast
+import copy
+import inspect
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import e2e_upgrade as upgrade
+from test_stack_collapsed_restart import DurableCore, GenerationStopped, MARKER, PLAN, child, collections, stack
+
+
+class RewriteProducer(unittest.TestCase):
+    def test_focused_mode_is_explicit_and_default_keeps_full_upgrade(self):
+        parser = upgrade.argument_parser()
+        ordinary = parser.parse_args(['--receipt', 'private.json'])
+        focused = parser.parse_args(['--receipt', 'private.json', '--collections-rewrite-only'])
+        self.assertFalse(ordinary.collections_rewrite_only)
+        self.assertTrue(focused.collections_rewrite_only)
+
+    def test_focused_result_is_computed_after_cleanup_like_full_mode(self):
+        tree = ast.parse(inspect.getsource(upgrade.main))
+        owned = next(node for node in ast.walk(tree) if isinstance(node, ast.Try) and
+                     any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'finish'
+                         for row in node.finalbody for call in ast.walk(row)))
+        self.assertFalse(any(isinstance(node, ast.Return) for row in owned.body for node in ast.walk(row)),
+                         'an early focused return would hide later cleanup failures')
+
+    def test_wrapper_compiles_without_executing_or_loading_a_runtime(self):
+        path = upgrade.REPO / 'tests/fixtures/collections_marker_barrier.py'
+        compile(path.read_text(), str(path), 'exec')
+
+    def test_controlled_case_requires_positive_exit_and_restores_private_state(self):
+        for exits in (True, False):
+            with self.subTest(exits=exits), tempfile.TemporaryDirectory() as directory:
+                core = DurableCore()
+                spec = {'enabled': True, 'argv': ['python3', '/private/agent_collections.py']}
+                core.apply([{'op': 'set', 'key': 'view/upgrade-sidebar', 'value': {'kind': 'panel'}},
+                            {'op': 'set', 'key': 'extension/collections', 'value': spec},
+                            {'op': 'set', 'key': 'layout/original', 'value': stack('original', dict(child('a', expanded=False),
+                                                                                                           node={'view': 'upgrade-sidebar'}))}], 'seed')
+                collections.migrate_collapsed_defaults(core)
+                original_values = {key: copy.deepcopy(row['value']) for key, row in core.entries.items()}
+                fixture = object.__new__(upgrade.Upgrade)
+                fixture.root = Path(directory)
+                fixture.step = {}
+                fixture.snapshot = lambda: {'entries': copy.deepcopy(core.entries)}
+                checks, history, state = [], [], {'generation': 3, 'pid': 11, 'running': True}
+                fixture.check = lambda name, ok, *detail: checks.append((name, ok))
+                fixture.capture_public_history = lambda phase: history.append(phase)
+                def apply(ops):
+                    core.apply(ops, 'private seed/cleanup')
+                    replacement = next((op['value'] for op in ops if op['key'] == 'extension/collections'
+                                        and op['op'] == 'set'), None)
+                    if replacement and replacement != spec:
+                        def hold(rows, note):
+                            if any(row['key'] == MARKER for row in rows):
+                                core.after_commit = None
+                                raise GenerationStopped()
+                        core.after_commit = hold
+                        try:
+                            collections.migrate_collapsed_defaults(core)
+                        except GenerationStopped:
+                            pass
+                fixture.apply = apply
+                def call(method, params=None):
+                    if method == 'extension.list':
+                        return {'extensions': {'collections': copy.deepcopy(state)}}
+                    self.assertEqual(method, 'workspace.apply')
+                    self.assertEqual([row['key'] for row in params['ops']], ['extension/collections'])
+                    core.apply(params['ops'], params['note'])
+                    state.update(generation=5, pid=22)
+                    collections.migrate_collapsed_defaults(core)
+                    return {'txn': 1}
+                fixture.call = call
+                connection = Mock()
+                connection.recv.return_value = json.dumps({'pid': 11, 'birth': 'fixture-birth'}).encode() + b'\n'
+                listener = Mock()
+                listener.accept.return_value = (connection, None)
+                poll = Mock()
+                poll.select.return_value = [object()] if exits else []
+                context = Mock()
+                context.__enter__ = Mock(return_value=poll)
+                context.__exit__ = Mock(return_value=False)
+                with patch.object(upgrade.socket, 'socket', return_value=listener), \
+                     patch.object(upgrade, 'identity', return_value='fixture-birth'), \
+                     patch.object(upgrade.os, 'pidfd_open', return_value=4242), \
+                     patch.object(upgrade.os, 'close') as close, \
+                     patch.object(upgrade.selectors, 'DefaultSelector', return_value=context):
+                    if exits:
+                        fixture.collection_migration_rewrite()
+                        self.assertEqual(len(checks), 4)
+                        self.assertTrue(all(ok for _, ok in checks))
+                        self.assertEqual(history, ['collections-declaration-rewrite'])
+                    else:
+                        with self.assertRaisesRegex(AssertionError, 'did not exit'):
+                            fixture.collection_migration_rewrite()
+                        self.assertFalse(any('finishes durable plan' in name for name, _ in checks))
+                    close.assert_called_once_with(4242)
+                self.assertEqual({key: row['value'] for key, row in core.entries.items()}, original_values)
+                self.assertEqual(listener.close.call_count, 1)
+                self.assertEqual(connection.close.call_count, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -114,6 +114,15 @@ class CollectionUpgradeTests(unittest.TestCase):
         self.assertEqual(entries[MARKER], marker)
         self.assertTrue(checks and all(condition for _,condition in checks), checks)
 
+    def test_controlled_probe_history_is_outside_the_original_layout_undo_scope(self):
+        fake, _, history, calls, checks = self.fixture()
+        history['txns'].append({'id': 99, 'actor': 'extension:collections', 'note': NOTE,
+                                'changes': [{'key': 'layout/upgrade-migration-restart', 'before': None,
+                                             'after_version': 30}]})
+        self.migration_method()(fake)
+        self.assertEqual([params for name, params in calls if name == 'workspace.revert'], [{'txn': 7}])
+        self.assertTrue(all(condition for _, condition in checks), checks)
+
     def test_unrelated_layout_corruption_is_not_normalized_away_or_reverted(self):
         method = self.migration_method()
         fake, entries, _, calls, checks = self.fixture()
