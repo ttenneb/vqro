@@ -79,6 +79,7 @@ class WorkspaceMissing(unittest.TestCase):
         path = self.prepare()
         before = copy.deepcopy(self.core.entries)
         popup, args = self.confirmation(path)
+        self.assertEqual(popup['items'][0]['text'], 'Clean up its layout? Programs stay running.')
         actions = [row for row in popup['items'] if row.get('command')]
         self.assertEqual(actions[0]['text'], 'Cancel')
         details = next(row for row in popup['items'] if row['text'] == 'Details')

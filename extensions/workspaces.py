@@ -976,7 +976,7 @@ def remove_missing(path, args):
             details += [{"type": "text", "text": 'Keep shared/active/uncertain layout: ' + n, 'essential': True, 'wrap': True} for n in retained]
             details += kept_program_rows(views)
             ext.publish(MISSING_CONFIRM, {'title': f'Folder {folder_title(path)} is gone', 'requires': ['tree', 'wrap'], 'items': [
-                {'type': 'text', 'text': 'Clean up its stale layout/listing? Programs stay running.', 'style': 'warn', 'essential': True, 'wrap': True},
+                {'type': 'text', 'text': 'Clean up its layout? Programs stay running.', 'style': 'warn', 'essential': True, 'wrap': True},
                 {'type': 'text', 'text': 'Show a terminal to review it, then close its tab normally, one at a time. Undo restores layouts; it never reopens a program you close.', 'wrap': True},
                 {'id': 'workspace-missing-cancel', 'text': 'Cancel', 'command': 'workspaces.remove', 'essential': True,
                  'args': dict(common, cancel=True)},
