@@ -402,6 +402,16 @@ presentation values retain existing compatibility. Unknown metadata is preserved
 Children use normal depth ≤32 and workspace/entry byte limits. Reference and resource-retention traversal
 includes ALL children, including collapsed, archived and inactive descendants; hiding never undeclares.
 
+The bundled collections extension chooses collapsed defaults for new Stack entries. Its one-time saved-layout
+migration records `doc/collections/default-collapsed-migration: {version:1}` together with
+`doc/collections/default-collapsed-plan: {version:1,status:"pending",layouts:{"layout/…":originalVersion}}`.
+Only those original entry versions may be converted, each in its own single-layout transaction. A replacement
+extension can finish untouched planned layouts; conversion, Undo, re-expansion, deletion/recreation or any other
+edit advances the version and never restores eligibility. Changed layouts are skipped with extension diagnostics,
+not a user notice. The plan closes with `status:"done"` once assessed. Later layouts are outside the plan; a legacy
+marker without a plan is not backfilled or repaired. This is extension policy over ordinary transactions/CAS,
+not a new client, Core or outside-Undo mechanism.
+
 **Round-5 allocation.** Sizes/minima count BODY rows only, excluding chrome. One plain child title row;
 expanded children add their body, ONE bottom corner-handle row immediately after its last content row, then
 one gap row if another child follows. Collapsed children occupy only the title, with no rule/footer/gap.

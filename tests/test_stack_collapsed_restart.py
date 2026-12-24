@@ -206,6 +206,32 @@ class CollapsedRestart(unittest.TestCase):
         self.assertEqual(core.entries, before)
         self.assertIsNone(core.value(PLAN))
 
+    def test_deleted_planned_layout_is_not_resurrected(self):
+        core = self.seeded()
+        self.marker_stop(core)
+        core.apply([{'op': 'delete', 'key': 'layout/a'}], 'delete planned layout')
+        restarted = core.restart()
+        collections.migrate_collapsed_defaults(restarted)
+        self.assertIsNone(restarted.value('layout/a'))
+        self.assertIs(self.expanded(restarted, 'b'), False)
+        self.check_done(restarted)
+
+    def test_unknown_or_malformed_plan_never_reconstructs_eligibility(self):
+        for plan in ({'version': 2, 'status': 'pending', 'layouts': {}},
+                     {'version': True, 'status': 'pending', 'layouts': {}},
+                     {'version': 1, 'status': 'unknown', 'layouts': {}},
+                     {'version': 1, 'status': 'pending', 'layouts': {'view/a': 1}},
+                     {'version': 1, 'status': 'pending', 'layouts': {'layout/a': True}}):
+            with self.subTest(plan=plan):
+                core = self.seeded()
+                core.apply([{'op': 'set', 'key': MARKER, 'value': {'version': 1}},
+                            {'op': 'set', 'key': PLAN, 'value': plan}], 'unknown journal')
+                before = copy.deepcopy(core.entries)
+                collections.migrate_collapsed_defaults(core)
+                self.assertEqual(core.entries, before)
+                self.assertTrue(core.diagnostics)
+                self.assertFalse(core.notices)
+
     def test_completed_plan_stays_closed_after_undo_and_restart(self):
         core = self.seeded()
         collections.migrate_collapsed_defaults(core)
@@ -216,6 +242,24 @@ class CollapsedRestart(unittest.TestCase):
         restarted = core.restart()
         collections.migrate_collapsed_defaults(restarted)
         self.assertEqual(restarted.entries['layout/a'], chosen)
+        self.check_done(restarted)
+
+    def test_unknown_conversion_reply_is_not_replayed_after_restart(self):
+        core = self.seeded()
+        def uncertain(ops, note):
+            if note == NOTE:
+                core.after_commit = None
+                raise VqroError('conversion receipt unavailable', 'unavailable')
+        core.after_commit = uncertain
+        with self.assertRaises(VqroError):
+            collections.migrate_collapsed_defaults(core)
+        first = copy.deepcopy(core.entries['layout/a'])
+        restarted = core.restart()
+        collections.migrate_collapsed_defaults(restarted)
+        self.assertEqual(restarted.entries['layout/a'], first)
+        self.assertIs(self.expanded(restarted, 'b'), False)
+        self.assertEqual(sum(note == NOTE and ops[0]['key'] == 'layout/a'
+                             for _, ops, note in restarted.transactions), 1)
         self.check_done(restarted)
 
     def test_unknown_marker_reply_is_not_retried_but_next_generation_uses_saved_plan(self):

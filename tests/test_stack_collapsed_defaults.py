@@ -165,13 +165,15 @@ class CollapsedDefaults(unittest.TestCase):
                     *[{'op': 'set', 'key': 'layout/' + name, 'value': root} for name, root in roots.items()]], 'fixture')
         core.transactions.clear()
         migrate(core)
-        self.assertEqual(len(core.transactions), 3, 'marker separately, then one transaction per changed layout')
+        self.assertEqual(len(core.transactions), 4, 'marker/plan, one transaction per changed layout, plan closure')
         marker_ops = core.transactions[0][1]
-        self.assertEqual(len(marker_ops), 1)
-        marker = marker_ops[0]['key']
-        self.assertTrue(marker.startswith('doc/collections/'))
+        self.assertEqual({op['key'] for op in marker_ops}, {collections.COLLAPSED_MIGRATION, collections.COLLAPSED_PLAN})
+        marker = collections.COLLAPSED_MIGRATION
         self.assertEqual(core.value(marker), {'version': 1})
-        self.assertEqual([note for _, _, note in core.transactions[1:]], [NOTE, NOTE])
+        self.assertEqual(core.value(collections.COLLAPSED_PLAN)['status'], 'done')
+        self.assertEqual([note for _, _, note in core.transactions[1:-1]], [NOTE, NOTE])
+        self.assertTrue(all(len(ops) == 1 and ops[0]['key'].startswith('layout/')
+                            for _, ops, _ in core.transactions[1:-1]), 'layout Undo still has no journal keys')
         for name in ('main', 'other'):
             expected = copy.deepcopy(roots[name])
             for node, _ in walk(expected):
@@ -181,11 +183,11 @@ class CollapsedDefaults(unittest.TestCase):
             self.assertEqual(core.value('layout/' + name), expected)
         self.assertEqual(core.value('layout/plain'), roots['plain'])
         migrate(core)
-        self.assertEqual(len(core.transactions), 3, 'second startup is a no-op')
+        self.assertEqual(len(core.transactions), 4, 'second startup is a no-op')
         core.apply([{'op': 'set', 'key': 'layout/main', 'value': roots['main'],
                      'expect': core.version('layout/main')}], 'Undo migration')
         migrate(core)
-        self.assertEqual(len(core.transactions), 4)
+        self.assertEqual(len(core.transactions), 5)
         self.assertEqual(core.value('layout/main'), roots['main'])
         self.assertEqual(core.value(marker), {'version': 1})
         self.assertFalse(any(method.startswith('resource.') for method, _ in core.calls))
@@ -194,13 +196,14 @@ class CollapsedDefaults(unittest.TestCase):
         migrate = self.migration()
         core = groups.MoveCore()
         migrate(core)
-        self.assertEqual(len(core.transactions), 1)
+        self.assertEqual(len(core.transactions), 2)
+        self.assertEqual(core.value(collections.COLLAPSED_PLAN)['status'], 'done')
         self.assertFalse(any(op['key'].startswith('layout/') for _, ops, _ in core.transactions for op in ops))
         root = stack('s', child('a'))
         core.apply([{'op': 'set', 'key': 'view/a', 'value': {'kind': 'panel'}},
                     {'op': 'set', 'key': 'layout/main', 'value': root}], 'later explicit choice')
         migrate(core)
-        self.assertEqual(len(core.transactions), 2)
+        self.assertEqual(len(core.transactions), 3)
         self.assertEqual(core.value('layout/main'), root)
 
     def test_header_menu_contributes_generic_window_local_bulk_actions(self):

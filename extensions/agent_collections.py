@@ -21,33 +21,66 @@ from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_
 
 
 COLLAPSED_MIGRATION = 'doc/collections/default-collapsed-migration'
+COLLAPSED_PLAN = 'doc/collections/default-collapsed-plan'
 COLLAPSED_MIGRATION_NOTE = 'collections: collapse children by default (undo restores)'
 
 
+def collapsed_plan(value):
+    """An unknown/partial journal is never permission to reconstruct migration intent."""
+    if (not isinstance(value, dict) or type(value.get('version')) is not int or value.get('version') != 1 or
+            value.get('status') not in ('pending', 'done') or not isinstance(value.get('layouts'), dict)):
+        return None
+    if any(not isinstance(key, str) or not key.startswith('layout/') or
+           type(version) is not int or version < 1 for key, version in value['layouts'].items()):
+        return None
+    return copy.deepcopy(value)
+
+
 def migrate_collapsed_defaults(ext):
-    """One-time saved defaults, not window overrides; Undo must not rearm migration."""
+    """Finish untouched planned layouts, never re-collapse an edited or undone layout."""
     ext.fresh()
 
-    def mark():
+    def begin():
         with ext.cache_lock:
-            if ext.value(COLLAPSED_MIGRATION) is not None:
-                return False
-            version = ext.version(COLLAPSED_MIGRATION)
-        # As with sidebar width migration, mark BEFORE/separately from conversion.
-        # A failed/interrupted conversion is reported, never replayed after restart.
-        ext.apply([{'op': 'set', 'key': COLLAPSED_MIGRATION, 'value': {'version': 1},
-                    'expect': version}], 'collections: collapsed-default migration marker')
-        return True
+            marker, saved = ext.value(COLLAPSED_MIGRATION), ext.value(COLLAPSED_PLAN)
+            if marker is not None or saved is not None:
+                plan = collapsed_plan(saved)
+                # Old marker-only installs have no trustworthy before-version cut. No backfill.
+                if marker != {'version': 1} or plan is None:
+                    if saved is not None:
+                        ext.log('collections: collapsed-default plan unavailable; not reconstructed')
+                    return None
+                return plan
+            layouts = {key: ext.version(key) for key in sorted(ext.entries) if key.startswith('layout/')}
+            plan = {'version': 1, 'status': 'pending', 'layouts': layouts}
+            marker_version, plan_version = ext.version(COLLAPSED_MIGRATION), ext.version(COLLAPSED_PLAN)
+        # The permanent marker/eligibility cut is separate from each layout's Undo.
+        ext.apply([{'op': 'set', 'key': COLLAPSED_MIGRATION, 'value': {'version': 1}, 'expect': marker_version},
+                   {'op': 'set', 'key': COLLAPSED_PLAN, 'value': plan, 'expect': plan_version}],
+                  'collections: collapsed-default migration marker',
+                  preconditions=[{'key': key, 'expect': version} for key, version in layouts.items()])
+        return plan
 
-    if not ext.retrying(mark, attempts=8):
+    plan = ext.retrying(begin, attempts=8)
+    if plan is None or plan['status'] == 'done':
         return
+    # A workspace.apply receipt is not a cache refresh. Pin the durable journal, not a guessed version.
+    ext.fresh()
     with ext.cache_lock:
-        layouts = sorted(key for key in ext.entries if key.startswith('layout/'))
-    for key in layouts:
+        if ext.value(COLLAPSED_PLAN) != plan or ext.value(COLLAPSED_MIGRATION) != {'version': 1}:
+            return
+        fences = [{'key': COLLAPSED_PLAN, 'expect': ext.version(COLLAPSED_PLAN)},
+                  {'key': COLLAPSED_MIGRATION, 'expect': ext.version(COLLAPSED_MIGRATION)}]
+    for key, original_version in plan['layouts'].items():
         def collapse():
             with ext.cache_lock:
+                if (ext.value(COLLAPSED_PLAN) != plan or ext.value(COLLAPSED_MIGRATION) != {'version': 1} or
+                        any(ext.version(fence['key']) != fence['expect'] for fence in fences)):
+                    return
+                if ext.version(key) != original_version:
+                    ext.log('collections: collapsed-default layout no longer eligible (version changed): ' + key)
+                    return
                 root = copy.deepcopy(ext.value(key))
-                version = ext.version(key)
                 changed = False
                 for node, _ in walk(root):
                     if node.get('presentation') == 'stack':
@@ -56,10 +89,22 @@ def migrate_collapsed_defaults(ext):
                                 row['expanded'] = False
                                 changed = True
             if changed:
-                return ext.apply([{'op': 'set', 'key': key, 'value': root, 'expect': version}],
-                                 COLLAPSED_MIGRATION_NOTE)
-        # Only known CAS conflicts retry; an unknown write never does.
+                return ext.apply([{'op': 'set', 'key': key, 'value': root, 'expect': original_version}],
+                                 COLLAPSED_MIGRATION_NOTE, preconditions=fences)
+        # Only known conflicts refresh/recheck. Conversion, Undo and recreation all advance
+        # the store's monotonic version, so none can restore eligibility after an uncertain write.
         ext.retrying(collapse, attempts=8)
+
+    ext.fresh()
+    def close():
+        with ext.cache_lock:
+            if (ext.value(COLLAPSED_PLAN) != plan or ext.value(COLLAPSED_MIGRATION) != {'version': 1} or
+                    any(ext.version(fence['key']) != fence['expect'] for fence in fences)):
+                return
+            version = ext.version(COLLAPSED_PLAN)
+        ext.apply([{'op': 'set', 'key': COLLAPSED_PLAN, 'value': dict(plan, status='done'), 'expect': version}],
+                  'collections: collapsed-default migration complete', preconditions=[fences[1]])
+    ext.retrying(close, attempts=8)
 
 
 class Collections:
