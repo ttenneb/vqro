@@ -218,8 +218,10 @@ class NativeQueueRows(unittest.TestCase):
                 self.make_v0(queue=[])
                 record = self.agents.send_queue.admit(self.resource(), 'source tag fixture', 'auto')
                 self.agents.send_queue.update(record, stage)
-                original = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))[0]
                 rows = self.bottom([{'mode': 'settle', 'preview': 'native tag fixture'}])
+                # Compare projections after the fixture's resource rebind: the menu's
+                # exact Dismiss selection must retain the same CURRENT revision.
+                original = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))[0]
                 row = next(item for item in walk(rows) if item.get('id') == 'send:' + record['delivery'])
                 self.assertEqual(row['columns'][1], tag + ' · ' + original['columns'][1])
                 self.assertIn(' · ' + tag + ' · ', row['text'])

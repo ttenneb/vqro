@@ -8304,6 +8304,14 @@
                     ]
                   },
                   {
+                    "text": "Full message…",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "delivery": "d:00000000000000000000000000000001"
+                    }
+                  },
+                  {
                     "text": "Technical details",
                     "expanded": false,
                     "children": [
@@ -8327,7 +8335,7 @@
           },
           {
             "id": "working:u",
-            "text": "Working",
+            "text": "Tool Use · bash",
             "style": "dim",
             "spinner": true,
             "compact": "omit",
@@ -8639,7 +8647,7 @@
           },
           {
             "id": "working:u",
-            "text": "Working",
+            "text": "Tool Use · bash",
             "style": "dim",
             "spinner": true,
             "compact": "omit",
@@ -8863,6 +8871,14 @@
                         "text": "Owned local draft"
                       }
                     ]
+                  },
+                  {
+                    "text": "Full message…",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "delivery": "d:00000000000000000000000000000001"
+                    }
                   },
                   {
                     "text": "Technical details",
@@ -9147,7 +9163,7 @@
           },
           {
             "id": "working:u",
-            "text": "Working",
+            "text": "Tool Use · bash",
             "style": "dim",
             "spinner": true,
             "compact": "omit",
@@ -9332,6 +9348,14 @@
                         "text": "Owned local draft"
                       }
                     ]
+                  },
+                  {
+                    "text": "Full message…",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "delivery": "d:00000000000000000000000000000001"
+                    }
                   },
                   {
                     "text": "Technical details",

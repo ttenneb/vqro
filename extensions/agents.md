@@ -46,9 +46,10 @@
   For literal sends, inspect declared modes first: Pi's `settle`, when declared, queues in Pi itself while working
   and follows its declared idle policy; `start` requires evidenced readiness and does not wait. No local idle-holding
   outbox is added here. This help improvement alone does not complete the separate failed-message popup work.
-- **Clear** on the message-queue header (menu: **Clear failed and unconfirmed…**) removes failed/not-sent entries from
-  vqro's list. Unconfirmed selections ask once, Cancel first. For **message rows**, delivered messages, locally Waiting
-  drafts and every retained positive native handoff are unchanged, including after a disconnect changes its label.
+- **Clear failed** on the Queue header appears only for two or more eligible failed reports and selects those exact
+  deliveries and revisions. A row's **Dismiss** targets only that report; an unconfirmed selection asks once, Cancel
+  first. For **message rows**, delivered messages, locally Waiting drafts and every retained positive native handoff
+  are unchanged, including after a disconnect changes its label.
   **Command reports** follow their own lifecycle: settled native failures can be cleared from feedback/history even
   after native acceptance; Compacted/Done/No change reports can be explicitly cleared with `states:["settled"]`
   (a command-only filter), or retire automatically as below. No answer after observed command progress requires
