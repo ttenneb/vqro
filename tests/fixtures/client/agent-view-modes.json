@@ -8290,6 +8290,36 @@
                     "style": "dim",
                     "wrap": true,
                     "text": "Pi compacted the conversation."
+                  },
+                  {
+                    "text": "Message preview",
+                    "expanded": false,
+                    "children": [
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "/compact"
+                      }
+                    ]
+                  },
+                  {
+                    "text": "Technical details",
+                    "expanded": false,
+                    "children": [
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "handled without a model turn"
+                      },
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "stage=handled; native_outcome=observed; command=compact"
+                      }
+                    ]
                   }
                 ]
               }
@@ -8447,14 +8477,16 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "Steer (timing unknown)",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "Queue (timing unknown)",
                     "value": "settle"
                   }
-                ]
+                ],
+                "options_title": "When to send",
+                "options_description": "Auto: Prompt when ready, otherwise Queue if available. If neither can be used, keep it here for your choice.\nSteer: the agent has not reported when it will read this. The agent has not reported what happens when idle.\nQueue: the agent has not reported when it will read this. The agent has not reported what happens when idle."
               }
             ],
             "fallback": {
@@ -8773,8 +8805,8 @@
                     }
                   },
                   {
-                    "label": "Start",
-                    "text": "Start",
+                    "label": "Prompt",
+                    "text": "Prompt",
                     "command": "agents.send_choose",
                     "args": {
                       "resource": "r2",
@@ -8784,8 +8816,8 @@
                     }
                   },
                   {
-                    "label": "Boundary",
-                    "text": "Boundary",
+                    "label": "Steer (timing unknown)",
+                    "text": "Steer (timing unknown)",
                     "command": "agents.send_choose",
                     "args": {
                       "resource": "r2",
@@ -8795,8 +8827,8 @@
                     }
                   },
                   {
-                    "label": "Settle",
-                    "text": "Settle",
+                    "label": "Queue (timing unknown)",
+                    "text": "Queue (timing unknown)",
                     "command": "agents.send_choose",
                     "args": {
                       "resource": "r2",
@@ -8812,7 +8844,7 @@
                     "type": "text",
                     "style": "dim",
                     "wrap": true,
-                    "text": "Owned local draft"
+                    "text": "Choose a send option."
                   },
                   {
                     "type": "text",
@@ -8821,11 +8853,35 @@
                     "text": "Edit opens this locally held message."
                   },
                   {
+                    "text": "Message preview",
+                    "expanded": false,
+                    "children": [
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "Owned local draft"
+                      }
+                    ]
+                  },
+                  {
+                    "text": "Technical details",
+                    "expanded": false,
+                    "children": [
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "stage=choosing"
+                      }
+                    ]
+                  },
+                  {
                     "type": "chips",
                     "text": "Send option",
                     "chips": [
                       {
-                        "text": "Start",
+                        "text": "Prompt",
                         "command": "agents.send_choose",
                         "args": {
                           "resource": "r2",
@@ -8835,7 +8891,7 @@
                         }
                       },
                       {
-                        "text": "Boundary",
+                        "text": "Steer (timing unknown)",
                         "command": "agents.send_choose",
                         "args": {
                           "resource": "r2",
@@ -8845,7 +8901,7 @@
                         }
                       },
                       {
-                        "text": "Settle",
+                        "text": "Queue (timing unknown)",
                         "command": "agents.send_choose",
                         "args": {
                           "resource": "r2",
@@ -8929,14 +8985,16 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "Steer (timing unknown)",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "Queue (timing unknown)",
                     "value": "settle"
                   }
-                ]
+                ],
+                "options_title": "When to send",
+                "options_description": "Auto: Prompt when ready, otherwise Queue if available. If neither can be used, keep it here for your choice.\nSteer: the agent has not reported when it will read this. The agent has not reported what happens when idle.\nQueue: the agent has not reported when it will read this. The agent has not reported what happens when idle."
               }
             ],
             "fallback": {
@@ -9216,8 +9274,8 @@
                     }
                   },
                   {
-                    "label": "Start",
-                    "text": "Start",
+                    "label": "Prompt",
+                    "text": "Prompt",
                     "command": "agents.send_choose",
                     "args": {
                       "resource": "r2",
@@ -9227,8 +9285,8 @@
                     }
                   },
                   {
-                    "label": "Boundary",
-                    "text": "Boundary",
+                    "label": "Steer (timing unknown)",
+                    "text": "Steer (timing unknown)",
                     "command": "agents.send_choose",
                     "args": {
                       "resource": "r2",
@@ -9238,8 +9296,8 @@
                     }
                   },
                   {
-                    "label": "Settle",
-                    "text": "Settle",
+                    "label": "Queue (timing unknown)",
+                    "text": "Queue (timing unknown)",
                     "command": "agents.send_choose",
                     "args": {
                       "resource": "r2",
@@ -9255,7 +9313,7 @@
                     "type": "text",
                     "style": "dim",
                     "wrap": true,
-                    "text": "Owned local draft"
+                    "text": "Choose a send option."
                   },
                   {
                     "type": "text",
@@ -9264,11 +9322,35 @@
                     "text": "Edit opens this locally held message."
                   },
                   {
+                    "text": "Message preview",
+                    "expanded": false,
+                    "children": [
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "Owned local draft"
+                      }
+                    ]
+                  },
+                  {
+                    "text": "Technical details",
+                    "expanded": false,
+                    "children": [
+                      {
+                        "type": "text",
+                        "style": "dim",
+                        "wrap": true,
+                        "text": "stage=choosing"
+                      }
+                    ]
+                  },
+                  {
                     "type": "chips",
                     "text": "Send option",
                     "chips": [
                       {
-                        "text": "Start",
+                        "text": "Prompt",
                         "command": "agents.send_choose",
                         "args": {
                           "resource": "r2",
@@ -9278,7 +9360,7 @@
                         }
                       },
                       {
-                        "text": "Boundary",
+                        "text": "Steer (timing unknown)",
                         "command": "agents.send_choose",
                         "args": {
                           "resource": "r2",
@@ -9288,7 +9370,7 @@
                         }
                       },
                       {
-                        "text": "Settle",
+                        "text": "Queue (timing unknown)",
                         "command": "agents.send_choose",
                         "args": {
                           "resource": "r2",
@@ -9363,14 +9445,16 @@
                     "value": "auto"
                   },
                   {
-                    "label": "Steer (boundary) · trigger=unknown · idle=unknown",
+                    "label": "Steer (timing unknown)",
                     "value": "boundary"
                   },
                   {
-                    "label": "Queue (settle) · trigger=unknown · idle=unknown",
+                    "label": "Queue (timing unknown)",
                     "value": "settle"
                   }
-                ]
+                ],
+                "options_title": "When to send",
+                "options_description": "Auto: Prompt when ready, otherwise Queue if available. If neither can be used, keep it here for your choice.\nSteer: the agent has not reported when it will read this. The agent has not reported what happens when idle.\nQueue: the agent has not reported when it will read this. The agent has not reported what happens when idle."
               }
             ],
             "fallback": {
