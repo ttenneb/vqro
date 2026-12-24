@@ -95,8 +95,12 @@ class TextPanels(unittest.TestCase):
                 c = client(panel)
                 lines = '\n'.join(c.view_lines('p'))
                 self.assertIn('Queue ·', lines)
-                self.assertNotIn('text action fixture', lines, 'Queue starts folded')
+                # relay-142 UI-owner addendum: waiting rows start visible in
+                # the expanded, bounded Queue; the user can still fold it.
+                self.assertIn('text action fixture', lines, 'Queue starts expanded')
                 group = next(i for i, row in enumerate(c.listed, 1) if row['item'].get('id') == 'send-queue')
+                lines = '\n'.join(c.handle(f'collapse {group}'))
+                self.assertNotIn('text action fixture', lines, 'explicit folding hides the waiting rows')
                 lines = '\n'.join(c.handle(f'expand {group}'))
                 self.assertIn('text action fixture', lines)
                 number, detail = next((i, row) for i, row in enumerate(c.listed, 1)
