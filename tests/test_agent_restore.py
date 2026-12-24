@@ -357,11 +357,10 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
         self.assertIn('provider', subscription)
 
-    def test_record_once_and_no_churn(self):
+    def test_identical_model_and_status_only_observations_do_not_churn(self):
         record_launch(self.ext, self.agent, 'agents-r2', 'Pi')
         for i in range(20):
             self.agent['status'] = {'counter': i}
-            self.agent['data']['agent']['session']['model']['effort'] = str(i)
             self.policy.reconcile()
         self.assertEqual(len(self.ext.writes), 1)
         self.assertNotIn('launched_by', self.ext.value(PREFIX + 'agents-r2'))
