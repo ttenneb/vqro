@@ -170,7 +170,8 @@ class Recipes(E2E):
         assert group['tabs'][0]['node'] == {'view': 'one'}, organized
         assert [child['node']['view'] for child in group['tabs'][1]['node']['tabs']] == ['agents-' + rid, 'agents-' + spare['agent']], organized
         renamed = self.run_command('collections.rename', {'stack_id': created['stack_id'], 'title': 'Review'})
-        assert renamed['state'] == 'renamed' and self.layout('recipe-collections')['value']['tabs'][1]['node']['title'] == 'Review'
+        renamed_tab = self.layout('recipe-collections')['value']['tabs'][1]
+        assert renamed['state'] == 'renamed' and renamed_tab['node']['title'] == renamed_tab['title'] == 'Review'
         assert self.call('workspace.get', {'key': 'workspace/active'}) == active
         assert self.resource(rid)['available'] and self.resource(spare['agent'])['available']
 

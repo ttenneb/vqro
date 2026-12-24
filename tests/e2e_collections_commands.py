@@ -23,7 +23,7 @@ from python_interpreter import python
 
 def cancelled_confirmation_target(screen, label, title):
     """Wait on rendered closure, never infer it from an unchanged workspace layout."""
-    if title in screen or 'Keep programs running.' in screen:
+    if title in screen or 'Programs keep running.' in screen:
         return None
     try:
         return locate(screen, label)
@@ -68,7 +68,7 @@ class CollectionsProof(MenuProof):
         self.keys(f'\x1b[<2;{x+1};{y+1}M\x1b[<2;{x+1};{y+1}m', literal=True)
         self.frame('remove-child-menu', 'Remove from collection…')
         self.click_label('Remove from collection…')
-        self.frame('remove-confirmation-open', 'Cancel', 'Keep programs running', 'Remove from collection')
+        self.frame('remove-confirmation-open', 'Cancel', 'Programs keep running', 'Remove from collection')
         candidates = [content for content in self.snapshot()['live'].values()
                       if content.get('title', '').startswith('Remove ')
                       and any(row.get('args', {}).get('entry_id') == self.entry_id
@@ -108,16 +108,20 @@ class CollectionsProof(MenuProof):
         self.entry_id = stack['tabs'][0]['id']
         renamed = self.script('collections.rename', {'stack_id': self.stack_id, 'title': 'Review'})
         assert renamed['state'] == 'renamed'
+        assert self.layout()['value']['tabs'][1]['title'] == 'Review'
+        assert self.layout()['value']['tabs'][1]['node']['title'] == 'Review'
         # Explicit fixture navigation only AFTER testing create's unchanged selection.
         shown = self.layout()['value']
         shown['active'] = 1
         shown['tabs'][1]['node']['tabs'][0]['title'] = 'R131 live child'
         self.set_entries({'layout/main': shown})
         before_remove = copy.deepcopy(self.layout()['value'])
+        renamed_frame = self.frame('rename-tab-and-stack', 'Review', 'R131 live child')
+        assert renamed_frame.count('Review') >= 2 and 'Workers' not in renamed_frame, renamed_frame
         self.open_remove()
         for width in (80, 40):
             self.ui('resize-window', '-t', 'ui', '-x', str(width), '-y', '35')
-            self.frame(f'remove-confirmation-rust-{width}', 'Cancel', 'Keep programs running', 'Remove from collection')
+            self.frame(f'remove-confirmation-rust-{width}', 'Cancel', 'Programs keep running', 'Remove from collection')
         self.click_label('Cancel')
         self.wait_cancel_closed()
         assert self.layout()['value'] == before_remove

@@ -32,7 +32,7 @@ class CollectionsNativeControls(unittest.TestCase):
         root = '│>▸ ● R131 live child · idle │'
         self.assertIsNotNone(native.cancelled_confirmation_target(root, label, title))
         for screen in ('', title, root+'\n'+title, root+'\n'+root,
-                       root+'\n│ Keep programs running. This only │'):
+                       root+'\n│ Programs keep running. This only │'):
             with self.subTest(screen=screen):
                 self.assertIsNone(native.cancelled_confirmation_target(screen, label, title))
 
@@ -72,7 +72,7 @@ class CollectionsNativeControls(unittest.TestCase):
         p.frame, p.keys, p.click_label = mock.Mock(), mock.Mock(), mock.Mock()
         p.screen = lambda: '│ R131 live child │'
         content = {'title': 'Remove R131 live child from Review?', 'items': [
-            {'type': 'text', 'focusable': False, 'text': 'Keep programs running.'},
+            {'type': 'text', 'focusable': False, 'text': 'Programs keep running.'},
             {'text': 'Cancel', 'command': 'collections.remove', 'args': {'entry_id': p.entry_id, 'cancel': True}},
             {'text': 'Remove from collection', 'command': 'collections.remove',
              'args': {'entry_id': p.entry_id, 'stack_id': p.stack_id, 'confirm': True, 'bindings': {'agents-r1': 1}}}]}

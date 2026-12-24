@@ -66,7 +66,7 @@ class CollectionCommands(unittest.TestCase):
         selectable = [row for row in items if row.get('command')]
         self.assertEqual(selectable[0]['text'], 'Cancel')
         self.assertFalse(items[0]['focusable'])
-        self.assertIn('keep programs running', items[0]['text'].lower())
+        self.assertIn('programs keep running', items[0]['text'].lower())
         self.assertNotIn('occurrence', str(items).lower())
         return selectable[-1]['args'], selectable[0]['args']
 
@@ -142,6 +142,7 @@ class CollectionCommands(unittest.TestCase):
         before = self.values()
         result = self.service.rename({'stack_id': created['stack_id'], 'title': 'Review'})
         self.assertEqual(self.stack()['title'], 'Review')
+        self.assertEqual(self.core.value('layout/main')['tabs'][1]['title'], 'Review')
         self.assertNotIn('client', result)
         self.assertEqual(len(self.core.transactions), 2)
         self.core.undo()
@@ -149,6 +150,30 @@ class CollectionCommands(unittest.TestCase):
         count = len(self.core.transactions)
         self.assertEqual(self.service.rename({'stack_id': created['stack_id'], 'title': 'Workers'})['state'], 'unchanged')
         self.assertEqual(len(self.core.transactions), count)
+        self.assert_no_execution()
+
+    def test_rename_preserves_a_custom_containing_tab_and_undo(self):
+        created = self.create()
+        layout = copy.deepcopy(self.core.value('layout/main'))
+        layout['tabs'][1]['title'] = 'My custom tab'
+        self.core.apply([{'op': 'set', 'key': 'layout/main', 'value': layout}], 'custom tab title')
+        before, count = self.values(), len(self.core.transactions)
+        self.service.rename({'stack_id': created['stack_id'], 'title': 'Review'})
+        self.assertEqual(self.stack()['title'], 'Review')
+        self.assertEqual(self.core.value('layout/main')['tabs'][1]['title'], 'My custom tab')
+        self.assertEqual(len(self.core.transactions), count + 1)
+        self.core.undo()
+        self.assertEqual(self.values(), before)
+        self.assert_no_execution()
+
+    def test_rename_a_root_stack_without_a_containing_tab(self):
+        created = self.create()
+        self.core.apply([{'op': 'set', 'key': 'layout/main', 'value': copy.deepcopy(self.stack())}], 'root Stack')
+        before = self.values()
+        self.service.rename({'stack_id': created['stack_id'], 'title': 'Review'})
+        self.assertEqual(self.core.value('layout/main')['title'], 'Review')
+        self.core.undo()
+        self.assertEqual(self.values(), before)
         self.assert_no_execution()
 
     def test_rename_stale_or_ambiguous_refuses(self):

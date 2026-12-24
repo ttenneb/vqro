@@ -224,7 +224,7 @@ class Collections:
             self.principal()
             title = self.script_title(args)
             try:
-                key, version, root, stack, _ = self.locate(args)
+                key, version, root, stack, path = self.locate(args)
             except VqroError as error:
                 self.ext.refuse(str(error), 'Pass the exact stack_id and context.layout from the visible Stack menu.', kind=error.kind)
             expected = mapping(args.get('context')).get('layout_version', args.get('expect_layout', version))
@@ -235,9 +235,15 @@ class Collections:
                 self.authorize(annotation)
             if stack['title'] == title:
                 return {'stack_id': stack['id'], 'title': title, 'state': 'unchanged'}
+            old_title = stack['title']
+            if path:
+                parent = node_at(root, path[:-1])
+                tabs = parent.get('tabs')
+                if isinstance(tabs, list) and tabs[path[-1]].get('title') == old_title:
+                    tabs[path[-1]]['title'] = title
             stack['title'] = title
             result = self.commit([{'op': 'set', 'key': key, 'value': root, 'expect': version}],
-                                 'collections: rename Stack (execution unchanged)')
+                                 'collections: rename Stack and matching tab (execution unchanged)')
             return dict(result, stack_id=stack['id'], title=title, state='renamed')
 
     def fresh(self):
@@ -646,7 +652,7 @@ class Collections:
                 self.ext.contribute({'view/' + popup: {'kind': 'panel', 'title': 'Remove from collection?', 'items': []}}, exclusive=False)
                 self.ext.publish(popup, {'title': 'Remove ' + str(child.get('title') or 'child') + ' from ' + stack['title'] + '?', 'items': [
                     {'type': 'text', 'wrap': True, 'focusable': False,
-                     'text': 'Keep programs running. This only removes the child from this collection; no program, view or conversation is stopped or deleted.'},
+                     'text': 'Programs keep running. This only removes the child from this collection; no program, view or conversation is stopped or deleted.'},
                     {'text': 'Cancel', 'command': 'collections.remove', 'args': dict(saved, cancel=True)},
                     {'text': 'Remove from collection', 'command': 'collections.remove', 'args': dict(saved, confirm=True)}]})
                 return {'state': 'confirmation opened; nothing removed', 'client': {'popup': {'view': popup, 'width': 72}}}

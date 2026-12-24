@@ -20,7 +20,7 @@ Use the exact `stack_id` returned above:
 vqro run collections.rename '{"stack_id":"collection-EXACT-ID","title":"Review"}'
 ```
 
-If an ID appears in more than one layout, provide the exact existing occurrence in `context` (including its layout/version), rather than guessing which one. Titles must be nonempty printable plain text, at most128 UTF-8 bytes. Rename changes only the Stack title in one transaction; Undo restores it. The same current title is an observed no-op. Supplied stale versions refuse.
+If an ID appears in more than one layout, provide the exact existing occurrence in `context` (including its layout/version), rather than guessing which one. Titles must be nonempty printable plain text, at most 128 UTF-8 bytes. Rename changes the Stack title and, when its containing tab still has the same old title, that tab's title in the same transaction. A custom tab title is left alone. Undo restores both matching titles. The same current title is an observed no-op. Supplied stale versions refuse.
 
 ## Remove from collection…
 
