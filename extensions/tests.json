@@ -23,7 +23,7 @@
     "agent-notices": ["tests/test_agent_notices.py", "tests/test_agent_notices_setup.py", "tests/test_agent_notices_launch.py", "tests/test_agent_notices_auto.py", "tests/test_agent_notices_ui.py", "tests/agent_fixture.py"],
     "agents": ["tests/test_agents.py", "tests/agent_fixture.py"],
     "agent-restore": ["tests/test_agent_restore.py", "tests/test_agent_restore_handback.py", "tests/agent_fixture.py"],
-    "collections": ["tests/test_stack_policy.py", "tests/test_workspace_tabs.py"],
+    "collections": ["tests/test_stack_policy.py", "tests/test_collections_commands.py", "tests/test_workspace_tabs.py"],
     "pi": ["tests/test_pi.py", "tests/agent_fixture.py"],
     "claude-code": ["tests/test_claude_code_launcher.py"],
     "codex": [
