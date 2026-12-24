@@ -1751,8 +1751,11 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
   A synchronous definite literal-send rejection (`outcome:"rejected"`) for a script or uniquely bound agent
   caller removes only its still-unadmitted tentative local record: the caller receives the refusal/next action,
   not a recipient Failed/Send again row. A kind or `sent:false` alone never proves rejection. Owner-typed
-  composer rows, command reports and any admitted/uncertain attempt retain their existing evidence;
-  no sender outbox, delivery deduplication or automatic retry is added.
+  composer rows, command reports and any admitted/uncertain attempt retain their existing evidence.
+  A rejection label conflicting with a dispatched/unknown/native-request receipt or prior correlation is
+  reported as indeterminate, retaining the delivery and producer claim with a do-not-resend next action;
+  it cannot erase an attempt or recommend another send. No sender outbox, delivery deduplication or
+  automatic retry is added.
 - `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement
   shell for a last tab. Scripts preserve main's chooser-free behavior: an idle-shell default close may stop
   it and open a replacement; `keep:true` keeps programs running but still replaces a last tab; explicit

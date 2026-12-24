@@ -89,9 +89,77 @@ class CallerRefusals(unittest.TestCase):
                 return {'outcome': 'rejected', 'data': {'receipt': {'stage': 'admitted'}}}
             return call(method, args)
         with mock.patch.object(self.core, 'call', side_effect=contradictory):
-            self.core.handlers['agents.send']({'resource': 'r2', 'text': 'private admitted', 'mode': 'start'})
+            with self.assertRaises(VqroError) as caught:
+                self.core.handlers['agents.send']({'resource': 'r2', 'text': 'private admitted', 'mode': 'start'})
+        self.assertEqual(caught.exception.data['outcome'], 'indeterminate')
+        self.assertIn('do not resend', caught.exception.data['next']['text'])
         self.assertEqual(len(self.agents.send_queue.records), 1)
         self.assertEqual(next(iter(self.agents.send_queue.records.values()))['native_outcome'], 'accepted')
+
+    def test_conflicting_receipt_evidence_is_uncertain_on_both_reply_paths(self):
+        evidence = [
+            {'receipt': {'stage': stage, 'native': {'request': 'native-written'}}}
+            for stage in ('recorded', 'dispatched', 'unknown', 'admitted', 'queued')
+        ] + [{'receipt': {'stage': 'unknown'}}, {'receipt': {'stage': 'future-stage'}},
+             {'receipt': 'unavailable'}, {'receipt': {'stage': 'rejected', 'native': {'request': 'native-written'}}},
+             {'native': {'request': 'native-written'}}, {'operation': 'native-operation'}, {'sent': True}]
+        for data in evidence:
+            for returned in (False, True):
+                with self.subTest(data=data, returned=returned):
+                    self.setUp(); self.configure()
+                    original = self.core.call
+                    def conflicting(method, args):
+                        if method != 'resource.invoke':
+                            return original(method, args)
+                        if returned:
+                            return {'outcome': 'rejected', 'error': {'kind': 'busy', 'message': 'late refusal'},
+                                    'data': copy.deepcopy(data)}
+                        raise VqroError('late refusal', 'busy', data={**copy.deepcopy(data), 'outcome': 'rejected'})
+                    with mock.patch.object(self.core, 'call', side_effect=conflicting):
+                        with self.assertRaises(VqroError) as caught:
+                            self.core.handlers['agents.send']({'resource': 'r2', 'text': 'private uncertain', 'mode': 'start'})
+                    error = caught.exception
+                    self.assertEqual(len(self.agents.send_queue.records), 1)
+                    record = next(iter(self.agents.send_queue.records.values()))
+                    self.assertEqual(error.data['delivery'], record['delivery'])
+                    self.assertEqual(error.data['outcome'], 'indeterminate')
+                    self.assertFalse(error.data.get('caller_refusal'))
+                    self.assertFalse(error.data.get('composer_refusal'))
+                    self.assertIn('do not resend', error.data['next']['text'])
+                    self.assertNotIn('mode "auto"', error.data['next']['text'])
+
+    def test_script_composer_keeps_conflicting_native_correlation(self):
+        self.configure()
+        original = self.core.call
+        def conflicting(method, args):
+            if method != 'resource.invoke':
+                return original(method, args)
+            raise VqroError('late refusal', 'busy', data={'outcome': 'rejected',
+                'receipt': {'stage': 'recorded', 'native': {'request': 'native-written'}}})
+        with mock.patch.object(self.core, 'call', side_effect=conflicting):
+            reply = self.agents.compose(self.args())
+        record = self.agents.send_queue.records[reply['delivery']]
+        self.assertEqual(self.agents.send_queue.status(record)['outcome'], 'indeterminate')
+        self.assertEqual(record['stage'], 'unknown')
+
+    def test_prior_reconciled_evidence_never_gets_resend_guidance(self):
+        for stage in ('admitted', 'queued', 'unknown', 'dispatched'):
+            with self.subTest(stage=stage):
+                self.setUp(); self.configure()
+                original = self.core.call
+                def conflicting(method, args):
+                    if method != 'resource.invoke':
+                        return original(method, args)
+                    record = self.agents.send_queue.records[args['args']['delivery']]
+                    self.agents.send_queue.update(record, stage)
+                    raise VqroError('endpoint is not evidenced idle', 'busy', data={'outcome': 'rejected'})
+                with mock.patch.object(self.core, 'call', side_effect=conflicting):
+                    with self.assertRaises(VqroError) as caught:
+                        self.core.handlers['agents.send']({'resource': 'r2', 'text': 'private prior evidence', 'mode': 'start'})
+                self.assertEqual(len(self.agents.send_queue.records), 1)
+                self.assertEqual(caught.exception.data['outcome'], 'indeterminate')
+                self.assertIn('do not resend', caught.exception.data['next']['text'])
+                self.assertNotIn('mode "auto"', caught.exception.data['next']['text'])
 
     def test_kind_or_sent_false_alone_cannot_discard_uncertain_delivery(self):
         for data in (None, {'sent': False}, {'outcome': 'indeterminate'}):

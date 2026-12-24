@@ -2629,6 +2629,27 @@ class Agents:
         data = error.data or {}
         # Core/provider outcome=rejected is explicit no-effect evidence; a kind or sent=False alone is not.
         proven = data.get('outcome') == 'rejected'
+        if caller_refusal and proven:
+            receipt = data.get('receipt')
+            positive = ('admitted', 'accepted', 'queued', 'running', 'inserted', 'read', 'completed', 'handled', 'supplied')
+            if isinstance(receipt, dict) and receipt.get('stage') in positive:
+                self.send_queue.update(record, receipt['stage'])
+            receipt_conflict = receipt is not None and (not isinstance(receipt, dict) or (bool(receipt) and (
+                receipt.get('stage') != 'rejected' or receipt.get('native') is not None
+                or receipt.get('operation') is not None or receipt.get('sent') is True)))
+            conflicting = (receipt_conflict or record['stage'] in (*positive, 'dispatched', 'unknown')
+                           or record.get('native_outcome') not in (None, 'rejected')
+                           or any(scope.get('native') is not None or scope.get('operation') is not None
+                                  or scope.get('sent') is True for scope in (data, record)))
+            if conflicting:
+                # A rejection label cannot erase recorded dispatch/writer/uncertainty evidence.
+                # Keep the producer's claim for inspection, but never advertise another send as the next step.
+                reported_kind = error.kind
+                error.kind = 'indeterminate'
+                data = {key: value for key, value in data.items() if key not in ('caller_refusal', 'composer_refusal')}
+                data.update(kind='indeterminate', reported_kind=reported_kind, reported_outcome='rejected',
+                            outcome='indeterminate', next={'text': 'inspect the original delivery; do not resend.'})
+                proven = False
         if (caller_refusal and proven and not record.get('command') and record['stage'] == 'recorded'
                 and record.get('native_outcome') is None
                 and self.send_queue.records.get(record['delivery']) is record):
@@ -2677,14 +2698,13 @@ class Agents:
                 caller_refusal = caller_refusal or native['origin'].get('kind') == 'agent'
                 result = self.invoke_agent({"resource": r["id"], "op": "agent.send", "args": native})
                 reply_data = result.get('data') if isinstance(result.get('data'), dict) else {}
-                reply_receipt = reply_data.get('receipt') or {}
-                positive = isinstance(reply_receipt, dict) and reply_receipt.get('stage') in (
-                    'admitted', 'accepted', 'queued', 'inserted', 'read', 'completed', 'handled', 'supplied')
-                if caller_refusal and result.get('outcome') == 'rejected' and not positive:
+                if caller_refusal and result.get('outcome') == 'rejected':
                     failure = result.get('error') or {}
                     raise VqroError(failure.get('message', 'the agent refused the message'),
                                     failure.get('kind', 'invalid'), data={**reply_data, 'outcome': 'rejected'})
         except VqroError as error:
+            with timing.held(self.lock):
+                self.send_failure(queued, error, caller_refusal=caller_refusal)
             if (error.data or {}).get('outcome') == 'rejected' and error.kind == 'busy' and mode == 'start':
                 # Choose only currently declared alternatives; unknown readiness is not proof of active work.
                 current = self.ext.resources.get(r['id'], r)
@@ -2703,8 +2723,6 @@ class Agents:
                 else:
                     next_text = 'wait until the agent reports ready, then send with mode "auto"'
                 error.data = {**error.data, 'next': error.data.get('next') or {'text': next_text}}
-            with timing.held(self.lock):
-                self.send_failure(queued, error, caller_refusal=caller_refusal)
             raise
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None
