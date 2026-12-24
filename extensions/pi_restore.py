@@ -25,6 +25,37 @@ def resume_account(ext, record):
     return account
 
 
+def native_resume_argv(argv, model, provider):
+    """Replace known native intent as bounded literal argv, not public shorthand."""
+    from agent_launch import valid_argv
+    if not valid_argv(argv):
+        raise VqroError('recorded Pi runtime argv is not bounded literal argv', 'invalid')
+    replace = {flag for flag, key in (('model', 'id'), ('thinking', 'effort')) if key in model}
+    replace_provider = provider is not None and any(arg == '--provider' or arg.startswith('--provider=') for arg in argv[1:])
+    if replace_provider:
+        if not isinstance(provider, str) or not provider or not provider.isprintable() or len(provider.encode('utf-8')) > 128:
+            raise VqroError('observed native provider is not a bounded literal', 'invalid')
+        replace.add('provider')
+    if replace and '--' in argv:
+        raise VqroError('recorded Pi argv ends option parsing; cannot apply native intent safely', 'invalid')
+    result, index = [argv[0]], 1
+    while index < len(argv):
+        arg = argv[index]
+        flag = next((name for name in replace if arg == '--'+name or arg.startswith('--'+name+'=')), None)
+        if flag is None:
+            result.append(arg)
+        elif arg == '--'+flag:
+            if index+1 >= len(argv) or argv[index+1].startswith('-'):
+                raise VqroError('recorded Pi --'+flag+' has no literal value', 'invalid')
+            index += 1
+        index += 1
+    if replace_provider:
+        result += ['--provider', provider]
+    if not valid_argv(result):
+        raise VqroError('native Pi intent exceeds literal argv bounds', 'invalid')
+    return result
+
+
 def resume_parameters(ext, record, *, observed_model=None, settings_version=None, testing_observation=None):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
     from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
@@ -45,28 +76,21 @@ def resume_parameters(ext, record, *, observed_model=None, settings_version=None
     if backend.get('connected') is not True or not isinstance(spawn, dict) or spawn.get('env') is False:
         raise VqroError('recorded backend cannot spawn required bridge environment', 'unavailable')
     session = record['session']
-    if observed_model is None and record.get('resume_current_model') is True:
-        # Interpretation of already-saved native parameters, NOT authority:
-        # current account/catalog/reference checks above remain mandatory.
-        observed_model = record.get('model') or session.get('model')
-    native_argv = runtime['argv']
-    if observed_model is not None:
-        # Confirmed restart supplies current native facts, not launch-time flags.
-        # Validate the SAME selected account/reference above before replacing a
-        # stale configured provider; reboot restore keeps its existing contract.
-        from agent_launch import pi_launch_argv
-        current_provider = account.get('provider') if account else (observed_model.get('native') or {}).get('provider')
-        explicit_provider = any(arg == '--provider' or arg.startswith('--provider=') for arg in native_argv)
-        requested = {flag: observed_model[key] for flag, key in (('model', 'id'), ('thinking', 'effort'))
-                     if isinstance(observed_model.get(key), str) and observed_model[key]}
-        native_argv = pi_launch_argv(native_argv, requested,
-                                   provider_override=current_provider if explicit_provider else None)
-    argv = [*provider_argv(native_argv, account), '--session', session['native']['file']]
-    model = record.get('model') or session.get('model') or {}
+    from agent_restore import model_observation
+    model = model_observation(observed_model if observed_model is not None else
+                              record.get('model') or session.get('model'))
+    # Each positively known native field is saved intent, not authentication or
+    # a public model shorthand. Missing effort never disables a known provider.
+    # The selected account/reference above still controls account-bound routing.
+    current_provider = account.get('provider') if account else (model.get('native') or {}).get('provider')
+    native_argv = native_resume_argv(runtime['argv'], model, current_provider)
+    routed_argv = provider_argv(native_argv, account)
+    argv = [*routed_argv, '--session', session['native']['file']]
     if isinstance(model.get('id'), str):
         selector = model['id']
         native_provider = (model.get('native') or {}).get('provider')
-        if account is None and isinstance(native_provider, str) and native_provider:
+        explicit_provider = any(arg == '--provider' or arg.startswith('--provider=') for arg in routed_argv[1:])
+        if account is None and not explicit_provider and isinstance(native_provider, str) and native_provider:
             selector = native_provider + '/' + selector
         argv += ['--model', selector]
     if isinstance(model.get('effort'), str):
