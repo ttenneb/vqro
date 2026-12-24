@@ -45,7 +45,7 @@ class RewriteProducer(unittest.TestCase):
                 collections.migrate_collapsed_defaults(core)
                 original_values = {key: copy.deepcopy(row['value']) for key, row in core.entries.items()}
                 fixture = object.__new__(upgrade.Upgrade)
-                fixture.root = Path(directory)
+                fixture.root = fixture.evidence = Path(directory)
                 fixture.step = {}
                 fixture.snapshot = lambda: {'entries': copy.deepcopy(core.entries)}
                 checks, history, state = [], [], {'generation': 3, 'pid': 11, 'running': True}
@@ -100,6 +100,12 @@ class RewriteProducer(unittest.TestCase):
                             fixture.collection_migration_rewrite()
                         self.assertFalse(any('finishes durable plan' in name for name, _ in checks))
                     close.assert_called_once_with(4242)
+                boundary = json.loads((fixture.evidence / 'collections-rewrite-boundary.json').read_text())
+                self.assertEqual(boundary['owned_old_exit_observed'], exits)
+                self.assertEqual(boundary['held_marker'], {'version': 1})
+                self.assertEqual(boundary['held_plan']['status'], 'pending')
+                self.assertEqual(boundary['final_generation']['pid'], 22)
+                self.assertIs(boundary['final_probe']['tabs'][0]['expanded'], False)
                 self.assertEqual({key: row['value'] for key, row in core.entries.items()}, original_values)
                 self.assertEqual(listener.close.call_count, 1)
                 self.assertEqual(connection.close.call_count, 1)

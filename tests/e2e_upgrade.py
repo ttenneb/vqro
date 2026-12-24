@@ -668,6 +668,8 @@ class Upgrade:
         listener.listen(1)
         listener.settimeout(20)
         connection, pidfd = None, None
+        boundary = {'coverage': 'controlled same-code declaration replacement, not legacy bootstrap recovery',
+                    'owned_old_exit_observed': False}
         try:
             self.apply([*collections_migration_reset_ops(before),
                         {'op': 'set', 'key': probe_key, 'value': probe, 'expect': 0},
@@ -689,14 +691,18 @@ class Upgrade:
             marked = self.snapshot()['entries']
             assert marked[COLLECTIONS_MIGRATION]['value'] == {'version': 1}
             assert marked[probe_key]['value'] == probe, 'conversion crossed the held marker barrier'
+            boundary.update(held_process=held, held_generation=state['generation'],
+                            held_marker=marked[COLLECTIONS_MIGRATION]['value'],
+                            held_plan=marked.get(COLLECTIONS_PLAN, {}).get('value'))
             self.check('rewrite: real generation held after marker and before layout conversion', True)
             # Same guarded public declaration update as full-install record_baseline; no fake exit.
-            self.call('workspace.apply', {'note': 'Private installer declaration rewrite at collections marker', 'ops': [
+            boundary['rewrite_receipt'] = self.call('workspace.apply', {'note': 'Private installer declaration rewrite at collections marker', 'ops': [
                 {'op': 'set', 'key': 'extension/collections', 'value': original_spec,
                  'expect': marked['extension/collections']['version']}]})
             with selectors.DefaultSelector() as poll:
                 poll.register(pidfd, selectors.EVENT_READ)
                 assert poll.select(10), 'replaced collections generation did not exit'
+            boundary['owned_old_exit_observed'] = True
             self.check('rewrite: owned held generation exit positively observed', True)
             observed = {}
             def settled():
@@ -724,6 +730,11 @@ class Upgrade:
             try:
                 # Restore from a fresh private cut with CAS, never blind replay or native input.
                 current = self.snapshot()['entries']
+                boundary.update(final_marker=current.get(COLLECTIONS_MIGRATION, {}).get('value'),
+                                final_plan=current.get(COLLECTIONS_PLAN, {}).get('value'),
+                                final_probe=current.get(probe_key, {}).get('value'),
+                                final_generation=self.call('extension.list')['extensions']['collections'])
+                (self.evidence / 'collections-rewrite-boundary.json').write_text(json.dumps(boundary, indent=2) + '\n')
                 ops = []
                 if current['extension/collections']['value'] == wrapped:
                     ops.append({'op': 'set', 'key': 'extension/collections', 'value': original_spec,
