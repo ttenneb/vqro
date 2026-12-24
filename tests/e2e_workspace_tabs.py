@@ -49,7 +49,7 @@ class Client:
         with self.lock:
             self.ident += 1
             ident = self.ident
-            self.writer.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})+"\n").encode())
+            self.sock.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})+"\n").encode())
         with self.cv:
             assert self.cv.wait_for(lambda: ident in self.replies, 60), method
             row = self.replies.pop(ident)

@@ -300,7 +300,7 @@ class Peer:
         with self.lock:
             ident, self.next = self.next, self.next + 1
             self.pending[ident] = waiter
-            self.file.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}}) + "\n").encode())
+            self.sock.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}}) + "\n").encode())
         try:
             result = waiter.get(timeout=15)
             if "error" in result:

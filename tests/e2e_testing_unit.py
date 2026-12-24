@@ -309,7 +309,7 @@ class PrivateCore:
             connection.connect(str(self.sock))
             with connection.makefile("rwb", buffering=0) as stream:
                 def send(ident, method, params):
-                    stream.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method,
+                    connection.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method,
                                               "params": params}) + "\n").encode())
                 send(1, "hello", {"client": "independent-settle-barrier"})
                 json.loads(stream.readline())
@@ -387,7 +387,7 @@ class PrivateCore:
             connection.connect(str(self.sock))
             with connection.makefile("rwb", buffering=0) as stream:
                 def send(ident, method, params):
-                    stream.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method,
+                    connection.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method,
                                               "params": params}) + "\n").encode())
                 send(1, "hello", {"client": "independent-readonly-proof"})
                 json.loads(stream.readline())

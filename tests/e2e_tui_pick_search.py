@@ -46,7 +46,7 @@ def call(method, params=None):
     s.connect(ENV["VQRO_SOCKET"])
     f = s.makefile("rwb", buffering=0)
     for i, (m, p) in enumerate([("hello", {"client": "e2e-pick"}), (method, params or {})]):
-        f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
+        s.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
         while True:
             msg = json.loads(f.readline())
             if msg.get("id") == i:
@@ -63,13 +63,13 @@ def serve_command():
     s.connect(ENV["VQRO_SOCKET"])
     f = s.makefile("rwb", buffering=0)
     for i, (m, p) in enumerate([("hello", {"client": "e2e-pick-owner"}), ("command.register", {"name": "e2e.pick", "title": "E2E pick"})]):
-        f.write((json.dumps({"jsonrpc": "2.0", "id": f"own-{i}", "method": m, "params": p}) + "\n").encode())
+        s.sendall((json.dumps({"jsonrpc": "2.0", "id": f"own-{i}", "method": m, "params": p}) + "\n").encode())
     registered.set()
     for line in f:
         msg = json.loads(line)
         if msg.get("method") == "command.invoke":
             picked.append(msg["params"].get("args", {}).get("value"))
-            f.write((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}) + "\n").encode())
+            s.sendall((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}) + "\n").encode())
 
 
 def wait(pred, timeout=10):

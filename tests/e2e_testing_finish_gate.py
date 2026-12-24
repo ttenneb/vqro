@@ -69,7 +69,7 @@ class FinishCore(PrivateCore):
             with connection.makefile("rwb", buffering=0) as stream:
                 for ident, name, args in ((1, "hello", {"client": "independent-finish-control", **(
                     {"identity": identity} if identity else {})}), (2, method, params or {})):
-                    stream.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": name, "params": args}) + "\n").encode())
+                    connection.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": name, "params": args}) + "\n").encode())
                     while True:
                         line = stream.readline(1024 * 1024)
                         if not line:

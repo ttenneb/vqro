@@ -90,7 +90,7 @@ def rpc(endpoint, method, params=None, *, trace=None, context=None, deadline=Non
                 token = trace.sent(name, ident, str(id(sock)), context or {}) if trace else None
                 try:
                     sock.settimeout(remaining())
-                    wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': name, 'params': args}) + '\n').encode())
+                    sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': name, 'params': args}) + '\n').encode())
                     while True:
                         sock.settimeout(remaining())
                         line = wire.readline()

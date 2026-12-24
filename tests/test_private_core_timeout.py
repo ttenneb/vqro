@@ -67,7 +67,7 @@ class TimeoutEvidence(unittest.TestCase):
                             result = {"seq": 73, "entries": {KEY: {"version": 8, "value": value}}}
                         else:
                             raise AssertionError("diagnostic resent a mutation")
-                        stream.write((json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}) + "\n").encode())
+                        connection.sendall((json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}) + "\n").encode())
             except (OSError, ValueError, AssertionError) as error:
                 if not stopping.is_set():
                     self.server_errors.append(repr(error))

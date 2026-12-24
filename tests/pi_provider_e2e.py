@@ -208,7 +208,7 @@ class E2E:
                             (2, 'events.subscribe', {'from': cursor['seq'], 'epoch': cursor['epoch'],
                                 'types': ['effect', 'resource', 'resource.removed', 'notify'] if ready else ['effect']})]:
                         phase = method
-                        wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
+                        sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
                         while True:
                             left = budget - (time.monotonic() - started)
                             if left <= 0:
@@ -308,7 +308,7 @@ class E2E:
             with sock.makefile('rwb', buffering=0) as wire:
                 for ident, method, params in [(1, 'hello', {'client': 'input-transport-probe'}),
                         (2, 'resource.invoke', {'resource': host, 'op': 'terminal.input', 'args': {'text': ''}})]:
-                    wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
+                    sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
                     while True:
                         row = json.loads(wire.readline())
                         if row.get('id') == ident:
@@ -327,7 +327,7 @@ class E2E:
             sock.connect(self.env['VQRO_SOCKET'])
             with sock.makefile('rwb', buffering=0) as wire:
                 def request(ident, method, params):
-                    wire.write((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
+                    sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params})+'\n').encode())
                     while True:
                         row = json.loads(wire.readline())
                         if row.get('id') == ident:

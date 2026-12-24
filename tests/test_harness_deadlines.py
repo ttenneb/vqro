@@ -59,7 +59,12 @@ def peer(handler):
 
 
 def send(wire, value):
-    wire.write(json.dumps(value).encode() + b'\n')
+    pending = memoryview(json.dumps(value).encode() + b'\n')
+    while pending:
+        written = wire.write(pending)
+        if not written:
+            raise ConnectionError('fixture peer closed during reply write')
+        pending = pending[written:]
 
 
 def pi_peer(native_delay=0, framework_delay=0, hang=False, noise=False, early_accept=False, delay_once=False):

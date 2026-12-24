@@ -53,7 +53,7 @@ class Client:
         with self.lock:
             self.n += 1
             ident = self.n
-            self.f.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}}) + "\n").encode())
+            self.s.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}}) + "\n").encode())
         with self.cv:
             if not self.cv.wait_for(lambda: ident in self.replies, timeout):
                 raise TimeoutError(method)
@@ -64,7 +64,7 @@ class Client:
 
     def notify(self, method, params):
         with self.lock:
-            self.f.write((json.dumps({"jsonrpc": "2.0", "method": method, "params": params}) + "\n").encode())
+            self.s.sendall((json.dumps({"jsonrpc": "2.0", "method": method, "params": params}) + "\n").encode())
 
 
 def rss_mb(pid):

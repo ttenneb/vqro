@@ -8,7 +8,7 @@ def start(sock_path, out_path, name="e2e.echo"):
     f = s.makefile("rwb", buffering=0)
 
     def send(msg):
-        f.write((json.dumps(msg) + "\n").encode())
+        s.sendall((json.dumps(msg) + "\n").encode())
 
     send({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {"client": "e2e-echo"}})
     f.readline()

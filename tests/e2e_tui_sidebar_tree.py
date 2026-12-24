@@ -57,7 +57,7 @@ def call(method, params=None):
     s.connect(ENV["VQRO_SOCKET"])
     f = s.makefile("rwb", buffering=0)
     for i, (m, p) in enumerate([("hello", {"client": "e2e-tree"}), (method, params or {})]):
-        f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
+        s.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
         while True:
             msg = json.loads(f.readline())
             if msg.get("id") == i:
