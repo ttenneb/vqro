@@ -128,7 +128,12 @@ The picker, composer, queue preview and send notification preserve canonical nam
 (the declaration's `point`), `idle`, `busy`, `receipt_stage`. Missing fields are null
 (UI: unknown), not guessed policies. Native result/receipt fields remain unchanged.
 For Pi, declared `settle.idle=start` starts when idle; always check this target's caps.
-Auto is explicit composer selection, not a wire mode; an explicit mode never falls back.
+For agent/script callers, explicitly pass `mode:"auto"` to `agents.send`: this is the recommended
+extension-level selector for evidenced idle `start`, otherwise only declared native `settle`.
+Auto is not a native wire mode; explicit native modes never fall back. Omitted script mode still refuses.
+If no native follow-up is declared, script Auto refuses instead of opening a chooser or inventing a local queue.
+A definite synchronous refusal before admission is the caller's result, not a recipient Failed/Send again row.
+Owner-typed composer failures retain their existing rows; admitted/unknown attempts retain their correlation.
 There is no boundary ETA without native evidence.
 
 `admitted` means placement unknown; `queued` means held by runtime; `inserted` means

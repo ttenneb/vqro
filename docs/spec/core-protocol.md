@@ -1747,6 +1747,12 @@ interactive confirmation. Safe Cancel is the first action and is explicitly sele
   an unsent entry requiring a human choice. The same check runs in composer preflight before its initial
   admission. Ordinary interactive Auto still retains its one local inline-choice row, with no popup or
   automatic later send. Script `agents.send` caps_rev mismatches still refuse before publication/native send.
+  Agent/script guidance recommends explicit `mode:"auto"`; omitted script mode remains a refusal.
+  A synchronous definite literal-send rejection (`outcome:"rejected"`) for a script or uniquely bound agent
+  caller removes only its still-unadmitted tentative local record: the caller receives the refusal/next action,
+  not a recipient Failed/Send again row. A kind or `sent:false` alone never proves rejection. Owner-typed
+  composer rows, command reports and any admitted/uncertain attempt retain their existing evidence;
+  no sender outbox, delivery deduplication or automatic retry is added.
 - `tabs.close` distinguishes removing a tab, stopping its unshared live programs, and opening a replacement
   shell for a last tab. Scripts preserve main's chooser-free behavior: an idle-shell default close may stop
   it and open a replacement; `keep:true` keeps programs running but still replaces a last tab; explicit

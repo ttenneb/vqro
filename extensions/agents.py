@@ -814,7 +814,7 @@ class Agents:
                                 ("config", self.settings, "Agent settings and commands (popup)"),
                                 ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
-                                ("send", self.send, 'Send literal data using a delivery mode declared by the recipient (args: resource, mode?, text?, delivery?). Inspect its capabilities first. Pi example, only if settle is declared: {"resource":"r2","mode":"settle","text":"Hello"}. While Pi is working, this queues in Pi itself; follow its declared idle policy. start requires evidenced readiness and does not wait. Scripts require explicit mode; auto may refuse and never opens a script chooser. Interactively, omit mode to choose how to send. Pass delivery to look up an existing send\'s status without sending again.'),
+                                ("send", self.send, 'Send literal data using a delivery mode declared by the recipient (args: resource, mode?, text?, delivery?). Inspect its capabilities first. Agent callers should explicitly use mode auto: start when ready, otherwise use only the declared native Queue option. Pi example, only if settle is declared: {"resource":"r2","mode":"settle","text":"Hello"}. While Pi is working, this queues in Pi itself; follow its declared idle policy. start requires evidenced readiness and does not wait. Scripts require explicit mode; auto may refuse and never opens a script chooser. Interactively, omit mode to choose how to send. Pass delivery to look up an existing send\'s status without sending again.'),
                                 ("delivery_status", self.delivery_status, "Read your own retained delivery status, or any as workspace owner, without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
@@ -838,7 +838,9 @@ class Agents:
                 description='Send literal data only in a mode declared by the target agent; delivery lookup never resends.' if name == 'send' else None,
                 args_schema={'type':'object','properties':{key:{'type':'string'} for key in
                     ('resource','mode','text','delivery')}} if name == 'send' else None,
-                examples=[{'args':{'resource':'r2','mode':'settle','text':'Hello'},
+                examples=[{'args':{'resource':'r2','mode':'auto','text':'Hello'},
+                           'description':'Recommended agent send: select declared start or native settle; missing capabilities refuse.'},
+                          {'args':{'resource':'r2','mode':'settle','text':'Hello'},
                            'description':'Illustrative Pi recipient: inspect capabilities and use settle only if declared.'}] if name == 'send' else None,
                 careful='Requires an explicit mode in scripts; auto may refuse rather than open a chooser. Delivery lookup never resends.' if name == 'send' else None,
                 **({'execution': {'script': True}} if name in ('send', 'delivery_status', 'show') else {}))(self.guarded(fn))
@@ -2072,7 +2074,8 @@ class Agents:
             try:
                 return fn(args)
             except VqroError as error:
-                if not self.ext.script_mode() and not (error.data or {}).get('queue_entry'):
+                if (not self.ext.script_mode() and not (error.data or {}).get('queue_entry')
+                        and not (error.data or {}).get('caller_refusal')):
                     self.optional_notice(label(f"Agents: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
                 raise
         return command
@@ -2622,10 +2625,19 @@ class Agents:
         with self.lock:
             return self.send_queue.status(self.retained_delivery(args))
 
-    def send_failure(self, record, error):
+    def send_failure(self, record, error, *, caller_refusal=False):
         data = error.data or {}
         # Core/provider outcome=rejected is explicit no-effect evidence; a kind or sent=False alone is not.
         proven = data.get('outcome') == 'rejected'
+        if (caller_refusal and proven and not record.get('command') and record['stage'] == 'recorded'
+                and record.get('native_outcome') is None
+                and self.send_queue.records.get(record['delivery']) is record):
+            # The caller gets this synchronous refusal. It is not a failed delivery for the recipient.
+            # Never discard an admitted/uncertain attempt or a replacement that reused this row.
+            del self.send_queue.records[record['delivery']]
+            error.data = {**{key: value for key, value in data.items() if key not in ('delivery', 'queue_entry')},
+                          'composer_refusal': True, 'caller_refusal': True}
+            return
         self.send_queue.update(record, 'rejected' if proven else 'unknown', str(error),
                                error_kind=error.kind if proven else None, error_outcome=data.get('outcome'))
         error.data = {**data, 'delivery': record['delivery'], 'queue_entry': record['delivery']}
@@ -2657,14 +2669,42 @@ class Agents:
                 native['epoch'] = queued['epoch']
             if queued.get('session') is not None:
                 native['guard'] = {'session': queued['session']}
+        caller_refusal = self.ext.script_mode()
         try:
             with timing.stage("invoke"):
                 # Identity is core-bound; classification is not a body claim.
                 native["origin"] = self.send_origin()
+                caller_refusal = caller_refusal or native['origin'].get('kind') == 'agent'
                 result = self.invoke_agent({"resource": r["id"], "op": "agent.send", "args": native})
+                reply_data = result.get('data') if isinstance(result.get('data'), dict) else {}
+                reply_receipt = reply_data.get('receipt') or {}
+                positive = isinstance(reply_receipt, dict) and reply_receipt.get('stage') in (
+                    'admitted', 'accepted', 'queued', 'inserted', 'read', 'completed', 'handled', 'supplied')
+                if caller_refusal and result.get('outcome') == 'rejected' and not positive:
+                    failure = result.get('error') or {}
+                    raise VqroError(failure.get('message', 'the agent refused the message'),
+                                    failure.get('kind', 'invalid'), data={**reply_data, 'outcome': 'rejected'})
         except VqroError as error:
+            if (error.data or {}).get('outcome') == 'rejected' and error.kind == 'busy' and mode == 'start':
+                # Choose only currently declared alternatives; unknown readiness is not proof of active work.
+                current = self.ext.resources.get(r['id'], r)
+                facts = agent_facts(current)
+                incomplete = facts.get('incomplete', [])
+                working = (facts.get('lifecycle') == 'live' and facts.get('state') == 'working'
+                           and isinstance(incomplete, list) and not any(key in incomplete for key in ('state', 'lifecycle')))
+                reason = 'the agent is busy' if working else 'the agent has not confirmed it is ready'
+                if str(error) == 'native configuration change is unresolved':
+                    next_text = 'wait for the agent’s settings change to finish, then send again'
+                elif self.auto_mode(current) == 'settle':
+                    next_text = reason + ' — send with mode "auto" for after its current work'
+                elif (self.modes(current).get('boundary', {}).get('point') == 'tool_boundary'
+                      and self.modes(current)['boundary'].get('busy') != 'reject'):
+                    next_text = reason + ' — send with mode "boundary" for after the current step'
+                else:
+                    next_text = 'wait until the agent reports ready, then send with mode "auto"'
+                error.data = {**error.data, 'next': error.data.get('next') or {'text': next_text}}
             with timing.held(self.lock):
-                self.send_failure(queued, error)
+                self.send_failure(queued, error, caller_refusal=caller_refusal)
             raise
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None

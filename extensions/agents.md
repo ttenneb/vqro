@@ -20,6 +20,10 @@
   holds one unsent local row with inline choices and no popup; later idle observations never send it automatically.
   Script callers instead get a refusal plus next action before admitting that human-choice row; declared native
   settle/start still work in script Auto. This includes the composer's preflight, not just direct agents.send.
+  Agent/script callers should explicitly pass `mode:"auto"`; omitted script mode still refuses, never defaults.
+  A definite synchronous literal-send refusal before admission is returned to the script/bound agent caller,
+  with no failed-send row in the recipient pane. Owner-typed composer failures keep their existing reports;
+  admitted or uncertain deliveries remain correlated and are never silently removed or automatically resent.
   **Steer** remains available in the composer's existing control for new input and as an inline choice on locally
   held rows. An already native-queued Pi message cannot be converted to Steer here: Pi 1.5.2 declares only native
   queue list/clear, not per-message move/replace. Its row offers no convert, resend or clear action; it says the
