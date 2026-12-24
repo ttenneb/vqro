@@ -31,8 +31,9 @@ def apply(self, ops, note, **kwargs):
             connection.connect(endpoint)
             state = self.snapshot_header['extensions'][self.public_name]
             connection.sendall(json.dumps({'pid': os.getpid(), 'birth': birth,
-                                            'actual_author': self.info['actual_author'], 'epoch': self.epoch,
-                                            'generation': state['generation'],
+                                            'actual_author': self.info['actual_author'],
+                                            'actor': self.info['actor'], 'principal': self.info['principal'],
+                                            'epoch': self.epoch, 'generation': state['generation'],
                                             'spec_version': state['spec_version']}).encode() + b'\n')
             # No continuation after the marker: only a real supervised replacement can finish.
             connection.recv(1)

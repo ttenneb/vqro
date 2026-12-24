@@ -51,7 +51,8 @@ class RewriteProducer(unittest.TestCase):
                 fixture = object.__new__(upgrade.Upgrade)
                 fixture.root = fixture.evidence = Path(directory)
                 fixture.step = {}
-                fixture.snapshot = lambda: {'entries': copy.deepcopy(core.entries), 'epoch': 'fixture-epoch'}
+                epoch = 'f' * 32
+                fixture.snapshot = lambda: {'entries': copy.deepcopy(core.entries), 'epoch': epoch}
                 # Public extension DTO deliberately has NO pid; bind the private peer in the OS.
                 checks, history, state = [], [], {'generation': 3, 'spec_version': 0, 'running': True}
                 fixture.check = lambda name, ok, *detail: checks.append((name, ok))
@@ -83,10 +84,19 @@ class RewriteProducer(unittest.TestCase):
                     return {'txn': 1}
                 fixture.call = call
                 connection = Mock()
-                connection.recv.side_effect = lambda *args: json.dumps({
-                    'pid': 11, 'birth': 'fixture-birth', 'actual_author': 'client:fixture-epoch:76',
-                    'actor': actor, 'principal': actor, 'epoch': 'fixture-epoch',
-                    'generation': reported_generation, 'spec_version': state['spec_version']}).encode() + b'\n'
+                pending = []
+                def receive(count):
+                    if not pending:
+                        payload = json.dumps({'pid': 11, 'birth': 'fixture-birth',
+                            'actual_author': 'client:' + epoch + ':18446744073709551615',
+                            'actor': actor, 'principal': actor, 'epoch': epoch,
+                            'generation': reported_generation, 'spec_version': state['spec_version']}).encode() + b'\n'
+                        if actor == 'extension:collections':
+                            self.assertGreater(len(payload), 256, 'exercise the complete diagnostic+principal frame')
+                        pending.append(payload)
+                    part, pending[0] = pending[0][:min(count, 64)], pending[0][min(count, 64):]
+                    return part
+                connection.recv.side_effect = receive
                 connection.getsockopt.return_value = struct.pack('3i', peer_pid, os.getuid(), os.getgid())
                 listener = Mock()
                 listener.accept.return_value = (connection, None)

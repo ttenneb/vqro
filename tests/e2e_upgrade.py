@@ -680,8 +680,8 @@ class Upgrade:
             connection.settimeout(5)
             message = b''
             while b'\n' not in message:
-                part = connection.recv(256 - len(message))
-                assert part and len(message) < 256, 'incomplete marker barrier identity'
+                part = connection.recv(1024 - len(message))
+                assert part and len(message) < 1024, 'incomplete marker barrier identity'
                 message += part
             held = json.loads(message)
             # PID is NOT a public extension DTO field. Bind this private socket's actual peer,
@@ -692,7 +692,7 @@ class Upgrade:
             state = self.call('extension.list')['extensions']['collections']
             assert (state.get('running') and state['generation'] == held['generation'] and
                     state['spec_version'] == held['spec_version'] and
-                    held['actual_author'] == 'extension:collections'), 'barrier is not current supervised generation'
+                    held['actor'] == held['principal'] == 'extension:collections'), 'barrier is not current supervised generation'
             assert identity(peer_pid) == held['birth'], 'barrier process identity changed'
             pidfd = os.pidfd_open(peer_pid)
             assert identity(peer_pid) == held['birth'], 'barrier PID reused before rewrite'
