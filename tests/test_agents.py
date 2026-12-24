@@ -881,8 +881,19 @@ class AgentV0Tests(unittest.TestCase):
     def native(self):
         return [(m, p) for m, p in self.core.calls if m.startswith("resource.")]
 
-    def test_registered_literal_send_example_uses_the_declared_mode(self):
+    def test_registered_agent_send_example_selects_one_declared_native_mode(self):
         args = copy.deepcopy(self.core.command_metadata['agents.send']['examples'][0]['args'])
+        self.assertEqual(args['mode'], 'auto')
+        self.core.handlers['agents.send'](args)
+        sent = [p for m, p in self.native() if m == 'resource.invoke']
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['op'], 'agent.send')
+        self.assertEqual(sent[0]['args']['mode'], 'start')
+        self.assertIn(sent[0]['args']['mode'], self.agents.modes(self.core.resources[args['resource']]))
+        self.assertEqual(sent[0]['args']['content'], [{'type': 'text', 'text': 'Hello'}])
+
+    def test_registered_literal_send_example_uses_the_declared_mode(self):
+        args = copy.deepcopy(self.core.command_metadata['agents.send']['examples'][1]['args'])
         self.assertEqual(args['mode'], 'settle')
         self.assertIn(args['mode'], self.agents.modes(self.core.resources[args['resource']]),
                       'the conditional Pi example is used only for a declared recipient mode')
