@@ -3,6 +3,8 @@ import ast
 import copy
 import inspect
 import json
+import os
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -47,8 +49,9 @@ class RewriteProducer(unittest.TestCase):
                 fixture = object.__new__(upgrade.Upgrade)
                 fixture.root = fixture.evidence = Path(directory)
                 fixture.step = {}
-                fixture.snapshot = lambda: {'entries': copy.deepcopy(core.entries)}
-                checks, history, state = [], [], {'generation': 3, 'pid': 11, 'running': True}
+                fixture.snapshot = lambda: {'entries': copy.deepcopy(core.entries), 'epoch': 'fixture-epoch'}
+                # Public extension DTO deliberately has NO pid; bind the private peer in the OS.
+                checks, history, state = [], [], {'generation': 3, 'spec_version': 0, 'running': True}
                 fixture.check = lambda name, ok, *detail: checks.append((name, ok))
                 fixture.capture_public_history = lambda phase: history.append(phase)
                 def apply(ops):
@@ -56,6 +59,7 @@ class RewriteProducer(unittest.TestCase):
                     replacement = next((op['value'] for op in ops if op['key'] == 'extension/collections'
                                         and op['op'] == 'set'), None)
                     if replacement and replacement != spec:
+                        state['spec_version'] = core.version('extension/collections')
                         def hold(rows, note):
                             if any(row['key'] == MARKER for row in rows):
                                 core.after_commit = None
@@ -72,12 +76,15 @@ class RewriteProducer(unittest.TestCase):
                     self.assertEqual(method, 'workspace.apply')
                     self.assertEqual([row['key'] for row in params['ops']], ['extension/collections'])
                     core.apply(params['ops'], params['note'])
-                    state.update(generation=5, pid=22)
+                    state.update(generation=5, spec_version=core.version('extension/collections'))
                     collections.migrate_collapsed_defaults(core)
                     return {'txn': 1}
                 fixture.call = call
                 connection = Mock()
-                connection.recv.return_value = json.dumps({'pid': 11, 'birth': 'fixture-birth'}).encode() + b'\n'
+                connection.recv.side_effect = lambda *args: json.dumps({
+                    'pid': 11, 'birth': 'fixture-birth', 'actual_author': 'extension:collections',
+                    'epoch': 'fixture-epoch', 'generation': 3, 'spec_version': state['spec_version']}).encode() + b'\n'
+                connection.getsockopt.return_value = struct.pack('3i', 11, os.getuid(), os.getgid())
                 listener = Mock()
                 listener.accept.return_value = (connection, None)
                 poll = Mock()
@@ -104,7 +111,9 @@ class RewriteProducer(unittest.TestCase):
                 self.assertEqual(boundary['owned_old_exit_observed'], exits)
                 self.assertEqual(boundary['held_marker'], {'version': 1})
                 self.assertEqual(boundary['held_plan']['status'], 'pending')
-                self.assertEqual(boundary['final_generation']['pid'], 22)
+                self.assertEqual(boundary['final_generation']['generation'], 5)
+                self.assertNotIn('pid', boundary['final_generation'])
+                self.assertEqual(boundary['peer_pid'], boundary['held_process']['pid'])
                 self.assertIs(boundary['final_probe']['tabs'][0]['expanded'], False)
                 self.assertEqual({key: row['value'] for key, row in core.entries.items()}, original_values)
                 self.assertEqual(listener.close.call_count, 1)
