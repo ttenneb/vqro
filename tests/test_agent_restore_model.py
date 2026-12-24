@@ -69,6 +69,34 @@ class ObservedModel(unittest.TestCase):
                 case.policy.observe_agent_record('agents-r2',case.agent,condition=='frozen',case.ext.epoch)
                 self.assertFalse(case.ext.writes)
 
+    def test_projection_drops_unknown_or_oversized_model_fields(self):
+        case=observed()
+        native=copy.deepcopy(B)
+        native.update(headers={'authorization':'private-fixture-only'},label='x'*513)
+        native['native']['raw_auth']='private-fixture-only'
+        case.agent['data']['agent']['session']['model']=native
+        case.policy.reconcile()
+        expected=copy.deepcopy(B); expected.pop('label')
+        saved=case.ext.value(PREFIX+'agents-r2')
+        self.assertEqual(saved['model'],expected)
+        self.assertEqual(saved['session']['model'],expected)
+        self.assertNotIn('private-fixture-only',str(saved))
+
+    def test_epoch_and_resource_mismatch_cannot_update_model(self):
+        for condition in ('epoch','resource'):
+            case=observed(); case.agent['data']['agent']['session']['model']=copy.deepcopy(B)
+            epoch=case.ext.epoch
+            if condition=='epoch': case.ext.epoch='replacement-core'
+            else: case.agent['id']='different-agent'
+            case.policy.observe_agent_record('agents-r2',case.agent,False,epoch)
+            self.assertFalse(case.ext.writes)
+
+    def test_new_session_without_model_never_carries_previous_model_forward(self):
+        case=observed()
+        case.agent['data']['agent']['session']={'id':'new-session','native':{'file':'/native/new'}}
+        case.policy.reconcile(); saved=case.ext.value(PREFIX+'agents-r2')
+        self.assertIsNone(saved['model']); self.assertNotIn('model',saved['session'])
+
     def test_cas_retry_recomputes_new_native_model_and_preserves_newer_title(self):
         case=observed(); case.agent['data']['agent']['session']['model']=copy.deepcopy(B)
         apply=case.ext.apply; conflicted=[]
@@ -117,6 +145,16 @@ class RecordedModelPresentation(unittest.TestCase):
 
 
 class ActualResumeModel(unittest.TestCase):
+    def test_unknown_saved_fields_are_not_invented_or_display_labels_used_as_identity(self):
+        for saved in ({'id':'model'}, {'id':'model','effort':'high','label':'Old native display'}):
+            case=resume_fixture.Restore(); case.setUp()
+            case.record['model']=copy.deepcopy(saved); case.record['resume_current_model']=True
+            with mock.patch('pi_restore.launch',return_value={'agent':'new','host':'terminal'}) as launch:
+                answer=restore(case.pi,{'view':'pane','record':case.record})
+                self.assertEqual(answer['outcome'],'resumed',answer)
+                self.assertEqual(launch.call_count,1)
+            self.assertEqual(case.record['model'],saved)
+
     def test_known_model_field_mismatch_or_missing_readback_is_unconfirmed_and_consumed(self):
         for field in ('id','effort','provider','api','missing'):
             with self.subTest(field=field):

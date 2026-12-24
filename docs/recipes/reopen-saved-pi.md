@@ -8,7 +8,9 @@ agent, arbitrary-file import, account-cutover recovery, or a promise to recover 
 1. Quit every other Pi using that same saved file, at idle, and wait for its own shell prompt. Do not start
    another copy during recovery. Verify the outside Pi used this file, not a different fork/session.
 2. Open **Reopen saved Pi session…** from commands, then choose the saved Pi pane.
-3. Check the confirmation (configuration, session ID and file are in **Details**). **Cancel** is selected
+3. Check **Last recorded model** and **Last recorded thinking**, separately from **Launch profile**
+   (the profile, session ID and file are also in **Details**). These are saved observations, not current-file
+   claims; missing fields say **not observed**, and old records may be stale. **Cancel** is selected
    initially. Only when ready, choose **Reopen in vqro**.
 4. A **new tab** opens while the managed restore finishes. Wait for the resumed/paused confirmation and
    choose **Unpause**. Verify the latest saved history before entering new work. Input stays paused until
@@ -18,8 +20,15 @@ The saved configuration, account observation and original per-agent testing sele
 than guessed from today's defaults. Testing is off by default under D31: the current global test-unit OFF
 switch suppresses hooks even for saved `testing_enabled:true` without rewriting that saved value. Details
 says “Testing is off; hooks not restored”. While globally ON, only the saved true selection attempts hooks;
-false/unknown never becomes an opt-in. Saved model/thinking are restored; settings selected in an outside Pi
-are not inferred. Native authentication, entitlement and a subsequent model turn are not proven by opening
+false/unknown never becomes an opt-in. Fresh available managed Pi native model/thinking changes, even
+within the same session, update both saved model fields together through the existing record CAS; identical
+or status-only observations do not churn records. The opaque launch profile and user title are not model
+facts. Existing retired records are not backfilled from files or titles.
+
+Reopen requests the positively known saved model/thinking, not settings guessed from an outside Pi.
+After launch, known model/thinking/provider/API fields must match actual native readback. A mismatch or
+missing required readback remains launched-but-unconfirmed/default-denied, with the claim consumed and no
+retry or input. Unknown saved fields are not invented. Native authentication, entitlement and a subsequent model turn are not proven by opening
 history. The file's current branch/recent bounded history is loaded; divergent cached branches are not merged.
 
 ## Refusals and uncertain outcomes

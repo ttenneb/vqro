@@ -18,6 +18,7 @@ class Restore(unittest.TestCase):
                        'session': {'id': 'native', 'native': {'file': '/native/history.jsonl'}},
                        'cwd': '/work', 'principal': 'p:original', 'account': None,
                        'model': {'id': 'model', 'effort': 'high'}, 'testing_enabled': False}
+        self.actual_model = copy.deepcopy(self.record['model'])
         self.calls = []
         self.rows = []
         self.global_testing = True
@@ -35,7 +36,9 @@ class Restore(unittest.TestCase):
             return {'value': {'runtimes': [{'name': 'pi', 'argv': ['pi', '--mode', 'rpc']}]}, 'version': 1}
         if method == 'resource.list':
             if args.get('id') == 'new':
-                return {'resources': [{'id': 'new', 'available': True, 'data': {'agent': {'state': 'idle', 'session': copy.deepcopy(self.record['session'])}}}]}
+                observed = copy.deepcopy(self.record['session'])
+                observed['model'] = copy.deepcopy(self.actual_model)
+                return {'resources': [{'id': 'new', 'available': True, 'data': {'agent': {'state': 'idle', 'session': observed}}}]}
             return {'resources': self.rows}
         raise AssertionError(method)
 
@@ -130,6 +133,7 @@ class Restore(unittest.TestCase):
 
     def test_normal_login_restore_qualifies_the_observed_model_provider(self):
         self.record['model']['native'] = {'provider':'observed-provider'}
+        self.actual_model['native'] = {'provider':'observed-provider'}
         with patch('pi_restore.launch', return_value={'agent':'new','host':'terminal'}) as launch:
             result = restore(self.pi, {'view':'agent-pane','record':self.record})
         self.assertEqual(result['outcome'], 'resumed')

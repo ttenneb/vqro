@@ -57,7 +57,9 @@ def resume_parameters(ext, record, *, observed_model=None, settings_version=None
         from agent_launch import pi_launch_argv
         current_provider = account.get('provider') if account else (observed_model.get('native') or {}).get('provider')
         explicit_provider = any(arg == '--provider' or arg.startswith('--provider=') for arg in native_argv)
-        native_argv = pi_launch_argv(native_argv, {'model': observed_model['id'], 'thinking': observed_model['effort']},
+        requested = {flag: observed_model[key] for flag, key in (('model', 'id'), ('thinking', 'effort'))
+                     if isinstance(observed_model.get(key), str) and observed_model[key]}
+        native_argv = pi_launch_argv(native_argv, requested,
                                    provider_override=current_provider if explicit_provider else None)
     argv = [*provider_argv(native_argv, account), '--session', session['native']['file']]
     model = record.get('model') or session.get('model') or {}
@@ -161,6 +163,15 @@ def restore(pi, args):
                 not actual.get('available') or actual_facts.get('state') != 'idle'):
             return {'outcome': 'could_not_resume', 'resource': agent, 'host': host,
                     'reason': 'native session identity/idle state did not confirm exact resume; no input sent'}
+        from agent_restore import model_observation
+        expected_model = model_observation(record.get('model') or session.get('model'))
+        actual_model = model_observation(actual_session.get('model'))
+        mismatch = any(actual_model.get(key) != expected_model[key] for key in ('id', 'effort') if key in expected_model)
+        mismatch = mismatch or any((actual_model.get('native') or {}).get(key) != value
+            for key, value in (expected_model.get('native') or {}).items())
+        if mismatch:
+            return {'outcome': 'could_not_resume', 'resource': agent, 'host': host,
+                    'reason': 'native model/thinking did not confirm the known last recorded values; no input sent, do not retry'}
         result = {'outcome': 'resumed', 'resource': agent, 'host': host}
         from pi_testing import restore_notice
         notice = restore_notice(ext, record, params, prepared_testing=testing_observation.get('enabled'))

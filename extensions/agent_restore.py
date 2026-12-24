@@ -56,6 +56,55 @@ def session(resource):
     return value if isinstance(value, dict) else {}
 
 
+def model_observation(value):
+    """Only the existing bounded native DTO, never config/catalogue/title facts."""
+    value = mapping(value)
+    def text(item, bound):
+        return isinstance(item, str) and bool(item) and item.isprintable() and len(item.encode('utf-8')) <= bound
+    model = {key: value[key] for key, bound in (('id', 256), ('label', 512), ('effort', 64))
+             if text(value.get(key), bound)}
+    native = {key: mapping(value.get('native'))[key] for key in ('provider', 'api')
+              if text(mapping(value.get('native')).get(key), 128)}
+    if native:
+        model['native'] = native
+    return model
+
+
+def recorded_model_labels(record):
+    """Saved observations, not a claim about a closed/current native session."""
+    model = model_observation(record.get('model') or mapping(record.get('session')).get('model'))
+    name = model.get('id') or 'not observed'
+    provider = mapping(model.get('native')).get('provider')
+    if provider and model.get('id'):
+        name = provider + '/' + name
+    if model.get('label') and model['label'] != model.get('id'):
+        name += ' (' + model['label'] + ')'
+    return ['Last recorded model: ' + label(name, 1024),
+            'Last recorded thinking: ' + label(model.get('effort') or 'not observed', 64),
+            'Launch profile: ' + label(record.get('configuration') or 'not observed', 128)]
+
+
+def session_observation_changes(record, resource, freeze_identity):
+    """Project one observation identically at the trigger and fresh-CAS writer."""
+    native, old = session(resource), mapping(record.get('session'))
+    if not native or freeze_identity:
+        return {}
+    if (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
+        return {'session': copy.deepcopy(native), 'model': copy.deepcopy(native.get('model')),
+                'cwd': native.get('cwd') or resource.get('cwd')}
+    availability = mapping(facts(resource).get('availability'))
+    if (record.get('runtime') != 'pi' or resource.get('available') is not True
+            or resource.get('state') != 'live' or facts(resource).get('lifecycle', 'live') != 'live'
+            or (availability and availability.get('state') != 'available')):
+        return {}
+    model = model_observation(native.get('model'))
+    if not model.get('id') or (model == record.get('model') and model == old.get('model')):
+        return {}  # omitted/truncated readback retains the last recorded observation
+    updated = copy.deepcopy(old)
+    updated['model'] = copy.deepcopy(model)
+    return {'session': updated, 'model': model, 'resume_current_model': 'effort' in model}
+
+
 def elsewhere_refusal(record, resources, entries=None):
     """Typed evidence from a restore driver's PRE-dispatch branch, never from an error string.
 
@@ -617,7 +666,9 @@ class Restore:
                 for key, saved in sorted(cut['entries'].items()):
                     if (key.startswith(PREFIX) and mapping(saved.get('value')).get('runtime') == 'pi'
                             and 'view/' + key[len(PREFIX):] not in cut['entries']):
-                        items.append({'text': label(mapping(saved.get('value')).get('title') or 'Pi', 80) + ' · ' + key[len(PREFIX):],
+                        recorded = mapping(saved.get('value'))
+                        items.append({'text': label(recorded.get('title') or 'Pi', 80) + ' · '
+                                      + ' · '.join(recorded_model_labels(recorded)) + ' · ' + key[len(PREFIX):],
                                       'command': 'agent-restore.reopen', 'args': {'view': key[len(PREFIX):]}})
                         if len(items) > MAX_RECORDS:
                             break
@@ -642,10 +693,12 @@ class Restore:
                 {'type': 'text', 'text': 'Reopen the saved conversation in a new tab, paused. No earlier input is replayed.'},
                 {'type': 'text', 'style': 'warn', 'text': 'Quit any other Pi using this session first'},
                 {'type': 'text', 'text': 'No other copy may start during recovery. Managed inventory cannot detect every outside Pi.'},
+                {'type': 'text', 'text': 'Reopen requests the known last recorded model/thinking below, not a guessed file model. Recorded values may be stale.'},
+                *[{'type': 'text', 'text': value} for value in recorded_model_labels(rec)],
                 {'text': 'Cancel', 'command': 'agent-restore.reopen.cancel', 'args': {'token': token}},
                 {'text': 'Reopen in vqro', 'command': 'agent-restore.reopen.confirm', 'args': {'token': token}},
                 {'text': 'Details', 'expanded': False, 'children': [
-                    {'type': 'text', 'text': 'Configuration: ' + label(rec['configuration'], 128)},
+                    *[{'type': 'text', 'text': value} for value in recorded_model_labels(rec)],
                     {'type': 'text', 'text': 'Session: ' + label(rec['session']['id'], 256)},
                     {'type': 'text', 'text': 'File: ' + label(rec['session']['native']['file'], 1024)}]}])
 
@@ -1112,6 +1165,8 @@ class Restore:
                  {'type': 'text', 'text': 'paused (restart)', 'style': 'warn'},
                  {'type': 'text', 'text': label(reason, 1024), 'style': 'dim'},
                  {'type': 'text', 'text': 'Unpause opens available restored reports when reporting membership is linked; otherwise this agent only.', 'style': 'warn'}]
+        items += [{'type': 'text', 'text': value} for value in recorded_model_labels(rec)]
+        items.append({'type': 'text', 'text': 'Recorded observations may be stale; missing fields were not observed.', 'style': 'dim'})
         for title, value in [('Runtime', rec.get('runtime')), ('Folder', rec.get('cwd')),
                              ('Account', account if account is not None else 'shared login'),
                              ('Last session', native.get('id') or 'not observed')]:
@@ -1665,10 +1720,7 @@ class Restore:
                 if (current.get('resource') != resource.get('id') or is_tier1(current)
                         or type(version) is not int or self.ext.epoch != epoch):
                     return
-                native, old = session(resource), mapping(current.get('session'))
-                changed = {}
-                if native and not freeze_identity and (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
-                    changed.update(session=native, model=native.get('model'), cwd=native.get('cwd') or resource.get('cwd'))
+                changed = session_observation_changes(current, resource, freeze_identity)
                 observed = account_observation(resource)
                 if observed != current.get('account_observation'):
                     changed.update(switched_binding(self.ext, current, observed))
@@ -1762,10 +1814,12 @@ class Restore:
                 if resource.get('state') == 'live' or (is_tier1(rec) and native):
                     changed = {}
                     old = rec.get('session') or {}
-                    if native and not freeze_identity and (native != old if is_tier1(rec) else
-                                   (native.get('id'), native.get('native')) != (old.get('id'), old.get('native'))):
-                        changed.update(session=native, model=native.get('model'),
-                                       cwd=native.get('cwd') or resource.get('cwd'))
+                    if is_tier1(rec):
+                        if native and not freeze_identity and native != old:
+                            changed.update(session=native, model=native.get('model'),
+                                           cwd=native.get('cwd') or resource.get('cwd'))
+                    else:
+                        changed = session_observation_changes(rec, resource, freeze_identity)
                     if not is_tier1(rec):
                         if changed or account_observation(resource) != rec.get('account_observation'):
                             self.observe_agent_record(view, resource, freeze_identity, observation_epoch)
