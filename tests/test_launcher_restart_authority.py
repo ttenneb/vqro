@@ -27,6 +27,40 @@ class LauncherRestartAuthority(existing.RestartContinuityTests):
         self.assertEqual(record['authority']['parent_pin']['session'], 'session-r1')
         self.assertEqual(record['pin']['session'], 'session-r2')
 
+    def requested_launch(self):
+        parent = self.command('notice.parent', {})
+        return self.launch(requested_finish={key: copy.deepcopy(parent[key]) for key in ('parent', 'pin')})
+
+    def test_launcher_restart_hold_revokes_typed_finish_without_revoking_direct_launch_relation(self):
+        receipt = self.requested_launch()['receipt']
+        notices = self.service.engine.launch_notices
+        self.assertEqual(notices.pair_status(notices.effective(receipt))['state'], 'eligible')
+        self.assertEqual(self.command('notice.restart.check', {'source': 'r2'})['receipt'], receipt)
+        reservation = self.held()
+        self.assertEqual(notices.pair_status(notices.effective(receipt))['reason'], 'restart_continuity')
+        self.assertNotIn(receipt, notices.requested_pairs)
+        self.command('notice.restart.cancel', self.fresh(reservation=reservation), 'extension:pi')
+        self.assertEqual(notices.pair_status(notices.effective(receipt))['reason'], 'volatile_permission_absent')
+        self.assertEqual(self.command('notice.restart.check', {'source': 'r2'})['kind'], 'launching_principal')
+        self.assertFalse(self.service.engine.permits, 'restart authority never opens the general inbox gate')
+
+    def test_policy_b_survives_parent_departure_without_reconstructing_typed_finish_permission(self):
+        receipt = self.requested_launch()['receipt']
+        notices = self.service.engine.launch_notices
+        reservation = self.held()
+        self.assertEqual(notices.pair_status(notices.effective(receipt))['state'], 'blocked')
+        self.command('notice.restart.stop_admitted', self.fresh(reservation=reservation), 'extension:pi')
+        self.ext.resources['r1']['state'] = 'finished'
+        self.ext.resources['r1']['data']['agent']['lifecycle'] = 'ended'
+        self.service.engine.lifecycle_sweep()
+        self.replace('r2', 'r4', 'r14', admitted=False)
+        self.witness(reservation, 'r14')
+        self.assertEqual(self.attest(reservation, 'r4')['state'], 'active')
+        self.assertNotIn(receipt, notices.requested_pairs)
+        self.assertEqual(notices.pair_status(notices.effective(receipt))['reason'], 'volatile_permission_absent')
+        self.assertFalse(self.service.engine.permits)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
+
     def test_preview_is_read_only_and_not_a_dispatch_grant(self):
         self.launch()
         before = copy.deepcopy(self.service.engine.store.snapshot())
