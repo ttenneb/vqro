@@ -316,14 +316,16 @@ class QueueUI(unittest.TestCase):
         self.resource['data']['agent'] = {'epoch': 'e1', 'queue': [
             {'mode': 'settle', 'preview': 'same preview'}, {'mode': 'settle', 'preview': 'same preview'}]}
         rows = self.agents.bottom_rows(self.resource)
-        native = next(row for row in rows if row.get('id') == 'send-native-queue')
+        native = next(row for row in rows if row.get('id') == 'send-queue')
+        self.assertEqual(native['text'], 'Queue · 2', 'earlier history is not a third queue item')
         occurrences = [row for row in native['children'] if row.get('id', '').startswith('native-item:')]
         self.assertEqual(len(occurrences), 2)
         self.assertNotEqual(occurrences[0]['id'], occurrences[1]['id'])
         self.assertNotIn(record['delivery'], str(occurrences))
         self.assertEqual(native['children'][0]['id'], 'send-reports')
         self.assertEqual(native['children'][0]['text'], '1 sent earlier may be among these')
-        self.assertFalse(any(row.get('id') == 'send-queue' for row in rows))
+        self.assertEqual(len([row for row in rows if row.get('id') == 'send-queue']), 1)
+        self.assertFalse(any(row.get('id') == 'send-native-queue' for row in rows))
 
     def test_stage1_unavailable_native_queue_keeps_nested_honest_history_hint(self):
         self.record('queued')
