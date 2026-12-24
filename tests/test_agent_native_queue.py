@@ -210,6 +210,24 @@ class NativeQueueRows(unittest.TestCase):
     def test_feedback_published_alias_paging_and_resource_fence_without_conversation(self):
         self.check_feedback_paging(False, alias=True)
 
+    def test_local_source_tags_distinguish_held_rows_from_uncertain_reports_without_changing_evidence(self):
+        for stage, tag in (('choosing', 'in vqro'), ('recorded', 'vqro report'),
+                           ('dispatched', 'vqro report'), ('unknown', 'vqro report'), ('rejected', 'vqro report')):
+            with self.subTest(stage=stage):
+                self.agents.send_queue.records.clear()
+                self.make_v0(queue=[])
+                record = self.agents.send_queue.admit(self.resource(), 'source tag fixture', 'auto')
+                self.agents.send_queue.update(record, stage)
+                original = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))[0]
+                rows = self.bottom([{'mode': 'settle', 'preview': 'native tag fixture'}])
+                row = next(item for item in walk(rows) if item.get('id') == 'send:' + record['delivery'])
+                self.assertEqual(row['columns'][1], tag + ' · ' + original['columns'][1])
+                self.assertIn(' · ' + tag + ' · ', row['text'])
+                self.assertEqual(row['children'], original['children'], 'source copy cannot change delivery/Details evidence')
+                self.assertEqual(row['actions'], original['actions'])
+                self.assertEqual(row['column_sort'], original['column_sort'])
+                self.assertEqual(record['stage'], stage)
+
     def test_idle_after_turn_with_unobserved_queue_and_no_local_context_has_no_section(self):
         # The bridge invalidates queue on input. Settlement can report idle while
         # the next queue_update has not arrived; absence is not an empty list.

@@ -8718,10 +8718,10 @@
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
-                "text": "Waiting · vqro · Owned local draft",
+                "text": "Waiting · in vqro · Owned local draft",
                 "columns": [
                   "Waiting",
-                  "vqro · Owned local draft",
+                  "in vqro · Owned local draft",
                   "—"
                 ],
                 "column_styles": [
@@ -9161,10 +9161,10 @@
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
-                "text": "Waiting · vqro · Owned local draft",
+                "text": "Waiting · in vqro · Owned local draft",
                 "columns": [
                   "Waiting",
-                  "vqro · Owned local draft",
+                  "in vqro · Owned local draft",
                   "—"
                 ],
                 "column_styles": [

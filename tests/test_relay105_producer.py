@@ -132,7 +132,7 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertEqual(edited['client']['composer']['action'], 'focus')
             popup = self.core.live[edited['client']['popup']['view']]
             editor = next(item for item in popup['items'] if item.get('type') == 'composer')
-            self.assertEqual(editor['prefill'], row['columns'][1].removeprefix('vqro · '))
+            self.assertEqual(editor['prefill'], row['columns'][1].split(' · ', 1)[1])
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_queue_pages_use_existing_pager_with_view_fences_and_no_hidden_rows(self):

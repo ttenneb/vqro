@@ -1828,10 +1828,6 @@ class Agents:
                 for child in local['children']:
                     if child.get('table_header'):
                         continue
-                    if str(child.get('id', '')).startswith('send:'):
-                        child['columns'][1] = 'vqro · ' + child['columns'][1]
-                        state, separator, body = child['text'].partition(' · ')
-                        child['text'] = state + separator + 'vqro · ' + body
                     children.append(child)
                 menus.extend(local.get('menu', []))
                 actions.extend(local.get('actions', []))

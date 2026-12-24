@@ -539,6 +539,11 @@ class SendQueue:
                          'style': style, 'actions': actions,
                          'menu': [{'label': action['text'], **action} for action in actions + choices],
                          'expanded': False, 'children': detail}
+            if section == 'pinned' and not earlier:
+                # Source of this row, never a guess about where an uncertain send landed.
+                source = 'in vqro' if stage == 'choosing' else 'vqro report'
+                row['columns'][1] = source + ' · ' + preview
+                row['text'] = caption + ' · ' + source + ' · ' + preview
             if section == 'feedback':
                 if self.command_ok(record):
                     row['style'] = row['column_styles'][0] = 'dim'
@@ -546,7 +551,7 @@ class SendQueue:
                     clear = self.dismiss_action(rid)
                     if clear:
                         row['actions'].append(clear)
-                        row['menu'].append(dict(clear, label='Clear failed and unconfirmed…'))
+                        row['menu'].append(dict(clear, label=clear['text']))
                 if row['actions']:
                     row['children'].append({'id': 'send-controls:' + delivery, 'type': 'chips',
                                             'requires_absent': ['actions'], 'chips': copy.deepcopy(row['actions'])})
