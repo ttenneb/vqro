@@ -19,6 +19,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -683,15 +684,25 @@ class Upgrade:
                 assert part and len(message) < 256, 'incomplete marker barrier identity'
                 message += part
             held = json.loads(message)
+            # PID is NOT a public extension DTO field. Bind this private socket's actual peer,
+            # then compare authenticated hello/snapshot generation facts against the current core.
+            peer_pid, peer_uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            boundary.update(held_process=held, peer_pid=peer_pid, peer_uid=peer_uid)
+            assert peer_uid == os.getuid() and peer_pid == held['pid'], 'marker peer process identity differs'
             state = self.call('extension.list')['extensions']['collections']
-            assert state.get('running') and state.get('pid') == held['pid'], 'barrier is not current supervised generation'
-            assert identity(held['pid']) == held['birth'], 'barrier process identity changed'
-            pidfd = os.pidfd_open(held['pid'])
-            assert identity(held['pid']) == held['birth'], 'barrier PID reused before rewrite'
-            marked = self.snapshot()['entries']
+            assert (state.get('running') and state['generation'] == held['generation'] and
+                    state['spec_version'] == held['spec_version'] and
+                    held['actual_author'] == 'extension:collections'), 'barrier is not current supervised generation'
+            assert identity(peer_pid) == held['birth'], 'barrier process identity changed'
+            pidfd = os.pidfd_open(peer_pid)
+            assert identity(peer_pid) == held['birth'], 'barrier PID reused before rewrite'
+            marked_snapshot = self.snapshot()
+            marked = marked_snapshot['entries']
+            assert held['epoch'] == marked_snapshot['epoch'], 'marker peer belongs to another core'
+            assert held['spec_version'] == marked['extension/collections']['version'], 'marker declaration changed'
             assert marked[COLLECTIONS_MIGRATION]['value'] == {'version': 1}
             assert marked[probe_key]['value'] == probe, 'conversion crossed the held marker barrier'
-            boundary.update(held_process=held, held_generation=state['generation'],
+            boundary.update(held_process=held, peer_pid=peer_pid, peer_uid=peer_uid, held_generation=state['generation'],
                             held_marker=marked[COLLECTIONS_MIGRATION]['value'],
                             held_marker_version=marked[COLLECTIONS_MIGRATION]['version'],
                             held_plan=marked.get(COLLECTIONS_PLAN, {}).get('value'))
@@ -712,7 +723,7 @@ class Upgrade:
                 entries = observed['entries']
                 current = self.call('extension.list')['extensions']['collections']
                 return (current.get('running') and current.get('generation', 0) > state['generation'] and
-                        current.get('pid') != held['pid'] and
+                        current['spec_version'] == entries['extension/collections']['version'] and
                         entries.get(probe_key, {}).get('value') == collapsed_stack_defaults(probe) and
                         entries.get(COLLECTIONS_MIGRATION) == marked[COLLECTIONS_MIGRATION] and
                         entries.get(COLLECTIONS_PLAN, {}).get('value', {}).get('status') == 'done')

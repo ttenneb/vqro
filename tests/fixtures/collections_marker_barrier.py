@@ -29,7 +29,11 @@ def apply(self, ops, note, **kwargs):
         with socket.socket(socket.AF_UNIX) as connection:
             connection.settimeout(30)
             connection.connect(endpoint)
-            connection.sendall(json.dumps({'pid': os.getpid(), 'birth': birth}).encode() + b'\n')
+            state = self.snapshot_header['extensions'][self.public_name]
+            connection.sendall(json.dumps({'pid': os.getpid(), 'birth': birth,
+                                            'actual_author': self.info['actual_author'], 'epoch': self.epoch,
+                                            'generation': state['generation'],
+                                            'spec_version': state['spec_version']}).encode() + b'\n')
             # No continuation after the marker: only a real supervised replacement can finish.
             connection.recv(1)
             raise RuntimeError('marker barrier closed without observed supervised replacement')

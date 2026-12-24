@@ -36,8 +36,8 @@ class RewriteProducer(unittest.TestCase):
         compile(path.read_text(), str(path), 'exec')
 
     def test_controlled_case_requires_positive_exit_and_restores_private_state(self):
-        for exits in (True, False):
-            with self.subTest(exits=exits), tempfile.TemporaryDirectory() as directory:
+        for exits, peer_pid, reported_generation in ((True, 11, 3), (False, 11, 3), (True, 99, 3), (True, 11, 4)):
+            with self.subTest(exits=exits, peer_pid=peer_pid, generation=reported_generation), tempfile.TemporaryDirectory() as directory:
                 core = DurableCore()
                 spec = {'enabled': True, 'argv': ['python3', '/private/agent_collections.py']}
                 core.apply([{'op': 'set', 'key': 'view/upgrade-sidebar', 'value': {'kind': 'panel'}},
@@ -83,8 +83,8 @@ class RewriteProducer(unittest.TestCase):
                 connection = Mock()
                 connection.recv.side_effect = lambda *args: json.dumps({
                     'pid': 11, 'birth': 'fixture-birth', 'actual_author': 'extension:collections',
-                    'epoch': 'fixture-epoch', 'generation': 3, 'spec_version': state['spec_version']}).encode() + b'\n'
-                connection.getsockopt.return_value = struct.pack('3i', 11, os.getuid(), os.getgid())
+                    'epoch': 'fixture-epoch', 'generation': reported_generation, 'spec_version': state['spec_version']}).encode() + b'\n'
+                connection.getsockopt.return_value = struct.pack('3i', peer_pid, os.getuid(), os.getgid())
                 listener = Mock()
                 listener.accept.return_value = (connection, None)
                 poll = Mock()
@@ -97,7 +97,13 @@ class RewriteProducer(unittest.TestCase):
                      patch.object(upgrade.os, 'pidfd_open', return_value=4242), \
                      patch.object(upgrade.os, 'close') as close, \
                      patch.object(upgrade.selectors, 'DefaultSelector', return_value=context):
-                    if exits:
+                    binding_ok = peer_pid == 11 and reported_generation == 3
+                    if not binding_ok:
+                        expected = 'peer process identity' if peer_pid != 11 else 'not current supervised generation'
+                        with self.assertRaisesRegex(AssertionError, expected):
+                            fixture.collection_migration_rewrite()
+                        close.assert_not_called()
+                    elif exits:
                         fixture.collection_migration_rewrite()
                         self.assertEqual(len(checks), 4)
                         self.assertTrue(all(ok for _, ok in checks))
@@ -106,15 +112,17 @@ class RewriteProducer(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, 'did not exit'):
                             fixture.collection_migration_rewrite()
                         self.assertFalse(any('finishes durable plan' in name for name, _ in checks))
-                    close.assert_called_once_with(4242)
+                    if binding_ok:
+                        close.assert_called_once_with(4242)
                 boundary = json.loads((fixture.evidence / 'collections-rewrite-boundary.json').read_text())
-                self.assertEqual(boundary['owned_old_exit_observed'], exits)
-                self.assertEqual(boundary['held_marker'], {'version': 1})
-                self.assertEqual(boundary['held_plan']['status'], 'pending')
-                self.assertEqual(boundary['final_generation']['generation'], 5)
+                self.assertEqual(boundary['owned_old_exit_observed'], exits and binding_ok)
+                if binding_ok:
+                    self.assertEqual(boundary['held_marker'], {'version': 1})
+                    self.assertEqual(boundary['held_plan']['status'], 'pending')
+                    self.assertEqual(boundary['final_generation']['generation'], 5)
+                    self.assertEqual(boundary['peer_pid'], boundary['held_process']['pid'])
+                    self.assertIs(boundary['final_probe']['tabs'][0]['expanded'], False)
                 self.assertNotIn('pid', boundary['final_generation'])
-                self.assertEqual(boundary['peer_pid'], boundary['held_process']['pid'])
-                self.assertIs(boundary['final_probe']['tabs'][0]['expanded'], False)
                 self.assertEqual({key: row['value'] for key, row in core.entries.items()}, original_values)
                 self.assertEqual(listener.close.call_count, 1)
                 self.assertEqual(connection.close.call_count, 1)
