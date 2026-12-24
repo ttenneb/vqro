@@ -62,6 +62,26 @@ class SendQueueTests(unittest.TestCase):
     def command_control(self, **fields):
         return {'command': 'compact', 'source_epoch': 'e1', **fields}
 
+    def test_unknown_compact_guidance_and_notice_precede_collapsed_technical_details(self):
+        record = self.command_record()
+        self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
+            outcome='unknown', error={'message': 'exact compact diagnostic'})}))
+        before = copy.deepcopy(record)
+        row = self.queue()[0]
+        self.assertTrue(row['columns'][1].endswith("/compact: no progress — don't resend"))
+        self.assertEqual(row['columns'][1].count('/compact:'), 1, 'do not duplicate the command prefix')
+        self.assertFalse(row['expanded'])
+        self.assertEqual(row['children'][0], {'type': 'text', 'wrap': True,
+            'text': 'Check the conversation first; do not send it again.'})
+        self.assertEqual(row['children'][1], {'type': 'text', 'style': 'dim', 'wrap': True,
+            'text': "Agents started on an older vqro version can't report it; restarting the agent enables it."})
+        details = row['children'][2]
+        self.assertEqual(details['text'], 'Details')
+        self.assertFalse(details['expanded'])
+        self.assertIn('exact compact diagnostic', str(details))
+        self.assertIn('do not resend', str(details), 'unknown outcome safety remains in the technical disclosure')
+        self.assertEqual(record, before)
+
     def test_relay126_observed_compaction_progress_replaces_sending(self):
         record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
@@ -140,8 +160,7 @@ class SendQueueTests(unittest.TestCase):
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
             outcome='unknown', error={'message': 'Native connection failed before result'})}))
         self.assertEqual(record['stage'], 'unknown')
-        self.assertIn('not confirmed', self.queue()[0]['text'])
-        self.assertIn('Check the conversation; do not resend.', self.queue()[0]['text'])
+        self.assertIn("/compact: no progress — don't resend", self.queue()[0]['text'])
         self.assertNotIn('Compacted', self.queue()[0]['text'])
 
     def test_relay126_previously_running_command_becomes_unconfirmed_after_stream_loss(self):
@@ -195,8 +214,8 @@ class SendQueueTests(unittest.TestCase):
             outcome='unknown', reporting_deadline=True, error={'message': 'No answer from Pi yet.'})}))
         row = self.queue()[0]
         self.assertEqual(record['stage'], 'unknown')
-        self.assertIn('Pi has not confirmed the result. It may still be running.', row['text'])
-        self.assertIn('Check the conversation; do not resend.', row['text'])
+        self.assertIn("/compact: no progress — don't resend", row['text'])
+        self.assertIn('Pi has not confirmed the result. It may still be running.', str(row['children']))
         self.assertNotIn('Compacting', row['text'])
         self.assertEqual([action['text'] for action in row['actions']], ['Dismiss'],
                          'local Dismiss is not a resend or native cancellation')

@@ -8,6 +8,40 @@ import agent_wording as words
 
 
 class WordingTests(unittest.TestCase):
+    def test_unknown_compact_without_progress_uses_general_notice_not_a_version_diagnosis(self):
+        import copy
+        for phase in (None, 'dispatched'):
+            record = {'command': 'compact', 'stage': 'unknown', 'error': 'exact retained diagnostic',
+                      'native_outcome': 'dispatched', 'reporting_deadline': True}
+            if phase is not None:
+                record['command_phase'] = phase
+            before = copy.deepcopy(record)
+            with self.subTest(phase=phase):
+                value = words.send_words(record, 'Pi')
+                self.assertEqual(value['summary'], "/compact: no progress — don't resend")
+                self.assertEqual(value['guidance'], 'Check the conversation first; do not send it again.')
+                self.assertEqual(value['notice'], "Agents started on an older vqro version can't report it; restarting the agent enables it.")
+                self.assertIn('exact retained diagnostic', str(value['technical']))
+                self.assertEqual(record, before, 'copy never changes command facts or retry permissions')
+
+    def test_compact_reported_progress_and_other_command_states_keep_existing_copy(self):
+        for record, expected in (
+                ({'command': 'compact', 'stage': 'running', 'command_phase': 'running'}, 'Pi is compacting the conversation.'),
+                ({'command': 'compact', 'stage': 'running', 'command_phase': 'finishing'}, 'Waiting for Pi to confirm the result.'),
+                ({'command': 'compact', 'stage': 'handled'}, 'Pi compacted the conversation.'),
+                ({'command': 'compact', 'stage': 'dispatched'}, 'Waiting for Pi to start or report the result.'),
+                ({'command': 'compact', 'stage': 'rejected'}, 'Pi reported that the command failed. See Details.'),
+                ({'command': 'compact', 'stage': 'unknown', 'command_phase': 'running'},
+                 'Pi has not confirmed the result. It may still be running. Check the conversation; do not resend.'),
+                ({'command': 'compact', 'stage': 'unknown', 'command_phase': 'finishing'},
+                 'Pi has not confirmed the result. It may still be running. Check the conversation; do not resend.'),
+                ({'command': 'other', 'stage': 'unknown'},
+                 'Pi has not confirmed the result. It may still be running. Check the conversation; do not resend.')):
+            with self.subTest(record=record):
+                value = words.send_words(record, 'Pi')
+                self.assertEqual(value['summary'], expected)
+                self.assertNotIn('notice', value)
+
     def test_script_revision_refusal_is_send_options_changed_never_pi_busy(self):
         message = 'agents.send: delivery modes changed; inspect the current declaration; nothing sent.'
         record = {'stage': 'rejected', 'error': message, 'error_kind': 'invalid', 'error_outcome': 'rejected'}
@@ -143,7 +177,8 @@ class WordingTests(unittest.TestCase):
         self.assertIn(record['error'], str(value['technical']))
         record.update(stage='unknown', error_outcome='indeterminate')
         value = words.send_words(record, 'Pi')
-        self.assertIn('may still be running', value['summary'])
+        self.assertEqual(value['summary'], "/compact: no progress — don't resend")
+        self.assertIn('may still be running', str(value['technical']))
         self.assertNotIn('Nothing was sent', value['summary'])
         self.assertNotIn('Send again', value['summary'])
 

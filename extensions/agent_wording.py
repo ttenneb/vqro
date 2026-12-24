@@ -171,4 +171,12 @@ def send_words(record, name='The agent'):
                    'recorded': 'Waiting to send.',
                    'dispatched': 'Sent for delivery; the agent has not confirmed receipt.'}.get(
                        stage, 'Delivery could not be confirmed. It may already have arrived.')
-    return {'summary': summary, 'technical': technical, 'kind': kind, 'outcome': outcome}
+    value = {'summary': summary, 'technical': technical, 'kind': kind, 'outcome': outcome}
+    if command == 'compact' and stage == 'unknown' and record.get('command_phase') in (None, 'dispatched'):
+        # No version diagnosis: dispatched is local admission, not reported native progress.
+        # Keep the uncertain-result / no-resend disclosure in the collapsed technical details.
+        technical.append(text_row(summary))
+        value['summary'] = "/compact: no progress — don't resend"
+        value['guidance'] = 'Check the conversation first; do not send it again.'
+        value['notice'] = "Agents started on an older vqro version can't report it; restarting the agent enables it."
+    return value

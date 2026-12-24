@@ -495,6 +495,8 @@ class SendQueue:
             style = ('dim' if no_change else 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                      'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim')
             wording = send_words(record, 'Pi' if command else 'The agent')
+            if wording.get('notice'):
+                preview = wording['summary']  # The headline already names /compact.
             technical = wording['technical']
             descriptor = modes.get(record['mode'], {}) if isinstance(modes, dict) else {}
             mode_words = queue_mode_words(record['mode'], descriptor) if mode else None
@@ -525,6 +527,9 @@ class SendQueue:
                                'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
             if command:
                 detail = [{'text': 'Details', 'expanded': False, 'children': detail}]
+                if wording.get('notice'):
+                    detail = [{'type': 'text', 'wrap': True, 'text': wording['guidance']},
+                              {'type': 'text', 'style': 'dim', 'wrap': True, 'text': wording['notice']}, *detail]
             if earlier:
                 detail = [{'text': 'Details', 'expanded': False, 'children': [
                     {'type': 'text', 'style': 'dim', 'text': 'May also appear above'},
