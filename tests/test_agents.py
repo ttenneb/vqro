@@ -954,7 +954,7 @@ class AgentV0Tests(unittest.TestCase):
         self.core.handlers[action['command']](dict(action['args'], context=context))
         self.assertEqual(action['args']['selected_resource'], 'r8')
         self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r8'])
-        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'send-native-queue')
+        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'send-queue')
         inline = summary['menu'][0]
         self.assertNotIn('selected_resource', inline['args'])
         self.core.calls.clear()
