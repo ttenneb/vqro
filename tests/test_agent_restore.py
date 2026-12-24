@@ -11,6 +11,15 @@ from agent_restore import PREFIX, Restore, agent_restore_views, record_launch
 from vqro_ext import VqroError
 
 
+def panel_items(content):
+    """Include explicitly collapsed recovery Details, not only root rows."""
+    def walk(items):
+        for item in items:
+            yield item
+            yield from walk(item.get('children', []))
+    return walk((content or {}).get('items', []))
+
+
 class Fake:
     def __init__(self):
         self.entries = {'view/agents-r2': {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}}
@@ -449,7 +458,7 @@ class Tests(unittest.TestCase):
                 self.policy.reconcile()
                 self.assertFalse(self.launches)
                 self.assertTrue(any('account binding unknown after a switch' in item.get('text', '')
-                    for _, content in self.ext.published for item in (content or {}).get('items', [])))
+                    for _, content in self.ext.published for item in panel_items(content)))
 
     def test_changed_reference_must_match_registry(self):
         for runtime in ('codex', 'claude-code'):
@@ -635,7 +644,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.pauses), 1)
         self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['pause_reason'], 'restart')
         self.assertTrue(any('pause could not be recorded' in item.get('text', '')
-                            for _, content in self.ext.published for item in (content or {}).get('items', [])))
+                            for _, content in self.ext.published for item in panel_items(content)))
         Restore(self.ext, self.attempts, asynchronous=False).reconcile()
         self.assertEqual(len(self.launches), 1)
         self.assertFalse(self.ext.effects)
@@ -656,7 +665,7 @@ class Tests(unittest.TestCase):
         self.policy.reconcile()
         self.assertEqual(len(self.launches), 1)
         self.assertTrue(any('reserved' in item.get('text', '') for _, content in self.ext.published
-                            for item in (content or {}).get('items', [])))
+                            for item in panel_items(content)))
 
     def test_two_hundred_agents_visible_first_serial(self):
         rec = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))

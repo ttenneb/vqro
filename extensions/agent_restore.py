@@ -75,10 +75,10 @@ def recorded_model_labels(record):
     model = model_observation(record.get('model') or mapping(record.get('session')).get('model'))
     name = model.get('id') or 'not observed'
     provider = mapping(model.get('native')).get('provider')
-    if provider and model.get('id'):
-        name += ' [' + provider + ']'
     if model.get('label') and model['label'] != model.get('id'):
-        name += ' (' + model['label'] + ')'
+        name += ' (' + label(model['label'], 64) + ')'
+    if provider and model.get('id'):
+        name += ' · ' + provider
     return ['Last recorded model: ' + label(name, 1024),
             'Last recorded thinking: ' + label(model.get('effort') or 'not observed', 64),
             'Launch profile: ' + label(record.get('configuration') or 'not observed', 128)]
@@ -662,7 +662,7 @@ class Restore:
                 self.reopen_close_preview(old)
             if not args.get('view'):
                 cut = self.elsewhere_snapshot()
-                items = [{'type': 'text', 'text': 'Last recorded models (may be stale). Choose a closed Pi pane.'}]
+                items = [{'type': 'text', 'wrap': True, 'text': 'Last recorded models (may be stale). Choose a closed Pi pane.'}]
                 shown = 0
                 for key, saved in sorted(cut['entries'].items()):
                     if (key.startswith(PREFIX) and mapping(saved.get('value')).get('runtime') == 'pi'
@@ -672,13 +672,14 @@ class Restore:
                         model = model_observation(recorded.get('model') or mapping(recorded.get('session')).get('model'))
                         items.append({'text': label(model.get('id') or 'model not observed', 256) + ' · '
                                       + label(recorded.get('title') or 'Pi', 80) + ' · ' + key[len(PREFIX):],
-                                      'command': 'agent-restore.reopen', 'args': {'view': key[len(PREFIX):]}})
-                        items += [{'type': 'text', 'text': value} for value in details]
+                                      'wrap': True, 'expanded': True,
+                                      'command': 'agent-restore.reopen', 'args': {'view': key[len(PREFIX):]},
+                                      'children': [{'type': 'text', 'wrap': True, 'text': value} for value in details]})
                         shown += 1
                         if shown >= MAX_RECORDS:
                             break
                 if len(items) == 1:
-                    items.append({'type': 'text', 'text': 'No closed saved Pi panes are available.'})
+                    items.append({'type': 'text', 'wrap': True, 'text': 'No closed saved Pi panes are available.'})
                 return self.reopen_popup('agent-restore.reopen.picker', items)
             cut, saved, settings, _ = self.reopen_cut(args['view'])
             from vqro_placement import prepare
@@ -695,17 +696,17 @@ class Restore:
             # Unique popup identity and first selectable Cancel also work on clients
             # without reveal; selection from an earlier confirmation cannot carry over.
             return self.reopen_popup(popup, [
-                {'type': 'text', 'text': 'Reopen the saved conversation in a new tab, paused. No earlier input is replayed.'},
-                {'type': 'text', 'style': 'warn', 'text': 'Quit any other Pi using this session first'},
-                {'type': 'text', 'text': 'No other copy may start during recovery. Managed inventory cannot detect every outside Pi.'},
-                {'type': 'text', 'text': 'Reopen requests the known last recorded model/thinking below, not a guessed file model. Recorded values may be stale.'},
-                *[{'type': 'text', 'text': value} for value in recorded_model_labels(rec)],
+                {'type': 'text', 'wrap': True, 'text': 'Reopen the saved conversation in a new tab, paused. No earlier input is replayed.'},
+                {'type': 'text', 'wrap': True, 'style': 'warn', 'text': 'Quit any other Pi using this session first'},
+                {'type': 'text', 'wrap': True, 'text': 'No other copy may start during recovery. Managed inventory cannot detect every outside Pi.'},
+                {'type': 'text', 'wrap': True, 'text': 'Reopen requests the known last recorded model/thinking below, not a guessed file model. Recorded values may be stale.'},
+                *[{'type': 'text', 'wrap': True, 'text': value} for value in recorded_model_labels(rec)],
                 {'text': 'Cancel', 'command': 'agent-restore.reopen.cancel', 'args': {'token': token}},
                 {'text': 'Reopen in vqro', 'command': 'agent-restore.reopen.confirm', 'args': {'token': token}},
                 {'text': 'Details', 'expanded': False, 'children': [
-                    *[{'type': 'text', 'text': value} for value in recorded_model_labels(rec)],
-                    {'type': 'text', 'text': 'Session: ' + label(rec['session']['id'], 256)},
-                    {'type': 'text', 'text': 'File: ' + label(rec['session']['native']['file'], 1024)}]}])
+                    *[{'type': 'text', 'wrap': True, 'text': value} for value in recorded_model_labels(rec)],
+                    {'type': 'text', 'wrap': True, 'text': 'Session: ' + label(rec['session']['id'], 256)},
+                    {'type': 'text', 'wrap': True, 'text': 'File: ' + label(rec['session']['native']['file'], 1024)}]}])
 
     def reopen_close_preview(self, preview):
         try:
@@ -1166,16 +1167,19 @@ class Restore:
     def card(self, view, rec, reason):
         native = rec.get('session') or {}
         account = rec.get('account')
-        items = [{'type': 'text', 'text': label(rec.get('title') or 'Agent', 512), 'style': 'bold'},
-                 {'type': 'text', 'text': 'paused (restart)', 'style': 'warn'},
-                 {'type': 'text', 'text': label(reason, 1024), 'style': 'dim'},
-                 {'type': 'text', 'text': 'Unpause opens available restored reports when reporting membership is linked; otherwise this agent only.', 'style': 'warn'}]
-        items += [{'type': 'text', 'text': value} for value in recorded_model_labels(rec)]
-        items.append({'type': 'text', 'text': 'Recorded observations may be stale; missing fields were not observed.', 'style': 'dim'})
+        items = [{'type': 'text', 'wrap': True, 'text': label(rec.get('title') or 'Agent', 512), 'style': 'bold'},
+                 {'type': 'text', 'wrap': True, 'text': 'paused (restart)', 'style': 'warn'},
+                 {'type': 'text', 'wrap': True, 'text': 'Showing saved details; recovery is paused.'},
+                 {'type': 'text', 'wrap': True, 'text': 'Unpause opens messaging for this agent and any linked reports.', 'style': 'warn'}]
+        items += [{'type': 'text', 'wrap': True, 'text': value} for value in recorded_model_labels(rec)]
+        items.append({'type': 'text', 'wrap': True, 'text': 'Recorded observations may be stale; missing fields were not observed.', 'style': 'dim'})
         for title, value in [('Runtime', rec.get('runtime')), ('Folder', rec.get('cwd')),
                              ('Account', account if account is not None else 'shared login'),
                              ('Last session', native.get('id') or 'not observed')]:
-            items.append({'type': 'text', 'text': title + ': ' + label(str(value), 4096)})
+            items.append({'type': 'text', 'wrap': True, 'text': title + ': ' + label(str(value), 4096)})
+        items.append({'text': 'Recovery details', 'expanded': False, 'children': [
+            {'type': 'text', 'wrap': True, 'text': label(reason, 1024)},
+            {'type': 'text', 'wrap': True, 'text': 'Unpause opens available restored reports when reporting membership is linked; otherwise this agent only.'}]})
         items += self.elsewhere_items(view, rec)
         marker = mapping(self.attempts.get(view))
         blocked = marker.get('state') in ('blocked_elsewhere', 'retry_ready') and refusal_matches(marker.get('refusal'), rec)
@@ -1184,7 +1188,7 @@ class Restore:
         for title, command in [('Unpause', 'agent-restore.unpause'), ('Start fresh', 'agent-restore.fresh'),
                                ('Close', 'agent-restore.close')]:
             if title == 'Unpause' and blocked and (not ended or identity_record(rec)):
-                items.append({'type': 'text', 'style': 'dim', 'text': 'Unpause unavailable: native end not proved or observer has no inbox authority.'})
+                items.append({'type': 'text', 'wrap': True, 'style': 'dim', 'text': 'Unpause unavailable: native end not proved or observer has no inbox authority.'})
             else:
                 items.append({'text': title, 'command': command, 'args': {'view': view}})
         if rec.get('adopted') and (not rec.get('configuration') or 'restart settings unknown' in reason):

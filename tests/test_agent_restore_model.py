@@ -136,6 +136,28 @@ class RecordedModelPresentation(unittest.TestCase):
         self.assertIn('model-b',rows[0]['text']); self.assertIn('User title',rows[0]['text'])
         self.assertEqual(case.ext.entries[case.key]['value']['title'],'User title')
 
+    def test_two_record_picker_facts_belong_to_each_choice_and_safety_text_wraps(self):
+        case=reopen_fixture.ReopenTests(); case.setUp()
+        other=copy.deepcopy(case.record)
+        other.update(resource='other',model=copy.deepcopy(B),title='Other user title')
+        other['session']['model']=copy.deepcopy(B)
+        case.ext.entries[PREFIX+'other-pane']={'version':3,'value':other}
+        case.policy.reopen({}); picker=case.ext.published[-1][1]
+        choices=[row for row in picker['items'] if row.get('command')=='agent-restore.reopen']
+        self.assertEqual(len(choices),2)
+        for row in choices:
+            self.assertTrue(row['expanded']); self.assertTrue(row['wrap'])
+            self.assertTrue(row['children'])
+            self.assertTrue(all(child.get('wrap') is True for child in row['children']))
+            if row['args']['view']=='other-pane': self.assertIn('model-b',str(row['children']))
+            else: self.assertNotIn('model-b',str(row['children']))
+        case.prepare(); confirmation=case.ext.published[-1][1]
+        self.assertTrue(all(row.get('wrap') is True for row in confirmation['items'] if row.get('type')=='text'))
+        card=case.policy.card(case.view,case.record,'native endpoint closed')
+        self.assertTrue(all(row.get('wrap') is True for row in card['items'] if row.get('type')=='text'))
+        self.assertIn('Showing saved details; recovery is paused.',str(card))
+        self.assertNotIn('native endpoint closed',str([row for row in card['items'] if row.get('type')=='text']))
+
     def test_missing_legacy_model_is_explicitly_not_observed(self):
         case=reopen_fixture.ReopenTests(); case.setUp(); case.record.pop('model',None)
         case.record['session'].pop('model',None)
