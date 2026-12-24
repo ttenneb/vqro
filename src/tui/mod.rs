@@ -37,6 +37,7 @@ mod clip_buffer;
 #[cfg(test)] mod relay133_tests;
 #[cfg(test)] mod relay138_tests;
 #[cfg(test)] mod plan_3_tests;
+#[cfg(test)] mod relay136b_fix_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -1660,7 +1661,8 @@ impl App {
     fn shown_view(&self, view: &str) -> (Option<String>, Vec<String>) {
         let view = self.real_view(view);
         let (entries, live) = (&self.ws.entries, &self.ws.live);
-        let stored = |id: &str| entries.get(&format!("view/{id}")).cloned();
+        let stored = |id: &str| entries.get(&format!("view/{id}"))
+            .map(|value| crate::ui_model::view::resolution_metadata(value, None));
         let renders = |v: &Value| crate::ui_model::view::renders(v, &["terminal", "panel"], panel::SUPPORTED);
         let persisted = crate::ui_model::view::shown(view, &stored, &renders);
         // Pin the entire persisted path, not only its final terminal node. Live changes to an
@@ -1669,9 +1671,9 @@ impl App {
             return persisted;
         }
         let presentation = |id: &str| {
-            let v = stored(id)?;
-            if v["kind"] == "terminal" { Some(v) }
-            else { crate::ui_model::view::merged(id, entries, live) }
+            let value = entries.get(&format!("view/{id}"))?;
+            let content = if value["kind"] == "terminal" { None } else { live.get(id) };
+            Some(crate::ui_model::view::resolution_metadata(value, content))
         };
         let candidate = crate::ui_model::view::shown(view, &presentation, &renders);
         if candidate.0.as_deref().and_then(&presentation).is_some_and(|v| v["kind"] == "terminal") {
@@ -4500,18 +4502,30 @@ impl App {
     }
 
     fn draw_view_buffer(&mut self, f: &mut Paint, view: &str, rect: Rect, focused: bool, pal: &Palette, icons: &Icons) -> Option<(u16, u16)> {
+        // Choosing a kind/fallback must not copy a panel's entire published body.
+        // Terminal painting needs a small owned descriptor so App can mutate below.
+        fn drawing_metadata(value: &Value) -> Value {
+            let mut metadata = crate::ui_model::view::resolution_metadata(value, None);
+            if value["kind"] == "terminal" {
+                let fields = metadata.as_object_mut().expect("resolution metadata object");
+                for key in ["resource", "title", "notice"] {
+                    if let Some(value) = value.get(key) { fields.insert(key.into(), value.clone()); }
+                }
+            }
+            metadata
+        }
         let border = pal.border(focused);
         let zoomed = self.zoomed.as_deref() == Some(view);
         let unframed=self.hit.viewports.get(view).is_some_and(|v|v.unframed);
         let frame_title_visible=self.hit.viewports.get(view).is_none_or(|v|v.crop.y==0);
-        let Some(original) = self.ws.entries.get(&format!("view/{}",self.real_view(view))).cloned() else {
+        let Some(original) = self.ws.entries.get(&format!("view/{}",self.real_view(view))).map(drawing_metadata) else {
             f.render_widget(Paragraph::new(format!("view {view} is missing")).block(Block::bordered().border_style(border)), rect);
             return None;
         };
         // Draw the view's fallback when this client can't render it; the pane keeps the original view id.
         let (shown, v) = match self.shown_view(view).0 {
             Some(shown) => {
-                let value = self.ws.entries.get(&format!("view/{shown}")).cloned().unwrap_or(original);
+                let value = self.ws.entries.get(&format!("view/{shown}")).map(drawing_metadata).unwrap_or(original);
                 (shown, value)
             },
             None => {
