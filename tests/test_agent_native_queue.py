@@ -154,6 +154,62 @@ class NativeQueueRows(unittest.TestCase):
                 else:
                     self.assertEqual(queues[0]['text'], 'Queue · 1 local only')
 
+    def check_feedback_paging(self, with_conversation, alias=False):
+        self.make_v0(queue=[])
+        if not with_conversation:
+            self.agents.conversations.pop('r2', None)
+        records = [self.command_report('rejected', 'native failure ' + str(index)) for index in range(3)]
+        target = 'feedback-alias' if alias else 'agents-r2'
+        if alias:
+            self.core.apply([{'op': 'set', 'key': 'view/' + target,
+                              'value': {'owner': 'agents', 'kind': 'panel'}}], 'private feedback alias')
+            self.agents.bind({'view': target, 'resource': 'r2'})
+        self.agents.publish_panel(self.resource())
+        self.core.calls.clear()
+        before = copy.deepcopy(self.agents.send_queue.records)
+        canonical = copy.deepcopy(self.core.live['agents-r2'])
+        def rows():
+            return self.core.live[target]['items']
+        def ids():
+            return [row['id'] for row in rows() if row.get('id', '').startswith('send:')]
+        def action(direction):
+            footer = next(row for row in rows() if row.get('id') == 'pager:send-command-feedback')
+            result = next(item for item in footer['chips'] if item.get('args', {}).get('direction') == direction)
+            self.assertEqual(result['command'], 'agents.table_page')
+            self.assertEqual(result['args']['group'], 'send-command-feedback')
+            self.assertEqual(result['args']['view'], target)
+            return result['args']
+        expected = ['send:' + record['delivery'] for record in records]
+        self.assertEqual(ids(), expected[2:])
+        self.agents.table_page(action('prev'))
+        self.assertEqual(ids(), expected[:2])
+        self.assertFalse(self.queue_sections(rows()))
+        self.agents.table_page(action('next'))
+        self.assertEqual(ids(), expected[2:])
+        if alias:
+            self.assertEqual(self.core.live['agents-r2'], canonical, 'alias paging must not move canonical feedback')
+            previous = action('prev')
+            state = copy.deepcopy(self.agents.queue_pages[('r2', target)].state)
+            self.core.entries['view/' + target]['value']['resource'] = 'other'
+            with self.assertRaises(VqroError) as error:
+                self.agents.table_page(previous)
+            self.assertEqual(error.exception.kind, 'conflict')
+            self.assertEqual(self.agents.queue_pages[('r2', target)].state, state)
+        self.assertEqual(before, self.agents.send_queue.records)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
+    def test_feedback_published_paging_actions_with_conversation(self):
+        self.check_feedback_paging(True)
+
+    def test_feedback_published_paging_actions_without_conversation(self):
+        self.check_feedback_paging(False)
+
+    def test_feedback_published_alias_paging_and_resource_fence_with_conversation(self):
+        self.check_feedback_paging(True, alias=True)
+
+    def test_feedback_published_alias_paging_and_resource_fence_without_conversation(self):
+        self.check_feedback_paging(False, alias=True)
+
     def test_idle_after_turn_with_unobserved_queue_and_no_local_context_has_no_section(self):
         # The bridge invalidates queue on input. Settlement can report idle while
         # the next queue_update has not arrived; absence is not an empty list.

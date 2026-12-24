@@ -1909,7 +1909,7 @@ class Agents:
         if not isinstance(group, str) or not group or len(group) > 512 or direction not in ("prev", "next", "latest"):
             raise VqroError("table page needs a group and prev, next or latest direction", "invalid")
         with self.lock:
-            if group in ('send-queue', 'send-native-queue'):
+            if group in ('send-queue', 'send-native-queue', 'send-command-feedback'):
                 target = args.get('view', view(r['id']))
                 if not isinstance(target, str):
                     raise VqroError('the queue view is no longer available', 'invalid')
