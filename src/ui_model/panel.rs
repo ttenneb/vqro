@@ -16,6 +16,33 @@ pub struct RetiredComposer {
     pub input: Arc<Mutex<super::composer::Composer>>,
 }
 
+/// Last painted list identity/geometry, not a publication cache or persisted state.
+/// Keeping only ids/heights lets `release_presentation` still release body/value caches.
+#[derive(Clone)]
+pub(crate) struct ScrollAnchor {
+    pub row: String,
+    pub line: u32,
+    pub top: usize,
+    pub ids: Arc<Vec<String>>,
+    pub heights: Vec<u32>,
+    pub start: usize,
+    pub following: bool,
+}
+
+/// Resolve an existing identity, or its nearest surviving old neighbour (successor wins a tie).
+/// A missing identity never means an inferred command target or a request for Latest.
+pub(crate) fn anchored_index(ids: &[String], at: usize, rows: &[Flat], selectable_only: bool) -> Option<usize> {
+    let positions: HashMap<&str, usize> = rows.iter().enumerate()
+        .filter(|(_, row)| !selectable_only || selectable(&row.item))
+        .map(|(index, row)| (row.id.as_str(), index)).collect();
+    if let Some(index) = ids.get(at).and_then(|id| positions.get(id.as_str())) { return Some(*index); }
+    for distance in 1..=ids.len() {
+        if let Some(index) = at.checked_add(distance).and_then(|i| ids.get(i)).and_then(|id| positions.get(id.as_str())) { return Some(*index); }
+        if let Some(index) = at.checked_sub(distance).and_then(|i| ids.get(i)).and_then(|id| positions.get(id.as_str())) { return Some(*index); }
+    }
+    rows.iter().position(|row| !selectable_only || selectable(&row.item))
+}
+
 /// Per-view interaction state, owned by the client.
 #[derive(Default, Clone)]
 pub struct State {
@@ -66,14 +93,79 @@ pub struct State {
     pub column_sort: Option<(usize, bool)>,
     pub child_column_sorts: HashMap<String, (usize, bool)>,
     pub(crate) prepared: Option<Arc<Prepared>>,
+    /// Independent of `prepared`: validation renders may copy back only that cache.
+    pub(crate) selection_ids: Option<Arc<Vec<String>>>,
+    pub(crate) selection_index: usize,
+    pub(crate) selection_features: Option<&'static [&'static str]>,
+    /// The TUI's actual painted status placement is a projection scope, not a publication identity.
+    pub(crate) painted_inline_status: Option<bool>,
+    pub(crate) scroll_anchor: Option<ScrollAnchor>,
 }
 
 /// Only fields that affect flattening belong to this cache key. Selection/scroll/chips do not.
 pub(crate) struct Prepared {
     value: Arc<Value>, features: &'static [&'static str], page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) statuses: Vec<Value>, pub(crate) total:usize,
     current_declared: bool, current_paths: Vec<Vec<String>>, current_filtered: bool,
+    pub(crate) ids: Arc<Vec<String>>,
 }
 impl State {
+    /// Explicit page/filter/sort resets supersede remembered reader identity.
+    pub(crate) fn forget_selection_identity(&mut self) {
+        self.selection_ids = None;
+        self.selection_features = None;
+        self.selection_index = self.sel;
+    }
+
+    pub(crate) fn clear_navigation_anchors(&mut self) {
+        self.forget_selection_identity();
+        self.scroll_anchor = None;
+        self.prepared = None;
+    }
+
+    /// Record explicit navigation/paint, independently of a later cache-only validation handoff.
+    pub(crate) fn remember_selection(&mut self) {
+        if let Some(prepared) = &self.prepared {
+            self.selection_ids = Some(prepared.ids.clone());
+            self.selection_features = Some(prepared.features);
+            self.selection_index = self.sel;
+        }
+        if let Some(detail) = self.detail.as_deref_mut() { detail.remember_selection(); }
+    }
+
+    /// Header/declaration probes may keep layouts, but may not change the logical cursor.
+    pub(crate) fn preview_for(&mut self, value: &Arc<Value>, features: &'static [&'static str]) -> Arc<Prepared> {
+        let mut preview = self.clone();
+        let prepared = preview.prepare_for(value, features);
+        self.prepared = preview.prepared;
+        prepared
+    }
+
+    fn anchor_selection(&mut self, prepared: &Arc<Prepared>) {
+        let unchanged_intent = self.sel == self.selection_index && self.selection_features == Some(prepared.features);
+        if let Some(old) = self.selection_ids.as_ref().filter(|old| unchanged_intent && !Arc::ptr_eq(old, &prepared.ids)) {
+            let following = prepared.value["follow"] == true && !self.manual_scroll
+                && self.follow_end.is_some_and(|end| self.sel >= end);
+            let selected = old.get(self.sel).and_then(|id| prepared.rows.iter().position(|row| row.id == *id));
+            let pinned = selected.is_some_and(|index| prepared.rows[index].pinned || prepared.rows[index].bottom);
+            let end = prepared.rows.iter().rposition(|row| selectable(&row.item) && !row.pinned && !row.bottom);
+            if following && !pinned {
+                if let Some(end) = end { self.sel = end; self.follow_end = Some(end); }
+            } else {
+                self.sel = anchored_index(old, self.sel, &prepared.rows, true).unwrap_or(0);
+                if self.follow_end.is_some() {
+                    self.follow_end = end;
+                    // Content removal is not a user's request to start following the new end.
+                    if !following && prepared.value["follow"] == true && end.is_some_and(|end| self.sel >= end) {
+                        self.manual_scroll = true;
+                    }
+                }
+            }
+        }
+        self.selection_ids = Some(prepared.ids.clone());
+        self.selection_features = Some(prepared.features);
+        self.selection_index = self.sel;
+    }
+
     /// Presentation data is disposable; keep drafts, expansion and scroll choices independently.
     pub(crate) fn release_presentation(&mut self) {
         self.prepared = None;
@@ -227,7 +319,11 @@ impl State {
     fn prepare_with(&mut self, value: &Arc<Value>, features: &'static [&'static str]) -> Arc<Prepared> {
         self.keep_page(value);
         if let Some(cache) = &self.prepared {
-            if Arc::ptr_eq(&cache.value,value) && cache.features == features && cache.page==self.page && cache.filter==self.filter && cache.open==self.open && cache.facets==self.facets && cache.sort==self.sort && cache.column_sort==self.column_sort && cache.child_column_sorts==self.child_column_sorts { return cache.clone(); }
+            if Arc::ptr_eq(&cache.value,value) && cache.features == features && cache.page==self.page && cache.filter==self.filter && cache.open==self.open && cache.facets==self.facets && cache.sort==self.sort && cache.column_sort==self.column_sort && cache.child_column_sorts==self.child_column_sorts {
+                let cache = cache.clone();
+                self.anchor_selection(&cache);
+                return cache;
+            }
         }
         let mut shown=rows_for(value,self,features);
         if let Some(previous) = &self.prepared {
@@ -243,8 +339,9 @@ impl State {
         let total=if self.filter.is_empty()&&self.facets.is_empty(){shown.iter().filter(|r|selectable(&r.item)).count()}else{let mut unfiltered=self.clone();unfiltered.filter.clear();unfiltered.facets.clear();rows_for(value,&unfiltered,features).iter().filter(|r|selectable(&r.item)).count()};
         let (current_declared, current_paths) = current_paths_for(value, self, features);
         let current_filtered = !self.filter.is_empty() || !chosen_facets(value, self, features).is_empty();
-        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),statuses:status_items_for(value,self,features),rows:shown,total,current_declared,current_paths,current_filtered });
-        self.prepared=Some(prepared.clone()); prepared
+        let ids = Arc::new(shown.iter().map(|row| row.id.clone()).collect());
+        let prepared=Arc::new(Prepared { value:value.clone(),features,page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),statuses:status_items_for(value,self,features),rows:shown,total,current_declared,current_paths,current_filtered,ids });
+        self.prepared=Some(prepared.clone()); self.anchor_selection(&prepared); prepared
     }
 }
 
@@ -974,6 +1071,7 @@ pub fn retain_selection(v: &Value, st: &mut State, id: Option<&str>) {
     retain_selection_for(v, st, id, SUPPORTED);
 }
 pub fn retain_selection_for(v: &Value, st: &mut State, id: Option<&str>, features: &[&str]) {
+    st.clear_navigation_anchors();
     let visible = rows_for(v, st, features);
     st.sel = id.and_then(|id| visible.iter().position(|r| r.id == id)).unwrap_or_else(|| first(&visible));
 }

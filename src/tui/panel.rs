@@ -568,6 +568,32 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
 
 fn sum_heights(heights: &[u32]) -> u32 { heights.iter().copied().fold(0, u32::saturating_add) }
 
+/// Resolve the last painted row/line against this geometry. A wheel gesture queued before
+/// publication is first interpreted against the old heights, never discarded by rebasing.
+fn anchored_top(anchor: &ScrollAnchor, requested: usize, rows: &[Flat], heights: &[u32]) -> Option<u32> {
+    let mut id = anchor.row.as_str();
+    let mut within = anchor.line;
+    if requested != anchor.top {
+        let old: HashSet<&str> = anchor.ids.iter().map(String::as_str).collect();
+        if !rows.iter().any(|row| old.contains(row.id.as_str())) { return None; }
+        let requested = requested.min(u32::MAX as usize) as u32;
+        let mut offset = 0u32;
+        for (index, height) in anchor.heights.iter().enumerate() {
+            if requested < offset.saturating_add(*height) || index + 1 == anchor.heights.len() {
+                id = anchor.ids.get(anchor.start + index)?.as_str();
+                within = requested.saturating_sub(offset).min(height.saturating_sub(1));
+                break;
+            }
+            offset = offset.saturating_add(*height);
+        }
+    }
+    let old = anchor.ids.iter().position(|row| row == id)?;
+    let index = anchored_index(&anchor.ids, old, rows, false)?;
+    // A composer owns its editor's scroll; list anchoring must not crop its controls.
+    let within = if rows[index].id == id && kind(&rows[index].item) != "composer" { within.min(heights[index].saturating_sub(1)) } else { 0 };
+    Some(sum_heights(&heights[..index]).saturating_add(within))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused:bool,pal:&Palette,icons:&Icons,hits:&mut Hits,indicator:bool,key_labels:Option<&str>) {
     if area.width<2 || area.height==0{return;}
@@ -700,7 +726,13 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     }
     let total = sum_heights(&heights);
     let scroll_height=capacity(&heights);
+    let previous_anchor = st.scroll_anchor.take();
+    let explicit_down = previous_anchor.as_ref().map(|anchor| st.top > anchor.top).unwrap_or(true);
     let mut top = st.top.min(u32::MAX as usize) as u32;
+    let mut anchored = false;
+    if let Some(anchor) = previous_anchor.as_ref().filter(|anchor| st.manual_scroll || !anchor.following) {
+        if let Some(rebased) = anchored_top(anchor, st.top, list, &heights) { top = rebased; anchored = true; }
+    }
     if v["follow"] == true && !st.manual_scroll && !(st.sel >= pinned && st.sel < first_bottom) {
         top = u32::MAX;  // following while the selection is on a pinned row: keep the list at its end
     } else if st.sel >= pinned && st.sel < first_bottom && !st.manual_scroll {
@@ -714,9 +746,11 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
             top = if heights[s]>scroll_height {sel_start}else{sel_end.saturating_sub(scroll_height)};
         }
     }
-    top = top.min(total.saturating_sub(scroll_height));
-    // Scrolled (wheel, PgUp/PgDn while typing) back down to the end of a following list: follow it again.
-    if st.manual_scroll && v["follow"] == true && top >= total.saturating_sub(scroll_height) && st.top.min(u32::MAX as usize) as u32 >= top {
+    // A surviving reader anchor can have fewer lines below it after removal. Filling that
+    // space by moving the reader is not navigation; only an explicit return to tail follows.
+    top = top.min(if anchored && !explicit_down { total.saturating_sub(1) } else { total.saturating_sub(scroll_height) });
+    let resumed = st.manual_scroll && v["follow"] == true && explicit_down && top >= total.saturating_sub(scroll_height);
+    if resumed {
         st.manual_scroll = false;
         st.follow_end = None;
     }
@@ -737,6 +771,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     // frame's rendered-line budget; skipped group lines never lend their allowance to that group.
     let(mut line,mut used,mut remaining)=(0u32,0u32,tail.map(|(_,n)|n).unwrap_or(u32::MAX));let mut plan=Vec::new();
     for(j,_)in list.iter().enumerate(){let h=heights[j];if line.saturating_add(h)<=top{line=line.saturating_add(h);continue;}let skip=top.saturating_sub(line);line=line.saturating_add(h);if used>=u32::from(body.height){break;}let mut take=(h-skip).min(u32::from(body.height)-used);if budgeted[j]{take=take.min(remaining);remaining-=take;}if take>0{plan.push((j,skip,take));used+=take;}}
+    let painted_anchor = plan.first().map(|(index, skip, _)| (list[*index].id.clone(), *skip));
     let mut y=if tail.is_some()&&v["follow"]==true&&!st.manual_scroll&&top==total.saturating_sub(scroll_height){body.bottom().saturating_sub(used as u16)}else{body.y};
     for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&!st.current_hidden&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y=y.saturating_add(take.min(u16::MAX as u32) as u16);}
 
@@ -754,7 +789,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if scrollbar {
         let x = area.right() - 1;
         let thumb = (u64::from(area.height) * u64::from(scroll_height.min(u32::from(area.height))) / u64::from(total)).max(1) as u16;
-        let pos = ((top as u64 * area.height as u64) / total as u64) as u16;
+        let pos = (((top as u64 * area.height as u64) / total as u64) as u16).min(area.height.saturating_sub(thumb));
         for dy in 0..area.height {
             let (sym, style) = if dy >= pos && dy < pos + thumb { ("┃", Style::new().fg(pal.accent)) } else { ("│", pal.border(false)) };
             buf.set_string(x, area.y + dy, sym, style);
@@ -770,6 +805,12 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         let extra=hint_keys(v,st);
         buf.set_string(area.x,y,truncate(&super::keys::display_labels(&format!("{n} of {total} · {start}-{end} · PgUp/PgDn{extra} · Tab"),key_labels),area.width as usize),pal.style(Some("dim")));
     }
+    let end = list.iter().rposition(|row| selectable(&row.item)).map(|index| pinned + index);
+    let following = v["follow"] == true && !st.manual_scroll && (resumed || st.sel < pinned || st.sel >= first_bottom || end.is_some_and(|end| st.sel >= end));
+    st.scroll_anchor = painted_anchor.map(|(row, line)| ScrollAnchor {
+        row, line, top: st.top, ids: prepared.ids.clone(), heights, start: pinned, following,
+    });
+    st.remember_selection();
 }
 
 /// Footer hints for the keys a pane's declarations add: `f` cycles Show, `s` cycles Sort.

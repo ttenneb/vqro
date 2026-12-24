@@ -38,6 +38,7 @@ mod clip_buffer;
 #[cfg(test)] mod relay138_tests;
 #[cfg(test)] mod plan_3_tests;
 #[cfg(test)] mod relay136b_fix_tests;
+#[cfg(test)] mod scroll_anchor_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -1793,8 +1794,11 @@ impl App {
 
     /// Keys for a panel (in a pane or a popup). Returns whether it used the key.
     fn panel_key(&mut self, key: &str, view: &str, k: KeyEvent, ctx: Value) -> bool {
+        let value = self.panel_value_for(key, view);
+        self.pstate.entry(key.into()).or_default().prepare_for(&value, panel::SUPPORTED);
         let before = self.toggle_watch(key, view);
         let handled = self.panel_key_inner(key, view, k, ctx.clone());
+        if let Some(state) = self.pstate.get_mut(key) { state.remember_selection(); }
         self.fire_toggles(key, view, before, ctx);
         handled
     }
@@ -1846,6 +1850,7 @@ impl App {
         ctx["panel_view"] = json!(view);
         let value = self.panel_value_for(key,view);
         let mut container = self.pstate.get(key).cloned().unwrap_or_default();
+        container.prepare_for(&value, panel::SUPPORTED);
         // The focused pane is a full panel: its own pages, filter, facets and sort (core-protocol.md, list_detail).
         let focused_detail = container.detail_focus.then(|| panel::selected_detail(&value, &container)).flatten();
         let (active, active_state) = match &focused_detail {
@@ -1866,6 +1871,7 @@ impl App {
         if let Some((id, detail)) = focused_detail.clone() {
             panel::sync_detail(&mut container, &id);
             let dst = container.detail.get_or_insert_with(Box::default);
+            dst.prepare_for(&Arc::new(detail.clone()), panel::SUPPORTED);
             if pane_key(&detail, dst, &k, true) { self.pstate.insert(key.into(), container); return true; }
             if k.code == KeyCode::Char('/') && dst.editing.is_none() { self.pstate.insert(key.into(), container); self.filtering = Some(key.into()); self.filter_detail = true; return true; }
         } else if pane_key(&value, &mut container, &k, false) {
@@ -1887,7 +1893,7 @@ impl App {
             return true;
         }
         if !typing && pages>0 && matches!(k.code,KeyCode::Char('[')|KeyCode::Char(']')) {
-            container.page=if k.code==KeyCode::Char(']'){(container.page+1)%pages}else{(container.page+pages-1)%pages};container.sel=0;container.top=0;container.detail_focus=false;
+            container.page=if k.code==KeyCode::Char(']'){(container.page+1)%pages}else{(container.page+pages-1)%pages};container.sel=0;container.top=0;container.clear_navigation_anchors();container.detail_focus=false;
             self.pstate.insert(key.into(),container);return true;
         }
         if let Some((id,_))=panel::selected_detail(&value,&container) {
@@ -1905,6 +1911,7 @@ impl App {
         let in_detail=container.detail_focus && selected.is_some();
         let composer_owner = in_detail.then(|| selected.as_ref().unwrap().0.clone());
         let (value,mut st)=if in_detail {let(id,v)=selected.unwrap();panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
+        st.prepare_for(&value, panel::SUPPORTED);
         let was_scrolling=st.manual_scroll;st.manual_scroll=false;
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
         // A wheel-scrolled pane may have moved its selection out of view: reveal before activating.
@@ -2027,11 +2034,13 @@ impl App {
                 st.page = (st.page + 1) % pages;
                 st.sel = 0;
                 st.top = 0;
+                st.clear_navigation_anchors();
             }
             KeyCode::Char('[') | KeyCode::BackTab if pages > 0 => {
                 st.page = (st.page + pages - 1) % pages;
                 st.sel = 0;
                 st.top = 0;
+                st.clear_navigation_anchors();
             }
             KeyCode::Char('/') => {
                 self.filtering = Some(key.to_string());
@@ -2357,7 +2366,9 @@ impl App {
         let root = self.pstate.entry(key).or_default();
         let value = if self.filter_detail { panel::selected_detail(&value, root).map(|(_,v)| Arc::new(v)).unwrap_or(value) } else { value };
         let st = if self.filter_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
+        st.prepare_for(&value, panel::SUPPORTED);
         let keep = (panel::option(&value, st, "compact_facets") == true).then(|| panel::rows(&value, st).get(st.sel).map(|r|r.id.clone())).flatten();
+        if !matches!(k.code, KeyCode::Enter) { st.clear_navigation_anchors(); }
         match k.code {
             KeyCode::Esc => {
                 st.filter.clear();
@@ -2405,6 +2416,7 @@ impl App {
         st.search_hit = (st.search_hit as i64 + delta).rem_euclid(n) as usize;
         let (id, open) = &hits[st.search_hit];
         for a in open { st.open.insert(a.clone(), true); }
+        st.prepare_for(&value, panel::SUPPORTED);
         if let Some(i) = panel::rows(&value, st).iter().position(|r| r.id == *id) { st.sel = i; st.manual_scroll = false; }
         self.message = format!("/{}  {} of {}  n/N  Esc", st.search, st.search_hit + 1, n);
     }
@@ -3861,6 +3873,7 @@ impl App {
     /// synthetic Enter is not consumed by the keyboard's reveal-before-activation guard.
     fn render_panel(&self, key: &str, buf: &mut Buffer, area: Rect, value: &Arc<Value>, state: &mut panel::State,
         focused: bool, pal: &Palette, icons: &Icons) -> panel::Hits {
+        state.prepare_for(value, panel::SUPPORTED);
         let holding = self.panel_selections.contains_key(key);
         let scrolling = state.manual_scroll;
         let detail_scrolling = state.detail.as_ref().map(|detail| (state.detail_for.clone(), detail.manual_scroll));
@@ -3956,6 +3969,7 @@ impl App {
             st.page = page;
             st.sel = 0;
             st.top = 0;
+            st.clear_navigation_anchors();
             return true;
         }
         let cell = hits.column_actions.iter().find(|(r, _, _)| r.contains(pos)).copied();
@@ -4700,7 +4714,7 @@ impl App {
                 // Body wrapping remains width-keyed and all hit/style placement is recomputed below.
                 let mut st = self.pstate.remove(view).unwrap_or_default();
                 st.spinner_frame = self.spinner.frame;
-                let prepared = st.prepare_for(&v, panel::SUPPORTED);
+                let prepared = st.preview_for(&v, panel::SUPPORTED);
                 let tiny = prepared.rows.iter().any(|r|panel::kind(&r.item)=="composer"&&r.item["_tui_tiny"]==true);
                 let tiny_title = tiny && !unframed && frame_title_visible && rect.width >= 32 + icons::width(v["title_right"].as_str().unwrap_or(""));
                 if tiny_title {
@@ -4756,6 +4770,9 @@ impl App {
                     v
                 } else { self.status_projection(view,v) };
                 let v = if tiny_title_drawn {Arc::new(panel::title_recovery(&v))}else{v};
+                let inline_status = !status.is_empty() && !self.hit.title_actions.iter().any(|(_, key, action)| key == view && action["args"]["action"] == "status");
+                if st.painted_inline_status.is_some_and(|was| was != inline_status) { st.forget_selection_identity(); }
+                st.painted_inline_status = Some(inline_status);
                 let hits = self.render_panel(view, f.buffer_mut(), inner, &v, &mut st, focused, pal, icons);
                 if !self.hit.viewports.contains_key(view) {self.highlight_panel(view, &hits, f.buffer_mut());}
                 self.pstate.insert(view.to_string(), st);
@@ -5169,6 +5186,7 @@ fn pane_key(v: &Value, st: &mut panel::State, k: &KeyEvent, own_pages: bool) -> 
         KeyCode::Char('[') | KeyCode::Char(']') if own_pages && pages > 0 => {
             st.page = if k.code == KeyCode::Char(']') { (st.page + 1) % pages } else { (st.page + pages - 1) % pages };
             st.sel = 0; st.top = 0;
+            st.clear_navigation_anchors();
             true
         }
         KeyCode::Char('f') if k.modifiers.is_empty() && panel::declared(v, st, "facets").is_some_and(|f| !f.is_empty()) => { panel::cycle_facet(v, st, panel::SUPPORTED); true }
