@@ -25,6 +25,7 @@ RECIPE_COMMANDS = {
     'coordination.inbox.send', 'coordination.inbox.edit', 'panes.make_group',
     'tabs.new_in_group', 'tabs.move_to_group', 'tabs.convert_to_stack',
     'tabs.convert_to_tabs', 'tabs.move_stack_child', 'tabs.move_to_workspace', 'workspaces.open',
+    'collections.create', 'collections.rename',
 }
 COMMON_COMMANDS = {'pi.new', 'agents.send', 'tabs.open', 'workspaces.add', 'agents.stop'}
 
@@ -114,7 +115,7 @@ class Recipes(E2E):
             {'name':name,'argv':['/bin/false']} for name in ('fixture-a','fixture-b')]})
         modules = {'tabs':'tabs','panes':'panes','agents':'agents','pi':'pi','accounts':'accounts',
             'workspaces':'workspaces','coord':'coordination','tasking':'tasking',
-            'agent-notices':'agent_notices','claude-code':'claude_code'}
+            'agent-notices':'agent_notices','claude-code':'claude_code','collections':'agent_collections'}
         self.call('workspace.apply',{'ops':[{'op':'set','key':'extension/'+name,'value':{
             'enabled':True,'argv':[python(),str(self.root/'ext'/(module+'.py'))]}} for name,module in modules.items()]})
         required = (RECIPE_COMMANDS | COMMON_COMMANDS) - {name for name in RECIPE_COMMANDS if name.startswith('coordination.')}
@@ -155,6 +156,23 @@ class Recipes(E2E):
         self.run_command('agents.send',{'resource':rid,'mode':'start','text':'private non-TTY fake prompt'})
         self.run_command('agents.stop',{'resource':rid},chooser='indeterminate')  # Stop requires consent.
         assert self.resource(rid)['available']
+
+        # Existing-agent collection recipes: organization only, no selection or launch.
+        self.set('layout/recipe-collections', {'tabs': [{'title': 'Existing', 'node': {'view': 'one'}}], 'active': 0})
+        active = self.call('workspace.get', {'key': 'workspace/active'})
+        self.wait(lambda: self.call('workspace.get', {'key': 'view/agents-' + rid})
+                  and self.call('workspace.get', {'key': 'view/agents-' + spare['agent']}), 'existing agent views')
+        created = self.run_command('collections.create', {'layout': 'recipe-collections', 'title': 'Workers',
+                                                         'agents': [rid, spare['agent']]})
+        organized = self.layout('recipe-collections')
+        group = organized['value']
+        assert group['active'] == 0 and len(group['tabs']) == 2, organized
+        assert group['tabs'][0]['node'] == {'view': 'one'}, organized
+        assert [child['node']['view'] for child in group['tabs'][1]['node']['tabs']] == ['agents-' + rid, 'agents-' + spare['agent']], organized
+        renamed = self.run_command('collections.rename', {'stack_id': created['stack_id'], 'title': 'Review'})
+        assert renamed['state'] == 'renamed' and self.layout('recipe-collections')['value']['tabs'][1]['node']['title'] == 'Review'
+        assert self.call('workspace.get', {'key': 'workspace/active'}) == active
+        assert self.resource(rid)['available'] and self.resource(spare['agent'])['available']
 
         # Coordination starts paused; pending records can be inspected/edited without native delivery.
         window = self.run_command('coordination.inbox.window')

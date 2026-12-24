@@ -11,7 +11,7 @@ import threading
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vqro_ext import Extension, VqroError, replace_at, views_in
+from vqro_ext import Extension, VqroError, replace_at, views_in, first_tabs
 from vqro_command_args import node_at
 from vqro_views import ended
 from agent_view_settings import presentation_rows
@@ -119,9 +119,126 @@ class Collections:
         self.ext = ext
         self.lock = threading.RLock()
         ext.contribute(self.PANELS, exclusive=False)
-        for name in ('list', 'get', 'observe', 'add_existing', 'done', 'archive', 'unarchive', 'configure', 'settings', 'apply_defaults', 'agent_view'):
+        for name in ('list', 'get', 'observe', 'add_existing', 'done', 'archive', 'unarchive', 'remove', 'configure', 'settings', 'apply_defaults', 'agent_view'):
             ext.command('collections.' + name, 'Collections: ' + name.replace('_', ' '),
                         **({'execution': {'script': True}} if name == 'observe' else {}))(getattr(self, name))
+
+        ext.command('collections.create', 'Create a Stack from existing agent views',
+                    execution={'script': True},
+                    description='Create one Stack in an existing ordinary tab group; keep selection and programs unchanged.',
+                    args_schema={'type': 'object', 'properties': {
+                        'layout': {'type': 'string'}, 'title': {'type': 'string'},
+                        'agents': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 64}},
+                        'required': ['layout', 'title', 'agents']},
+                    examples=[{'args': {'layout': 'main', 'title': 'Workers', 'agents': ['r2']}}],
+                    careful='Existing exact agent views only. Duplicate title in this layout refuses; no launch, focus or retry.')(self.create)
+        ext.command('collections.rename', 'Rename an exact Stack occurrence',
+                    execution={'script': True}, description='Change only a Stack title in one undoable transaction.',
+                    args_schema={'type': 'object', 'properties': {
+                        'stack_id': {'type': 'string'}, 'context': {'type': 'object'}, 'title': {'type': 'string'}},
+                        'required': ['title']},
+                    examples=[{'args': {'stack_id': 'stack-id', 'title': 'Review'}}],
+                    careful='Ambiguous or stale occurrences refuse. Programs, child order and focus are unchanged.')(self.rename)
+
+    def script_title(self, args):
+        try:
+            return text(args.get('title'), 'title')
+        except VqroError as error:
+            self.ext.refuse(str(error), 'Supply a nonempty printable title of at most 128 bytes.')
+
+    def create(self, args):
+        with self.lock:
+            self.fresh()
+            self.principal()
+            title = self.script_title(args)
+            layout = args.get('layout')
+            if not isinstance(layout, str) or not layout or len(layout.encode()) > 256:
+                self.ext.refuse('layout is required', 'Choose an existing layout and pass its exact name.')
+            key = 'layout/' + layout
+            layout_row = self.auth_entries.get(key, {})
+            value, version = layout_row.get('value'), layout_row.get('version', 0)
+            if not isinstance(value, dict):
+                self.ext.refuse('layout is unavailable', 'Inspect the existing layouts; nothing was created.', kind='not_found')
+            existing = [node['id'] for node, _ in walk(value)
+                        if node.get('presentation') == 'stack' and node.get('title') == title]
+            if existing:
+                self.ext.refuse('a Stack with this title already exists in this layout',
+                                'Use existing stack_id ' + existing[0] + ' in layout ' + layout + ', or choose a different title.',
+                                kind='conflict', layout=layout, stack_id=existing[0] if len(existing) == 1 else None,
+                                stack_ids=existing)
+            agents = args.get('agents')
+            if (not isinstance(agents, list) or not 1 <= len(agents) <= 64
+                    or any(not isinstance(rid, str) or not rid for rid in agents)):
+                self.ext.refuse('agents must be a nonempty list of at most 64 resource IDs',
+                                'Pass existing agent resource IDs in agents.')
+            if len(set(agents)) != len(agents):
+                self.ext.refuse('duplicate agent resource', 'Pass each existing agent once.')
+            if sum(name.startswith(MEMBERS) for name in self.ext.entries) + len(agents) > MAX_MEMBERS:
+                self.ext.refuse('collection annotation limit reached', 'Remove obsolete organization before trying again.', kind='too_large')
+            selected = []
+            for rid in agents:
+                resource = self.ext.resources.get(rid)
+                if (not resource or resource.get('kind') != 'agent' or resource.get('available') is not True
+                        or resource.get('stale') or ended(resource)
+                        or mapping(mapping(resource.get('data')).get('agent')).get('lifecycle') == 'ended'):
+                    self.ext.refuse('agent unavailable or ended: ' + rid,
+                                    'Inspect current resources and pass a live existing agent.', kind='unavailable')
+                views = [(name[5:], row['value'], row['version']) for name, row in self.auth_entries.items()
+                         if name.startswith('view/') and mapping(row.get('value')).get('resource') == rid]
+                if len(views) != 1:
+                    self.ext.refuse('existing agent view missing or ambiguous: ' + rid,
+                                    'Choose an agent with one exact existing view binding; nothing was created.', kind='conflict')
+                selected.append((resource, *views[0]))
+            root = copy.deepcopy(value)
+            group = first_tabs(root)
+            if group is None:
+                eligible = sorted(name[7:] for name, row in self.auth_entries.items()
+                                  if name.startswith('layout/') and first_tabs(mapping(row.get('value'))) is not None)
+                next_step = ('Use layout ' + eligible[0] + ' and its existing ordinary tab group.' if eligible else
+                             'In layout ' + layout + ', create an ordinary tab group with the Tabs menu, then retry.')
+                self.ext.refuse('layout has no ordinary tab group', next_step, kind='conflict', layouts=eligible)
+            sid = 'collection-' + uuid.uuid4().hex
+            profile_key = 'doc/collections/profiles/' + sid
+            children, ops = [], []
+            from vqro_views import resource_identity
+            for resource, view, declaration, view_version in selected:
+                label = text(declaration.get('title') or resource.get('name') or resource['id'])
+                child = entry(self.ext, view, label)
+                binding = self.bound_view(view, resource['id'], declaration, ops, expect=view_version)
+                member = {'manual': True, 'view_binding': binding, 'stack': sid, 'entry': child['id'],
+                          'label': label, 'work': None,
+                          'identity': resource_identity(resource, self.ext.entries, getattr(self.ext, 'epoch', None))}
+                ops.append({'op': 'set', 'key': MEMBERS + child['id'], 'value': member, 'expect': 0})
+                children.append(child)
+            stack = {'presentation': 'stack', 'id': sid, 'title': title, 'tabs': children, 'active': 0,
+                     'profiles': {PROFILE: profile_key}}
+            group['tabs'].append({'title': title, 'node': stack})
+            ops.extend([{'op': 'set', 'key': profile_key, 'value': {'values': dict(PROFILE_DEFAULTS)}, 'expect': 0},
+                        {'op': 'set', 'key': key, 'value': root, 'expect': version}])
+            result = self.commit(ops, 'collections: create Stack from existing agents (no execution or focus)')
+            return dict(result, stack_id=sid, layout=layout, state='created')
+
+    def rename(self, args):
+        with self.lock:
+            self.fresh()
+            self.principal()
+            title = self.script_title(args)
+            try:
+                key, version, root, stack, _ = self.locate(args)
+            except VqroError as error:
+                self.ext.refuse(str(error), 'Pass the exact stack_id and context.layout from the visible Stack menu.', kind=error.kind)
+            expected = mapping(args.get('context')).get('layout_version', args.get('expect_layout', version))
+            if type(expected) is not int or expected != version:
+                self.ext.refuse('Stack layout changed', 'Inspect the Stack again before renaming.', kind='conflict')
+            annotation = self.annotation(stack['id'])
+            if annotation.get('purpose') == 'helpers':
+                self.authorize(annotation)
+            if stack['title'] == title:
+                return {'stack_id': stack['id'], 'title': title, 'state': 'unchanged'}
+            stack['title'] = title
+            result = self.commit([{'op': 'set', 'key': key, 'value': root, 'expect': version}],
+                                 'collections: rename Stack (execution unchanged)')
+            return dict(result, stack_id=stack['id'], title=title, state='renamed')
 
     def fresh(self):
         self.ext.fresh()
@@ -172,9 +289,9 @@ class Collections:
                         self.ext.entries[op['key']] = {'value': copy.deepcopy(op['value']), 'version': version}
         return result
 
-    def bound_view(self, view, resource, value, ops):
+    def bound_view(self, view, resource, value, ops, *, expect=None):
         key = 'view/' + view
-        self.binding_guards[key] = self.ext.version(key)
+        self.binding_guards[key] = self.ext.version(key) if expect is None else expect
         version = mapping(value.get('collections_binding'))
         if version.get('resource') != resource or not isinstance(version.get('version'), str) or not version['version']:
             version = new_view_binding(resource)
@@ -485,6 +602,73 @@ class Collections:
                 {'op': 'set', 'key': annotation_key, 'value': annotation, 'expect': self.ext.version(annotation_key)}],
                 'collections: unarchive child (execution unchanged)')
 
+    def remove(self, args):
+        """Remove one layout occurrence; never stop/forget a resource or delete its view."""
+        if args.get('cancel') is True:
+            return {'client': {'close': True}}
+        with self.lock:
+            self.fresh()
+            self.principal()
+            key, version, root, stack, _ = self.locate(args, changing=True)
+            eid = args.get('entry_id', mapping(args.get('context')).get('stack_entry_id'))
+            matches = [(index, child) for index, child in enumerate(stack['tabs']) if child.get('id') == eid]
+            if len(matches) != 1:
+                self.ext.refuse('Stack child missing or ambiguous', 'Select the exact child again.', kind='conflict')
+            index, child = matches[0]
+            annotation_key = MEMBERS + eid
+            annotation = mapping(self.ext.value(annotation_key))
+            self.auth_keys.add(annotation_key)
+            if annotation and not annotation_matches(self.ext, child, annotation):
+                self.ext.refuse('child binding changed', 'Select the exact child again.', kind='conflict')
+            if annotation.get('manual') is not True and self.annotation(stack['id']).get('purpose') == 'helpers':
+                self.authorize(self.annotation(stack['id']))
+            from vqro_views import resource_identity
+            bindings, identities, running = {}, {}, False
+            for view in views_in(child['node']):
+                declaration = self.ext.value('view/' + view)
+                bindings[view] = self.ext.version('view/' + view)
+                self.binding_guards['view/' + view] = bindings[view]
+                rid = mapping(declaration).get('resource')
+                resource = self.ext.resources.get(rid) if rid else None
+                identities[view] = resource_identity(resource, self.ext.entries, getattr(self.ext, 'epoch', None)) if resource else None
+                if declaration is None or rid and (resource is None or not ended(resource)
+                        and mapping(mapping(resource.get('data')).get('agent')).get('lifecycle') != 'ended'):
+                    running = True
+            if args.get('confirm') is True:
+                if (args.get('annotation_version') != self.ext.version(annotation_key)
+                        or args.get('bindings') != bindings or args.get('identities') != identities):
+                    self.ext.refuse('confirmation binding changed', 'Select the child and confirm again.', kind='conflict')
+            elif running:
+                saved = {'layout': key[7:], 'expect_layout': version, 'stack_id': stack['id'], 'entry_id': eid,
+                         'bindings': bindings, 'identities': identities,
+                         'annotation_version': self.ext.version(annotation_key)}
+                popup = 'collections-remove-' + eid
+                self.ext.contribute({'view/' + popup: {'kind': 'panel', 'title': 'Remove from collection?', 'items': []}}, exclusive=False)
+                self.ext.publish(popup, {'title': 'Remove ' + str(child.get('title') or 'child') + ' from ' + stack['title'] + '?', 'items': [
+                    {'type': 'text', 'wrap': True, 'focusable': False,
+                     'text': 'Keep programs running. This only removes the child from this collection; no program, view or conversation is stopped or deleted.'},
+                    {'text': 'Cancel', 'command': 'collections.remove', 'args': dict(saved, cancel=True)},
+                    {'text': 'Remove from collection', 'command': 'collections.remove', 'args': dict(saved, confirm=True)}]})
+                return {'state': 'confirmation opened; nothing removed', 'client': {'popup': {'view': popup, 'width': 72}}}
+            stack['tabs'].pop(index)
+            if not stack['tabs']:
+                from vqro_empty_tabs import EMPTY_PANEL, EMPTY_VIEW, placeholder_tab
+                from vqro_extension_names import extension_backing
+                from tab_stacks import stack_entry
+                owner = extension_backing('tabs', dict(getattr(self.ext, 'snapshot_header', {}) or {}, entries=self.ext.entries))
+                if self.ext.value('view/' + EMPTY_VIEW) != dict(EMPTY_PANEL, owner=owner):
+                    self.ext.refuse('existing tabs placeholder is unavailable or modified',
+                                    'Restore the tabs-owned empty placeholder before removing the last child.', kind='unavailable')
+                self.binding_guards['view/' + EMPTY_VIEW] = self.ext.version('view/' + EMPTY_VIEW)
+                stack['tabs'] = [stack_entry(placeholder_tab(), [])]
+                stack['active'] = 0
+            else:
+                active = stack.get('active', 0)
+                stack['active'] = min(active - 1 if active >= index and active > 0 else active, len(stack['tabs']) - 1)
+            result = self.commit([{'op': 'set', 'key': key, 'value': root, 'expect': version}],
+                                 'collections: remove occurrence only (programs keep running; Undo restores)')
+            return dict(result, removed_entry=eid, state='removed', client={'close': True})
+
     def configure(self, args):
         with self.lock:
             self.fresh()
@@ -597,6 +781,7 @@ def main():
         'menu/collections.move-child': {'where': 'stack_child', 'label': 'Move child to Stack or tab group…', 'command': 'tabs.move_stack_child', 'order': 30},
         'menu/collections.done': {'where': 'stack_child', 'label': 'Mark work done (by me)', 'command': 'collections.done', 'order': 40},
         'menu/collections.archive': {'where': 'stack_child', 'label': 'Archive… (does not stop)', 'command': 'collections.archive', 'order': 50},
+        'menu/collections.remove': {'where': 'stack_child', 'label': 'Remove from collection…', 'command': 'collections.remove', 'order': 52},
         'menu/collections.unarchive': {'where': 'stack_child', 'label': 'Unarchive', 'command': 'collections.unarchive', 'order': 51},
     }, exclusive=True)
     try:

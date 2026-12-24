@@ -1,18 +1,19 @@
 {
   "name": "collections", "title": "collections", "version": "0.2.0",
   "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
-  "summary": "Helpers landing, work annotations, archive and shared Stack agent presentation.",
+  "summary": "Existing-agent collections, Stack rename, remove-only organization, Helpers and shared presentation.",
   "description": "Observed workers land in their actual caller's Helpers Stack unless placement was explicitly requested. Layout owns the only ordered child list; documents hold exact launch/parent annotations and presentation settings. Archive moves real view references, never stops or forgets execution. Done names its actor and is not inferred from runtime state. Undo and native receipt-qualified restore preserve organization without launch or input replay.",
   "requires": {"protocol": 1},
-  "provides": ["command/collections.list", "command/collections.get", "command/collections.observe", "command/collections.add_existing", "command/collections.done", "command/collections.archive", "command/collections.unarchive", "command/collections.configure", "command/collections.settings", "command/collections.apply_defaults", "command/collections.agent_view", "view/collections-*", "doc/collections/*", "doc/settings/collections"],
+  "provides": ["command/collections.create", "command/collections.rename", "command/collections.remove", "command/collections.list", "command/collections.get", "command/collections.observe", "command/collections.add_existing", "command/collections.done", "command/collections.archive", "command/collections.unarchive", "command/collections.configure", "command/collections.settings", "command/collections.apply_defaults", "command/collections.agent_view", "view/collections-*", "doc/collections/*", "doc/settings/collections"],
   "needs": [{"cap": "ability/vqro.principals", "why": "Direct authenticated owner/parent attribution, never a supplied role."}],
   "works_with": [
     {"cap":"command/tabs.convert_to_tabs","suggest":"tabs","without":"Stack conversion menu is unavailable."},
     {"cap":"command/tabs.move_stack_child","suggest":"tabs","without":"Cross-container move menu is unavailable."},
+    {"cap":"view/tabs-empty","suggest":"tabs","without":"Removing the last collection child refuses without the trusted existing empty placeholder."},
     {"cap":"command/coordination.notice.list","suggest":"coord","without":"Automatic landing refuses without protected parent/child launch proof; manual Add existing still works."},
     {"cap": "doc/agent-restore/views/*", "suggest": "agent-restore", "without": "New automatic Helpers placement refuses without an exact observed launch record."},
     {"cap": "doc/agents/terminals/*", "suggest": "coord", "without": "Terminal-native worker identity is unavailable."}
   ],
   "settings_command": "collections.settings",
-  "contributes": {"settings": ["doc/settings/collections: expanded_tail_lines (1–100, default 10)"], "commands": ["collections.agent_view", "collections.settings", "collections.apply_defaults", "collections.done", "collections.archive", "collections.unarchive"]}
+  "contributes": {"settings": ["doc/settings/collections: expanded_tail_lines (1–100, default 10)"], "commands": ["collections.create", "collections.rename", "collections.remove", "collections.agent_view", "collections.settings", "collections.apply_defaults", "collections.done", "collections.archive", "collections.unarchive"]}
 }
