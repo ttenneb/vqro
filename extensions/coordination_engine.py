@@ -78,6 +78,25 @@ class Working:
         self.changes[key] = None
 
     def commit(self, *, control=False, normal=False, refusal=False):
+        # The persistence cut, not a caller's lifecycle flags, owns this bound.
+        # Normalize a private plan first: refusal cannot partially persist (or
+        # partially rewrite the caller's pending changes).
+        pending = copy.deepcopy(self.changes)
+        for key, row in pending.items():
+            if row is None or not key.startswith('message/'):
+                continue
+            value = row['value']
+            if not value.get('incomplete') and (value.get('result') or {}).get('receipt') is None:
+                continue
+            target = (value.get('to') or {}).get('agent')
+            attempt = (value.get('attempt') or {}).get('id')
+            active = attempt is not None and self.engine.native_inflight.get(target) == attempt
+            if active and 'content' in value and not value.get('incomplete'):
+                continue  # protect the full claim still owned by a real worker
+            self.engine._normalize_retained_receipt(value)
+            if encoded(value) > 1024:
+                raise CoordinationError('too_large', 'retained receipt write exceeds its evidence bound')
+        self.changes = pending
         ops = [{"op": "set", "key": key, "value": row["value"], "expect": self.version(key)} if row else
                {"op": "delete", "key": key, "expect": self.version(key)} for key, row in self.changes.items()]
         if ops:
@@ -1538,8 +1557,9 @@ class Coordinator:
                 record["result"].update(receipt=observed_receipt, state="observed")
                 result.update(receipt=observed_receipt, state="observed")
                 record.update(state="accepted" if observed_receipt["stage"] == "admitted" else observed_receipt["stage"], reason=None)
-            work.put("message/" + record["delivery"], record)
             try:
+                self._normalize_retained_receipt(record)
+                work.put("message/" + record["delivery"], record)
                 work.commit(control=True)
             except (StoreError, PolicyError):
                 self.attention[record["delivery"]] = "outcome_persistence_failed"
@@ -2300,6 +2320,84 @@ class Coordinator:
             except (StoreError, PolicyError) as error:
                 self.maintenance_error = {"kind": getattr(error, "kind", "unknown"), "message": str(error)[:512]}
 
+    @staticmethod
+    def _compact_message(value, version):
+        """One bounded final-message projection, including late receipt updates.
+
+        Never replace an observed receipt with a hash. Unrepresentable metadata
+        returns None: writers refuse it; GC isolates pre-existing oversized rows.
+        """
+        result = value.get('result') or {}
+        if value.get('incomplete'):
+            compact = copy.deepcopy(value)
+        else:
+            compact = {name: copy.deepcopy(value.get(name)) for name in
+                       ('v', 'delivery', 'submission', 'intent', 'mode', 'priority', 'order', 'state', 'reason')}
+            if 'request_notice' in value:
+                compact['request_notice'] = copy.deepcopy(value['request_notice'])
+            if value.get('launch_notice') is not None:
+                notice = value['launch_notice']
+                compact['launch_notice'] = {'receipt': notice.get('receipt'), 'arm': notice.get('arm'),
+                    'observation': {'seq': (notice.get('observation') or {}).get('seq')}}
+            compact.update(to={'agent': value['to']['agent']},
+                **{'from': {'principal': value['from']['principal']}}, incomplete=True,
+                final_seq=value.get('final_seq', version), content_hash=digest(value.get('content', [])),
+                attempt={'id': (value.get('attempt') or {}).get('id'),
+                    'steps': [{'op': step['op'], 'outcome': step['outcome']}
+                              for step in (value.get('attempt') or {}).get('steps', [])]},
+                result={'state': result.get('state', value['state']), 'native': result.get('native'),
+                        'receipt': result.get('receipt'), 'incomplete': True})
+            if result.get('notice') in ('notice skipped: parent busy', 'notice skipped: native refusal'):
+                compact['result']['notice'] = result['notice']
+            if value.get('handed_over_from'):
+                compact['handed_over_from'] = {'agent': value['handed_over_from']['agent']}
+        if encoded(compact) > 1024:
+            compact.pop('content_hash', None)
+        if encoded(compact) > 1024:
+            # Optional native detail may become a hash, but the exact observed
+            # receipt association must survive either callback ordering.
+            summary = {'state': result.get('state', value['state']),
+                       'sha256': result.get('sha256') or digest(result), 'incomplete': True}
+            if result.get('receipt') is not None:
+                summary['receipt'] = copy.deepcopy(result['receipt'])
+            if result.get('notice') in ('notice skipped: parent busy', 'notice skipped: native refusal'):
+                summary['notice'] = result['notice']
+            compact['result'] = summary
+        receipt = (compact.get('result') or {}).get('receipt')
+        if encoded(compact) > 1024 and isinstance(receipt, dict) and isinstance(receipt.get('run'), str):
+            # Run is optional retained detail, never the delivery/request or
+            # source identity used to associate an ACK. Mark its omission.
+            projected = copy.deepcopy(receipt)
+            projected['run_hash'] = digest(projected.pop('run'))
+            projected['incomplete'] = True
+            if encoded(projected) < encoded(receipt):
+                compact['result']['receipt'] = projected
+        principal = compact.get('from', {}).get('principal')
+        if encoded(compact) > 1024 and 'submission' in compact and isinstance(principal, str):
+            compact['submission_hash'] = digest([principal, compact.pop('submission')])
+        if encoded(compact) > 1024 and isinstance(principal, str):
+            compact['from'] = {'principal_hash': digest(principal)}
+        if encoded(compact) > 1024 and compact.get('reason') is None:
+            compact.pop('reason', None)  # absent and null both mean no failure reason
+        return compact if encoded(compact) <= 1024 else None
+
+    def _normalize_retained_receipt(self, record):
+        """The shared bounded projection, independent of caller lifecycle flags."""
+        first = (not record.get('incomplete') and record['state'] not in OPEN
+                 and (record.get('result') or {}).get('receipt') is not None)
+        if first or record.get('incomplete') and encoded(record) > 1024:
+            compact = self._compact_message(record, record.get('final_seq', 0))
+            if compact is None:
+                # Refuse this working transaction before persistence. A warning
+                # may isolate old oversized history, but cannot admit a new one.
+                raise CoordinationError('too_large', 'receipt update cannot fit the retained evidence bound')
+            if first and 'final_seq' not in record:
+                # This IS the first retained write: its committed row version is
+                # the final sequence (the existing maintenance sort fallback).
+                compact.pop('final_seq', None)
+            record.clear()
+            record.update(compact)
+
     def maintenance(self):
         """Bound decided history; never discard unresolved evidence or reopen intent."""
         if not self.current:
@@ -2355,7 +2453,7 @@ class Coordinator:
             if len(work.changes) >= 45:
                 break
             value = row["value"]
-            if value.get("incomplete"):
+            if value.get("incomplete") and (key.startswith("external/") or encoded(value) <= 1024):
                 if encoded(value) > 1024:
                     oversized.append(key)
                 continue
@@ -2373,36 +2471,8 @@ class Coordinator:
                     continue
                 work.put(key, compact)
                 continue
-            result = value.get("result") or {}
-            compact = {name: copy.deepcopy(value.get(name)) for name in ("v", "delivery", "submission", "intent", "mode", "priority", "order", "state", "reason")}
-            if "request_notice" in value:
-                compact["request_notice"] = copy.deepcopy(value["request_notice"])
-            if value.get('launch_notice') is not None:
-                notice = value['launch_notice']
-                compact['launch_notice'] = {'receipt': notice.get('receipt'), 'arm': notice.get('arm'),
-                                            'observation': {'seq': (notice.get('observation') or {}).get('seq')}}
-            compact.update(to={"agent": value["to"]["agent"]}, **{"from": {"principal": value["from"]["principal"]}},
-                           incomplete=True, final_seq=value.get("final_seq", row["version"]),
-                           content_hash=digest(value.get("content", [])),
-                           attempt={"id": (value.get("attempt") or {}).get("id"),
-                                    "steps": [{"op": step["op"], "outcome": step["outcome"]}
-                                              for step in (value.get("attempt") or {}).get("steps", [])]},
-                           result={"state": result.get("state", value["state"]), "native": result.get("native"),
-                                   "receipt": result.get("receipt"), "incomplete": True})
-            if result.get('notice') in ('notice skipped: parent busy', 'notice skipped: native refusal'):
-                compact['result']['notice'] = result['notice']
-            if value.get("handed_over_from"):
-                compact["handed_over_from"] = {"agent": value["handed_over_from"]["agent"]}
-            if encoded(compact) > 1024:
-                compact.pop("content_hash", None)
-                compact["result"] = {"state": value["state"], "sha256": digest(result), "incomplete": True}
-            if encoded(compact) > 1024 and "submission" in compact:
-                # Keep every observed step and its attempt identity. Only the
-                # opaque submission literal may become its existing lookup key.
-                compact["submission_hash"] = digest([compact["from"]["principal"], compact.pop("submission")])
-            if encoded(compact) > 1024:
-                compact["from"] = {"principal_hash": digest(value["from"]["principal"])}
-            if encoded(compact) > 1024:
+            compact = self._compact_message(value, row['version'])
+            if compact is None:
                 oversized.append(key)
                 continue
             work.put(key, compact)

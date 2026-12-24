@@ -1023,8 +1023,24 @@ metadata may further use `from: {principal_hash: sha256(canonical_json(principal
 Intent fingerprint, attempt ID and every step outcome remain. Sender filtering/access and retained duplicate lookup
 match the original authenticated principal against this marker, never treat the hash string as another principal,
 and recognize the submission hash even after window-index expiry or restart, never recreating input. The 1 KiB
-limit is unchanged. A record still too large is retained unchanged and skipped, not allowed to abort other history
-compaction/GC. `status.maintenance` reports `compaction_incomplete`, count and at most64 record references (marked
+limit is unchanged. A null failure `reason` may be omitted when needed; a real failure reason, final sequence,
+and required receipt association are not removed by that shrink. A known receipt at attempt finalization uses the
+same bounded projection before its first retained write; that write's committed row version is its final sequence
+(the existing history-sort fallback), not a guessed version. First GC of an existing full snapshot preserves its
+actual `final_seq`. The live native result returned to the caller stays unchanged. A projection refusal at
+finalization uses the existing outcome-persistence failure attention and admission fence, never a native retry.
+Optional retained receipt `run` detail may additionally become the explicit
+`run_hash: sha256(canonical_json(run))` marker with `incomplete: true`, only when this shrinks the projection.
+Receipt delivery, stage, native request and source association are not replaced by this marker. All retained or
+receipt-bearing inbox writes pass one persistence cut (`Working.commit`): the same bounded projection and explicit
+encoded-size postcondition run **before reservation checks, CAS and store.apply**, independent of caller or a missing
+`incomplete` marker. This includes a finalized FULL record whose first GC write failed or was deferred. Only a FULL
+claim still owned by the actual matching `native_inflight` attempt is protected from premature pruning; a stale
+lifecycle flag does not make a finalized record in flight. Finalization uses the same projection for the worker's
+first retained outcome. If required association cannot fit, the whole working transaction is refused `too_large`,
+leaving persisted evidence unchanged and never replaying input. This differs from an already-existing unrepresentable legacy record: that record is retained
+unchanged and skipped, not allowed to abort other history compaction/GC. `status.maintenance` reports
+`compaction_incomplete`, count and at most64 record references (marked
 incomplete beyond that); representable records still compact. Core attribution and live principals are unchanged. The full native result is returned unchanged
 only to the live caller (`native`) and stays retrievable only where the adapter retains it (`agent.receipt`, native
 records). A late reply always fits its reservation by construction; if even the compact form cannot be written (a

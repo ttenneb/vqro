@@ -1,0 +1,53 @@
+{
+  "attempt": {
+    "id": "a:0df1a17d8dc8484590b7f1d993890a17",
+    "steps": [
+      {
+        "op": "agent.send",
+        "outcome": "dispatched"
+      }
+    ]
+  },
+  "content_hash": "66ba4d4df8bc99a097c4b9bd2274eb92b5078cd4d9bec31b4fa685910bf3eb17",
+  "delivery": "d:d95735df47e94e919cd327172637d14b",
+  "final_seq": 43,
+  "from": {
+    "principal": "owner"
+  },
+  "incomplete": true,
+  "intent": "4e99f0cc520e4a9f54051910cc128a8d3668a687715e6596b5024fbb14a4a97a",
+  "mode": "settle",
+  "order": 1,
+  "priority": "normal",
+  "reason": null,
+  "result": {
+    "incomplete": true,
+    "native": {
+      "bytes": 659,
+      "error_kind": null,
+      "incomplete": true,
+      "native_op": "agent.send",
+      "outcome": "dispatched",
+      "sha256": "da6037b28677d965fde8226578b84b4b06581f17535862e0066daffbd662745f",
+      "stage": "recorded"
+    },
+    "receipt": {
+      "delivery": "nd:57a2a410d95b46cfba7106110494e978",
+      "incomplete": true,
+      "native_request": "n15",
+      "sha256": "8ab49accb45b2740790878f9a22f4bb680b4bc8a5e850cd73be4a80c2b5557a7",
+      "source": {
+        "epoch": "0b045d71eec9dc2c0301ba418b7e4f1a.e1",
+        "seq": 23
+      },
+      "stage": "admitted"
+    },
+    "state": "observed"
+  },
+  "state": "accepted",
+  "submission": "w:dfba486120544410a1764a1f5bf3410a:auto:d:effcb905845d48bc871a1a09db6fa600",
+  "to": {
+    "agent": "r4"
+  },
+  "v": 0
+}
