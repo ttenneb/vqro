@@ -457,11 +457,16 @@ class SendQueue:
             if self.pruned.get(rid):
                 rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
                              'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
-        elif section == 'pinned':
-            records = [r for r in records if not r.get('command_cleared')
-                       and (r['stage'] not in ('cancelled', 'handled', 'supplied') or r.get('command'))
+        elif section == 'feedback':
+            # Completion is feedback/history, never another waiting item. Keep the
+            # existing OK-report retirement policy, without a Queue wrapper or pin.
+            records = [r for r in records if self.command_settled(r) and not r.get('command_cleared')
                        and not (self.command_ok(r) and (r.get('pin_retired') or
                            ('settled_mono' in r and time.monotonic_ns() - r['settled_mono'] >= COMMAND_PIN_NS)))]
+        elif section == 'pinned':
+            records = [r for r in records if not r.get('command_cleared')
+                       and not self.command_settled(r)
+                       and r['stage'] not in ('cancelled', 'handled', 'supplied')]
         for record in records:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting' if stage == 'queued' else 'Not confirmed')
@@ -534,14 +539,31 @@ class SendQueue:
                          'style': style, 'actions': actions,
                          'menu': [{'label': action['text'], **action} for action in actions + choices],
                          'expanded': False, 'children': detail}
+            if section == 'feedback':
+                if self.command_ok(record):
+                    row['style'] = row['column_styles'][0] = 'dim'
+                elif self.dismissible(record):
+                    clear = self.dismiss_action(rid)
+                    if clear:
+                        row['actions'].append(clear)
+                        row['menu'].append(dict(clear, label='Clear failed and unconfirmed…'))
+                if row['actions']:
+                    row['children'].append({'id': 'send-controls:' + delivery, 'type': 'chips',
+                                            'requires_absent': ['actions'], 'chips': copy.deepcopy(row['actions'])})
             (reports if earlier and section == 'pinned' else rows).append(row)
+        if section == 'feedback':
+            if pager:
+                rows = pager.window('send-command-feedback', rows, QUEUE_TABLE_BYTES, 'results', max_items=2)
+                for index, row in enumerate(rows):
+                    row.setdefault('id', 'send-command-feedback-notice:' + str(index))
+            return rows
         if section != 'pinned':
             return rows
         pager = pager or TablePager(rid)
         if manage_pager:
             pager.begin()
         def group(key, title, data, clear=None):
-            children = pager.window(key, data, QUEUE_TABLE_BYTES, 'messages')
+            children = pager.window(key, data, QUEUE_TABLE_BYTES, 'local entries', max_items=2)
             has_actions = any(row.get('actions') for row in children)
             header = {'id': key + '-header', 'type': 'text', 'text': 'State · Message · Time' + (' · Action' if has_actions else ''),
                       'columns': ['State', 'Message', 'Time'], 'style': 'heading', 'focusable': False, 'table_header': True}
@@ -555,7 +577,9 @@ class SendQueue:
         if rows:
             unconfirmed = sum(r['stage'] == 'unknown' and not self.earlier_report(r) for r in records)
             title = f'Queue · {len(rows)}' + (f' · {unconfirmed} not confirmed' if unconfirmed else '')
-            groups.append(group('send-queue', title, rows, self.dismiss_action(rid)))
+            waiting = group('send-queue', title, rows, self.dismiss_action(rid))
+            waiting['_waiting_count'] = len(rows)  # consumed by the one-section pane composition
+            groups.append(waiting)
         if reports:
             # Speculative aggregate copy is not an association: every native occurrence and local
             # report remains independent. Actual report rows are available only in sent history.

@@ -30,7 +30,7 @@ import agent_context
 import agent_model_settings
 import agent_session
 import agent_saved_session
-from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES
+from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES, queue_columns
 import agent_native_queue
 from coordination_store import OperationalStore
 import vqro_send_timing
@@ -1780,6 +1780,7 @@ class Agents:
                              for group in native for child in group.get('children', []))
         groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager,
                                       manage_pager=False, native_items_visible=native_visible)
+        feedback = self.send_queue.rows(rid, self.modes(r), section='feedback', pager=pager)
         pager.finish()
         self.schedule_queue_retirement()
         statuses = self.send_queue.status_rows(rid)
@@ -1804,7 +1805,53 @@ class Agents:
                 if reports:
                     native[0]['expanded'] = True
             groups = [row for row in groups if row.get('id') != 'send-reports']
-        rows = statuses + native + groups
+        local = next((row for row in groups if row.get('id') == 'send-queue'), None)
+        if native_visible or local:
+            # One table of independent observed/local entries, not deduplicated
+            # work. Earlier positive reports are outside this waiting count.
+            local_count = local.pop('_waiting_count', 0) if local else 0
+            count = local_count + (len(agent_facts(r)['queue']) if native_visible else 0)
+            local_only = bool(local and not isinstance(agent_facts(r).get('queue'), list))
+            if native and not native_visible and unobserved_name is None:
+                local_only = True  # stale/incomplete/over-cap is not a usable total
+            children, menus, actions = [], [], []
+            if native:
+                if native_visible:
+                    children.extend(native[0]['children'])
+                else:
+                    hint = dict(native[0])
+                    hint['text'] = hint['text'].removeprefix('Queue · ')
+                    hint.pop('pin', None)
+                    children.append(hint)
+                menus.extend(native[0].get('menu', []))
+            if local:
+                for child in local['children']:
+                    if child.get('table_header'):
+                        continue
+                    if str(child.get('id', '')).startswith('send:'):
+                        child['columns'][1] = 'vqro · ' + child['columns'][1]
+                        state, separator, body = child['text'].partition(' · ')
+                        child['text'] = state + separator + 'vqro · ' + body
+                    children.append(child)
+                menus.extend(local.get('menu', []))
+                actions.extend(local.get('actions', []))
+            children.extend(row for row in groups if row is not local and row.get('id') == 'send-reports')
+            # Context stays above the single table header, not another Queue root.
+            hints = [row for row in children if row.get('id') in ('send-reports', 'send-native-queue')]
+            children = [row for row in children if row.get('id') not in ('send-reports', 'send-native-queue')]
+            header = {'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time',
+                      'columns': ['State', 'Message', 'Time'], 'style': 'heading',
+                      'focusable': False, 'table_header': True}
+            if any(row.get('actions') for row in children):
+                header.update(text=header['text'] + ' · Action', detail='Action')
+            combined = {'id': 'send-queue', 'pin': 'bottom', 'expanded': True,
+                        'text': f'Queue · {count}' + (' local only' if local_only else ''),
+                        'child_table': {'columns': queue_columns(children), 'max_width': 128},
+                        'children': hints + [header] + children,
+                        **({'menu': menus} if menus else {}), **({'actions': actions} if actions else {})}
+            groups = [row for row in groups if row is not local and row.get('id') != 'send-reports']
+            native = [combined]
+        rows = feedback + statuses + native + groups
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
         # Exactly one waiting row; non-transcript panels also select it by id.
@@ -3771,10 +3818,23 @@ class Agents:
             sources = [canonical] if canonical in self.ext.live or "view/"+canonical in self.ext.entries else []
         settings, conflicts, occurrences = self.effective_view(r['id'], target)
         conversation = self.conversation_rows(r, presentation=True, settings=settings, target=target)
+        bottom = self.bottom_rows(r, target)
+        def command_feedback(row):
+            key = str(row.get('id', ''))
+            # Local waiting rows are nested in Queue; only feedback send rows
+            # are top-level here. Preserve their existing presentation keys.
+            return key.startswith(('send:', 'send-command-feedback-notice:')) or key == 'pager:send-command-feedback'
+        feedback = [row for row in bottom if command_feedback(row)]
+        bottom = [row for row in bottom if not command_feedback(row)]
         if conversation is not None:
+            # Feedback is not native history or activity. Keep it unpinned before
+            # the existing one working row, without altering transcript evidence.
+            cut = next((i for i, row in enumerate(conversation)
+                        if str(row.get('id', '')).startswith('working:')), len(conversation))
+            conversation = [*conversation[:cut], *feedback, *conversation[cut:]]
             # The agent's own item stream: the conversation is drawn here (agent pane, K3 phase 2).
             content = {"title": title, "follow": True, "search": True,
-                       "items": [*conversation, *self.bottom_rows(r, target),
+                       "items": [*conversation, *bottom,
                 dict(agent_transcript.facts_footer(agent_facts(r), plain(str(r.get("name") or r["id"]))), compact="omit")]}
         elif sources:
             # Keep controls/warnings here, but never copy a provider's transcript into another
@@ -3798,7 +3858,8 @@ class Agents:
         content['items'][0:0] = agent_saved_session.rows(r)
         if conversation is None:
             # Queue and waiting are agent state, independent of native transcript support.
-            content['items'].extend(row for row in self.bottom_rows(r, target)
+            content['items'].extend(feedback)
+            content['items'].extend(row for row in bottom
                                     if row.get('id') in ('send-queue', 'waiting') or row.get('display_hint') == 'status')
         details = data(r)
         failure = details.get("failure")

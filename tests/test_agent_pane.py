@@ -1663,15 +1663,16 @@ class AgentPane(unittest.TestCase):
         self.assertIn("Run git push?", waiting["text"])
         self.assertEqual([a["text"] for a in waiting["actions"]], ["Answer…"], "a visible [Answer…] (mockup Screen D)")
         self.assertEqual(self.core.live["agents-r2"]["title_right_style"], "warn", "waiting for you: the frame's state warns")
-        summary = next(r for r in items if r.get('id') == 'send-native-queue')
-        self.assertEqual(summary['text'], 'Queue · Pi reports 1')
+        summary = next(r for r in items if r.get('id') == 'send-queue')
+        self.assertEqual(summary['text'], 'Queue · 1')
         self.assertEqual(summary['pin'], 'bottom')
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertTrue(summary['expanded'])
         self.assertIn('Follow-up', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertIn('bump the lockfile', str(summary))
-        self.assertFalse(summary['children'][0]['children'][-1]['expanded'])
+        native = next(row for row in summary['children'] if row.get('id', '').startswith('native-item:'))
+        self.assertFalse(native['children'][-1]['expanded'])
         self.core.handlers['agents.pane']({'resource': 'r2'})
         details = self.core.live['agents-pane-r2']['items']
         delivery = next(r for r in details if r.get('id') == 'delivery-details')
@@ -1687,10 +1688,10 @@ class AgentPane(unittest.TestCase):
         for queue in (None, [], [{'mode': 'settle'}, {'mode': 'boundary'}]):
             with self.subTest(queue=queue):
                 items = self.make_v0(queue=queue)
-                summaries = [row for row in items if row.get('id') == 'send-native-queue']
+                summaries = [row for row in items if row.get('id') in ('send-queue', 'send-native-queue')]
                 if queue:
                     self.assertEqual(len(summaries), 1)
-                    self.assertEqual(summaries[0]['text'], 'Queue · Pi reports 2')
+                    self.assertEqual(summaries[0]['text'], 'Queue · 2')
                     self.assertIn("In Pi's queue", str(summaries[0]))
                 elif queue is None:
                     self.assertEqual(summaries, [], 'idle with no local context has no noisy queue section')

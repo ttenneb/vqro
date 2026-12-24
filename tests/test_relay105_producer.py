@@ -84,23 +84,34 @@ class ProducerStatusTests(unittest.TestCase):
         groups = [row for row in items if row.get('id') == 'send-queue']
         self.assertEqual(len(groups), 1)
         group = groups[0]
-        self.assertEqual(group['text'], 'Queue · 4 · 1 not confirmed')
-        hint = next(row for row in items if row.get('id') == 'send-reports')
+        self.assertEqual(group['text'], 'Queue · 4 local only')
+        hint = next(row for row in group['children'] if row.get('id') == 'send-reports')
         self.assertEqual(hint['text'], '1 sent earlier')
         history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
         self.assertEqual(len([row for row in history if row.get('id', '').startswith('send:')]), 5,
                          'the native handoff body remains retained, not duplicated in the pin')
-        self.assertFalse(group['expanded'])
+        self.assertTrue(group['expanded'])
         self.assertEqual(group['pin'], 'bottom')
         self.assertIn('child_table', group)
         self.assertLess(items.index(group), next(i for i, row in enumerate(items) if row.get('type') == 'composer'))
-        header, *children = group['children']
-        rows = [row for row in children if row.get('type') == 'text']
-        self.assertFalse(any(row.get('id') == 'send-queue-clear' for row in children),
+        header = next(row for row in group['children'] if row.get('table_header'))
+        self.assertFalse(any(row.get('id') == 'send-queue-clear' for row in group['children']),
                          'one failed row uses exact Dismiss; bulk Clear failed requires two eligible failures')
         self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
         self.assertEqual(header['detail'].strip(), 'Action')
-        self.assertEqual(len(rows), 4, 'all still-local rows remain; a positive native handoff is history-only')
+        rows = []
+        while True:
+            page = [row for row in group['children'] if row.get('id', '').startswith('send:')]
+            self.assertLessEqual(len(page), 2, 'the local page cannot displace the composer')
+            rows = page + rows
+            footer = next((row for row in group['children'] if row.get('id') == 'pager:send-queue'), {})
+            previous = next((action for action in footer.get('chips', [])
+                             if action.get('args', {}).get('direction') == 'prev'), None)
+            if previous is None:
+                break
+            self.agents.table_page(previous['args'])
+            group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
+        self.assertEqual(len(rows), 4, 'all still-local rows remain across pages; a positive native handoff is history-only')
         for stage, row in zip(('recorded', 'choosing', 'unknown', 'rejected'), rows):
             self.assertEqual('Edit' in [action['text'] for action in row['actions']],
                              stage in ('choosing', 'unknown', 'rejected'), 'never offer Edit after handoff')
@@ -121,7 +132,7 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertEqual(edited['client']['composer']['action'], 'focus')
             popup = self.core.live[edited['client']['popup']['view']]
             editor = next(item for item in popup['items'] if item.get('type') == 'composer')
-            self.assertEqual(editor['prefill'], row['columns'][1])
+            self.assertEqual(editor['prefill'], row['columns'][1].removeprefix('vqro · '))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_queue_pages_use_existing_pager_with_view_fences_and_no_hidden_rows(self):
@@ -193,19 +204,20 @@ class ProducerStatusTests(unittest.TestCase):
         self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
         self.agents.send_queue.admit(self.resource, 'private local composer', 'start')
         items = self.agents.bottom_rows(self.resource)
-        local = next(row for row in items if row.get('id') == 'send-queue')
-        native = next(row for row in items if row.get('id') == 'send-native-queue')
-        self.assertEqual(local['text'], 'Queue · 1', 'native and owned counts must not be added or deduplicated')
-        self.assertEqual(native['text'], 'Queue · Pi reports 2')
-        self.assertEqual(len([row for row in native['children'] if row.get('id', '').startswith('native-item:')]), 2)
-        self.assertNotIn('Pi reports', str(local['children']))
+        queues = [row for row in items if row.get('id') == 'send-queue']
+        self.assertEqual(len(queues), 1)
+        combined = queues[0]
+        self.assertEqual(combined['text'], 'Queue · 3', 'sum independent entries, never correlate/deduplicate them')
+        self.assertEqual(len([row for row in combined['children'] if row.get('id', '').startswith('native-item:')]), 2)
+        self.assertEqual(len([row for row in combined['children'] if row.get('id', '').startswith('send:')]), 1)
+        self.assertFalse(any(row.get('id') == 'send-native-queue' for row in items))
         self.assertEqual(len(self.agents.send_queue.records), 1)
         self.assertFalse(any(row.get('id') == 'queue' for row in items))
 
     def test_native_only_queue_remains_visible_and_unknown_is_never_zero(self):
         self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
-        group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-native-queue')
-        self.assertEqual(group['text'], 'Queue · Pi reports 2')
+        group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
+        self.assertEqual(group['text'], 'Queue · 2')
         self.assertTrue(group['expanded'])
         native = [row for row in group['children'] if row.get('id', '').startswith('native-item:')]
         self.assertEqual(len(native), 2)

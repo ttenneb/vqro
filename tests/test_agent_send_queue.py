@@ -25,10 +25,11 @@ class SendQueueTests(unittest.TestCase):
         return dict(row['args'], text=text, mode='auto', **extra)
 
     def queue(self):
-        # Waiting/command rows remain pinned; positive handoffs are inspected in sent history,
-        # not counted as extra waiting items beside the native queue (relay134 liaison decision).
+        # Inspect visible waiting rows AND unpinned command feedback. Positive
+        # handoffs remain independently inspectable in history, not Queue counts.
         pinned = [row for group in self.core.live['agents-r2']['items'] if group.get('id') == 'send-queue'
                   for row in group['children'] if row.get('id', '').startswith('send:')]
+        pinned += [row for row in self.core.live['agents-r2']['items'] if row.get('id', '').startswith('send:')]
         handed_off = {'send:' + r.get('row_id', r['delivery']) for r in self.agents.send_queue.records.values()
                       if not r.get('command') and (r.get('native_outcome') in ('accepted', 'observed')
                           or r['stage'] in ('admitted', 'accepted', 'queued', 'inserted', 'read', 'completed'))}
@@ -212,12 +213,14 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'dispatched')
         self.assertNotIn('Compacting', str(self.queue()))
 
-    def test_relay126_command_table_does_not_reserve_an_empty_action_column(self):
+    def test_relay126_finished_command_is_feedback_not_an_empty_action_table(self):
         self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
-        group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        self.assertNotIn('detail', group['children'][0])
-        self.assertNotIn('Action', group['children'][0]['text'])
+        self.assertFalse(any(row.get('id') == 'send-queue' for row in self.core.live['agents-r2']['items']))
+        row = self.queue()[0]
+        self.assertNotIn('pin', row)
+        self.assertFalse(row['actions'])
+        self.assertFalse(row.get('spinner'))
 
     def test_relay126_next_submit_retires_only_ok_result_from_the_same_pane(self):
         record = self.command_record()

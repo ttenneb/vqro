@@ -73,7 +73,10 @@ def rows(resource, facts, pager, can_clear=False):
                    {'type': 'text', 'style': 'dim', 'wrap': True,
                     'text': 'Native item identity, queued-at time and attachments are not reported here. This observation is independent of earlier send reports.'}]
         items.append({'id': f'native-item:{stamp}:{index}', 'type': 'text', 'focusable': True,
-                      'text': sender + ' · ' + label + ' · ' + short, 'wrap': False, 'expanded': False,
+                      'text': 'in ' + name + ' · ' + sender + ' · ' + label + ' · ' + short, 'wrap': False, 'expanded': False,
+                      'columns': [label if mode in ('boundary', 'settle') else 'Unknown',
+                                  'in ' + name + ' · ' + sender + ' · ' + short, '—'],
+                      'column_styles': ['dim', None, 'dim'], 'column_sort': [mode, preview, None],
                       'children': [{'type': 'text', 'style': 'dim', 'text': f"In {name}'s queue · " + short, 'wrap': False},
                                    {'text': 'Details', 'expanded': False, 'children': details}]})
     key = 'send-native-queue'

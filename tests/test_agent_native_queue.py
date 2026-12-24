@@ -31,7 +31,9 @@ class NativeQueueRows(unittest.TestCase):
         return rows
 
     def native_group(self, rows):
-        return next(row for row in rows if row.get('id') == 'send-native-queue')
+        # An observation hint can live inside the one combined Queue root.
+        hints = [row for row in walk(rows) if row.get('id') == 'send-native-queue']
+        return hints[0] if hints else next(row for row in rows if row.get('id') == 'send-queue')
 
     def native_items(self, rows):
         return [row for row in walk(rows) if row.get('id', '').startswith('native-item:')]
@@ -41,6 +43,116 @@ class NativeQueueRows(unittest.TestCase):
         self.agents.send_queue.note_outcome(record, 'accepted')
         self.agents.send_queue.update(record, stage)
         return record
+
+    def command_report(self, stage='handled', error=None):
+        record = self.agents.send_queue.admit(self.resource(), '/compact', 'admit', principal='owner')
+        record['command'] = 'compact'
+        self.agents.send_queue.update(record, stage, error)
+        return record
+
+    def queue_sections(self, rows):
+        return [row for row in walk(rows) if row.get('text', '').startswith('Queue ·')]
+
+    def test_pi_held_item_and_finished_compact_have_one_queue_without_finished_row(self):
+        self.make_v0(queue=[])
+        record = self.command_report()
+        rows = self.bottom([{'mode': 'settle', 'preview': 'actual held follow-up'}])
+        sections = self.queue_sections(rows)
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0]['text'], 'Queue · 1')
+        self.assertFalse(any('Compacted' in row.get('text', '') for row in walk(sections)))
+        history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
+        self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in history))
+
+    def test_settled_command_feedback_is_not_a_queue_even_before_old_retirement_deadline(self):
+        for stage, error in (('handled', None), ('rejected', 'Already compacted'),
+                             ('rejected', 'native command failed'), ('cancelled', None)):
+            with self.subTest(stage=stage, error=error):
+                self.agents.send_queue.records.clear()
+                self.make_v0(queue=[])
+                record = self.command_report(stage, error)
+                rows = self.bottom([])
+                self.assertFalse(self.queue_sections(rows))
+                self.assertEqual(record['stage'], stage, 'presentation cannot manufacture a result')
+                feedback = [row for row in rows if row.get('id') == 'send:' + record['delivery']]
+                self.assertEqual(len(feedback), 1)
+                self.assertNotIn('pin', feedback[0])
+                self.assertFalse(feedback[0].get('spinner'))
+                if self.agents.send_queue.command_ok(record):
+                    self.assertEqual(feedback[0]['style'], 'dim')
+
+    def test_native_and_local_held_items_share_one_waiting_count_and_table(self):
+        self.make_v0(queue=[])
+        record = self.agents.send_queue.admit(self.resource(), 'still local', 'auto', principal='owner')
+        self.agents.send_queue.update(record, 'choosing')
+        rows = self.bottom([{'mode': 'settle', 'preview': 'native held'}])
+        sections = self.queue_sections(rows)
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0]['text'], 'Queue · 2')
+        self.assertIn('child_table', sections[0])
+        self.assertEqual(len(self.native_items(sections)), 1)
+        self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in walk(sections)))
+
+    def test_unobserved_native_queue_qualifies_local_count_without_claiming_total(self):
+        self.make_v0(queue=[])
+        record = self.agents.send_queue.admit(self.resource(), 'still local', 'auto', principal='owner')
+        self.agents.send_queue.update(record, 'choosing')
+        rows = self.bottom(None, state='running')
+        sections = self.queue_sections(rows)
+        self.assertEqual(len(sections), 1)
+        self.assertIn('1 local only', sections[0]['text'])
+        self.assertIsNone(self.resource()['data']['agent']['queue'])
+        self.assertTrue(any(row.get('style') == 'dim' and 'queue' in row.get('text', '').lower()
+                            for row in walk(sections)))
+
+    def test_unavailable_native_observations_count_only_local_entries_in_one_section(self):
+        for queue, facts, stale in ((None, {'incomplete': ['queue']}, False),
+                                    ([{'mode': 'settle', 'preview': 'x'}] * 33, {}, False),
+                                    ([], {}, True), (None, {'lifecycle': 'ended'}, False)):
+            with self.subTest(facts=facts, stale=stale):
+                self.agents.send_queue.records.clear()
+                self.make_v0(queue=[])
+                record = self.agents.send_queue.admit(self.resource(), 'local draft', 'auto')
+                self.agents.send_queue.update(record, 'choosing')
+                self.resource()['stale'] = stale
+                try:
+                    rows = self.bottom(queue, **facts)
+                    sections = self.queue_sections(rows)
+                    self.assertEqual(len(sections), 1)
+                    self.assertEqual(sections[0]['text'], 'Queue · 1 local only')
+                    self.assertFalse(self.native_items(rows))
+                    self.assertIn('details unavailable', str(sections))
+                    self.assertEqual(self.resource()['data']['agent']['queue'], queue)
+                finally:
+                    self.resource().pop('stale', None)
+
+    def test_real_producer_queue_goldens_keep_feedback_before_one_activity_and_composer(self):
+        from agent_view_fixture import queue_cases
+        from pathlib import Path
+        actual = queue_cases()
+        frozen = json.loads((Path(__file__).parent / 'fixtures/client/agent-view-modes.json').read_text())['cases']
+        self.assertEqual(actual, [case for case in frozen if case['name'].startswith('queue-')])
+        for case in actual:
+            with self.subTest(case=case['name']):
+                rows = case['panel']['items']
+                queues = self.queue_sections(rows)
+                self.assertEqual(len(queues), 1)
+                self.assertNotIn('_waiting_count', str(rows))
+                activity = next(row for row in rows if row.get('id') == 'working:u')
+                self.assertEqual([row['id'] for row in rows if row.get('spinner')], ['working:u'])
+                self.assertLess(rows.index(activity), rows.index(queues[0]))
+                self.assertLess(rows.index(queues[0]), next(i for i, row in enumerate(rows) if row.get('type') == 'composer'))
+                if case['name'] == 'queue-native-and-settled-command':
+                    feedback = next(row for row in rows if row.get('id', '').startswith('send:'))
+                    self.assertLess(rows.index(feedback), rows.index(activity))
+                    self.assertEqual(feedback['style'], 'dim')
+                    self.assertNotIn('pin', feedback)
+                    self.assertFalse(any('Compacted' in row.get('text', '') for row in walk(queues)))
+                    self.assertEqual(queues[0]['text'], 'Queue · 1')
+                elif case['name'] == 'queue-native-and-local':
+                    self.assertEqual(queues[0]['text'], 'Queue · 2')
+                else:
+                    self.assertEqual(queues[0]['text'], 'Queue · 1 local only')
 
     def test_idle_after_turn_with_unobserved_queue_and_no_local_context_has_no_section(self):
         # The bridge invalidates queue on input. Settlement can report idle while
@@ -161,8 +273,9 @@ class NativeQueueRows(unittest.TestCase):
             self.assertTrue(any(child.get('text') == 'Details' for child in item['children']))
         composer = next(i for i, row in enumerate(rows) if row.get('type') == 'composer')
         self.assertGreater(composer, rows.index(native))
-        # Header + hint + two collapsed items + pager; actual80/40x32 remains a separate gate.
-        self.assertEqual(1 + len(native['children']), 5)
+        # One root + hint + table header + two collapsed items + pager.
+        # Actual80/40x32 visibility remains a separate gate.
+        self.assertEqual(1 + len(native['children']), 6)
 
     def test_compact_native_pager_leaves_room_for_the_40_column_report(self):
         # Actual Pi/TUI R2 at40x32 wrapped the redundant "native items" label,

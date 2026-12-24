@@ -29,7 +29,10 @@
   queue list/clear, not per-message move/replace. Its row offers no convert, resend or clear action; it says the
   message waits in the agent for after current work. Explicit delivery choices never fall back to another mode.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
-- **Queue** shows the runtime's reported items, not a reconstructed send ledger. Pi items start collapsed as one
+- **Queue** is one section/table for runtime-reported items and locally held/unsettled entries, with source tags
+  and one count of independent entries, never inferred unique native work. When native observation is unavailable,
+  the count says **local only**; ordinary unknown observations without local context stay quiet, even while busy.
+  Finished command feedback and earlier positive handoff reports are not counted as queued. Pi items start collapsed as one
   line with reported sender wording, Steer/Follow-up and a bounded preview; sender wording is not authority.
   Expanding a row shows **In Pi's queue** and that item's own **Details**, including canonical mode and provenance
   caveats. Native items are read-only and paged two at a time.
@@ -46,7 +49,7 @@
 - **Clear** on the message-queue header (menu: **Clear failed and unconfirmed…**) removes failed/not-sent entries from
   vqro's list. Unconfirmed selections ask once, Cancel first. For **message rows**, delivered messages, locally Waiting
   drafts and every retained positive native handoff are unchanged, including after a disconnect changes its label.
-  **Command reports** follow their own lifecycle: settled native failures can be cleared from the pinned list even
+  **Command reports** follow their own lifecycle: settled native failures can be cleared from feedback/history even
   after native acceptance; Compacted/Done/No change reports can be explicitly cleared with `states:["settled"]`
   (a command-only filter), or retire automatically as below. No answer after observed command progress requires
   confirmation, Cancel first: **may still finish in Pi — clear anyway?** Clearing never stops or resends native work.
@@ -120,9 +123,11 @@
   An unanswered command reaches **No answer** at its caller deadline with “check the conversation; do not
   resend”. Its original native operation and mutation fence remain in place; a late native result updates
   that same row. This is a reporting deadline, not proof that Pi stopped or a reason to send another command.
-  Settled OK command reports (**Compacted**, **No change**, **Done**) leave the pinned queue on the next
-  admitted message or command from that same pane, or after ten minutes, whichever comes first; the bounded
-  settled history retains them. **Failed**, **No answer**, and **Not confirmed** stay until explicitly cleared and
+  Settled commands never occupy the Queue. OK command reports (**Compacted**, **No change**, **Done**) appear
+  as dim, unpinned conversation feedback before the one activity row, never with a spinner. That feedback leaves
+  on the next admitted message or command from that same pane, or after ten minutes, whichever comes first;
+  bounded settled history retains it. Failed command feedback keeps its error/actions outside Queue. Unsettled
+  **No answer**/**Not confirmed** command reports stay in Queue. These unresolved/failed reports stay until explicitly cleared and
   are never silently pruned to admit more commands. Cleared final reports may be pruned with bounded history;
   cleared unsettled commands keep their late-result correlation. The Action column appears only when a visible row has actions.
 - Delivery descriptions use plain words for declared boundaries, not protocol field names. An unreported or

@@ -58,6 +58,33 @@ def cases():
                     'open': {'g:0': True}, 'pager': pager['id'], 'reply': 'm:reply'})
     finally:
         fixture.doCleanups()
+    return out + queue_cases()
+
+
+def queue_cases():
+    """Real publications for the unified waiting table and unpinned feedback."""
+    from test_agent_history_context import HistoryContext
+    from unittest.mock import patch
+    from uuid import UUID
+    out = []
+    for name in ('native-and-settled-command', 'native-and-local', 'unobserved-local-only'):
+        fixture = HistoryContext()
+        try:
+            fixture.setUp()
+            fixture.working_panel()
+            app, resource = fixture.app, fixture.resource
+            resource['data']['agent']['queue'] = (None if name == 'unobserved-local-only' else
+                [{'mode': 'settle', 'preview': 'Message from kernel\n\nOwned follow-up'}])
+            command = name == 'native-and-settled-command'
+            with patch('agent_send_queue.uuid.uuid4', return_value=UUID(int=1)):
+                record = app.send_queue.admit(resource, '/compact' if command else 'Owned local draft', 'auto')
+            record['created_ms'] = 0  # deterministic fixture: no reported local clock
+            if command:
+                record['command'] = 'compact'
+            app.send_queue.update(record, 'handled' if command else 'choosing')
+            out.append({'name': 'queue-' + name, 'panel': app.panel(resource), 'expected': ['t:running']})
+        finally:
+            fixture.doCleanups()
     return out
 
 
