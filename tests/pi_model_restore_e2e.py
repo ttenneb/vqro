@@ -39,7 +39,7 @@ class ModelRestoreProbe(base.Probe):
     def restore_completion(self,observer,view,key,target):
         """Endpoint startup is NOT async restore/presentation completion."""
         operation=observer.call('operational.get',{'domain':'agent-restore','key':'operational/agent-restore/'+view})
-        attempt=(operation or {}).get('value') or {}
+        attempt=((operation or {}).get('entry') or {}).get('value') or {}
         if (attempt.get('resource')!=target or not (attempt.get('state')=='resumed'
                 or attempt.get('confirmed_restore') is True)):
             return None
