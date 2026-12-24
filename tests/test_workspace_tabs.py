@@ -90,9 +90,17 @@ class Core:
     def contribute(self, entries, exclusive=None):
         self.apply([{"op": "set", "key": k, "value": dict(v, owner=self.name)} for k, v in entries.items()], "contribute")
 
+    def popup_result(self, result):
+        """Publishing live content does not declare a popup view (the real client needs both)."""
+        popup = (result.get('client') or {}).get('popup') if isinstance(result, dict) else None
+        if isinstance(popup, dict) and isinstance(popup.get('view'), str):
+            if self.value('view/' + popup['view']) is None:
+                raise VqroError('undeclared popup view: ' + popup['view'], 'invalid')
+        return result
+
     def invoke(self, name, args=None):
         self.calls.append(("command.invoke", {"name": name, "args": copy.deepcopy(args or {})}))
-        return self.handlers[name](args or {})
+        return self.popup_result(self.handlers[name](args or {}))
 
 
 def load(core, *names):

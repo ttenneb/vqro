@@ -531,6 +531,12 @@ def build(sh=None, compact=True):
                              {"label": "Open shell here", "command": "workspaces.shell", "args": {"path": t["path"]}},
                              *([{"label": "Remove from workspaces", "command": "workspaces.remove", "args": {"path": t["path"]}}] if t.get("open") else [])],
                 })
+                if t.get('missing'):
+                    cleanup = {'path': t['path'], 'missing_only': True}
+                    kids[-1].update(command='workspaces.remove', args=cleanup, icon_style='error',
+                                    badges=[{'text': 'missing', 'style': 'error', 'priority': 'status'}, *kids[-1]['badges']],
+                                    menu=[{'label': 'Clean up missing folder…', 'command': 'workspaces.remove', 'args': cleanup},
+                                          {'label': 'Refresh git state', 'command': 'workspaces.refresh'}])
             if cut:
                 kids.append(dict(more_worktrees(w["path"], cut), _level="worktree"))
             menu = [{"label": "Switch to its tabs", "command": "workspaces.open", "args": {"path": w["path"]}},
@@ -541,13 +547,18 @@ def build(sh=None, compact=True):
                 menu.append({"label": "Show fewer worktrees", "command": "sidebar.worktrees_fewer", "args": {"path": w["path"]}})
             menu += [{"label": "Refresh git state", "command": "workspaces.refresh"},
                      {"label": "Remove from workspaces", "command": "workspaces.remove", "args": {"path": w["path"]}}]
+            if w.get('missing'):
+                menu = [{'label': 'Clean up missing folder…', 'command': 'workspaces.remove',
+                         'args': {'path': w['path'], 'missing_only': True}},
+                        {'label': 'Refresh git state', 'command': 'workspaces.refresh'}]
             rows.append({
                 "id": f"ws:{w['path']}", "text": w["name"], "expanded": True, "_level": "workspace",
                 "icon": ICON["repo" if w.get("git") else "folder"],
                 "icon_style": "error" if w.get("missing") else ("changed" if w.get("dirty") else "muted"),
                 "style": "error" if w.get("missing") else "bold",
                 "badges": ([{"text": "missing", "style": "error", "priority": "status"}] if w.get("missing") else git_badges(w)) + own_badges, **current_when(w.get("layout")),
-                "children": kids, "command": "workspaces.open", "args": {"path": w["path"]}, "menu": menu,
+                "children": kids, "command": "workspaces.remove" if w.get('missing') else "workspaces.open",
+                "args": dict(path=w["path"], **({'missing_only': True} if w.get('missing') else {})), "menu": menu,
             })
         claimed = {w.get("layout") for w in data} | {t.get("layout") for w in data for t in w.get("worktrees", [])}
         layouts = scratch(layout_rows(claimed, hide_ended))

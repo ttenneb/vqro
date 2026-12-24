@@ -40,8 +40,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, is_stack, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import required_string
+from vqro_display import label
 from vqro_empty_tabs import clear_empty_placeholder
-from vqro_views import WORKTREES_DEFAULT, listed_worktrees, title  # noqa: E402
+from vqro_views import WORKTREES_DEFAULT, listed_worktrees, title, view_resource, agent_bridge  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
 from vqro_scratch import CLAIM, FirstShell, clear_moot_claim, empty as scratch_empty, new_shell_hint, shell_tree, unconfirmed_notice
 
@@ -168,6 +169,17 @@ def git(path, *args):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
+
+
+def missing_folder(path):
+    """Positive absence only. Inaccessible paths and other errors are unknown, never cleanup authority."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return None
+    return False
 
 
 def worktree_listing(repo):
@@ -331,12 +343,15 @@ def scan(visible=None, *, live_visibility=False, initial=False):
             item = copy.deepcopy(old)
             item.update(path=path, name=entry.get("name") or os.path.basename(path.rstrip("/" + os.sep)) or path,
                         layout=layout_name(path))
-            if not os.path.isdir(path):
+            absent = missing_folder(path)
+            item.pop("missing", None)
+            if absent is True:
                 item["missing"] = True
+            elif absent is None:
+                pass  # Preserve prior Git facts, but do not turn an access/read error into absence.
             elif old and visible is not None and real not in visible and old.get("repo") not in eligible:
                 pass
             else:
-                item.pop("missing", None)
                 top = git(path, "rev-parse", "--show-toplevel")
                 if top is not None and os.path.realpath(top.strip()) == real:
                     common = git(path, "rev-parse", "--git-common-dir")
@@ -426,6 +441,12 @@ def scan(visible=None, *, live_visibility=False, initial=False):
                     or reference == "(detached)" or row.get("ahead") is not None)
         for item in data:
             for row in [item, *item.get("worktrees", [])]:
+                # The topology scan can report a prunable checkout whose folder is gone.
+                # Reobserve cached children too; Git failure alone never establishes absence.
+                if missing_folder(row["path"]) is True:
+                    row["missing"] = True
+                else:
+                    row.pop("missing", None)
                 row.setdefault("checked", False)
         if membership_snapshot()[1] != version:
             requests.request()  # discard a stale presentation plan, without restamping its membership version
@@ -456,11 +477,12 @@ def on_event(t, d):
         decorate_scratch()
 
 
-def save(items, note, extra=(), *, expect):
+def save(items, note, extra=(), *, expect, preconditions=()):
     # Required: every caller must bind its plan to the membership snapshot that produced it.
     if type(expect) is not int or expect < 0:
         raise TypeError("expect must be the workspace list snapshot version")
-    ext.apply([{"op": "set", "key": LIST, "value": {"items": items}, "expect": expect}, *extra], note)
+    ext.apply([{"op": "set", "key": LIST, "value": {"items": items}, "expect": expect}, *extra], note,
+              **({"preconditions": preconditions} if preconditions else {}))
 
 
 # -- layouts --------------------------------------------------------------------------------------
@@ -836,23 +858,171 @@ def owned_layouts(path):
 
 
 REMOVE_CONFIRM = "workspaces.remove-confirm"
+MISSING_CONFIRM = "workspaces.missing-confirm"
 
 
-@ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, only_this:true to unregister only; scope-fenced confirm:true for worktree layout removal; files and running programs untouched)",
+def missing_claims(item):
+    """Current removal ownership, conservatively retaining prior topology when Git is unavailable."""
+    path = item['path']
+    names, reliable = {layout_name(path)}, True
+    top = git(path, 'rev-parse', '--show-toplevel')
+    if top is None:
+        try:
+            os.stat(os.path.join(path, '.git'))
+        except FileNotFoundError:
+            pass  # Explicitly no Git root; this entry still owns its own folder layout.
+        except OSError:
+            reliable = False
+        else:
+            reliable = False
+    elif os.path.realpath(top.strip()) == os.path.realpath(path):
+        topology = worktree_listing(path)
+        if topology is None:
+            reliable = False
+        else:
+            names.update(layout_name(row['path']) for row in topology if not row.get('bare'))
+    for old in last_data[0]:
+        if norm(old["path"]) == norm(path):
+            names.update(layout_name(row["path"]) for row in old.get("worktrees", []))
+    return names, reliable
+
+
+def kept_program_rows(views):
+    """Display native observations only; a shell name is NEVER an idle/termination classification."""
+    rows, seen = [], set()
+    for view in sorted(views):
+        rid = view_resource(ext, view)
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        resource = ext.resources.get(rid) or {}
+        protected = resource.get("kind") == "agent" or agent_bridge(ext, rid)
+        text = f"Kept {'agent/bridge' if protected else 'terminal'} {rid}: {title(resource, ext.resources)}"
+        fg = (resource.get("data") or {}).get("foreground")
+        name = fg.get("name") if isinstance(fg, dict) else None
+        argv = fg.get("argv") if isinstance(fg, dict) else None
+        if not isinstance(name, str) or not name:
+            name = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else None
+        text += f" · foreground observed: {label(name, 128)}" if name else " · current program unknown"
+        row = {"type": "text", "text": text, "wrap": True}
+        if resource.get('cwd'):
+            row['text'] += f" · cwd reported: {label(resource['cwd'])}"
+        if not protected and resource.get("kind") == "terminal":
+            row.update(command="tabs.show", args={"resource": rid},
+                       buttons=[{"text": "Show", "command": "tabs.show", "args": {"resource": rid}}])
+        rows.append(row)
+    return rows
+
+
+def remove_missing(path, args):
+    """Layout-only cleanup. All programs/views survive; normal user close is a separate action."""
+    if ext.script_mode():
+        ext.refuse('missing-folder cleanup needs a workspace window; nothing removed; programs stay running',
+                   'open a workspace window and review Clean up missing folder; close terminals individually',
+                   argv=['vqro', 'tui'], kind='conflict', confirm_args=None)
+
+    def attempt():
+        ext.fresh()
+        if missing_folder(path) is not True:
+            ext.refuse('the folder is present or its absence cannot be verified; nothing removed',
+                       'refresh the workspace and review its current folder state',
+                       argv=['vqro', 'run', 'workspaces.refresh'], kind='conflict', confirm_args=None)
+        listed, version = membership_snapshot()
+        name = layout_name(path)
+        key = 'layout/' + name
+        direct = [item for item in listed if norm(item['path']) == path]
+        known = bool(direct) or any(norm(row['path']) == path for item in last_data[0]
+                                   for row in [item, *item.get('worktrees', [])])
+        settings = ext.value('doc/layout/' + name)
+        known |= (ext.value(key) is not None and isinstance(settings, dict)
+                  and isinstance(settings.get('cwd'), str) and norm(settings['cwd']) == path)
+        if not known:
+            raise VqroError('missing folder has no known workspace entry or layout', 'not_found')
+        claims = [(norm(item['path']), *missing_claims(item)) for item in listed]
+        claimants = [owner for owner, names, reliable in claims if name in names]
+        uncertain = [owner for owner, names, reliable in claims if not reliable and owner != path]
+        # A child not independently saved can release its sole containing entry's layout,
+        # without unregistering that containing repository. Other/uncertain saved owners retain it.
+        shared = bool(uncertain) or (any(owner != path for owner in claimants) if direct else len(claimants) > 1)
+        doomed = [name] if ext.value(key) is not None and not shared else []
+        retained = [name] if ext.value(key) is not None and shared else []
+        active = (ext.value('workspace/active') or {}).get('layout')
+        extra = []
+        if active in doomed:
+            if ext.value('layout/' + MAIN) is None:
+                doomed.remove(active)
+                retained.append(active)  # Existing removal rule: do not strand the active workspace.
+            else:
+                extra += select(MAIN)
+        if not direct and not doomed:
+            ext.refuse('no exclusively removable layout; shared/active layouts and programs stay unchanged',
+                       'keep the shared layout, or switch to another workspace before trying again',
+                       argv=['vqro', 'tui'], kind='conflict', confirm_args=None)
+        views = set(views_in(ext.value(key))) if ext.value(key) is not None else set()
+        keys = {LIST, key, 'doc/layout/' + name, 'workspace/active', 'layout/' + MAIN}
+        keys.update('view/' + view for view in views)
+        guard = {'versions': {k: ext.version(k) for k in sorted(keys)}, 'claimants': sorted(claimants),
+                 'uncertain_claimants': sorted(uncertain), 'remove': doomed, 'retain': retained}
+        observed = args.get('_remove_guard')
+        if observed is not None and observed != guard:
+            ext.refuse('cleanup scope changed; nothing removed', 'reopen Clean up missing folder to review the new scope',
+                       argv=['vqro', 'tui'], kind='conflict', confirm_args=None)
+        if not args.get('confirm') or observed is None:
+            common = {'path': path, 'missing_only': True, '_remove_guard': guard}
+            details = [{"type": "text", "text": 'Folder: ' + path, 'essential': True, 'wrap': True}]
+            if direct:
+                details.append({"type": "text", "text": 'Unregister saved folder: ' + path, 'essential': True, 'wrap': True})
+            details += [{"type": "text", "text": 'Remove layout and its settings: ' + n, 'essential': True, 'wrap': True} for n in doomed]
+            details += [{"type": "text", "text": 'Keep shared/active/uncertain layout: ' + n, 'essential': True, 'wrap': True} for n in retained]
+            details += kept_program_rows(views)
+            ext.publish(MISSING_CONFIRM, {'title': f'Folder {folder_title(path)} is gone', 'requires': ['tree', 'wrap'], 'items': [
+                {'type': 'text', 'text': 'Clean up its stale layout/listing? Programs stay running.', 'style': 'warn', 'essential': True, 'wrap': True},
+                {'type': 'text', 'text': 'Show a terminal to review it, then close its tab normally, one at a time. Undo restores layouts; it never reopens a program you close.', 'wrap': True},
+                {'id': 'workspace-missing-cancel', 'text': 'Cancel', 'command': 'workspaces.remove', 'essential': True,
+                 'args': dict(common, cancel=True)},
+                {'text': 'Details', 'expanded': False, 'children': details},
+                {'text': 'Clean up layout' if doomed else 'Unregister missing folder', 'command': 'workspaces.remove',
+                 'args': dict(common, confirm=True), 'essential': True}]})
+            return {'client': {'popup': {'view': MISSING_CONFIRM, 'width': 68, 'reveal': 'workspace-missing-cancel'}}}
+        for n in doomed:
+            for prefix in ('layout/', 'doc/layout/'):
+                k = prefix + n
+                if ext.value(k) is not None:
+                    extra.append({'op': 'delete', 'key': k, 'expect': ext.version(k)})
+        if missing_folder(path) is not True:
+            raise VqroError('folder state changed before cleanup; nothing removed; reopen cleanup', 'conflict')
+        save([item for item in listed if norm(item['path']) != path], 'workspaces: clean up missing folder', extra,
+             expect=version, preconditions=[{'key': k, 'expect': v} for k, v in guard['versions'].items()])
+        destination = MAIN if ext.value('layout/' + MAIN) is not None else active
+        client = {'close': True}
+        if destination and destination not in doomed and ext.value('layout/' + destination) is not None:
+            client['layout'] = destination
+        return {'client': client, 'removed_layouts': doomed, 'retained_layouts': retained, 'programs': 'unchanged'}
+    return ext.retrying(attempt)
+
+
+@ext.command("workspaces.remove", "Remove a workspace and only unshared layouts (args: path, only_this:true to unregister only; missing_only:true for interactive vanished-folder cleanup; files and running programs untouched)",
              execution={'script': True},
-             description='Remove a listing and only unshared tabs; only_this retains every layout, view and program.',
+             description='Remove a listing and only unshared tabs; only_this retains all tabs. missing_only reviews a vanished folder, retaining every view/program and refusing scripts.',
              args_schema={'type':'object','properties':{'path':{'type':'string'},'only_this':{'type':'boolean'},
-                          'confirm':{'type':'boolean'},'_remove_guard':{'type':'object'}},'required':['path']},
+                          'confirm':{'type':'boolean'},'_remove_guard':{'type':'object'},
+                          'missing_only':{'type':'boolean'}},'required':['path']},
              examples=[{'args':{'path':'./project','only_this':True}}],
              careful='Ordinary removal may drop unshared tabs; programs keep running. only_this unregisters just the listing.')
 def remove(args):
-    if args.get("cancel"):
+    if args.get("cancel") and not (args.get('missing_only') and ext.script_mode()):
         return {"client": {"close": True}}
     path = norm(required_string(args, "path"))
+    if 'missing_only' in args and not isinstance(args['missing_only'], bool):
+        raise VqroError('missing_only must be true or false', 'invalid')
     if "confirm" in args and not isinstance(args["confirm"], bool):
         raise VqroError("confirm must be true or false", "invalid")
     if 'only_this' in args and not isinstance(args['only_this'], bool):
         raise VqroError('only_this must be true or false', 'invalid')
+    if args.get('missing_only'):
+        if args.get('only_this'):
+            raise VqroError('missing_only cannot be combined with only_this', 'invalid')
+        return remove_missing(path, args)
 
     def attempt():
         ext.fresh()
@@ -960,20 +1130,24 @@ def switcher():
     shows itself (`current_when`): this content is shared."""
     data = workspace_tree(last_data[0])
 
-    def row(text, command, name, args=None, depth=0):
+    def row(text, command, name, args=None, depth=0, missing=False):
         out = {"id": f"switch:{name}", "text": ("  " * depth) + text, "command": command, "args": args or {},
                "current_when": {"layout": name}}
         if ext.value(f"layout/{name}") is None:
             out["detail"] = "new"
+        if missing:
+            out.update(command='workspaces.remove', args=dict(args or {}, missing_only=True),
+                       detail='folder gone — review cleanup', badges=[{'text': 'missing', 'style': 'error'}])
         return out
     items = [row("main", "workspaces.main", MAIN)]
     for w in data:
-        items.append(row(w["name"], "workspaces.open", w["layout"], {"path": w["path"]}))
+        items.append(row(w["name"], "workspaces.open", w["layout"], {"path": w["path"]}, missing=w.get('missing')))
         for t in w.get("worktrees", []):
-            child = row(t.get("name") or os.path.basename(t["path"].rstrip("/" + os.sep)), "workspaces.open", t["layout"], {"path": t["path"]}, 1)
+            child = row(t.get("name") or os.path.basename(t["path"].rstrip("/" + os.sep)), "workspaces.open", t["layout"], {"path": t["path"]}, 1, missing=t.get('missing'))
             if t.get("open"):
-                child["badges"] = [{"text": "open", "style": "dim"}]
-                child["menu"] = [{"label": "Remove from workspaces", "command": "workspaces.remove", "args": {"path": t["path"]}}]
+                child.setdefault('badges', []).append({"text": "open", "style": "dim"})
+                child["menu"] = [{"label": "Clean up missing folder…" if t.get('missing') else "Remove from workspaces",
+                                  "command": "workspaces.remove", "args": dict(child['args'])}]
             items.append(child)
     items.append({"type": "separator"})
     items.append({"text": "Add workspace…", "command": "workspaces.add", "input": "Folder path, or a new folder name"})
@@ -1026,6 +1200,8 @@ def timer():
 
 
 ext.contribute({
+    "view/" + MISSING_CONFIRM: {"kind": "panel", "title": "Review missing folder", "items": [
+        {"type": "text", "text": "Confirmation unavailable; close this popup and reopen folder cleanup."}]},
     "view/" + REMOVE_CONFIRM: {"kind": "panel", "title": "Remove workspace?", "items": []},
     "view/workspaces.switch": {"kind": "panel", "title": "Switch workspace", "items": [{"type": "text", "text": "No live content available; inspect extension status."}]},
     "binding/workspaces.switch": {"key": "w", "command": "workspaces.switch", "label": "switch workspace"},
