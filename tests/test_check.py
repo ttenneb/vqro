@@ -1294,6 +1294,7 @@ update(False)
         staged.parent.mkdir()
         staged.write_text((ROOT / "tests/e2e_opentui.py").read_text())
         (staged.parent / "opentui_runtime.py").write_text((ROOT / "tests/opentui_runtime.py").read_text())
+        (staged.parent / "ui_process_cleanup.py").write_text((ROOT / "tests/ui_process_cleanup.py").read_text())
         result = subprocess.run([sys.executable, str(staged), str(self.root / "no-binaries")],
                                 text=True, capture_output=True, env=self.env)
         self.assertEqual(result.returncode, 77, result.stderr)
@@ -1305,6 +1306,7 @@ update(False)
         staged.parent.mkdir(parents=True)
         staged.write_text((ROOT / "tests/e2e_opentui.py").read_text())
         (staged.parent / "opentui_runtime.py").write_text((ROOT / "tests/opentui_runtime.py").read_text())
+        (staged.parent / "ui_process_cleanup.py").write_text((ROOT / "tests/ui_process_cleanup.py").read_text())
         result = subprocess.run([sys.executable, str(staged), str(self.root / "no-binaries"), "--require-opentui",
                                  "--modules", str(self.root / "absent-modules")],
                                 text=True, capture_output=True, env=self.env)
