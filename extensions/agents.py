@@ -1784,9 +1784,9 @@ class Agents:
         self.schedule_queue_retirement()
         statuses = self.send_queue.status_rows(rid)
         unobserved_name = native[0].pop('_unobserved', None) if native else None
-        if unobserved_name is not None and not groups and not statuses and not busy(r):
-            # Ordinary post-turn absence is not a useful Queue section. This
-            # suppresses presentation only; the native queue remains unknown.
+        if unobserved_name is not None and not groups and not statuses:
+            # An ordinary unknown queue without local context is not useful,
+            # even while busy. Hide presentation only; the fact stays unknown.
             native = []
         # Native occurrences and earlier local reports stay independent, including identical text/ACKs.
         # Put the one speculative history link under the native header, not beyond the pinned pager.

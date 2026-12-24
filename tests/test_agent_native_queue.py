@@ -91,15 +91,43 @@ class NativeQueueRows(unittest.TestCase):
         self.assertEqual(options, {'auto': 'Auto', 'boundary': 'shared:boundary', 'settle': 'shared:settle'})
         self.assertEqual(control['text'], 'Send option')
 
-    def test_busy_or_unknown_state_does_not_silently_claim_an_empty_queue(self):
-        for state in ('running', 'unknown'):
+    def test_busy_or_unknown_without_local_context_is_quiet_without_claiming_empty_queue(self):
+        for state in ('running', 'unknown', 'requires_action'):
             with self.subTest(state=state):
                 rows = self.bottom(None, state=state)
-                native = self.native_group(rows)
-                self.assertEqual(native['text'], "Pi's queue isn't visible right now")
+                self.assertFalse(any(row.get('id') == 'send-native-queue' for row in rows))
                 self.assertIsNone(self.resource()['data']['agent']['queue'])
                 self.assertNotIn('_unobserved', str(rows))
+                self.assertTrue(any(row.get('type') == 'composer' for row in rows))
+
+    def test_busy_unobserved_queue_with_local_context_keeps_its_plain_dim_hint(self):
+        for state in ('running', 'unknown'):
+            with self.subTest(state=state):
+                self.agents.send_queue.records.clear()
+                self.make_v0(queue=[], state=state)
+                self.report('admitted')
+                native = self.native_group(self.bottom(None, state=state))
+                self.assertEqual(native['style'], 'dim')
+                self.assertIn('queue not visible', native['text'])
+                self.assertIn('1 sent earlier', native['text'])
                 self.assertFalse(native['children'][0]['expanded'])
+                self.assertIsNone(self.resource()['data']['agent']['queue'])
+
+    def test_busy_incomplete_stale_and_over_cap_queue_observations_still_show_unavailable(self):
+        cases = ((None, {'incomplete': ['queue']}),
+                 ([{'mode': 'settle', 'preview': 'x'}] * 33, {}),
+                 (None, {'lifecycle': 'ended'}))
+        for queue, facts in cases:
+            with self.subTest(facts=facts, count=len(queue) if isinstance(queue, list) else None):
+                native = self.native_group(self.bottom(queue, state='running', **facts))
+                self.assertIn('unavailable', native['text'])
+                self.assertFalse(self.native_items([native]))
+        self.resource()['stale'] = True
+        try:
+            native = self.native_group(self.bottom(None, state='running'))
+            self.assertIn('unavailable', native['text'])
+        finally:
+            self.resource().pop('stale')
 
     def test_real_native_preview_modes_and_quoted_sender_are_visible(self):
         rows = self.bottom([{'id': None, 'mode': 'boundary', 'preview': 'Message from Pi [r7]\n\nSteer body'},
