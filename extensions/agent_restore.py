@@ -76,7 +76,7 @@ def recorded_model_labels(record):
     name = model.get('id') or 'not observed'
     provider = mapping(model.get('native')).get('provider')
     if provider and model.get('id'):
-        name = provider + '/' + name
+        name += ' [' + provider + ']'
     if model.get('label') and model['label'] != model.get('id'):
         name += ' (' + model['label'] + ')'
     return ['Last recorded model: ' + label(name, 1024),
@@ -662,15 +662,20 @@ class Restore:
                 self.reopen_close_preview(old)
             if not args.get('view'):
                 cut = self.elsewhere_snapshot()
-                items = [{'type': 'text', 'text': 'Choose a saved Pi session whose pane was closed.'}]
+                items = [{'type': 'text', 'text': 'Last recorded models (may be stale). Choose a closed Pi pane.'}]
+                shown = 0
                 for key, saved in sorted(cut['entries'].items()):
                     if (key.startswith(PREFIX) and mapping(saved.get('value')).get('runtime') == 'pi'
                             and 'view/' + key[len(PREFIX):] not in cut['entries']):
                         recorded = mapping(saved.get('value'))
-                        items.append({'text': label(recorded.get('title') or 'Pi', 80) + ' · '
-                                      + ' · '.join(recorded_model_labels(recorded)) + ' · ' + key[len(PREFIX):],
+                        details = recorded_model_labels(recorded)
+                        model = model_observation(recorded.get('model') or mapping(recorded.get('session')).get('model'))
+                        items.append({'text': label(model.get('id') or 'model not observed', 256) + ' · '
+                                      + label(recorded.get('title') or 'Pi', 80) + ' · ' + key[len(PREFIX):],
                                       'command': 'agent-restore.reopen', 'args': {'view': key[len(PREFIX):]}})
-                        if len(items) > MAX_RECORDS:
+                        items += [{'type': 'text', 'text': value} for value in details]
+                        shown += 1
+                        if shown >= MAX_RECORDS:
                             break
                 if len(items) == 1:
                     items.append({'type': 'text', 'text': 'No closed saved Pi panes are available.'})
