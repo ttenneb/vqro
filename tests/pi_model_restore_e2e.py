@@ -36,6 +36,22 @@ class ModelRestoreProbe(base.Probe):
             if event.get('type')=='view.content' and data.get('view')==view:
                 return data.get('content') or {}
 
+    def restore_completion(self,observer,view,key,target):
+        """Endpoint startup is NOT async restore/presentation completion."""
+        operation=observer.call('operational.get',{'domain':'agent-restore','key':'operational/agent-restore/'+view})
+        attempt=(operation or {}).get('value') or {}
+        if (attempt.get('resource')!=target or not (attempt.get('state')=='resumed'
+                or attempt.get('confirmed_restore') is True)):
+            return None
+        saved=observer.call('workspace.get',{'key':key})
+        record=(saved or {}).get('value') or {}
+        pane=observer.call('workspace.get',{'key':'view/'+view})
+        if record.get('resource')!=target or not pane:
+            return None
+        if attempt.get('state')=='resumed' and pane['value'].get('resource')!=target:
+            return None
+        return {'attempt':attempt,'record':record,'pane':pane['value']}
+
     def run(self):
         install_extensions(REPO/'extensions',self.root/'ext',defaults=False,
             include=('*.py','manifests/*.json','pi_bridge/**','pi_accounts/**','tasking_tools/**'))
@@ -146,7 +162,17 @@ class ModelRestoreProbe(base.Probe):
                 assert row.get('state')=='finished',row
                 self.call('resource.forget',{'resource':target})
         assert self.call('workspace.get',{'key':key})['value']['model']['id']=='model-b'
+        def resumed():
+            rows=self.call('resource.list')['resources']
+            return next((x for x in rows if x.get('id')!=rid and x.get('kind')=='agent' and x.get('available')
+                and x.get('data',{}).get('agent',{}).get('session',{}).get('id')==original_session
+                and x.get('data',{}).get('agent',{}).get('state')=='idle'),None)
         observer=SandboxClient(self.env['VQRO_SOCKET'],self.root)
+        live_panels={}
+        def observe_panel(note,_received):
+            event=note.get('params') or {}; data=event.get('data') or {}
+            if event.get('type')=='view.content': live_panels[data.get('view')]=data.get('content')
+        observer.event_observer=observe_panel
         try:
             observer.call('hello',{'client':'private-model-reopen-owner','identity':{'kind':'principal','principal':owner['value']}})
             observer.call('events.subscribe',{'types':['view.content','entries','resource']})
@@ -161,15 +187,24 @@ class ModelRestoreProbe(base.Probe):
             assert actions[0]['text']=='Cancel' and actions[1]['text']=='Reopen in vqro',confirmation
             for value in ('Last recorded model','model-b','high','Launch profile',profile): assert value in str(confirmation),confirmation
             confirmed=observer.invoke(actions[1]['command'],actions[1]['args'],timeout=35)
+            replacement=self.wait(resumed,'actual owner Reopen same native session idle')
+            actual=replacement['data']['agent']['session']
+            assert actual['native']['file']==native_file and actual['model']['id']=='model-b' and actual['model']['effort']=='high',actual
+            completion=self.wait(lambda:self.restore_completion(observer,view,key,replacement['id']),
+                'protected restore completed AND saved record/presentation handed to replacement',timeout=25)
+            final_record=completion['record']
+            assert final_record['model']==final_record['session']['model']==actual['model'],completion
+            assert final_record['session']['id']==original_session and final_record['session']['native']['file']==native_file,completion
+            for field in ('configuration','title','account','provider','principal','cwd'):
+                assert final_record[field]==before[field],(field,completion,before)
+            actual_presentation=copy.deepcopy(live_panels.get(view))
+            if completion['attempt'].get('state')!='resumed':
+                assert completion['attempt'].get('confirmed_restore') is True,completion
+                for value in ('Last recorded model','model-b','Last recorded thinking','high','Launch profile',profile):
+                    assert value in str(actual_presentation),(value,actual_presentation,completion)
+            self.log.append({'changed_phase':'protected async restore and record/presentation completion observed',
+                'completion':completion,'actual_paused_card_or_native_panel':actual_presentation})
         finally: observer.close()
-        def resumed():
-            rows=self.call('resource.list')['resources']
-            return next((x for x in rows if x.get('id')!=rid and x.get('kind')=='agent' and x.get('available')
-                and x.get('data',{}).get('agent',{}).get('session',{}).get('id')==original_session
-                and x.get('data',{}).get('agent',{}).get('state')=='idle'),None)
-        replacement=self.wait(resumed,'actual owner Reopen same native session idle')
-        actual=replacement['data']['agent']['session']
-        assert actual['native']['file']==native_file and actual['model']['id']=='model-b' and actual['model']['effort']=='high',actual
         gate=self.script('coordination.scope',{'action':'inspect','scope':'agent:'+replacement['id']})
         assert gate['gates'][replacement['id']]['open'] is False,gate
         assert sum(x.get('kind')=='local_model' for x in self.native_events())==1,self.native_events()
@@ -180,7 +215,8 @@ class ModelRestoreProbe(base.Probe):
             if process: self.tracked.append(process)
         self.log.append({'changed_path':'actual native A->B/thinking -> observed record -> guarded owned retirement -> owner Reopen B',
             'original_record':before,'observed_B':record,'picker':picker,'confirmation':confirmation,'confirm_result':confirmed,
-            'actual_reopened_session':actual,'default_denied_gate':gate,'old_native_pid_exit_observed':old,
+            'actual_reopened_session':actual,'restore_completion':completion,
+            'actual_paused_card_or_native_panel':actual_presentation,'default_denied_gate':gate,'old_native_pid_exit_observed':old,
             'guarded_stop_reply':stop,'guarded_stop_unknown_if_any':stop_error,'local_model_calls':1,'native_seed_turns':1,
             'input_or_turn_replay':False,'native_agents':2,'paid_or_external_model_calls':0,
             'source_sha256':{name:hashlib.sha256((REPO/name).read_bytes()).hexdigest() for name in (
