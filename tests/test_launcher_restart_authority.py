@@ -61,6 +61,22 @@ class LauncherRestartAuthority(existing.RestartContinuityTests):
         self.assertFalse(self.service.engine.permits)
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
 
+    def test_owner_notice_repair_preserves_original_launcher_not_typed_consent(self):
+        from test_coordination_notice_repair import ProtectedNoticeRepair
+        repaired = ProtectedNoticeRepair()
+        repaired.setUp()
+        repaired.base.ext.providers.update(copy.deepcopy(self.ext.providers))
+        receipt = repaired.repair(repaired.origin(), 'p:owner')['receipt']
+        checked = repaired.base.command('notice.restart.check', {'source': 'r2'})
+        self.assertEqual(checked['kind'], 'launching_principal')
+        self.assertEqual(checked['principal'], 'p:lead')
+        self.assertEqual(checked['receipt'], receipt)
+        with self.assertRaises(fixture.PolicyError):
+            repaired.base.command('notice.restart.check', {'source': 'r2'}, 'p:other')
+        self.assertFalse(repaired.engine.launch_notices.requested_pairs)
+        self.assertFalse(repaired.engine.permits)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in repaired.base.ext.vqro.calls))
+
     def test_preview_is_read_only_and_not_a_dispatch_grant(self):
         self.launch()
         before = copy.deepcopy(self.service.engine.store.snapshot())
