@@ -58,7 +58,8 @@ class ModelRestoreProbe(base.Probe):
             ' with (root/"native-boots.jsonl").open("a") as out: out.write(json.dumps({"pid":os.getpid(),"argv":argv})+"\\n")\n'
             'env={k:v for k,v in os.environ.items() if k not in ("AWS_PROFILE","AWS_BEARER_TOKEN_BEDROCK")}\n'
             'env.update(PI_CODING_AGENT_DIR=str(agent),PI_MODEL_RESTORE_ROOT=str(root))\n'
-            'os.execve("/usr/bin/node",["/usr/bin/node",'+repr(str(self.args.pi_cli))+',"--extension",'+repr(str(provider))+']+argv,env)\n')
+            'os.execve("/usr/bin/node",["/usr/bin/node",'+repr(str(self.args.pi_cli))+',"--extension",'
+            +repr(str(self.root/'ext/pi_accounts/index.mjs'))+',"--extension",'+repr(str(provider))+']+argv,env)\n')
         wrapper.chmod(0o700)
         profile='cheap profile A'
         self.set('doc/settings/pi',{'runtimes':[{'name':profile,'argv':[str(wrapper),'--mode','rpc',
@@ -104,6 +105,14 @@ class ModelRestoreProbe(base.Probe):
         for field in ('configuration','title','account','provider','principal','cwd'):
             assert record[field]==before[field],(field,record,before)
         assert record['resume_current_model'] is True,record
+        self.log.append({'changed_phase':'native B/high observed and persisted before retirement',
+            'original_record':before,'observed_B':record,'actual_native_model':facts['session']['model']})
+        # Private native dirs do not inherit the human's installed extension list.
+        # Load the shipped guard above, and positively observe its public command.
+        current=self.wait(lambda:(row if (row:=self.resource(rid)) and any(
+            command.get('name')=='vqro-restart-quiesce' for command in row.get('data',{}).get('agent',{}).get('commands',[])) else None),
+            'shipped native guarded-stop command advertised')
+        facts=current['data']['agent']
         # Stop ONLY our actual native process with its existing exact idle/session/model guard.
         boots=self.boots(); assert len(boots)==1,boots
         old=identity(boots[0]['pid']); assert old is not None,boots
@@ -175,7 +184,8 @@ class ModelRestoreProbe(base.Probe):
             'guarded_stop_reply':stop,'guarded_stop_unknown_if_any':stop_error,'local_model_calls':1,'native_seed_turns':1,
             'input_or_turn_replay':False,'native_agents':2,'paid_or_external_model_calls':0,
             'source_sha256':{name:hashlib.sha256((REPO/name).read_bytes()).hexdigest() for name in (
-                'extensions/agent_restore.py','extensions/pi_restore.py','tests/pi_model_restore_e2e.py','tests/fixtures/pi_model_restore_provider.ts')}})
+                'extensions/agent_restore.py','extensions/pi_restore.py','extensions/pi_accounts/index.mjs',
+                'tests/pi_model_restore_e2e.py','tests/fixtures/pi_model_restore_provider.ts')}})
 
 
 if __name__=='__main__':
