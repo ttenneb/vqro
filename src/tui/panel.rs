@@ -239,7 +239,7 @@ fn chip_label(c: &Value, icons: &Icons, short: bool) -> String {
 fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, bool)> {
     let chips: Vec<&Value> = item["chips"].as_array().into_iter().flatten().collect();
     let widths = |short: bool| chips.iter().map(|c| icons::width(&chip_label(c, icons, short)).min(width.max(1))).collect::<Vec<u16>>();
-    let line = |ws: &[u16]| ws.iter().map(|w| u32::from(*w) + 1).sum::<u32>().saturating_sub(1);
+    let line = |ws: &[u16]| ws.iter().fold(0u32, |n,w| n.saturating_add(u32::from(*w)).saturating_add(1)).saturating_sub(1);
     let mut short = false;
     let mut ws = widths(false);
     if line(&ws) > u32::from(width) && chips.iter().any(|c| c["short"].is_string()) {
@@ -253,18 +253,18 @@ fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, b
         let mut rx = width.saturating_sub(line(&rights) as u16);
         let mut x = 0u16;
         for (w, r) in ws.iter().zip(&right) {
-            if *r { out.push((rx, 0, *w, short)); rx += w + 1; } else { out.push((x, 0, *w, short)); x += w + 1; }
+            if *r { out.push((rx, 0, *w, short)); rx = rx.saturating_add(*w).saturating_add(1); } else { out.push((x, 0, *w, short)); x = x.saturating_add(*w).saturating_add(1); }
         }
         return out;
     }
     let (mut x, mut y) = (0u16, 0u16);
     for w in ws {
-        if x > 0 && x + w > width {
+        if x > 0 && u32::from(x).saturating_add(u32::from(w)) > u32::from(width) {
             x = 0;
-            y += 1;
+            y = y.saturating_add(1);
         }
         out.push((x, y, w, short));
-        x += w + 1;
+        x = x.saturating_add(w).saturating_add(1);
     }
     out
 }
@@ -283,7 +283,7 @@ struct TextLayout {
 /// Selection changes only paint, never the layout or hit map.
 fn text_layout(r: &Flat, width: u16) -> TextLayout {
     let item = &r.item;
-    let indent = ((r.depth * 2).min(u16::MAX as usize) as u16).min(width);
+    let indent = ((r.depth.saturating_mul(2)).min(u16::MAX as usize) as u16).min(width);
     let width = width.saturating_sub(indent);
     let marker = if kind(item) == "text" && (r.has_children || inline_fold(item)) { 2.min(width) } else { 0 };
     TextLayout { indent, marker, width: width.saturating_sub(marker) }
@@ -314,7 +314,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
 
 fn block_height(r:&Flat,width:u16,open:bool)->u16{
     let total=body_len(r,block_width(r,width));let shown=match(fold(&r.item),open){(Some(n),false)=>n.min(total),_=>total};let(card,frame)=message_look(&r.item,SUPPORTED);let message=kind(&r.item)=="message";
-    (shown+2*usize::from(card)+usize::from(message)+usize::from(message&&frame)+usize::from(!inline_fold(&r.item)&&fold_label(&r.item,total,open).is_some())).clamp(1,u16::MAX as usize) as u16
+    shown.saturating_add(2*usize::from(card)).saturating_add(usize::from(message)).saturating_add(usize::from(message&&frame)).saturating_add(usize::from(!inline_fold(&r.item)&&fold_label(&r.item,total,open).is_some())).clamp(1,u16::MAX as usize) as u16
 }
 
 #[cfg(test)]
@@ -334,7 +334,7 @@ fn body_len(r: &Flat, width: u16) -> usize {
 fn block_width(r: &Flat, width: u16) -> u16 {
     let message = kind(&r.item) == "message";
     let (card, frame) = message_look(&r.item, SUPPORTED);
-    if message { width.saturating_sub((r.depth * 2) as u16 + if frame { 2 } else { 0 } + if card { 2 } else { 0 }) }
+    if message { width.saturating_sub((r.depth.saturating_mul(2).min(u16::MAX as usize) as u16).saturating_add(if frame { 2 } else { 0 }).saturating_add(if card { 2 } else { 0 })) }
         else { text_layout(r, width).width }.max(1)
 }
 
@@ -379,11 +379,11 @@ fn block_lines_window(r: &Flat, width: u16, open: bool, skip: usize, count: usiz
 }
 
 fn lines(item: &Value, width: u16, icons: &Icons) -> u16 {
-    if kind(item)=="composer" {return composer_height(item) + 2;}
+    if kind(item)=="composer" {return composer_height(item).saturating_add(2);}
     if kind(item)=="text" && item["format"]=="markdown" {return crate::ui_model::markdown::lines(item["text"].as_str().unwrap_or(""),width as usize).len().clamp(1,u16::MAX as usize) as u16;}
     if kind(item)=="text" && item["wrap"]==true {return wrap_text(item["text"].as_str().unwrap_or(""),width).len().min(u16::MAX as usize) as u16;}
     if kind(item) == "chips" {
-        return chip_layout(item, width, icons).iter().map(|c| c.1 + 1).max().unwrap_or(1);
+        return chip_layout(item, width, icons).iter().map(|c| c.1.saturating_add(1)).max().unwrap_or(1);
     }
     1 + item["description"].as_str().map(|_| 1).unwrap_or(0)
 }
@@ -391,9 +391,9 @@ fn lines(item: &Value, width: u16, icons: &Icons) -> u16 {
 /// Height the content wants at `width` (for sizing popups), including page/toolbar/facet/column chrome.
 pub fn height(v: &Value, st: &State, width: u16, icons: &Icons) -> u16 {
     let bar:u16 = if page_titles(v).is_empty() { 0 } else { 2 };
-    let bar = bar + u16::from(option(v, st, "compact_header")["title"].is_string())
-        + compact_layout(v, st, width).last().map(|(_, y, _, _)| y + 1).unwrap_or(0);
-    if list_detail(v,st){return bar+28;}
+    let bar = bar.saturating_add(u16::from(option(v, st, "compact_header")["title"].is_string()))
+        .saturating_add(compact_layout(v, st, width).last().map(|(_, y, _, _)| y.saturating_add(1)).unwrap_or(0));
+    if list_detail(v,st){return bar.saturating_add(28);}
     let rows = rows(v, st);
     // Chrome uses styles only for painting, so the default palette has the same measured widths.
     let chrome = chrome_lines(v, st, width, &Palette::default());
@@ -566,6 +566,8 @@ fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, 
     hits
 }
 
+fn sum_heights(heights: &[u32]) -> u32 { heights.iter().copied().fold(0, u32::saturating_add) }
+
 #[allow(clippy::too_many_arguments)]
 fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused:bool,pal:&Palette,icons:&Icons,hits:&mut Hits,indicator:bool,key_labels:Option<&str>) {
     if area.width<2 || area.height==0{return;}
@@ -687,43 +689,43 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         while let Some(r)=at{if kind(&r.item)=="composer"||r.item["essential"]==true||matches!(r.item["style"].as_str(),Some("warn"|"error")){return false;}if group.is_none(){group=r.item["group"].as_str();}at=r.parent.and_then(|p|rows.get(p));}group==Some(wanted)
     }).collect();
     let tail=tail.filter(|_|budgeted.iter().any(|g|*g));
-    let capacity=|heights:&[u32]|{let after=budgeted.iter().rposition(|g|*g).map(|last|heights[last+1..].iter().sum::<u32>());after.zip(tail).map(|(after,(_,n))|u32::from(area.height).min(n.saturating_add(after))).unwrap_or(u32::from(area.height))};
+    let capacity=|heights:&[u32]|{let after=budgeted.iter().rposition(|g|*g).map(|last|sum_heights(&heights[last+1..]));after.zip(tail).map(|(after,(_,n))|u32::from(area.height).min(n.saturating_add(after))).unwrap_or(u32::from(area.height))};
 
     // Scroll so the selection is visible, in lines.
     // Measure at the width we will actually paint. Only a real overflow reserves a scrollbar cell.
     let measure = |width| list.iter().map(|r| row_lines(r, st, width, icons) as u32).collect::<Vec<_>>();
     let mut heights = measure(area.width);
-    if heights.iter().sum::<u32>() > capacity(&heights) {
+    if sum_heights(&heights) > capacity(&heights) {
         heights = measure(area.width.saturating_sub(1));
     }
-    let total: u32 = heights.iter().sum();
+    let total = sum_heights(&heights);
     let scroll_height=capacity(&heights);
     let mut top = st.top.min(u32::MAX as usize) as u32;
     if v["follow"] == true && !st.manual_scroll && !(st.sel >= pinned && st.sel < first_bottom) {
         top = u32::MAX;  // following while the selection is on a pinned row: keep the list at its end
     } else if st.sel >= pinned && st.sel < first_bottom && !st.manual_scroll {
         let s = st.sel - pinned;
-        let sel_start: u32 = heights[..s].iter().sum();
-        let sel_end = sel_start + heights[s];
+        let sel_start = sum_heights(&heights[..s]);
+        let sel_end = sel_start.saturating_add(heights[s]);
         if sel_start < top {
             top = sel_start;
         }
-        if sel_end > top + scroll_height {
+        if sel_end > top.saturating_add(scroll_height) {
             top = if heights[s]>scroll_height {sel_start}else{sel_end.saturating_sub(scroll_height)};
         }
     }
     top = top.min(total.saturating_sub(scroll_height));
     // Scrolled (wheel, PgUp/PgDn while typing) back down to the end of a following list: follow it again.
-    if st.manual_scroll && v["follow"] == true && top >= total.saturating_sub(scroll_height) && st.top as u32 >= top {
+    if st.manual_scroll && v["follow"] == true && top >= total.saturating_sub(scroll_height) && st.top.min(u32::MAX as usize) as u32 >= top {
         st.manual_scroll = false;
         st.follow_end = None;
     }
     let mut area=area;
     if indicator && top>0 && area.height>2 && tail.is_none() {
-        let header_at=|top:u32| {let mut offset=0;let mut header=None;for (r,h) in list.iter().zip(&heights){if offset>top{break;}if kind(&r.item)=="header"{header=r.item["text"].as_str();}offset+=*h;}header};
+        let header_at=|top:u32| {let mut offset=0u32;let mut header=None;for (r,h) in list.iter().zip(&heights){if offset>top{break;}if kind(&r.item)=="header"{header=r.item["text"].as_str();}offset=offset.saturating_add(*h);}header};
         if header_at(top).is_some() {
             let header_y=area.y;area.y+=1;area.height-=1;
-            if st.sel>=pinned && st.sel<first_bottom && !st.manual_scroll {let s=st.sel-pinned;let start: u32=heights[..s].iter().sum();let end=start+heights[s];if end>top+area.height as u32{top=if heights[s]>area.height as u32{start}else{end.saturating_sub(area.height as u32)};}}
+            if st.sel>=pinned && st.sel<first_bottom && !st.manual_scroll {let s=st.sel-pinned;let start=sum_heights(&heights[..s]);let end=start.saturating_add(heights[s]);if end>top.saturating_add(u32::from(area.height)){top=if heights[s]>area.height as u32{start}else{end.saturating_sub(area.height as u32)};}}
             if let Some(header)=header_at(top){buf.set_string(area.x,header_y,truncate(header,area.width as usize),pal.style(Some("heading")).add_modifier(Modifier::BOLD));}
         }
     }
@@ -734,12 +736,12 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     // Source offsets stay raw for ordinary wheel/manual access. Only the named region spends this
     // frame's rendered-line budget; skipped group lines never lend their allowance to that group.
     let(mut line,mut used,mut remaining)=(0u32,0u32,tail.map(|(_,n)|n).unwrap_or(u32::MAX));let mut plan=Vec::new();
-    for(j,_)in list.iter().enumerate(){let h=heights[j];if line+h<=top{line+=h;continue;}let skip=top.saturating_sub(line);line+=h;if used>=u32::from(body.height){break;}let mut take=(h-skip).min(u32::from(body.height)-used);if budgeted[j]{take=take.min(remaining);remaining-=take;}if take>0{plan.push((j,skip,take));used+=take;}}
+    for(j,_)in list.iter().enumerate(){let h=heights[j];if line.saturating_add(h)<=top{line=line.saturating_add(h);continue;}let skip=top.saturating_sub(line);line=line.saturating_add(h);if used>=u32::from(body.height){break;}let mut take=(h-skip).min(u32::from(body.height)-used);if budgeted[j]{take=take.min(remaining);remaining-=take;}if take>0{plan.push((j,skip,take));used+=take;}}
     let mut y=if tail.is_some()&&v["follow"]==true&&!st.manual_scroll&&top==total.saturating_sub(scroll_height){body.bottom().saturating_sub(used as u16)}else{body.y};
-    for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&!st.current_hidden&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y+=take as u16;}
+    for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&!st.current_hidden&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y=y.saturating_add(take.min(u16::MAX as u32) as u16);}
 
     // A following list (a conversation) scrolled away from its newest rows says how to get back.
-    if v["follow"] == true && top + u32::from(body.height) < total && body.height > 1 {
+    if v["follow"] == true && top.saturating_add(u32::from(body.height)) < total && body.height > 1 {
         let hint = "↓ Latest · End";
         let w = icons::width(hint);
         if body.width > w + 2 {
@@ -785,7 +787,7 @@ fn compact_layout(v: &Value, st: &State, width: u16) -> Vec<(u16, u16, u16, Valu
     let (mut x, mut y) = (0u16, 0u16);
     compact_menus(v, st).into_iter().enumerate().map(|(i, menu)| {
         let w = icons::width(menu["text"].as_str().unwrap_or("")).min(width);
-        if i > 0 && ((width < 96 && i % 2 == 0) || x.saturating_add(w) > width) { x = 0; y += 1; }
+        if i > 0 && ((width < 96 && i % 2 == 0) || u32::from(x).saturating_add(u32::from(w)) > u32::from(width)) { x = 0; y = y.saturating_add(1); }
         let out = (x, y, w, menu); x = x.saturating_add(w).saturating_add(3); out
     }).collect()
 }
@@ -798,9 +800,9 @@ fn facet_chips(v: &Value, st: &State, width: u16, pal: &Palette) -> Vec<LineChip
     let (mut x, mut y) = (0u16, 0u16);
     let mut put = |text: String, style: Style, what: Option<(String, Option<String>)>, sort: bool, keep_with_next: bool, out: &mut Vec<LineChip>| {
         let w = icons::width(&text);
-        if x > 0 && x + w > width && !keep_with_next { x = 0; y += 1; }
+        if x > 0 && u32::from(x).saturating_add(u32::from(w)) > u32::from(width) && !keep_with_next { x = 0; y = y.saturating_add(1); }
         out.push((x, y, text, style, what, sort));
-        x += w;
+        x = x.saturating_add(w);
     };
     for c in &counts {
         put(format!("{}: ", c.label), pal.style(Some("muted")), None, false, false, &mut out);
@@ -823,9 +825,9 @@ fn facet_chips(v: &Value, st: &State, width: u16, pal: &Palette) -> Vec<LineChip
 
 /// Lines a list spends above its rows on the facet/sort line, a column header and the rule below them.
 fn chrome_lines(v: &Value, st: &State, width: u16, pal: &Palette) -> u16 {
-    let facet = facet_chips(v, st, width, pal).last().map(|c| (c.1 + 1).min(3)).unwrap_or(0);
+    let facet = facet_chips(v, st, width, pal).last().map(|c| c.1.saturating_add(1).min(3)).unwrap_or(0);
     let header = declared(v, st, "columns").is_some_and(|c| c.iter().any(|x| x["label"].is_string())) as u16;
-    facet + header + (facet + header > 0) as u16
+    facet.saturating_add(header).saturating_add((facet.saturating_add(header) > 0) as u16)
 }
 
 /// Draw the facet/sort line(s) from the top of `area` (at most three lines). Returns the lines used.
@@ -840,7 +842,7 @@ fn facet_line(buf: &mut Buffer, area: Rect, v: &Value, st: &State, pal: &Palette
         let r = Rect { x, y: area.y + dy, width: icons::width(&text), height: 1 };
         if let Some((key, value)) = what { hits.facets.push((r, key, value)); }
         if sort { hits.sort = Some(r); }
-        used = used.max(dy + 1);
+        used = used.max(dy.saturating_add(1));
     }
     used
 }
@@ -1697,6 +1699,14 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_line_offsets_saturate_instead_of_wrapping() {
+        assert_eq!(sum_heights(&[u16::MAX as u32,1]),u16::MAX as u32+1);
+        assert_eq!(sum_heights(&[u32::MAX-1,1,1]),u32::MAX);
+        let item=serde_json::json!({"type":"chips","chips":[{"text":"x".repeat(u16::MAX as usize)}]});
+        assert_eq!(chip_layout(&item,u16::MAX,&Icons::new(None,false)),vec![(0,0,u16::MAX,false)]);
+    }
     use ratatui::style::Color;
     use serde_json::json;
 

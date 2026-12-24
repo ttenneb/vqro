@@ -187,15 +187,21 @@ pub(crate) fn wrap_text(text: &str, width: u16) -> Vec<String> {
     let mut out = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();
-        let mut used = 0;
+        let mut used = 0u16;
         for word in paragraph.split_whitespace() {
             let size = cells(word);
-            if used > 0 && used + 1 + size > width { out.push(std::mem::take(&mut line)); used = 0; }
-            if used > 0 { line.push(' '); used += 1; }
+            // Widen before adding: saturating a u16 comparison would still lose
+            // an overflow at width==u16::MAX and incorrectly retain the prefix.
+            if used > 0 && u32::from(used).saturating_add(1).saturating_add(u32::from(size)) > u32::from(width) {
+                out.push(std::mem::take(&mut line)); used = 0;
+            }
+            if used > 0 { line.push(' '); used = used.saturating_add(1); }
             for c in word.chars() {
                 let size = cells(&c.to_string());
-                if used + size > width && !line.is_empty() { out.push(std::mem::take(&mut line)); used = 0; }
-                line.push(c); used += size;
+                if u32::from(used).saturating_add(u32::from(size)) > u32::from(width) && !line.is_empty() {
+                    out.push(std::mem::take(&mut line)); used = 0;
+                }
+                line.push(c); used = used.saturating_add(size);
             }
         }
         out.push(line);
@@ -207,6 +213,26 @@ pub(crate) fn wrap_text(text: &str, width: u16) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn oversized_word_after_prefix_wraps_without_overflow_at_all_geometry_widths() {
+        let word="x".repeat(u16::MAX as usize+1);
+        let text=format!("prefix {word}");
+        for width in [40,80,u16::MAX] {
+            let lines=wrap_text(&text,width);
+            assert_eq!(lines[0],"prefix","word starts on a new line even at MAX width");
+            assert_eq!(lines[1..].concat(),word);
+            assert!(lines.iter().all(|line|line.width()<=width as usize));
+            assert_eq!(lines.last().unwrap().len(),word.len()%width as usize);
+        }
+    }
+
+    #[test]
+    fn normal_and_unicode_wrapping_are_unchanged() {
+        assert_eq!(wrap_text("one two three",7),vec!["one two","three"]);
+        assert_eq!(wrap_text("界界 a",4),vec!["界界","a"]);
+        assert_eq!(wrap_text("e\u{301} e\u{301}",3),vec!["e\u{301} e\u{301}"]);
+    }
 
     #[test]
     fn aggregate_body_layout_memory_is_bounded_across_panels() {

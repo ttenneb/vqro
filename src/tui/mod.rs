@@ -36,6 +36,7 @@ mod clip_buffer;
 #[cfg(test)] mod tiny_notice_tests;
 #[cfg(test)] mod relay133_tests;
 #[cfg(test)] mod relay138_tests;
+#[cfg(test)] mod plan_3_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -4959,7 +4960,7 @@ impl App {
                 .map(|p| panel::height(&v, &panel::State { page: p, filter: st.filter.clone(), open: st.open.clone(), ..Default::default() }, w.saturating_sub(4), icons))
                 .max()
                 .unwrap_or(1);
-            let h = (tallest + 4 + (!st.filter.is_empty()) as u16).min(area.height);
+            let h = tallest.saturating_add(4).saturating_add(u16::from(!st.filter.is_empty())).min(area.height);
             let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height.saturating_sub(h)) / 3, width: w, height: h };
             cover_panel_spinners(&mut self.hit.panels, rect);
             f.render_widget(Clear, rect);
