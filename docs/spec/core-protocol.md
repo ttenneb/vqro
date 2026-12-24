@@ -409,7 +409,11 @@ Only those original entry versions may be converted, each in its own single-layo
 extension can finish untouched planned layouts; conversion, Undo, re-expansion, deletion/recreation or any other
 edit advances the version and never restores eligibility. Changed layouts are skipped with extension diagnostics,
 not a user notice. The plan closes with `status:"done"` once assessed. Later layouts are outside the plan; a legacy
-marker without a plan is not backfilled or repaired. This is extension policy over ordinary transactions/CAS,
+marker without a plan is not backfilled or repaired. In particular, an old marker-only process interrupted
+while upgrading to this code cannot be recovered automatically. Installing this fix first on already-migrated
+state protects later plan-aware replacements; it does not remove that old-code bootstrap window. The initial
+marker/plan transaction is ordinary history: explicitly undoing that transaction can rearm migration, as undoing
+the old marker could. Layout-conversion Undo does not. This is extension policy over ordinary transactions/CAS,
 not a new client, Core or outside-Undo mechanism.
 
 **Round-5 allocation.** Sizes/minima count BODY rows only, excluding chrome. One plain child title row;

@@ -45,7 +45,9 @@ def migrate_collapsed_defaults(ext):
             marker, saved = ext.value(COLLAPSED_MIGRATION), ext.value(COLLAPSED_PLAN)
             if marker is not None or saved is not None:
                 plan = collapsed_plan(saved)
-                # Old marker-only installs have no trustworthy before-version cut. No backfill.
+                # Old marker-only installs have no trustworthy before-version cut. No backfill,
+                # including an old process interrupted while upgrading to this plan-aware code.
+                # Install this fix first on already-migrated state; it protects later replacements.
                 if marker != {'version': 1} or plan is None:
                     if saved is not None:
                         ext.log('collections: collapsed-default plan unavailable; not reconstructed')
@@ -54,11 +56,11 @@ def migrate_collapsed_defaults(ext):
             layouts = {key: ext.version(key) for key in sorted(ext.entries) if key.startswith('layout/')}
             plan = {'version': 1, 'status': 'pending', 'layouts': layouts}
             marker_version, plan_version = ext.version(COLLAPSED_MIGRATION), ext.version(COLLAPSED_PLAN)
-        # The permanent marker/eligibility cut is separate from each layout's Undo.
+        # Persist the observed eligibility cut separately from each layout's Undo. No unbounded
+        # per-layout preconditions here: an intervening edit fails its ORIGINAL-version CAS below.
         ext.apply([{'op': 'set', 'key': COLLAPSED_MIGRATION, 'value': {'version': 1}, 'expect': marker_version},
                    {'op': 'set', 'key': COLLAPSED_PLAN, 'value': plan, 'expect': plan_version}],
-                  'collections: collapsed-default migration marker',
-                  preconditions=[{'key': key, 'expect': version} for key, version in layouts.items()])
+                  'collections: collapsed-default migration marker')
         return plan
 
     plan = ext.retrying(begin, attempts=8)

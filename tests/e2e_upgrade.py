@@ -33,6 +33,7 @@ from vqro_testing import SandboxClient
 
 FIXTURE = json.loads((REPO / 'tests/fixtures/upgrade_workspace.json').read_text())
 COLLECTIONS_MIGRATION = 'doc/collections/default-collapsed-migration'
+COLLECTIONS_PLAN = 'doc/collections/default-collapsed-plan'
 COLLECTIONS_MIGRATION_NOTE = 'collections: collapse children by default (undo restores)'
 
 
@@ -151,6 +152,12 @@ def workspace_layout(spec, agents, terminals):
             {'title': 'Shell', 'node': {'view': terminals[0]}},
             {'title': 'Agents', 'node': node},
             {'title': 'Build', 'node': {'view': terminals[1]}}], 'active': 1}]}
+
+
+def collections_migration_reset_ops(entries):
+    """Private legacy fixture only: reset both documents in the same seed transaction."""
+    return [{'op': 'delete', 'key': key, 'expect': entries[key]['version']}
+            for key in (COLLECTIONS_MIGRATION, COLLECTIONS_PLAN) if key in entries]
 
 
 def collapsed_stack_defaults(root):
@@ -564,17 +571,16 @@ class Upgrade:
         ops.append({'op': 'set', 'key': 'binding/upgrade.beside', 'value': {
             'key': 'b', 'priority': 10000, 'label': 'Private upgrade beside collection',
             'command': 'client.layout', 'args': {'name': beside['name']}}})
-        # Explicit private legacy fixture: even a same-version base models a workspace
-        # from before this migration. Never reset the marker in production or live data.
-        if COLLECTIONS_MIGRATION in snap['entries']:
-            ops.append({'op': 'delete', 'key': COLLECTIONS_MIGRATION,
-                        'expect': snap['entries'][COLLECTIONS_MIGRATION]['version']})
+        # Explicit private legacy fixture, including a same-version plan-aware base.
+        # Never reset either migration document in production or live data.
+        ops += collections_migration_reset_ops(snap['entries'])
         ops.append({'op': 'set', 'key': 'binding/upgrade.collapse-helpers', 'value': {
             'key': 'F7', 'priority': 10000, 'command': 'client.stack',
             'args': {'action': 'collapse_all', 'stack_id': 'upgrade-helpers'}}})
         self.apply(ops)
-        self.check('base: explicit legacy folding fixture has no migration marker',
-                   COLLECTIONS_MIGRATION not in self.snapshot()['entries'])
+        seeded = self.snapshot()['entries']
+        self.check('base: explicit legacy folding fixture has no migration marker or plan',
+                   all(key not in seeded for key in (COLLECTIONS_MIGRATION, COLLECTIONS_PLAN)))
         wait(lambda: all('Synthetic retained upgrade conversation line 099' in json.dumps(
             self.snapshot().get('live', {}).get('agents-' + rid, {})) for rid in self.agents), 30)
         self.check('base: synthetic retained history reaches every production agent panel', True)
