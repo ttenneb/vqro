@@ -36,8 +36,10 @@ class RewriteProducer(unittest.TestCase):
         compile(path.read_text(), str(path), 'exec')
 
     def test_controlled_case_requires_positive_exit_and_restores_private_state(self):
-        for exits, peer_pid, reported_generation in ((True, 11, 3), (False, 11, 3), (True, 99, 3), (True, 11, 4)):
-            with self.subTest(exits=exits, peer_pid=peer_pid, generation=reported_generation), tempfile.TemporaryDirectory() as directory:
+        for exits, peer_pid, reported_generation, actor in ((True, 11, 3, 'extension:collections'),
+                (False, 11, 3, 'extension:collections'), (True, 99, 3, 'extension:collections'),
+                (True, 11, 4, 'extension:collections'), (True, 11, 3, 'owner')):
+            with self.subTest(exits=exits, peer_pid=peer_pid, generation=reported_generation, actor=actor), tempfile.TemporaryDirectory() as directory:
                 core = DurableCore()
                 spec = {'enabled': True, 'argv': ['python3', '/private/agent_collections.py']}
                 core.apply([{'op': 'set', 'key': 'view/upgrade-sidebar', 'value': {'kind': 'panel'}},
@@ -82,8 +84,9 @@ class RewriteProducer(unittest.TestCase):
                 fixture.call = call
                 connection = Mock()
                 connection.recv.side_effect = lambda *args: json.dumps({
-                    'pid': 11, 'birth': 'fixture-birth', 'actual_author': 'extension:collections',
-                    'epoch': 'fixture-epoch', 'generation': reported_generation, 'spec_version': state['spec_version']}).encode() + b'\n'
+                    'pid': 11, 'birth': 'fixture-birth', 'actual_author': 'client:fixture-epoch:76',
+                    'actor': actor, 'principal': actor, 'epoch': 'fixture-epoch',
+                    'generation': reported_generation, 'spec_version': state['spec_version']}).encode() + b'\n'
                 connection.getsockopt.return_value = struct.pack('3i', peer_pid, os.getuid(), os.getgid())
                 listener = Mock()
                 listener.accept.return_value = (connection, None)
@@ -97,7 +100,7 @@ class RewriteProducer(unittest.TestCase):
                      patch.object(upgrade.os, 'pidfd_open', return_value=4242), \
                      patch.object(upgrade.os, 'close') as close, \
                      patch.object(upgrade.selectors, 'DefaultSelector', return_value=context):
-                    binding_ok = peer_pid == 11 and reported_generation == 3
+                    binding_ok = peer_pid == 11 and reported_generation == 3 and actor == 'extension:collections'
                     if not binding_ok:
                         expected = 'peer process identity' if peer_pid != 11 else 'not current supervised generation'
                         with self.assertRaisesRegex(AssertionError, expected):
