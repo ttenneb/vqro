@@ -865,7 +865,7 @@ class AgentPane(unittest.TestCase):
                 self.assertEqual(bool(active), expected)
                 if expected:
                     self.assertEqual(active[0]['id'], 'working:partial')
-                    self.assertEqual(active[0]['text'], 'Working')
+                    self.assertEqual(active[0]['text'], 'Writing')
                     self.assertEqual(active[0]['style'], 'dim')
                     self.assertFalse(active[0].get('essential'))
                     self.assertNotIn('pin', active[0])

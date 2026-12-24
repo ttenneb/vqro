@@ -1,4 +1,4 @@
-"""Relay-133: one bottom Working row; phase labels keep stable palette styles."""
+"""Relay-133/141: one named bottom activity; phase labels keep stable palette styles."""
 import copy
 import json
 import sys
@@ -30,14 +30,14 @@ class NativeActivity(unittest.TestCase):
         return t.rows(entities, self.names, view=t.view_settings({'thinking': mode, 'tools': mode}),
                       presentation=presentation, **kwargs)
 
-    def active(self, rows, boundary='u'):
+    def active(self, rows, boundary='u', label='Working'):
         spinning = [row for row in rows if row.get('spinner')]
         expected = ['working:' + boundary] if boundary else []
         self.assertEqual([row['id'] for row in spinning], expected)
         if boundary:
             working = spinning[0]
             self.assertIs(rows[-1], working, 'only the final output row owns general activity')
-            self.assertEqual(working['text'], 'Working')
+            self.assertEqual(working['text'], label)
             self.assertEqual(working['style'], 'dim')
             self.assertFalse(working.get('essential'), 'activity is never required input safety context')
             self.assertNotIn('pin', working, 'preserve the approved selectable, unpinned tail')
@@ -65,15 +65,15 @@ class NativeActivity(unittest.TestCase):
                 with self.subTest(mode=mode, presentation=presentation):
                     self.setUp()
                     self.values['message', 'thought']['final'] = False
-                    self.active(self.rows(mode, presentation))
+                    self.active(self.rows(mode, presentation), label='Thinking')
                     self.values['message', 'thought']['final'] = True
                     self.values['tool', 'running'] = {'position': 3, 'title': 'bash', 'status': 'running'}
-                    self.active(self.rows(mode, presentation))
+                    self.active(self.rows(mode, presentation), label='Tool Use · bash')
                     self.values['tool', 'running']['status'] = 'completed'
                     self.values['message', 'reply'] = {'position': 4, 'role': 'assistant', 'final': False,
                                                       'content': text('Partial reply')}
                     rows = self.rows(mode, presentation)
-                    self.active(rows)
+                    self.active(rows, label='Writing')
                     self.assertNotIn('Writing', next(row for row in rows if row.get('id') == 'turn:u')['text'])
                     # Runtime completion wins over a stale nonfinal item.
                     self.resource['data']['agent']['state'] = 'idle'
@@ -88,7 +88,7 @@ class NativeActivity(unittest.TestCase):
                 for state in ('running', 'idle', 'running'):
                     self.resource['data']['agent']['state'] = state
                     rows = self.rows(mode, presentation)
-                    self.active(rows, 'u' if state == 'running' else None)
+                    self.active(rows, 'u' if state == 'running' else None, label='Thinking')
                     styles.append([(row.get('style'), row.get('column_styles'))
                                    for identity in ids for row in rows if row.get('id') == identity])
                 self.assertEqual(len(styles[0]), 2)
@@ -116,7 +116,7 @@ class NativeActivity(unittest.TestCase):
         self.values = {('message', 'u'): self.values['message', 'u']}
         self.active(self.rows())
         self.values['message', 'thought'] = {'position': 1, 'role': 'thought', 'final': False, 'content': text('Reason')}
-        self.active(self.rows('hide'))
+        self.active(self.rows('hide'), label='Thinking')
         self.resource['data']['agent']['incomplete'] = ['state']
         self.active(self.rows(), None)
 
@@ -124,10 +124,10 @@ class NativeActivity(unittest.TestCase):
         self.values['message', 'thought']['final'] = False
         self.values['message', 'u2'] = {'position': 3, 'role': 'user', 'content': text('again')}
         self.values['tool', 'new'] = {'position': 4, 'title': 'read', 'status': 'running'}
-        self.active(self.rows(), 'u2')
+        self.active(self.rows(), 'u2', label='Tool Use · read')
         self.active(self.rows(turn_active=False), None)
         self.resource['data']['agent']['state'] = 'requires_action'
-        self.active(self.rows(turn_active=True), 'u2')
+        self.active(self.rows(turn_active=True), 'u2', label='Tool Use · read')
         self.assertNotIn('Waiting', json.dumps(self.rows(turn_active=True)))
 
     def test_working_tail_exact_bytes_are_reserved_before_fitting(self):
@@ -154,17 +154,17 @@ class NativeActivity(unittest.TestCase):
         self.values['message', 'tail'] = {'position': 100, 'role': 'assistant', 'final': False, 'content': text('Writing now')}
         rows = self.rows(presentation=True)
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.BUDGET)
-        self.active(rows)
+        self.active(rows, label='Writing')
         t.enforce_presentation_contract(rows)
-        self.active(rows)
+        self.active(rows, label='Writing')
 
     def test_mixed_native_parts_never_move_activity_to_a_phase(self):
         thought = self.values['message', 'thought']
         thought['final'] = False
         thought['content'] += text('Partial reply')
-        self.active(self.rows())
+        self.active(self.rows(), label='Writing')
         thought['content'].append({'type': 'thought', 'text': 'More reasoning'})
-        self.active(self.rows())
+        self.active(self.rows(), label='Thinking')
 
     def test_chunked_thinking_keeps_lazy_controls_and_stable_phase_style(self):
         from test_thinking_chunks import entities
@@ -173,7 +173,7 @@ class NativeActivity(unittest.TestCase):
         self.values['message', 'm']['final'] = False
         for mode in ('summary', 'show'):
             rows = self.rows(mode, presentation=True)
-            self.active(rows, 'partial')
+            self.active(rows, 'partial', label='Thinking')
             row = next(row for row in rows if row.get('id') == ('thinking:m' if mode == 'summary' else 'th:m'))
             t.enforce_presentation_contract(rows)
             self.assertFalse(row.get('spinner'))
@@ -194,6 +194,62 @@ class NativeActivity(unittest.TestCase):
         rows = self.rows()
         self.active(rows)
         self.assertEqual(next(row for row in rows if row.get('id') == 'thinking:thought')['style'], 'dim')
+
+    def test_latest_running_tool_wins_over_streaming_reply_in_every_mode(self):
+        for mode in ('show', 'summary', 'hide'):
+            for presentation in (False, True):
+                self.setUp()
+                # Insertion order disagrees with native position order.
+                self.values['tool', 'latest'] = {'position': 4, 'title': 'bash', 'status': 'running'}
+                self.values['tool', 'earlier'] = {'position': 3, 'title': 'read', 'status': 'running'}
+                self.values['message', 'reply'] = {'position': 5, 'role': 'assistant', 'final': False, 'content': text('Reply')}
+                self.active(self.rows(mode, presentation), label='Tool Use · bash')
+                self.values['tool', 'latest']['status'] = 'completed'
+                self.active(self.rows(mode, presentation), label='Tool Use · read')
+                self.values['tool', 'earlier']['status'] = 'completed'
+                self.active(self.rows(mode, presentation), label='Writing')
+
+    def test_unknown_and_missing_tool_names_do_not_invent_activity(self):
+        self.values['message', 'empty'] = {'position': 4, 'role': 'assistant', 'final': False, 'content': []}
+        self.active(self.rows())
+        self.values['tool', 'unnamed'] = {'position': 5, 'status': 'running', 'input': {'command': 'secret argument'}}
+        working = self.active(self.rows(), label='Tool Use')
+        self.assertNotIn('secret', working['text'])
+
+    def test_typed_current_compaction_is_lower_priority_and_historical_text_is_not_state(self):
+        value = {'display_hint': 'status', 'text': 'Compacting…', 'native': {'kind': 'compaction', 'type': 'compaction_start'}}
+        self.values['notice', 'native-compaction'] = value
+        self.active(self.rows(), label='Compacting…')
+        self.values['message', 'thought']['final'] = False
+        self.active(self.rows(), label='Thinking')
+        self.values['message', 'thought']['final'] = True
+        value['native']['type'] = 'compaction_end'
+        self.active(self.rows())
+        value['native']['type'] = 'auto_compaction_start'
+        value['historical'] = True
+        self.active(self.rows())
+        value.pop('historical'); value.pop('native')
+        self.active(self.rows())
+        self.resource['data']['agent']['state'] = 'idle'
+        self.active(self.rows(), None)
+
+    def test_named_tail_reserves_exact_bytes_and_bounds_native_name_without_arguments(self):
+        self.values['tool', 'running'] = {'position': 3, 'title': 'bash\n\t' + '界' * 400,
+                                           'status': 'running', 'input': {'command': 'not a display name'}}
+        for presentation in (False, True):
+            with patch.object(t, 'budget_row', wraps=t.budget_row) as bounded:
+                rows = self.rows(presentation=presentation)
+            working = next(row for row in rows if row.get('spinner'))
+            self.active(rows, label=working['text'])  # placement/style invariant; label content checked below
+            self.assertTrue(working['text'].startswith('Tool Use · bash '))
+            self.assertNotIn('\n', working['text']); self.assertNotIn('\t', working['text'])
+            self.assertNotIn('not a display name', working['text'])
+            self.assertLessEqual(len(working['text'].encode()), len('Tool Use · '.encode()) + t.ACTIVITY_NAME_BYTES)
+            reserved = len(json.dumps([working], ensure_ascii=False).encode()) + 2
+            expected = t.BUDGET - 1024 - len(json.dumps([]).encode()) - reserved
+            allocations = [call.args[1] for call in bounded.call_args_list if set(call.args[0]) == {'children'}]
+            self.assertTrue(allocations); self.assertTrue(all(value == expected for value in allocations))
+            self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.BUDGET)
 
     def test_projection_does_not_mutate_native_entities(self):
         before = copy.deepcopy(self.values)

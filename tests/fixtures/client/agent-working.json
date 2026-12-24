@@ -93,7 +93,7 @@
     },
     {
       "id": "working:u",
-      "text": "Working",
+      "text": "Tool Use · bash",
       "style": "dim",
       "spinner": true,
       "compact": "omit",

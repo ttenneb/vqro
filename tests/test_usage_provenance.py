@@ -84,7 +84,7 @@ class ActivityUsageTests(unittest.TestCase):
         activity = [row for row in content['items'] if row.get('spinner')]
         self.assertEqual(len(activity), 1)
         self.assertTrue(activity[0]['id'].startswith('working:'))
-        self.assertEqual(activity[0]['text'], 'Working')
+        self.assertEqual(activity[0]['text'], 'Writing')
         self.assertFalse(activity[0].get('essential'))
         self.assertNotIn('pin', activity[0])
         self.assertIn('↑0 ↓0', text)

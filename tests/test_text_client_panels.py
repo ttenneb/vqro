@@ -270,10 +270,10 @@ class TextPanels(unittest.TestCase):
             {'id': 'compose', 'type': 'composer', 'pin': 'bottom', 'placeholder': 'Message Pi',
              'command': 'agents.send'}, *rows]})
         lines = '\n'.join(c.handle('view p'))
-        self.assertEqual(lines.count('Working'), 1)
-        self.assertNotIn('Writing', lines)
-        self.assertLess(lines.index('Newest output'), lines.index('Working'))
-        self.assertLess(lines.index('Working'), lines.index('Message Pi'))
+        self.assertEqual(lines.count('Writing'), 1)
+        self.assertNotIn('Working', lines)
+        self.assertLess(lines.index('Newest output'), lines.index('Writing'))
+        self.assertLess(lines.index('Writing'), lines.index('Message Pi'))
         listed = [row for row in c.listed if not row.get('bottom')]
         working = [row['item'] for row in listed if row.get('item', {}).get('id', '').startswith('working:')]
         self.assertEqual(len(working), 1, 'the unpinned tail remains a selectable ordinary row')

@@ -1,5 +1,6 @@
 """Cheap guards for the full-only real-install upgrade harness; no live processes."""
 import copy
+import itertools
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,14 @@ class UpgradeTests(unittest.TestCase):
         for capture in ('Thinking Thinking', '\x1b[38;2;1mThinking', '\x1b[2JThinking'):
             with self.subTest(capture=capture), self.assertRaises(AssertionError):
                 upgrade.ansi_label_foregrounds(capture, 'Thinking')
+
+    def test_row_scoped_label_matching_retains_prior_lines_sgr_and_rejects_same_row_duplicates(self):
+        capture = '\x1b[38;5;7mThinking\nThinking'
+        self.assertEqual(upgrade.ansi_label_foregrounds(capture, 'Thinking', row=0), [((5, 7), ())] * 8)
+        self.assertEqual(upgrade.ansi_label_foregrounds(capture, 'Thinking', row=1), [((5, 7), ())] * 8)
+        for row in (None, 2):
+            with self.assertRaises(AssertionError): upgrade.ansi_label_foregrounds(capture, 'Thinking', row=row)
+        with self.assertRaises(AssertionError): upgrade.ansi_label_foregrounds('Thinking Thinking', 'Thinking', row=0)
 
     def test_working_fixture_registers_view_atomically_and_restores_public_entries(self):
         name = 'upgrade-working-animation'
@@ -67,17 +76,21 @@ class UpgradeTests(unittest.TestCase):
                     publisher = Mock()
                     publisher.call.side_effect = publish
                     fixture.call = Mock(side_effect=AssertionError('one-shot publication would disappear on disconnect'))
-                    glyphs, current = iter(('X', 'Y', 'Z')), ['X']  # fake frame tokens, not native glyph evidence
+                    glyphs, current, width = itertools.cycle(('X', 'Y', 'Z')), ['X'], [80]  # fake tokens, not native evidence
+                    def rendered():
+                        activity = live[name]['items'][3]['text']
+                        return 'Pi'.ljust(width[0]) + '\nThinking\nTool Use\n' + current[0] + ' ' + activity + '\nMessage'
                     def screen():
                         self.assertIn(name, live, 'published content is retained while the publisher stays connected')
                         self.assertEqual(publisher.close.call_count, 0)
                         current[0] = next(glyphs)
-                        return 'Pi\nThinking\nTool Use\n' + current[0] + ' Working\nMessage'
+                        return rendered()
                     fixture.screen = screen
                     def tmux(command, *args, **kwargs):
                         if command == 'new-session' and fail_launch:
                             raise RuntimeError('injected launch failure')
-                        return SimpleNamespace(stdout='Pi\nThinking\nTool Use\n' + current[0] + ' Working\nMessage')
+                        if command in ('new-session', 'resize-window'): width[0] = int(args[args.index('-x') + 1])
+                        return SimpleNamespace(stdout=rendered())
                     fixture.tmux = tmux
                     fixture.check = Mock()
                     with patch.object(upgrade, 'SandboxClient', return_value=publisher) as connect:
@@ -93,7 +106,12 @@ class UpgradeTests(unittest.TestCase):
                     if fail_launch:
                         self.assertIn('injected launch failure', str(failures[0]))
                     else:
-                        self.assertEqual(len(fixture.check.call_args_list), 7)
+                        self.assertEqual(len(fixture.check.call_args_list), 100)
+                        self.assertEqual(len([call for call in fixture.check.call_args_list if call.args[0].startswith('rust working')]), 7)
+                        frames = json.loads((Path(directory) / 'rust-working-frames.json').read_text())
+                        self.assertEqual(len(frames), 30)
+                        self.assertEqual({(row['state'], row['width']) for row in frames},
+                                         {(state, width) for state in ('working', 'tool', 'thinking', 'writing', 'compacting') for width in (80, 40)})
 
     def test_composed_tail_fixture_keeps_publisher_through_both_widths_and_restores_entries(self):
         for fail_launch in (False, True):

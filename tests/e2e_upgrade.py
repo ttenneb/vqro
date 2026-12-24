@@ -225,8 +225,8 @@ def client_matrix(kind, mode):
             'check_prefix': f'opentui {mode}' if kind == 'opentui' else kind}
 
 
-def ansi_label_foregrounds(capture, label):
-    """Read tmux's emitted SGR foreground for each label cell; never guess a palette colour."""
+def ansi_label_foregrounds(capture, label, row=None):
+    """Read emitted SGR per label cell; optional row disambiguates without losing preceding SGR state."""
     foreground = ('default',)
     intensity = set()
     text, colours = [], []
@@ -264,9 +264,11 @@ def ansi_label_foregrounds(capture, label):
             text.extend(part)
             colours.extend([(foreground, tuple(sorted(intensity)))] * len(part))
     plain = ''.join(text)
-    if plain.count(label) != 1:
-        raise AssertionError(f'expected one {label!r} label in captured frame')
-    start = plain.index(label)
+    matches = [match.start() for match in re.finditer(re.escape(label), plain)
+               if row is None or plain.count('\n', 0, match.start()) == row]
+    if len(matches) != 1:
+        raise AssertionError(f'expected one {label!r} label in captured frame/row {row}')
+    start = matches[0]
     return colours[start:start + len(label)]
 
 
@@ -1069,7 +1071,7 @@ class Upgrade:
                         for key, entry in saved.items()])
 
     def rust_working_animation(self):
-        """relay-133: real Rust timer/full-redraw frames, one bottom glyph and stable label colour."""
+        """relay-133/141: named bottom activity, one glyph, stable phase and tail text at80/40."""
         name = 'upgrade-working-animation'
         key = 'layout/' + name
         view_key = 'view/' + name
@@ -1077,7 +1079,7 @@ class Upgrade:
         saved = {entry_key: snapshot['entries'].get(entry_key) for entry_key in (key, view_key)}
         saved_live = snapshot.get('live', {}).get(name)
         panel = {'kind': 'panel', 'title': 'Animation proof', 'items': [
-            {'id': 'turn:u', 'type': 'message', 'title': 'Pi', 'body': '', 'style': 'agent'},
+            {'id': 'turn:u', 'type': 'message', 'text': 'Pi', 'title': 'Pi', 'body': '', 'style': 'agent'},
             {'id': 'thinking:one', 'text': 'Thinking', 'style': 'dim'},
             {'id': 'g:one', 'text': 'Tool Use', 'style': 'dim'},
             {'id': 'working:u', 'text': 'Working', 'style': 'dim', 'spinner': True},
@@ -1097,40 +1099,54 @@ class Upgrade:
             env = dict(self.env, VQRO_TUI_LAYOUT=name)
             launch = '/usr/bin/env -i ' + shlex.join(
                 [f'{key}={value}' for key, value in env.items()] + [str(self.bin / 'vqro'), 'tui'])
-            self.tmux('new-session', '-d', '-s', 'upgrade', '-x', '72', '-y', '24', launch)
+            self.tmux('new-session', '-d', '-s', 'upgrade', '-x', '80', '-y', '24', launch)
             self.tmux('set-option', '-g', 'status', 'off')
-            previous = None
-            for frame in range(3):
-                if frame:
-                    publisher.call('view.publish', {'view': name, 'content': dict(panel, revision=frame)})
-                def changed_frame():
-                    plain = self.screen()
-                    lines = plain.splitlines()
-                    working = next(((y, line) for y, line in enumerate(lines) if 'Working' in line), None)
-                    if working is None or not all(label in plain for label in ('Thinking', 'Tool Use', 'Message')):
-                        return None
-                    y, line = working
-                    prefix = line[:line.index('Working')].rstrip()
-                    if not prefix or prefix[-1] == previous:
-                        return None
-                    return plain, prefix[-1], y
-                plain, glyph, working_y = wait(changed_frame, 8)
-                ansi = self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N').stdout
-                styles = {label: ansi_label_foregrounds(ansi, label) for label in ('Thinking', 'Tool Use')}
-                lines = plain.splitlines()
-                positions = {label: next(y for y, line in enumerate(lines) if label in line)
-                             for label in ('Pi', 'Thinking', 'Tool Use', 'Message')}
-                self.check(f'rust working frame{frame}: spinner only at bottom above input',
-                           plain.count(glyph) == 1 and
-                           max(positions[label] for label in ('Pi', 'Thinking', 'Tool Use')) < working_y < positions['Message'], plain)
-                self.check(f'rust working frame{frame}: Thinking/Tool Use colour stable',
-                           not frames or styles == frames[0]['foregrounds'], styles)
-                frames.append({'glyph': glyph, 'foregrounds': styles, 'monotonic_ns': time.monotonic_ns()})
-                (self.evidence / f'rust-working-frame-{frame}.txt').write_text(plain)
-                (self.evidence / f'rust-working-frame-{frame}.ansi').write_text(ansi)
-                previous = glyph
-            self.check('rust working animation: three successive animated frame observations',
-                       len(frames) == 3 and all(a['glyph'] != b['glyph'] for a, b in zip(frames, frames[1:])), frames)
+            for token, activity in (('working', 'Working'), ('tool', 'Tool Use · bash'), ('thinking', 'Thinking'),
+                                    ('writing', 'Writing'), ('compacting', 'Compacting…')):
+                panel['items'][3]['text'] = activity
+                for width in (80, 40):
+                    self.tmux('resize-window', '-t', 'upgrade', '-x', str(width), '-y', '24')
+                    case_frames, previous = [], None
+                    for frame in range(3):
+                        publisher.call('view.publish', {'view': name, 'content': dict(panel, revision=f'{token}-{width}-{frame}')})
+                        def changed_frame():
+                            plain = self.screen()
+                            lines = plain.splitlines()
+                            found = [(y, line) for y, line in enumerate(lines) if activity in line]
+                            if not found or not lines or len(lines[0]) != width or not all(label in plain for label in ('Thinking', 'Tool Use', 'Message')):
+                                return None
+                            y, line = found[-1]  # the tail, not the identical phase label above it
+                            prefix = line[:line.index(activity)].rstrip()
+                            if not prefix or prefix[-1] == previous:
+                                return None
+                            return plain, prefix[-1], y
+                        plain, glyph, working_y = wait(changed_frame, 8)
+                        ansi = self.tmux('capture-pane', '-t', 'upgrade', '-p', '-e', '-N').stdout
+                        lines = plain.splitlines()
+                        positions = {label: next(y for y, line in enumerate(lines) if label in line)
+                                     for label in ('Pi', 'Thinking', 'Tool Use', 'Message')}
+                        styles = {label: ansi_label_foregrounds(ansi, label, row=positions[label]) for label in ('Thinking', 'Tool Use')}
+                        tail_style = ansi_label_foregrounds(ansi, activity, row=working_y)
+                        prefix = f'rust activity {token} {width} frame{frame}'
+                        legacy = token == 'working' and width == 80
+                        self.check(f'rust working frame{frame}: spinner only at bottom above input' if legacy else prefix + ': spinner only at bottom above input',
+                                   plain.count(glyph) == 1 and max(positions[label] for label in ('Pi', 'Thinking', 'Tool Use')) < working_y < positions['Message'], plain)
+                        self.check(f'rust working frame{frame}: Thinking/Tool Use colour stable' if legacy else prefix + ': Thinking/Tool Use colour stable',
+                                   not case_frames or styles == case_frames[0]['foregrounds'], styles)
+                        self.check(prefix + ': named tail and label style stable',
+                                   activity in lines[working_y] and (not case_frames or tail_style == case_frames[0]['tail_style']), tail_style)
+                        observation = {'state': token, 'width': width, 'frame': frame, 'glyph': glyph,
+                                       'foregrounds': styles, 'tail_style': tail_style, 'monotonic_ns': time.monotonic_ns()}
+                        case_frames.append(observation); frames.append(observation)
+                        stem = f'rust-activity-{token}-{width}-frame-{frame}'
+                        (self.evidence / (stem + '.txt')).write_text(plain)
+                        (self.evidence / (stem + '.ansi')).write_text(ansi)
+                        if legacy:
+                            (self.evidence / f'rust-working-frame-{frame}.txt').write_text(plain)
+                            (self.evidence / f'rust-working-frame-{frame}.ansi').write_text(ansi)
+                        previous = glyph
+                    self.check('rust working animation: three successive animated frame observations' if legacy else f'rust activity {token} {width}: three successive animated frames',
+                               len(case_frames) == 3 and all(a['glyph'] != b['glyph'] for a, b in zip(case_frames, case_frames[1:])), case_frames)
         except (AssertionError, RuntimeError) as error:
             self.check('rust working animation native proof', False, error)
             # Retain the actual panel and last screen before teardown, including an

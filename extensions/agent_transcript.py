@@ -46,6 +46,7 @@ COVERAGE_GROUP = "agent-coverage"
 HISTORY_GAP = {"id": "conversation-gap", "type": "text", "style": "dim",
                "group": COVERAGE_GROUP, "text": "Earlier messages not shown"}
 BUDGET = 960 * 1024  # encoded conversation bytes; +32 KiB panel wrapper stays below the core's 1 MiB live cap
+ACTIVITY_NAME_BYTES = 128  # display-only native tool name, never arguments; the tail still reserves its exact bytes
 FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a
@@ -2010,6 +2011,43 @@ def budget_row(row, allocation):
     return best
 
 
+def activity_label(items, entities):
+    """Name observed native activity; callers must first confirm this latest turn is active.
+
+    Items are in native timeline order. A running tool wins over reply/thought snapshots;
+    a final latest message never revives an older nonfinal one. No heading or view mode
+    participates, and no label is inferred from displayed text or command arguments.
+    """
+    running = next((value for _, kind, _, value in reversed(items)
+                    if kind == 'tool' and value.get('status') == 'running'), None)
+    if running is not None:
+        title = running.get('title')
+        name = clip(' '.join(plain(title).split()), ACTIVITY_NAME_BYTES) if isinstance(title, str) else ''
+        return 'Tool Use' + (' · ' + name if name else '')
+    latest = next((value for _, kind, _, value in reversed(items)
+                   if kind == 'message' and value.get('role') in ('assistant', 'thought')), None)
+    if latest is not None and latest.get('final') is False:
+        if latest.get('role') == 'thought':
+            return 'Thinking'
+        content = latest.get('content')
+        for part in reversed(content if isinstance(content, list) else []):
+            if not isinstance(part, dict):
+                continue
+            if part.get('type') in THOUGHT_BLOCKS:
+                return 'Thinking'
+            if part.get('type') == 'text' and part.get('text'):
+                return 'Writing'
+    # The adapter replaces its current typed compaction notice on native start/end;
+    # completed/history text alone is not evidence of an active compaction.
+    for (kind, _), (_, value) in entities.items():
+        if kind != 'notice' or not isinstance(value, dict) or value.get('historical') is True or value.get('display_hint') != 'status':
+            continue
+        native = value.get('native')
+        if isinstance(native, dict) and native.get('kind') == 'compaction' and native.get('type') in ('compaction_start', 'auto_compaction_start'):
+            return 'Compacting…'
+    return 'Working'
+
+
 def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None, presentation=False, thinking_state=None):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
@@ -2039,7 +2077,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             if not row.get("essential"):
                 row["group"] = "agent-output"
     # Reserve room for coverage/earlier-conversation notices and separators.
-    # The Working tail is reserved by its exact encoded size once the latest turn is known.
+    # The labelled activity tail is reserved by its exact encoded size once the latest turn is known.
     budget = BUDGET - 1024 - len(json.dumps(status_items, ensure_ascii=False).encode()) - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
                 if kind == "receipt" and isinstance(v, dict) and isinstance(v.get("stage"), str)}
@@ -2292,7 +2330,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if reported_wait and header is not None:
             header["text"] += " · Waiting"
         # Phase labels keep one palette style in active and finished publications.
-        # Activity belongs only to the separate Working tail, never these labels.
+        # Activity belongs only to the separate bottom tail, never these phase labels.
         for row in result:
             if row.get("id", "").startswith(("th:", "t:")):
                 row["style"] = "dim"
@@ -2301,7 +2339,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if active:
             # One unpinned tail row: End/follow sees it; scrolling away hides it.
             # Never required pre-submit context, and never moved onto a turn heading.
-            working = {"id": "working:" + boundary, "text": "Working", "style": "dim", "spinner": True,
+            working = {"id": "working:" + boundary, "text": activity_label(items, entities), "style": "dim", "spinner": True,
                        **({"compact": "omit", "group": "agent-output"} if presentation else {})}
         if result:
             blocks.append(result)

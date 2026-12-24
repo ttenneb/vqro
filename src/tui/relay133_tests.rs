@@ -1,8 +1,8 @@
-//! Relay-133: native Working is a single tail glyph; phase-label palette is frame invariant.
+//! Relay-133/141: one named tail glyph; phase and activity labels have frame-invariant styles.
 use super::*;
 use ratatui::buffer::{Buffer, Cell};
 
-fn label(buf: &Buffer, wanted: &str) -> (u16, u16, Vec<Cell>) {
+fn labels(buf: &Buffer, wanted: &str) -> Vec<(u16, u16, Vec<Cell>)> {
     let chars: Vec<_> = wanted.chars().map(|c| c.to_string()).collect();
     let mut found = Vec::new();
     for y in buf.area.y..buf.area.bottom() {
@@ -12,52 +12,62 @@ fn label(buf: &Buffer, wanted: &str) -> (u16, u16, Vec<Cell>) {
             }
         }
     }
-    assert_eq!(found.len(),1,"expected one {wanted:?} label");
-    found.remove(0)
+    found
+}
+fn label(buf: &Buffer, wanted: &str, bottom: bool) -> (u16, u16, Vec<Cell>) {
+    let mut found=labels(buf,wanted);
+    assert!(!found.is_empty(),"missing {wanted:?} label");
+    if bottom {found.pop().unwrap()} else {found.remove(0)}
 }
 
 #[test]
 fn working_bottom_only_and_phase_label_colour_stable_across_timer_and_full_frames() {
-    for message_thinking in [false,true] {
-        for focused in [false,true] {
-            let thinking = if message_thinking {
-                json!({"id":"th:one","type":"message","title":"Thinking","body":"Native reasoning","style":"dim"})
-            } else { json!({"id":"thinking:one","text":"Thinking","style":"dim"}) };
-            // Producer policy is independently checked by test_agent_activity and the real-panel contract tests.
-            let value=Arc::new(json!({"follow":true,"items":[
-                {"id":"turn:u","type":"message","title":"Pi","body":"","style":"agent"},
-                thinking,{"id":"g:one","text":"Tool Use","style":"dim"},
-                {"id":"working:u","text":"Working","style":"dim","spinner":true},
-                {"id":"input","type":"composer","text":"Message","command":"example.send","pin":"bottom"}
-            ]}));
-            let area=Rect::new(0,0,72,24);
-            let mut state=panel::State::default();
-            let mut buf=Buffer::empty(area);
-            let pal=Palette::default();let icons=Icons::default();
-            let mut hits=panel::render(&mut buf,area,&value,&mut state,focused,&pal,&icons,None);
-            let thinking=label(&buf,"Thinking");let tools=label(&buf,"Tool Use");
-            let heading=label(&buf,"Pi");let working=label(&buf,"Working");let input=label(&buf,"Message");
-            assert_eq!(hits.spinners.len(),1,"a phase or agent heading must not acquire another spinner");
-            let glyph=hits.spinners[0];
-            assert_eq!(glyph.1,working.1);
-            assert!(glyph.1>thinking.1&&glyph.1>tools.1&&glyph.1>heading.1&&glyph.1<input.1);
-            for frame in 1..4 {
-                let before=buf.clone();
-                assert_eq!(hits.paint_spinners(&mut buf,crate::ui_model::spinner::FRAMES[frame-1],frame),1);
-                assert_eq!(before.diff(&buf).len(),1,"timer ticks change only the bottom glyph cell");
-                assert_eq!(label(&buf,"Thinking"),thinking);
-                assert_eq!(label(&buf,"Tool Use"),tools);
-                assert_eq!(label(&buf,"Pi"),heading);
-                // A fresh publication forces the full renderer, not just the timer fast path.
-                let mut published=(*value).clone();published["revision"]=json!(frame);
-                let mut full=Buffer::empty(area);state.spinner_frame=frame;
-                hits=panel::render(&mut full,area,&Arc::new(published),&mut state,focused,&pal,&icons,None);
-                assert_eq!(hits.spinners,vec![glyph]);
-                assert_eq!(full[glyph].symbol(),crate::ui_model::spinner::FRAMES[frame]);
-                assert_eq!(label(&full,"Thinking"),thinking,"Thinking cells keep their complete palette style");
-                assert_eq!(label(&full,"Tool Use"),tools,"Tool Use cells keep their complete palette style");
-                assert_eq!(label(&full,"Pi"),heading,"the agent heading is static on full redraws too");
-                buf=full;
+    for activity in ["Working","Thinking","Writing","Tool Use · bash","Compacting…"] {
+        for width in [80,40] {
+            for message_thinking in [false,true] {
+                for focused in [false,true] {
+                    let thinking = if message_thinking {
+                        json!({"id":"th:one","type":"message","title":"Thinking","body":"Native reasoning","style":"dim"})
+                    } else { json!({"id":"thinking:one","text":"Thinking","style":"dim"}) };
+                    // Producer selection is independently checked by test_agent_activity and real Pi proof.
+                    let value=Arc::new(json!({"follow":true,"items":[
+                        {"id":"turn:u","type":"message","title":"Pi","body":"","style":"agent"},
+                        thinking,{"id":"g:one","text":"Tool Use","style":"dim"},
+                        {"id":"working:u","text":activity,"style":"dim","spinner":true},
+                        {"id":"input","type":"composer","text":"Message","command":"example.send","pin":"bottom"}
+                    ]}));
+                    let area=Rect::new(0,0,width,24);
+                    let mut state=panel::State::default();let mut buf=Buffer::empty(area);
+                    let pal=Palette::default();let icons=Icons::default();
+                    let mut hits=panel::render(&mut buf,area,&value,&mut state,focused,&pal,&icons,None);
+                    assert_eq!(labels(&buf,"Thinking").len(),if activity=="Thinking"{2}else{1});
+                    assert_eq!(labels(&buf,"Tool Use").len(),if activity.starts_with("Tool Use"){2}else{1});
+                    let thinking=label(&buf,"Thinking",false);let tools=label(&buf,"Tool Use",false);
+                    let heading=label(&buf,"Pi",false);let tail=label(&buf,activity,true);let input=label(&buf,"Message",false);
+                    assert_eq!(hits.spinners.len(),1,"no phase or agent heading may acquire another spinner");
+                    let glyph=hits.spinners[0];assert_eq!(glyph.1,tail.1);
+                    assert!(glyph.1>thinking.1&&glyph.1>tools.1&&glyph.1>heading.1&&glyph.1<input.1);
+                    assert!(tail.2.iter().all(|cell|cell.fg==tail.2[0].fg&&cell.modifier==tail.2[0].modifier));
+                    for frame in 1..4 {
+                        let before=buf.clone();
+                        assert_eq!(hits.paint_spinners(&mut buf,crate::ui_model::spinner::FRAMES[frame-1],frame),1);
+                        assert_eq!(before.diff(&buf).len(),1,"timer ticks change only the bottom glyph cell");
+                        assert_eq!(label(&buf,activity,true),tail,"activity label text and full cell styles never animate");
+                        assert_eq!(label(&buf,"Thinking",false),thinking);
+                        assert_eq!(label(&buf,"Tool Use",false),tools);
+                        assert_eq!(label(&buf,"Pi",false),heading);
+                        let mut published=(*value).clone();published["revision"]=json!(frame);
+                        let mut full=Buffer::empty(area);state.spinner_frame=frame;
+                        hits=panel::render(&mut full,area,&Arc::new(published),&mut state,focused,&pal,&icons,None);
+                        assert_eq!(hits.spinners,vec![glyph]);
+                        assert_eq!(full[glyph].symbol(),crate::ui_model::spinner::FRAMES[frame]);
+                        assert_eq!(label(&full,activity,true),tail,"named bottom label is stable across full publication frames");
+                        assert_eq!(label(&full,"Thinking",false),thinking);
+                        assert_eq!(label(&full,"Tool Use",false),tools);
+                        assert_eq!(label(&full,"Pi",false),heading);
+                        buf=full;
+                    }
+                }
             }
         }
     }
