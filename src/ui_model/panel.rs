@@ -878,14 +878,32 @@ pub fn column_widths(spec: &[Value], rows: &[Flat], width: usize) -> Vec<usize> 
     }
 }
 
+/// A table cell as drawn: always one line. A line break shows as `⏎` (`\r\n` counts once, trailing breaks are
+/// dropped) and any other control character as a space, so a multi-line value (a bash command) cannot spill into a
+/// stray unaligned row. Only the drawn text changes: the row's `columns`, `detail` and copy keep the full value.
+pub fn cell_text(cell: &Value) -> String {
+    let text = cell.as_str().unwrap_or("").trim_end_matches(['\r', '\n']);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' | '\n' | '\u{2028}' | '\u{2029}' => out.push('⏎'),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn widths_for(spec: &[Value], rows: &[Flat], width: usize, shown: &[bool]) -> Vec<usize> {
     // Terminal cells, not characters: wide (CJK, emoji) text takes two each.
     let cells = |s: &str| unicode_width::UnicodeWidthStr::width(s);
-    let cell = |r: &Flat, i: usize| r.item["columns"].get(i).and_then(Value::as_str).map(cells).unwrap_or(0);
+    let cell = |r: &Flat, i: usize| r.item["columns"].get(i).map(|c| cells(&cell_text(c))).unwrap_or(0);
     let mut w: Vec<Option<usize>> = spec.iter().enumerate().map(|(i, c)| if !shown[i] { Some(0) } else { match &c["width"] {
         Value::Number(x) => x.as_u64().map(|x| x as usize),
         Value::String(s) if s == "fill" => None,
-        _ => Some(rows.iter().map(|r| cell(r, i)).chain(std::iter::once(c["label"].as_str().map(cells).unwrap_or(0))).max().unwrap_or(0).min(width / 3).max(1)),
+        _ => Some(rows.iter().map(|r| cell(r, i)).chain(std::iter::once(cells(&cell_text(&c["label"])))).max().unwrap_or(0).min(width / 3).max(1)),
     } }).collect();
     let visible = shown.iter().filter(|s| **s).count();
     let fixed: usize = w.iter().flatten().sum::<usize>() + visible.saturating_sub(1);
@@ -1285,6 +1303,17 @@ pub fn right(rows: &[Flat], st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_cells_draw_on_one_line() {
+        let cell=|s:&str|cell_text(&Value::from(s));
+        assert_eq!(cell("ls ~/.pi/agent1/ 2>/dev/null; cat ~/.pi/x\nauth.json"),"ls ~/.pi/agent1/ 2>/dev/null; cat ~/.pi/x⏎auth.json");
+        assert_eq!(cell("a\r\nb\rc\u{2028}d\n\n"),"a⏎b⏎c⏎d","CRLF once, lone CR and LS break, trailing breaks dropped");
+        assert_eq!(cell("a\tb\u{1b}[31mc\u{7f}"),"a b [31mc ","tabs and other controls become spaces");
+        assert_eq!(cell_text(&Value::from(5)),"","non-text cells stay empty");
+        let rows=rows(&serde_json::json!({"items":[{"text":"r","columns":["x\ny"]}]}),&State::default());
+        assert_eq!(column_widths(&[serde_json::json!({})],&rows,30),vec![3],"sized as drawn: x⏎y");
+    }
 
     #[test]
     fn replaced_composer_target_keeps_old_draft_and_pending_outcome_copy_only() {

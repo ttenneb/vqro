@@ -339,14 +339,22 @@ export function columnWidths(spec: Json[], shown: Row[], width: number): number[
   }
 }
 
+/** A table cell as drawn: always one line (same rule as the Rust client's `cell_text`). A line break shows as "⏎"
+ *  (`\r\n` counts once, trailing breaks are dropped), any other control character as a space. Only the drawn text
+ *  changes: the row's `columns`, `detail` and copy keep the full value. */
+export function cellText(cell: Json): string {
+  if (!isStr(cell)) return "";
+  return cell.replace(/[\r\n]+$/, "").replace(/\r\n|[\r\n\u2028\u2029]/g, "⏎").replace(/\p{Cc}/gu, " ");
+}
+
 function widthsFor(spec: Json[], shown: Row[], width: number, on: boolean[]): number[] {
   // Terminal cells, not characters: wide (CJK, emoji) text takes two each.
-  const cell = (r: Row, i: number) => (Array.isArray(r.item.columns) && isStr(r.item.columns[i]) ? Bun.stringWidth(r.item.columns[i]) : 0);
+  const cell = (r: Row, i: number) => (Array.isArray(r.item.columns) ? Bun.stringWidth(cellText(r.item.columns[i])) : 0);
   const w: (number | null)[] = spec.map((c, i) => {
     if (!on[i]) return 0;
     if (isInt(c?.width)) return c.width;
     if (c?.width === "fill") return null;
-    return Math.max(1, Math.min(Math.floor(width / 3), Math.max(isStr(c?.label) ? Bun.stringWidth(c.label) : 0, ...shown.map((r) => cell(r, i)))));
+    return Math.max(1, Math.min(Math.floor(width / 3), Math.max(Bun.stringWidth(cellText(c?.label)), ...shown.map((r) => cell(r, i)))));
   });
   const fills = w.filter((x) => x === null).length;
   const left = Math.max(0, width - w.reduce<number>((s, x) => s + (x ?? 0), 0) - (on.filter(Boolean).length - 1));

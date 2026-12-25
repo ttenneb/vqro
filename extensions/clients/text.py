@@ -526,7 +526,7 @@ class TextClient:
                 out.append(pad + "     ┗━")
             return "\n".join(out)
         if getattr(self, "widths", None) and isinstance(item.get("columns"), list):
-            item = dict(item, text=self.cells([text_of(c) for c in item["columns"]]))
+            item = dict(item, text=self.cells([model.cell_text(c) for c in item["columns"]]))
         k = model.kind(item)
         if k == "separator":
             return f"{pad}    ---"

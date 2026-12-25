@@ -642,7 +642,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if let Some(l) = layout.as_ref().filter(|l| l.header.is_some()) {
         if y < area.bottom() {
             let spec = spec.unwrap();
-            let cells = spec.iter().map(|c| c["label"].as_str().unwrap_or("").to_string()).collect();
+            let cells = spec.iter().map(|c| cell_text(&c["label"])).collect();
             let cells = sort_header_cells(cells, &l.widths, active_column_sort(spec, st.column_sort));
             let (header, spans) = join_cell_spans(cells, &l.widths, &l.aligns);
             buf.set_string(area.x + l.start, y, truncate(&header, area.width.saturating_sub(l.start) as usize), pal.style(Some("muted")).add_modifier(Modifier::BOLD));
@@ -970,7 +970,7 @@ fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> Co
     let actions = (wanted > 0).then_some((action_start.min(u16::MAX as usize) as u16, action_width as u16));
     let aligns = spec.iter().map(|c| c["align"] == "right").collect::<Vec<_>>();
     let labelled = spec.iter().any(|c| c["label"].is_string());
-    let header = labelled.then(|| join_cells(spec.iter().map(|c| c["label"].as_str().unwrap_or("").to_string()).collect(), &widths, &aligns));
+    let header = labelled.then(|| join_cells(spec.iter().map(|c| cell_text(&c["label"])).collect(), &widths, &aligns));
     ColumnLayout { start, widths, aligns, header, actions }
 }
 
@@ -994,7 +994,7 @@ fn child_tables(rows: &[Flat], width: u16, icons: &Icons, st: &State) -> Option<
         for &i in indices {
             let mut row = rows[i].clone();
             if row.item["table_header"] == true {
-                let cells = row.item["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap_or("").to_string()).collect();
+                let cells = row.item["columns"].as_array().unwrap().iter().map(cell_text).collect();
                 let cells = sort_header_cells(cells, &layout.widths, active_column_sort(spec, st.child_column_sorts.get(&group.id).copied()));
                 let (_, spans) = join_cell_spans(cells.clone(), &layout.widths, &layout.aligns);
                 row.item["columns"] = Value::from(cells);
@@ -1055,7 +1055,7 @@ impl ColumnLayout {
     /// A row with `columns` drawn as aligned cells: its text becomes the padded cells, starting at `start`.
     fn apply(&self, r: &Flat, icons: &Icons) -> Flat {
         let Some(cells) = r.item["columns"].as_array() else { return r.clone() };
-        let cells: Vec<String> = cells.iter().map(|c| c.as_str().unwrap_or("").to_string()).collect();
+        let cells: Vec<String> = cells.iter().map(cell_text).collect();
         let lead = self.start.saturating_sub(prefix_width(r, icons)) as usize;
         let (line, spans) = join_cell_spans(cells, &self.widths, &self.aligns);
         let mut out = r.clone();
@@ -2289,6 +2289,10 @@ mod tests {
             assert_eq!(buf[find("read")].fg,Palette::default().ok);
             assert_eq!(buf[find("Not confirmed")].fg,Palette::default().warn);
             assert!(find("Next ›").1>find("pwd").1&&find("Next ›").1<find("Queue").1);
+            // relay-146: a multi-line cell (a bash command) stays on its own row as `pwd⏎…`, never a stray line.
+            assert_eq!(find("pwd⏎").1,find("bash").1,"{lines:?}");
+            assert!(lines.iter().all(|l|!l.trim_start().starts_with("echo")),"no stray continuation row: {lines:?}");
+            assert_eq!(find("Next ›").1,find("pwd").1+1,"pager directly follows the last tool row: {lines:?}");
             assert!(!hits.column_actions.is_empty());
             println!("TABLE_WIDTH={width}\n{}\nTABLE_END",lines.join("\n"));
         }

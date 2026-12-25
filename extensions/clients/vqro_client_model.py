@@ -325,11 +325,21 @@ def column_widths(spec, shown_rows, width):
         shown[min(victims)[2]] = False
 
 
+def cell_text(cell):
+    """A table cell as drawn: always one line (same rule as the Rust and TypeScript models). A line break shows as
+    "⏎" (CRLF once, trailing breaks dropped), any other control character as a space. Only the drawn text changes:
+    the row's `columns`, `detail` and copy keep the full value."""
+    if not isinstance(cell, str):
+        return ""
+    text = _re.sub(r"\r\n|[\r\n\u2028\u2029]", "⏎", cell.rstrip("\r\n"))
+    return "".join(" " if _ud.category(c) == "Cc" else c for c in text)
+
+
 def _widths_for(spec, shown_rows, width, shown):
     def cell(r, i):
         c = r["item"].get("columns")
         # Terminal cells, not characters: wide (CJK, emoji) text takes two each.
-        return _width(c[i]) if isinstance(c, list) and i < len(c) and isinstance(c[i], str) else 0
+        return _width(cell_text(c[i])) if isinstance(c, list) and i < len(c) else 0
     w = []
     for i, c in enumerate(spec):
         cw = c.get("width") if isinstance(c, dict) else None
@@ -341,7 +351,7 @@ def _widths_for(spec, shown_rows, width, shown):
             w.append(None)
         else:
             label = c.get("label") if isinstance(c, dict) and isinstance(c.get("label"), str) else ""
-            w.append(max(1, min(width // 3, max([cell(r, i) for r in shown_rows] + [_width(label)]))))
+            w.append(max(1, min(width // 3, max([cell(r, i) for r in shown_rows] + [_width(cell_text(label))]))))
     fills = sum(1 for x in w if x is None)
     left = max(0, width - sum(x for x in w if x is not None) - (sum(shown) - 1))
     k, out = 0, []

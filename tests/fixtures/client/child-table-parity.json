@@ -8,7 +8,7 @@
       "children":[
         {"id":"tool-head","type":"header","text":"Tool · Target · Time","columns":["Tool","Target","Time"],"table_header":true},
         {"id":"read","text":"read · src/main.rs · 2s","columns":["read","src/main.rs","2s"],"column_styles":["ok",null,"dim"],"column_actions":[null,{"text":"Open","command":"fixture.open"}],"actions":[{"text":"Copy","command":"fixture.copy"}]},
-        {"id":"bash","text":"bash · pwd · 10s","columns":["bash","pwd","10s"],"column_styles":["warn",null,"dim"],"actions":[{"text":"Copy","command":"fixture.copy"}]},
+        {"id":"bash","text":"bash · pwd · 10s","columns":["bash","pwd\necho done\n","10s"],"column_styles":["warn",null,"dim"],"actions":[{"text":"Copy","command":"fixture.copy"}]},
         {"id":"tool-pager","type":"chips","chips":[{"text":"‹ Prev","disabled":true,"style":"dim"},{"text":"· 1–2 of 4 tool calls ·","style":"dim"},{"text":"Next ›","command":"fixture.next"}]}
       ]},
     {"id":"queue","text":"Queue · 2","expanded":true,

@@ -2357,7 +2357,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
         if (!w) return;
         const action = r.item.column_actions?.[i];
         if (isObj(action) || Array.isArray(action) && action.length) actions.push([offset, w, i]);
-        const cut=fit(clean(r.item.columns[i]),w),pad=aligns[i]?w-width(cut):0;
+        const cut=fit(m.cellText(r.item.columns[i]),w),pad=aligns[i]?w-width(cut):0;
         if(typeof r.item.column_styles?.[i]==="string")styles.push([offset+pad,cut,r.item.column_styles[i]]);
         offset += w + 1;
       });
@@ -2510,7 +2510,7 @@ function columnText(cells: Json[], widths: number[], aligns: boolean[]): string 
   // Zero-width columns were dropped for width (min_width/priority).
   return widths.flatMap((w, i) => {
     if (w === 0) return [];
-    const c = fit(clean(cells[i] ?? ""), w);
+    const c = fit(m.cellText(cells[i]), w);
     const pad = " ".repeat(Math.max(0, w - width(c)));
     return [aligns[i] ? pad + c : c + pad];
   }).join(" ").trimEnd();

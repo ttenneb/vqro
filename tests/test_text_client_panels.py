@@ -28,6 +28,14 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_multi_line_cells_stay_on_their_row(self):
+        # relay-146: a multi-line command in a cell is one line (⏎), never a stray unaligned row.
+        panel = dict(PANEL, items=[dict(PANEL["items"][0], columns=["bash", "ls ~/x\r\nauth.json\n"]), PANEL["items"][1]])
+        lines = client(panel).view_lines("p")
+        self.assertTrue(any("ls ~/x⏎auth.json" in line and "bash" in line for line in lines), lines)
+        self.assertFalse(any(line.strip().startswith("auth.json") for line in lines), lines)
+        self.assertEqual(model.cell_text("a\tb\x1bc\n"), "a b c")
+
     def test_status_heading_has_actions_and_legacy_keeps_inline_rows(self):
         import json
         with open(os.path.join(ROOT, 'tests/fixtures/client/status-chip.json'), encoding='utf-8') as stream:

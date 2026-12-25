@@ -79,7 +79,7 @@ export function childTables(rows:m.Row[], width:number, icon:(v:Json)=>string, f
       widths.forEach((cw,col)=>{
         if(!cw)return;
         if(line){line+=" ";offset++;}
-        let label=typeof r.item.columns[col]==="string"?r.item.columns[col]:"";
+        let label=m.cellText(r.item.columns[col]);
         if(r.item.table_header===true&&by?.[0]===col)label=cw>1?`${fit(label,Math.max(0,cw-2))} ${by[1]?"▼":"▲"}`:by[1]?"▼":"▲";
         const cut=fit(label,cw),pad=Math.max(0,cw-cells(cut)),right=spec[col].align==="right";
         if(r.item.table_header===true&&spec[col].sortable===true&&cut)sortHits.push([start+offset+(right?pad:0),cells(cut),col]);
