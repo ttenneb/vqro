@@ -683,6 +683,9 @@ class E2E:
                 # This fixture's explicit tmux socket is ownership authority, not a process name.
                 pids = self.ui('list-panes', '-a', '-F', '#{pane_pid}').split()
                 groups = capture_ui_groups([int(pid) for pid in pids], self.env)
+                # Later sessions (ui_ended) also belong in the unchanged final native survivor check.
+                self.tracked.extend({'pid': p['pid'], 'birth': p['birth'], 'state': p['state']}
+                                    for group in groups for p in group['witnesses'])
             except BaseException as error:
                 errors.append({'stage': 'UI group capture', 'error': repr(error)})
             try:
@@ -691,7 +694,9 @@ class E2E:
                 errors.append({'stage': 'tmux stop', 'error': repr(error)})
             try:
                 # Capture preceded tmux exit: a surviving Bun remains a birth-checked group witness.
-                stop_ui_groups(groups)
+                notes = stop_ui_groups(groups)
+                if notes:
+                    self.log.append({'ui_stop_notes': notes})
             except BaseException as error:
                 errors.append({'stage': 'owned UI groups stop', 'error': repr(error)})
             finally:

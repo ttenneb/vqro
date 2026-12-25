@@ -2,6 +2,7 @@
 import ast
 import contextlib
 import io
+import json
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -17,8 +18,8 @@ class OpenTuiCleanup(unittest.TestCase):
     def test_standalone_delegates_to_the_same_owned_group_helper(self):
         source = source_tree()
         node = next(n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == 'stop_bun_clients')
-        stop = Mock()
-        namespace = {'stop_ui_groups': stop}
+        stop = Mock(return_value=[])
+        namespace = {'stop_ui_groups': stop, 'json': json}
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'e2e_opentui.py', 'exec'), namespace)
         groups = [{'group': 'owned fixture'}]
         namespace['stop_bun_clients'](groups)
@@ -26,6 +27,16 @@ class OpenTuiCleanup(unittest.TestCase):
         final = next(n for n in source.body if isinstance(n, ast.Try)).finalbody
         self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'stop_bun_clients'
                             for statement in final for n in ast.walk(statement)))
+
+    def test_permission_exit_note_is_printed_without_changing_teardown_outcome(self):
+        node = next(n for n in source_tree().body if isinstance(n, ast.FunctionDef) and n.name == 'stop_bun_clients')
+        notes = [{'group': 123, 'outcome': 'native exit proven after permission denial'}]
+        namespace = {'stop_ui_groups': Mock(return_value=notes), 'json': json}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'e2e_opentui.py', 'exec'), namespace)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            namespace['stop_bun_clients']([{'group': 123}])
+        self.assertEqual(output.getvalue().strip(), 'NOTE owned UI native exit: ' + json.dumps(notes))
 
     def test_capture_precedes_tmux_exit_and_stop_precedes_other_teardown(self):
         events, results = self.run_finally()

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import time
+import traceback
 
 
 def process_identity(pid):
@@ -35,10 +36,13 @@ def live_members(group):
         if info and info['group'] == group and info['state'] != 'Z':
             try:
                 info['exe'] = os.path.realpath(os.readlink(f'/proc/{name}/exe'))
-            except FileNotFoundError:
-                # exec/environment files can disappear before the live stat row.
-                # Missing metadata removes signal authority, never exit evidence.
+            except (FileNotFoundError, PermissionError) as error:
+                # An exiting task can lose metadata access before its native stat row.
+                # Inaccessible metadata removes signal authority, never the LIVE observation.
                 info['exe'] = None
+                if isinstance(error, PermissionError):
+                    info['permission_error'] = {'operation': 'readlink exe', 'pid': info['pid'],
+                                                'errno': error.errno, 'filename': error.filename, 'error': repr(error)}
             members.append(info)
     return members
 
@@ -100,19 +104,30 @@ def capture_bun_groups(bun, env):
 
 
 def stop_ui_groups(groups, *, grace=1.0, forced=4.0):
-    """TERM -> bounded grace -> KILL -> bounded exit proof; never hide a surviving child."""
-    errors = []
+    """TERM -> grace -> KILL -> native exit proof; return recorded permission/exit notes, never hide survivors."""
+    errors, notes = [], []
     for captured in groups:
         group = captured['group']
+        denials = {}
+        def denied(operation, pid, error, sig=None):
+            key = (operation, pid, sig, error.get('error'))
+            row = denials.setdefault(key, {'operation': operation, 'pid': pid, 'signal': sig,
+                                          **error, 'observations': 0})
+            row['observations'] += 1
         try:
             if group <= 1 or group == os.getpgrp():
                 raise AssertionError('refusing caller or invalid UI process group')
             witnesses = list(captured['witnesses'])
+            known = {(p['pid'], p['birth']): p for p in witnesses}
 
             def observe():
                 # Only native stat absence/Z proves exit. exe/environ availability
                 # is separately required for signaling, never used as a live filter.
-                return live_members(group)
+                current = live_members(group)
+                for member in current:
+                    if error := member.get('permission_error'):
+                        denied(error['operation'], member['pid'], error)
+                return current
 
             def send(sig, deadline):
                 nonlocal witnesses
@@ -126,7 +141,11 @@ def stop_ui_groups(groups, *, grace=1.0, forced=4.0):
                         raise AssertionError('refusing reused or unwitnessed UI process group')
                     ready = True
                     for now in current:
-                        env = process_environment(now['pid'])
+                        try:
+                            env = process_environment(now['pid'])
+                        except PermissionError as error:
+                            denied('read environ', now['pid'], {'errno': error.errno, 'filename': error.filename, 'error': repr(error)})
+                            env = None
                         if env is not None and b'HOME' in env and env[b'HOME'] != os.fsencode(captured['home']):
                             raise AssertionError('refusing UI group with a foreign HOME')
                         if env is None or b'HOME' not in env or now['exe'] is None:
@@ -137,17 +156,24 @@ def stop_ui_groups(groups, *, grace=1.0, forced=4.0):
                                            for old in witnesses) for now in current):
                             raise AssertionError('refusing reused or unwitnessed UI process group')
                         witnesses = current
+                        known.update(((p['pid'], p['birth']), p) for p in current)
                         try:
                             os.killpg(group, sig)
                         except ProcessLookupError:
                             return False
+                        except PermissionError as error:
+                            denied('killpg', None, {'errno': error.errno, 'filename': error.filename, 'error': repr(error)}, int(sig))
+                            # A denied signal is not replayed. Prove exit within this phase's original budget.
+                            if gone_by(deadline):
+                                return False
+                            raise AssertionError('native UI group exit not proven after denied signal: ' + repr(error)) from error
                         return True
                     # A dying member can temporarily lose exe/environ before Z.
                     # Wait within this phase's existing budget; never signal an
                     # unknown identity or call a vanished link a successful exit.
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise AssertionError('live UI group ownership metadata stayed unavailable')
+                        raise AssertionError('live UI group ownership metadata stayed unavailable: ' + repr(list(denials.values())))
                     time.sleep(min(.02, remaining))
 
             def gone_by(deadline):
@@ -164,7 +190,19 @@ def stop_ui_groups(groups, *, grace=1.0, forced=4.0):
                 send(signal.SIGKILL, deadline)
                 if not gone_by(deadline):
                     raise AssertionError('owned UI process group survived bounded SIGKILL wait')
+            if denials:
+                if observe():
+                    raise AssertionError('permission race did not establish native UI group exit')
+                for old in known.values():
+                    now = process_identity(old['pid'])
+                    if now and now['birth'] == old['birth'] and now['state'] != 'Z':
+                        raise AssertionError('owned UI witness still alive after permission denial: ' + repr(now))
+                notes.append({'group': group, 'outcome': 'native exit proven after permission denial',
+                              'permission_denials': list(denials.values())})
         except BaseException as error:
-            errors.append({'group': group, 'error': repr(error)})
+            errors.append({'group': group, 'error': repr(error), 'errno': getattr(error, 'errno', None),
+                           'filename': getattr(error, 'filename', None), 'permission_denials': list(denials.values()),
+                           'traceback': traceback.format_exc()})
     if errors:
         raise AssertionError('owned UI group teardown failed: ' + repr(errors))
+    return notes

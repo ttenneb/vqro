@@ -3,6 +3,7 @@
 The stuck control drops KILL in the signal adapter; the actual private child stays
 alive and cleanup must FAIL. It is not a claim to reproduce a kernel D-state hang.
 """
+import errno
 import os
 import signal
 import unittest
@@ -159,6 +160,143 @@ class GroupCustody(unittest.TestCase):
         with patch.object(cleanup, 'process_identity', side_effect=PermissionError('owned PID denied')):
             with self.assertRaises(PermissionError):
                 cleanup.capture_ui_groups([self.member['pid']], {'HOME': self.home})
+
+    def test_permission_denied_signal_requires_native_exit_and_records_note(self):
+        for number in (errno.EACCES, errno.EPERM):
+            for denied_signal in (signal.SIGTERM, signal.SIGKILL):
+                with self.subTest(errno=number, signal=denied_signal):
+                    alive = [True]
+                    def signal_group(group, sig):
+                        if sig == denied_signal:
+                            alive[0] = False
+                            raise PermissionError(number, 'signal exit race')
+                    with patch.object(cleanup, 'live_members', side_effect=lambda group: [self.member] if alive[0] else []), \
+                         patch.object(cleanup, 'process_identity', side_effect=lambda pid: self.member if alive[0] else None), \
+                         patch.object(cleanup, 'process_environment', return_value=self.env), \
+                         patch.object(cleanup.os, 'killpg', side_effect=signal_group) as sent:
+                        notes = cleanup.stop_ui_groups([self.captured], grace=0, forced=0)
+                        self.assertFalse(alive[0])
+                        self.assertEqual(notes[0]['outcome'], 'native exit proven after permission denial')
+                        denial = notes[0]['permission_denials'][0]
+                        self.assertEqual((denial['operation'], denial['signal'], denial['errno']),
+                                         ('killpg', int(denied_signal), number))
+                        self.assertEqual([c.args[1] for c in sent.call_args_list],
+                                         [signal.SIGTERM] if denied_signal == signal.SIGTERM else [signal.SIGTERM, signal.SIGKILL])
+
+    def test_denied_signal_does_not_lose_a_known_witness_that_changed_group(self):
+        alive = [True]
+        def signal_group(group, sig):
+            alive[0] = False  # the original group vanished, NOT the owned process
+            raise PermissionError(errno.EPERM, 'group changed during signal')
+        moved = {**self.member, 'group': self.group + 1}
+        with patch.object(cleanup, 'live_members', side_effect=lambda group: [self.member] if alive[0] else []), \
+             patch.object(cleanup, 'process_identity', return_value=moved), \
+             patch.object(cleanup, 'process_environment', return_value=self.env), \
+             patch.object(cleanup.os, 'killpg', side_effect=signal_group) as sent:
+            with self.assertRaisesRegex(AssertionError, 'owned UI witness still alive'):
+                cleanup.stop_ui_groups([self.captured], grace=0, forced=0)
+            self.assertEqual(sent.call_count, 1, 'never chase the moved PID into another group')
+
+    def test_permission_denied_signal_with_live_observation_fails_without_replay(self):
+        for number in (errno.EACCES, errno.EPERM):
+            with self.subTest(errno=number), \
+                 patch.object(cleanup, 'live_members', return_value=[self.member]), \
+                 patch.object(cleanup, 'process_environment', return_value=self.env), \
+                 patch.object(cleanup.os, 'killpg', side_effect=PermissionError(number, 'denied while alive')) as sent:
+                with self.assertRaisesRegex(AssertionError, 'exit not proven after denied signal'):
+                    cleanup.stop_ui_groups([self.captured], grace=0, forced=0)
+                self.assertEqual(sent.call_args_list, [unittest.mock.call(self.group, signal.SIGTERM)])
+
+    def test_owned_metadata_permission_is_live_without_signal_authority_until_native_exit(self):
+        for operation in ('exe', 'environment'):
+            for exits in (False, True):
+                with self.subTest(operation=operation, exits=exits):
+                    alive, clock = [True], [0.0]
+                    def identity(pid):
+                        return dict(self.member) if alive[0] else None
+                    def denied(*args):
+                        if exits: alive[0] = False
+                        raise PermissionError(errno.EACCES, 'metadata exit race')
+                    with patch.object(cleanup.os, 'listdir', return_value=[str(self.member['pid'])]), \
+                         patch.object(cleanup, 'process_identity', side_effect=identity), \
+                         patch.object(cleanup.os, 'readlink', side_effect=denied if operation == 'exe' else None,
+                                      return_value=self.member['exe']), \
+                         patch.object(cleanup, 'process_environment', side_effect=denied if operation == 'environment' else None,
+                                      return_value=self.env), \
+                         patch.object(cleanup.os, 'killpg') as sent, \
+                         patch.object(cleanup.time, 'monotonic', side_effect=lambda: clock[0]), \
+                         patch.object(cleanup.time, 'sleep', side_effect=lambda dt: clock.__setitem__(0, clock[0]+dt)):
+                        if exits:
+                            notes = cleanup.stop_ui_groups([self.captured], grace=.1, forced=.1)
+                            self.assertEqual(notes[0]['permission_denials'][0]['operation'],
+                                             'readlink exe' if operation == 'exe' else 'read environ')
+                            self.assertFalse(alive[0])
+                            self.assertGreater(clock[0], 0)
+                        else:
+                            with self.assertRaisesRegex(AssertionError, 'metadata stayed unavailable.*PermissionError'):
+                                cleanup.stop_ui_groups([self.captured], grace=.1, forced=.1)
+                            self.assertTrue(alive[0], 'unreadable metadata must not become an exit observation')
+                        sent.assert_not_called()
+
+    def test_metadata_can_recover_before_one_authorized_signal(self):
+        alive, reads, clock = [True], [0], [0.0]
+        def environment(pid):
+            reads[0] += 1
+            if reads[0] < 3: raise PermissionError(errno.EACCES, 'temporarily inaccessible')
+            return self.env
+        def signal_group(group, sig):
+            alive[0] = False
+        with patch.object(cleanup, 'live_members', side_effect=lambda group: [self.member] if alive[0] else []), \
+             patch.object(cleanup, 'process_identity', side_effect=lambda pid: self.member if alive[0] else None), \
+             patch.object(cleanup, 'process_environment', side_effect=environment), \
+             patch.object(cleanup.os, 'killpg', side_effect=signal_group) as sent, \
+             patch.object(cleanup.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(cleanup.time, 'sleep', side_effect=lambda dt: clock.__setitem__(0, clock[0]+dt)):
+            notes = cleanup.stop_ui_groups([self.captured], grace=.1, forced=.1)
+            self.assertEqual(reads[0], 3)
+            self.assertEqual(notes[0]['permission_denials'][0]['observations'], 2)
+            self.assertEqual(sent.call_args_list, [unittest.mock.call(self.group, signal.SIGTERM)])
+
+    def test_group_absence_after_denied_signal_does_not_hide_an_unreadable_witness(self):
+        alive = [True]
+        def signal_group(group, sig):
+            alive[0] = False
+            raise PermissionError(errno.EACCES, 'signal denied')
+        with patch.object(cleanup, 'live_members', side_effect=lambda group: [self.member] if alive[0] else []), \
+             patch.object(cleanup, 'process_identity', side_effect=PermissionError(errno.EACCES, 'cannot prove witness exit')), \
+             patch.object(cleanup, 'process_environment', return_value=self.env), \
+             patch.object(cleanup.os, 'killpg', side_effect=signal_group) as sent:
+            with self.assertRaisesRegex(AssertionError, 'cannot prove witness exit'):
+                cleanup.stop_ui_groups([self.captured], grace=0, forced=0)
+            self.assertEqual(sent.call_count, 1)
+
+    def test_permission_at_initial_capture_stays_strict_and_unreadable_stat_is_not_exit(self):
+        with patch.object(cleanup, 'live_members', return_value=[self.member]), \
+             patch.object(cleanup, 'process_environment', side_effect=PermissionError(errno.EACCES, 'capture denied')), \
+             patch.object(cleanup, 'process_identity', return_value=self.member), \
+             patch.object(cleanup.os, 'killpg') as sent:
+            with self.assertRaises(PermissionError):
+                cleanup.capture_ui_groups([self.member['pid']], {'HOME': self.home})
+            sent.assert_not_called()
+        with patch.object(cleanup, 'live_members', side_effect=PermissionError(errno.EACCES, 'stat denied', '/proc/424242/stat')), \
+             patch.object(cleanup.os, 'killpg') as sent:
+            with self.assertRaises(AssertionError) as caught:
+                cleanup.stop_ui_groups([self.captured], grace=0, forced=0)
+            self.assertIn('/proc/424242/stat', str(caught.exception))
+            self.assertIn('traceback', str(caught.exception))
+            sent.assert_not_called()
+
+    def test_stop_ui_records_success_notes_in_the_harness_log(self):
+        obj, _, _ = provider_controls.ProviderCleanup().fixture()
+        obj.ui_running = True
+        obj.ui = lambda *args: str(self.member['pid']) if args[0] == 'list-panes' else ''
+        note = {'group': self.group, 'outcome': 'native exit proven after permission denial'}
+        with patch.object(harness, 'capture_ui_groups', return_value=[self.captured]), \
+             patch.object(harness, 'stop_ui_groups', return_value=[note]):
+            harness.E2E.stop_ui(obj)
+        self.assertIn({'ui_stop_notes': [note]}, obj.log)
+        self.assertIn({'pid': self.member['pid'], 'birth': self.member['birth'], 'state': self.member['state']}, obj.tracked)
+        self.assertFalse(obj.ui_running)
 
     def test_standalone_discovery_does_not_hide_unexpected_io_errors(self):
         with patch.object(cleanup.os, 'listdir', return_value=['20']), \

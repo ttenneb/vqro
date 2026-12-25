@@ -110,7 +110,9 @@ def keys(*k, literal=False):
 
 def stop_bun_clients(groups):
     """Groups were captured before tmux exit; unknown custody/survivors remain failures."""
-    stop_ui_groups(groups)
+    notes = stop_ui_groups(groups)
+    if notes:
+        print('NOTE owned UI native exit: ' + json.dumps(notes), flush=True)
 
 
 core = None
