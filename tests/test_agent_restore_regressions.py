@@ -152,7 +152,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
         self.assertEqual(self.ext.value('view/' + original_view)['resource'], 'r3')
         self.assertFalse(any(v.startswith('restored-') for v in agent_restore_views(self.ext)))
 
-    def test_in_place_rebind_retires_only_new_unplaced_canonical_restore_record(self):
+    def test_in_place_rebind_retains_new_canonical_restart_metadata(self):
         self.ext.resources.pop('r2')
         self.resumed = True
         original = self.ext.invoke
@@ -170,8 +170,9 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
         self.policy.reconcile()
         self.assertEqual(len(self.launches), 1)
         self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r3')
-        self.assertNotIn(PREFIX + 'agents-r3', self.ext.entries,
-                         'do not retain a phantom second restart descriptor for one native launch')
+        self.assertIn(PREFIX + 'agents-r3', self.ext.entries,
+                      'retain the descriptor: unseen new layout keys can already reference this alias')
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r3')['restore_via'], 'agents-r2')
         self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['configuration'], 'selected',
                          'preserve the richer acknowledged launcher metadata before retiring its duplicate')
 

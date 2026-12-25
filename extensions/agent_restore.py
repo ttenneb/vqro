@@ -1534,20 +1534,31 @@ class Restore:
                 and mapping(left.get('native')).get('file') == mapping(right.get('native')).get('file')
                 and not conflicting_account(candidate, record))
 
-    def canonical_metadata(self, view, record, resource):
+    def canonical_metadata(self, view, record, resource, witnesses=None):
         result = copy.deepcopy(record)
         name = 'agents-' + resource
         if name != view:
-            row = self.ext.vqro.call('workspace.get', {'key': PREFIX + name})
+            key = PREFIX + name
+            row = self.ext.vqro.call('workspace.get', {'key': key})
             candidate = mapping(mapping(row).get('value'))
-            if self.same_native_descriptor(candidate, record, resource):
+            compatible = not any(record.get(field) is not None and candidate.get(field) is not None
+                                 and record[field] != candidate[field]
+                                 for field in ('configuration', 'testing_enabled', 'principal', 'provider', 'cwd'))
+            if compatible and self.same_native_descriptor(candidate, record, resource):
+                if witnesses is not None:
+                    witnesses.append({'key': key, 'expect': row['version']})
                 for field in ('configuration', 'testing_enabled'):
-                    if result.get(field) is None and candidate.get(field) is not None:
+                    known = (isinstance(candidate.get(field), str) and bool(candidate[field])) if field == 'configuration' else type(candidate.get(field)) is bool
+                    if result.get(field) is None and known:
                         result[field] = copy.deepcopy(candidate[field])
         return result
 
-    def retire_canonical_phantoms(self, view, record, source):
-        """Retire unused canonical restart metadata, never sessions or protected attempt records."""
+    def retain_canonical_records(self, view, record, source):
+        """Retain alias metadata; observed layout absence cannot authorize deletion.
+
+        restore_via is only a preferred-source hint. A later placed alias keeps
+        every saved launch field and ignores the hint when planning its own view.
+        """
         layouts = {key: row for key, row in self.ext.entries.items() if key.startswith('layout/')}
         placed = {item for row in layouts.values() for item in views_in(row['value'])}
         for resource in {source, record['resource']}:
@@ -1557,17 +1568,24 @@ class Restore:
             key = PREFIX + name
             row = self.ext.vqro.call('workspace.get', {'key': key})
             candidate = mapping(mapping(row).get('value'))
-            if not row or not self.same_native_descriptor(candidate, record, resource):
+            if not row or not self.same_native_descriptor(candidate, record, resource) or candidate.get('restore_via') == view:
                 continue
             fences = [{'key': layout_key, 'expect': value['version']} for layout_key, value in layouts.items()]
+            retained = dict(candidate, restore_via=view)
             try:
-                self.ext.apply([{'op': 'delete', 'key': key, 'expect': row['version']}],
-                               'agent-restore: retire unused canonical restart metadata', preconditions=fences)
+                receipt = self.ext.apply([{'op': 'set', 'key': key, 'value': retained, 'expect': row['version']}],
+                                         'agent-restore: retain canonical restart metadata', preconditions=fences)
             except VqroError as error:
                 if error.kind != 'conflict':
-                    raise
-                continue  # human placement/metadata won; preserve it, never repeat a native effect
-            self.ext.entries.pop(key, None)
+                    self.ext.notify('Canonical preferred-source hint unconfirmed (' + error.kind
+                                    + '); native handoff is unchanged; no native retry.', 'warn')
+                continue  # retention is advisory; never unwind the completed native handoff
+            version = next((change.get('version') for change in mapping(receipt).get('changes', [])
+                            if change.get('key') == key), None)
+            if type(version) is int:
+                self.ext.entries[key] = {'value': retained, 'version': version}
+            else:
+                self.ext.notify('Canonical preferred-source hint acknowledgement unavailable; native handoff is unchanged.', 'warn')
 
     def commit_binding(self, view, record, record_version, claim, result, *, canonical=None):
         canonical = self.canonical_metadata(view, record, result['resource']) if canonical is None else canonical
@@ -2236,13 +2254,32 @@ class Restore:
             rec = copy.deepcopy((row or {}).get('value'))
             if not isinstance(rec, dict) or not rec:
                 continue
-            if view == 'agents-' + str(rec.get('resource')) and view not in placed:
-                if any(other != view and other in placed and
-                       restore_key(mapping(self.ext.value(PREFIX + other))) == restore_key(rec)
-                       for other in agent_restore_views(self.ext)):
+            if view not in placed:
+                preferred = rec.get('restore_via')
+                target = mapping(self.ext.value(PREFIX + str(preferred))) if isinstance(preferred, str) else {}
+                if (isinstance(preferred, str) and preferred in placed and target.get('runtime') == rec.get('runtime')
+                        and mapping(target.get('session')) == mapping(rec.get('session'))
+                        and not conflicting_account(target, rec)):
+                    continue  # retained alias metadata is not an independent launch source
+                if view == 'agents-' + str(rec.get('resource')) and any(
+                        other != view and other in placed and
+                        restore_key(mapping(self.ext.value(PREFIX + other))) == restore_key(rec)
+                        for other in agent_restore_views(self.ext)):
                     continue  # no claim, reservation, alias or native dispatch for an unused canonical phantom
             entered_restore = False
             try:
+                if view in placed and not is_tier1(rec):
+                    witnesses = []
+                    enriched = self.canonical_metadata(view, rec, rec['resource'], witnesses)
+                    if enriched != rec:
+                        receipt = self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'value': enriched,
+                                                  'expect': row['version']}],
+                                                'agent-restore: preserve compatible launcher metadata',
+                                                preconditions=witnesses)
+                        version = next(change['version'] for change in receipt['changes'] if change['key'] == PREFIX + view)
+                        row = {'value': enriched, 'version': version}
+                        self.ext.entries[PREFIX + view] = row
+                        rec = copy.deepcopy(enriched)
                 binding = self.binding_snapshot(view, rec)
                 entered_restore = True
                 if is_tier1(rec):
@@ -2682,7 +2719,7 @@ class Restore:
                     return
                 self.finish_agent_binding(view, rec, claim, original['resource'], plan['epoch'], pause)
                 self.remember_restore(view, original, rec, pause)
-                self.retire_canonical_phantoms(view, rec, original['resource'])
+                self.retain_canonical_records(view, rec, original['resource'])
                 self.cleanup(original)
             except ViewSuperseded:
                 raise

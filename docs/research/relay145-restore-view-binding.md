@@ -31,10 +31,14 @@ control guards were correctly fail-closed, not candidates for bypass.
   removed named workspace. With no layouts remaining, a recovery main layout is created.
 - A laid-out original outranks an unused canonical `agents-<resource>` descriptor, even outside the
   active workspace. An unused canonical duplicate cannot reserve/launch ahead of its exact placed
-  original. After acknowledged handoff, compatible unused canonical restart metadata may retire;
-  richer saved configuration/testing observations are preserved. Placed aliases and protected
-  unknown claims remain. Sessions, native processes and protected attempts are never deleted.
-  Adoption does not recreate an unused canonical descriptor when an exact bound record exists.
+  original. Before eligibility/dispatch, a partial placed original retains only compatible known
+  canonical configuration/testing observations in a transaction fencing both source records. Positive
+  conflicts are not merged. After acknowledged handoff, canonical descriptors are retained with an
+  advisory `restore_via` preferred-source hint, never deleted from observed absence of layout references.
+  An unplaced hint is honored only while its compatible preferred view is placed; a placed alias ignores
+  it. Placed aliases and protected unknown claims remain. Sessions, native processes and protected
+  attempts are never deleted. Adoption does not recreate an unused canonical descriptor when an exact
+  bound record exists.
 - Existing-owner Reopen is extended only for protected, matching, durably proven pre-dispatch
   supersede. It reuses the original paused pane, retains the previous proof inside its one-shot
   intent and durably marks dispatch before invoking native restore. Ambiguous historical markers,
@@ -54,5 +58,16 @@ Reopen suites remain controls. These are deterministic functional/policy tests, 
 or visual qualification. Initial RED logs and expanded immutable-c715 baseline replay inputs are
 retained outside Git with the task evidence. Supplemental proof tests were added after implementation.
 
-Independent protected review, release gates and a fresh real N-session/N-original-view core plus
+Protected review of the first pin `891060deee51552ccd9c2608c4fd3b1e4c3bd1f2` required two changes:
+a partial placed original lost its compatible canonical launch metadata, and a new layout key could race
+canonical descriptor deletion despite observed-key fences. Both independent negatives were copied and
+recorded RED before the follow-up product edits. `tests/test_agent_restore_review.py` retains those
+behavior assertions, adapting only the renamed non-destructive helper/note for the second test, and adds
+positive-field conflict and canonical metadata-CAS controls. The initial deletion optimization is removed;
+the advisory retention hint is neither proof of non-reference nor native authority. Unknown/missing
+hint acknowledgements are reported without undoing the completed native handoff or retrying native.
+Original RED inputs,
+review verdict and prior pin remain preserved.
+
+Independent protected re-review, release gates and a fresh real N-session/N-original-view core plus
 backend reboot regression are still required. No native reboot PASS is asserted here.

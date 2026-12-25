@@ -54,7 +54,8 @@ class InstallExtensionTests(unittest.TestCase):
     def test_agent_restore_runs_installed_code_and_tests_through_unit(self):
         self.assertEqual(installer.test_files(ROOT)['agent-restore'], [
             'tests/test_agent_restore.py', 'tests/test_agent_restore_publication.py',
-            'tests/test_agent_restore_regressions.py', 'tests/test_agent_restore_reopen.py',
+            'tests/test_agent_restore_regressions.py', 'tests/test_agent_restore_review.py',
+            'tests/test_agent_restore_reopen.py',
             'tests/test_agent_restore_handback.py', 'tests/agent_fixture.py'])
         with tempfile.TemporaryDirectory(prefix='vqro-agent-restore-unit-') as temporary:
             home = Path(temporary)
