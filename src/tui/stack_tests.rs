@@ -215,6 +215,44 @@ async fn stack_status_composer_typing_keeps_optional_pinned_siblings() {
     } } }
 }
 
+fn assert_paused_recovery_label(position: usize, top: usize, too_small: bool, label: &str) {
+    for width in [80u16, 40] {
+        let mut app = setup();
+        app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","title":"Helpers",
+            "tabs":[{"id":"a","title":"Agent","size":{"cells":20},"node":{"view":"p"}}]}));
+        let mut items: Vec<Value> = (0..30).map(|index| json!({"id":format!("row-{index}"),"type":"text","text":"History"})).collect();
+        items[position] = json!({"id":"required","type":"text","essential":true,"wrap":true,
+            "text":if too_small { "Required line\n".repeat(80) } else { "Required row".into() }});
+        items.push(json!({"id":"draft","type":"composer","essential":true,"pin":"bottom","autofocus":true,
+            "prefill":"keep","command":"fixture.send","send_button":false}));
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","follow":true,"list_footer":false,"items":items}));
+        paint(&mut app, width, 46);
+        let key = app.leaves[0].clone();
+        let state = app.pstate.get_mut(&key).unwrap();
+        state.manual_scroll = true; state.top = top;
+        let frame = paint(&mut app, width, 46);
+        let body = (0..45).map(|y| line(&frame,y)).collect::<Vec<_>>().join("\n");
+        assert!(body.contains(label), "{body}");
+        assert!(!app.hit.viewports[&key].safe);
+        assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "keep");
+        if !too_small { assert!(!body.contains(panel::PANE_TOO_SMALL), "{body}"); }
+        assert!(app.command_submissions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn paused_recovery_paints_required_context_above() {
+    assert_paused_recovery_label(0, 8, false, "Required context above");
+}
+#[tokio::test]
+async fn paused_recovery_paints_required_context_below() {
+    assert_paused_recovery_label(29, 0, false, "Required context below");
+}
+#[tokio::test]
+async fn paused_recovery_paints_real_too_small() {
+    assert_paused_recovery_label(0, 0, true, panel::PANE_TOO_SMALL);
+}
+
 #[tokio::test]
 async fn offscreen_required_context_reports_direction_without_allowing_or_replaying_input() {
     for width in [80u16, 40] {

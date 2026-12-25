@@ -1699,10 +1699,11 @@ impl App {
         self.invalidate_stack_inputs(key, "Stack reveal changed presentation");
     }
     pub(super) fn pause_panel_input(&mut self, key: &str, buf: &mut Buffer, pal: &Palette) {
+        let notice = self.panel_context_notice(key);
         if let Some(mut hits) = self.hit.panels.remove(key) {
             let value = self.panel_value(key);
             let state = self.pstate.get(key).cloned().unwrap_or_default();
-            panel::pause_input(buf, &mut hits, &value, &state, pal);
+            panel::pause_input(buf, &mut hits, &value, &state, pal, notice);
             self.hit.panels.insert(key.into(), hits);
         }
     }

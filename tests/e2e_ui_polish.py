@@ -70,7 +70,7 @@ class PolishProof(MenuProof):
         node = {'view':view}
         if name in ('above','below','small'):
             node = {'presentation':'stack','id':f'context-{name}-{width}','title':'Context',
-                    'tabs':[{'id':f'slot-{name}-{width}','title':'Synthetic','expanded':True,
+                    'tabs':[{'id':f'slot-{name}-{width}','title':f'Synthetic {name}','expanded':True,
                              'size':{'cells':20},'node':node}]}
         self.set_entries({'layout/main':node,'workspace/active':{'layout':'main'}})
         return view
@@ -121,7 +121,7 @@ class PolishProof(MenuProof):
 
     def context(self, name, width):
         self.scene(name,width)
-        self.frame(f'context-{name}-{width}-ready', 'Draft stays', 'keep')
+        self.frame(f'context-{name}-{width}-ready', f'Synthetic {name}', 'keep')
         if name == 'below':
             self.scroll_until('History 00',True)
         before = len(self.records())

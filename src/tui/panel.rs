@@ -1212,7 +1212,7 @@ pub(super) fn composer_surface_height(item:&Value,composer:Option<&crate::ui_mod
     crate::ui_model::panel::composer_height_for(item,draft)+2
 }
 /// A logically unsafe composer has no editable/submit hit surface; its draft remains client state.
-pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>,state:&State,pal:&Palette) {
+pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>,state:&State,pal:&Palette,notice:&str) {
     let rows=rows(value,state);let mut paused=Vec::new();
     let surfaces=hits.surfaces.clone();let mut canvas=Buffer::borrowed(buf);
     for (rect,index,_) in surfaces {if let Some(row)=rows.get(index).filter(|r|kind(&r.item)=="composer") {
@@ -1221,6 +1221,11 @@ pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>
         let mut item=row.item.clone();item["_tui_tiny"]=Value::Bool(true);
         let mut recovery=Hits::default();
         draw_compact_composer(&mut canvas,rect,&item,index,&mut recovery,pal,state.composers.get(&row.id).map(|c|(c,false)));
+        // Recovery explains the measured refusal without changing any admission surface.
+        if rect.height>1 {
+            canvas.set_stringn(rect.x,rect.y," ".repeat(rect.width as usize),rect.width as usize,Style::new().bg(pal.surface));
+            canvas.set_stringn(rect.x,rect.y,notice,rect.width as usize,pal.style(Some("warn")));
+        }
         hits.zooms.retain(|zoom|!zoom.intersects(rect));
         hits.zooms.extend(recovery.zooms);
         hits.tiny_details.retain(|r|!r.intersects(rect));
@@ -1229,7 +1234,7 @@ pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>
     }}
     hits.rows.retain(|(_,i)|!paused.contains(i));hits.composers.retain(|(_,i,_)|!paused.contains(i));hits.chips.retain(|(_,i,_)|!paused.contains(i));hits.actions.retain(|(_,i,_)|!paused.contains(i));
     for (_,i,complete) in &mut hits.surfaces{if paused.contains(i){*complete=false;}}
-    if let (Some((_,detail)),Some(child),Some(child_hits))=(selected_detail(value,state),state.detail.as_deref(),hits.detail.as_deref_mut()) {pause_input(&mut canvas,child_hits,&Arc::new(detail),child,pal);}
+    if let (Some((_,detail)),Some(child),Some(child_hits))=(selected_detail(value,state),state.detail.as_deref(),hits.detail.as_deref_mut()) {pause_input(&mut canvas,child_hits,&Arc::new(detail),child,pal,notice);}
 }
 
 fn compact_editor_width(width:u16)->u16 {width.saturating_sub(19).max(1)}
