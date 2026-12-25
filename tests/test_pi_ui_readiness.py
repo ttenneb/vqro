@@ -236,6 +236,7 @@ class Socket:
     def settimeout(self, timeout): pass
     def connect(self, path): pass
     def makefile(self, *args, **kwargs): return self.wire
+    def sendall(self, data): self.wire.write(data)
 
 
 class EventBarrier(unittest.TestCase):
