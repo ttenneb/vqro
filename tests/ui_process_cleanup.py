@@ -82,15 +82,18 @@ def capture_bun_groups(bun, env):
         if not name.isdigit():
             continue
         pid = int(name)
-        info = process_identity(pid)
-        if not info or info['state'] == 'Z':
-            continue
         try:
+            info = process_identity(pid)
+            if not info or info['state'] == 'Z':
+                continue
             if os.path.realpath(os.readlink(f'/proc/{pid}/exe')) != executable:
                 continue
-        except FileNotFoundError:
+            values = process_environment(pid)
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            # Global discovery includes other users' processes and exit races.
+            # Without the exact executable AND private markers this PID is not
+            # ours. Known-owned capture/signaling below stays strict.
             continue
-        values = process_environment(pid)
         if values and all(values.get(os.fsencode(key)) == os.fsencode(env[key]) for key in ('HOME', 'VQRO_SOCKET')):
             pids.append(pid)
     return capture_ui_groups(pids, env)

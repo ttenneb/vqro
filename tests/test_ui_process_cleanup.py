@@ -125,6 +125,47 @@ class GroupCustody(unittest.TestCase):
             self.assertGreater(clock[0], 0, 'the control must actually exercise bounded polling')
             self.assertEqual(sent.call_count, 1)
 
+    def test_standalone_discovery_skips_foreign_permission_errors_and_exit_races(self):
+        for failure in ('stat', 'exe', 'environment'):
+            for error in (PermissionError, ProcessLookupError, FileNotFoundError):
+                with self.subTest(failure=failure, error=error):
+                    def identity(pid):
+                        if pid == 20 and failure == 'stat': raise error('foreign or vanished process')
+                        return {**self.member, 'pid': pid}
+                    def executable(path):
+                        if path.split('/')[2] == '20' and failure == 'exe': raise error('foreign or vanished process')
+                        return '/exact/bun'
+                    def environment(pid):
+                        if pid == 20 and failure == 'environment': raise error('foreign or vanished process')
+                        return self.env
+                    with patch.object(cleanup.os, 'listdir', return_value=['20', '10']), \
+                         patch.object(cleanup, 'process_identity', side_effect=identity), \
+                         patch.object(cleanup.os, 'readlink', side_effect=executable), \
+                         patch.object(cleanup, 'process_environment', side_effect=environment), \
+                         patch.object(cleanup, 'capture_ui_groups', return_value=['owned']) as capture, \
+                         patch.object(cleanup.os, 'killpg') as sent:
+                        self.assertEqual(cleanup.capture_bun_groups('/exact/bun',
+                            {'HOME': self.home, 'VQRO_SOCKET': '/private/ui.sock'}), ['owned'])
+                        capture.assert_called_once_with([10], {'HOME': self.home, 'VQRO_SOCKET': '/private/ui.sock'})
+                        sent.assert_not_called()
+
+    def test_known_owned_permission_error_remains_failure_without_signaling(self):
+        with patch.object(cleanup, 'live_members', return_value=[self.member]), \
+             patch.object(cleanup, 'process_environment', side_effect=PermissionError('owned metadata denied')), \
+             patch.object(cleanup.os, 'killpg') as sent:
+            with self.assertRaisesRegex(AssertionError, 'PermissionError'):
+                cleanup.stop_ui_groups([self.captured], grace=0, forced=0)
+            sent.assert_not_called()
+        with patch.object(cleanup, 'process_identity', side_effect=PermissionError('owned PID denied')):
+            with self.assertRaises(PermissionError):
+                cleanup.capture_ui_groups([self.member['pid']], {'HOME': self.home})
+
+    def test_standalone_discovery_does_not_hide_unexpected_io_errors(self):
+        with patch.object(cleanup.os, 'listdir', return_value=['20']), \
+             patch.object(cleanup, 'process_identity', side_effect=OSError('unexpected read failure')):
+            with self.assertRaisesRegex(OSError, 'unexpected read failure'):
+                cleanup.capture_bun_groups('/exact/bun', {'HOME': self.home, 'VQRO_SOCKET': '/private/ui.sock'})
+
     def test_standalone_selection_requires_exact_executable_and_both_markers(self):
         identities = {pid: {**self.member, 'pid': pid} for pid in (10, 11, 12, 13)}
         markers = {10: self.env, 11: {**self.env, b'HOME': b'/foreign'},
