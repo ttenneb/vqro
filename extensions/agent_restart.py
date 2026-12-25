@@ -42,6 +42,9 @@ class AgentRestarts:
                     args_schema={'type':'object','properties':{'resource':{'type':'string'},'context':{'type':'object'}}},
                     examples=[{'args':{'resource':'r2'},'description':'Illustrative: use an observed resource.'}],
                     careful='Requires protected confirmation; earlier input is never replayed. Scripts refuse before reservations.')(self.single)
+        ext.command('agents.restart_paused', 'Restart this paused saved Pi as owner…', execution={'script': True},
+                    description='Fresh human-owner recovery of an exact saved Pi; preserves its conversation, never replays old input.',
+                    careful='One guarded stop/resume; leaves old restore attempts and pending inbox rows untouched.')(self.single_paused)
         ext.command('agents.restart_all', 'Restart eligible agents; permission is checked per target…', execution={'script': True},
                     careful='Selects all reported agents; protected checks may skip targets. Scripts refuse before reservations.')(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
@@ -128,9 +131,22 @@ class AgentRestarts:
             raise VqroError('Choose the agent pane to restart.', 'invalid')
         return self.prepare(dict(args, resource=rid, **({'view': view} if view else {})))
 
-    def choose_pane(self, rid, requested=None):
+    def single_paused(self, args):
+        self.owner()
+        context = args.get('context') or {}
+        view = args.get('view') or context.get('view')
+        if not isinstance(view, str) or not view:
+            raise VqroError('Choose the existing saved Pi view first.', 'invalid')
+        binding = self.ext.vqro.call('workspace.get', {'key': 'view/' + view})
+        current = (binding or {}).get('value') or {}
+        rid = args.get('resource') or context.get('resource') or current.get('resource')
+        if not rid or current.get('resource') != rid:
+            raise VqroError('Selected saved Pi view changed; nothing restarted.', 'stale')
+        return self.prepare(dict(args, resource=rid, view=view, recover_paused=True))
+
+    def choose_pane(self, rid, requested=None, *, allow_paused=False):
         from agent_restore import elsewhere_locations
-        locations = elsewhere_locations(self.ext.entries, rid)
+        locations = elsewhere_locations(self.ext.entries, rid, include_paused=allow_paused)
         placed = list(dict.fromkeys(location['view'] for location in locations
             if (self.ext.value('view/' + location['view']) or {}).get('owner') == 'agents'
             and (self.ext.value('view/' + location['view']) or {}).get('kind') == 'panel'))
@@ -165,6 +181,13 @@ class AgentRestarts:
 
     def prepare(self, args):
         owner, principal = self.requester()
+        recover_paused = args.get('recover_paused', False)
+        if type(recover_paused) is not bool:
+            raise VqroError('recover_paused must be a boolean.', 'invalid')
+        if recover_paused:
+            self.owner()
+            if not args.get('resource') or not args.get('view') or args.get('target_account') is not None:
+                raise VqroError('Owner paused recovery requires one explicit saved view and keeps its account.', 'invalid')
         if principal != owner['value'] and args.get('target_account') is not None:
             raise VqroError('Account changes remain owner-only; launcher restart keeps its exact account.', 'forbidden')
         if args.get('target_account') is not None and not args.get('resource'):
@@ -187,15 +210,18 @@ class AgentRestarts:
             try:
                 self.reserve(rid, row['reservation'])
                 requested = args.get('view') if args.get('resource') else None
-                view, choice = self.choose_pane(rid, requested)
+                view, choice = self.choose_pane(rid, requested, allow_paused=recover_paused)
                 row.update(view=view, pane_choice=choice)
                 record = self.ext.value('doc/agent-restore/views/' + view) or {}
                 if record.get('runtime') != 'pi':
                     raise VqroError('Native restart for this runtime is not supported yet.', 'unsupported')
                 plan = self.ext.invoke('pi.restart.prepare', {'resource': rid, 'view': view, 'allow_older': True, 'allow_legacy':True,
                                                            'reservation': row['reservation'],
+                                                           **({'recover_paused': True} if recover_paused else {}),
                                                            **({'target_account':args['target_account'],'_account_revision':args.get('_account_revision')}
                                                               if args.get('target_account') is not None else {})})
+                if recover_paused and plan.get('paused_restore_recovery') is not True:
+                    raise VqroError('Runtime did not acknowledge paused recovery; nothing stopped.', 'unsupported')
                 row.update(plan, view=view, state='waiting', readiness=plan['state'])
             except Exception as error:
                 row['reason'] = str(error)
@@ -233,7 +259,15 @@ class AgentRestarts:
                  {'type': 'text', 'style': 'warn', 'text': NOTICE},
                  {'type':'text','style':'warn','text':'sends made directly through resource.invoke are not held'},
                  {'type': 'text', 'text': 'Busy agents wait until settled; cancel waiting work in the report. Later restarts may need an explicit inbox move.'}]
+        if recover_paused:
+            items.append({'type': 'text', 'style': 'warn', 'text':
+                'Owner recovery: stop this exact Pi, resume its saved conversation once, then reconnect this view. '
+                'Its old restore attempt remains history. Pending inbox messages are NOT moved or resent.'})
         for row in rows:
+            if row.get('paused_restore_recovery'):
+                session = row.get('session') or {}
+                items.append({'type': 'text', 'text': 'Session: ' + label(str(session.get('id') or 'not reported'), 128)
+                              + ' · file: ' + label(str((session.get('native') or {}).get('file') or 'not reported'), 512)})
             items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ' · ' + row.get('view', 'no pane')
                           + ' · ' + (row.get('path', 'native guarded') + ' · ' + row.get('readiness', 'waiting')
                                      if row['state'] != 'skipped' else 'skipped: ' + row['reason'])})
@@ -466,6 +500,7 @@ class AgentRestarts:
             with self.lock:
                 job = self.jobs[job_id]
                 completed = [row for row in job['agents'] if row.get('resumed') and row.get('inbox_notice')
+                             and not row.get('paused_restore_recovery')
                              and 'pending' in row.get('inbox', {}) and not row.get('inbox_move_attempted')]
                 active = any(row['state'] == 'restarting' for row in job['agents'])
             for row in completed:
@@ -674,6 +709,13 @@ class AgentRestarts:
         return self.after_resume(row, result, binding)
 
     def after_resume(self, row, result, binding):
+        if row.get('paused_restore_recovery') or result.get('paused_restore_recovery'):
+            # Recovery owns no old delivery continuation. Do not even prepare a
+            # destination/move button, and do not rebind again to add a notice.
+            result['paused_restore_recovery'] = True
+            result['inbox'] = binding
+            result['inbox_notice'] = 'Pending inbox messages were not moved or resent during owner paused recovery.'
+            return result
         from agent_restart_inbox import finish, pending
         binding['destination'] = result['agent']
         try:
@@ -778,6 +820,8 @@ class AgentRestarts:
         with self.lock:
             job = self.jobs.get(args.get('job'))
             row = next((row for row in (job or {}).get('agents', []) if row['resource'] == args.get('resource')), None)
+            if row is not None and row.get('paused_restore_recovery'):
+                raise VqroError('Owner paused recovery keeps old inbox and routing held; nothing moved or resent.', 'conflict')
             if row is None or not row.get('inbox') or row.get('inbox_move_attempted'):
                 raise VqroError('No unattempted inbox move remains. Inspect coordination state; never replay.', 'conflict')
             row['inbox_move_attempted'] = True

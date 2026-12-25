@@ -95,6 +95,38 @@ separate from presentation. A lost presentation acknowledgement keeps its fence;
 reads back the protected whole-set proofs, never repeats a pane write, stop, spawn or continuation. Its stale-pane
 status uses the same wording and tracks current old-resource bindings, including after launcher loss.
 
+## Owner recovery of a paused saved Pi
+
+**Restart this paused saved Pi as owner…** (`agents.restart_paused`) is a separate, explicit human-owner
+choice for a saved Pi left held after restore. Place its **existing view** in the intended workspace first;
+then invoke the command with that view focused. It uses the existing protected runtime restart, not old
+Unpause/Reopen authority. Ordinary Restart still refuses a publication-held source, and a launching agent
+cannot request this owner recovery. Account changes are separate; this action keeps the verified account.
+
+The preview pins the current native session/file, host/incarnation, principal, observed model/thinking,
+account/testing/profile and exact saved view/record. Another or unavailable matching managed writer blocks,
+including a different session ID naming the same reported file or an unavailable declared terminal. These
+are managed observations, **not a universal outside-session lease**: quit any outside copy and freeze other
+launch/restart operations first. Unknown inventory is not proof that a writer ended.
+
+Confirmation authorizes one guarded stop, positive old exit, one same-conversation resume and one guarded
+presentation transaction. Only the selected primary hold is released; other explicit alias holds remain.
+The old agent-restore attempt stays historical, including an old epoch or missing binding version. It is
+never rewritten as not_started or promoted to a fresh Unpause receipt. This is a new owner restart, not a
+retry of its old native attempt. Preview/cancel sends no input and stops nothing.
+
+This recovery **does not transfer old ordinary inbox rows OR typed launch-notice routing/messages**.
+Their old reservation/routing remains held; the result says so. Reconnect inbox is not offered for this
+recovery. Native local conversation usability is not a claim that old cooperative gates/roles/routing were
+reopened. A separate current-owner coordination decision is needed for that scope; do not poke a gate or
+resend old messages as a shortcut.
+
+A definite primary binding ACK is retained in the same protected physical journal. If its claim/write ACK
+is missing, the native replacement may be running while reconnection is unconfirmed: inspect/report,
+never repeat Stop, spawn or binding. Host and reservation Finish retain the owner-only purpose and do not
+promote matching readback into a missing ACK. Once its own new conversation is visibly usable, choose a
+**fresh** input and verify its acknowledgement; no earlier input is replayed.
+
 ## If restart is not finished
 
 The original pane keeps **Finish restart** and **Details** instead of telling you to close it. Finish uses only the

@@ -210,6 +210,203 @@ class Restart(unittest.TestCase):
         self.assertEqual(result['state'], 'restarted')
         self.assertEqual(result['notices']['state'], 'active')
 
+    def paused_restore(self):
+        self.record.update(pause_reason='restart', testing_enabled=False)
+        self.ext.entries['view/pane']['value'].update(publication_paused=True, agent_binding=True)
+        self.ext.providers['fake-backend']['synced'] = True
+        # FakeCore.apply is deliberately receipt-free for older unit cases.
+        # This new handoff case models a definite workspace ACK explicitly.
+        apply = self.ext.apply
+        def acknowledged(ops, note='', **kwargs):
+            apply(ops, note, **kwargs)
+            return {'changes': [{'key': op['key'], 'version': self.ext.version(op['key'])}
+                                for op in ops if op['op'] != 'delete']}
+        self.ext.apply = acknowledged
+        key = 'operational/agent-restore/pane'
+        self.operational[key] = {'version': 9, 'value': {'epoch': 'previous-core', 'state': 'resumed',
+                                                      'source': 'original', 'resource': 'old'}}
+        return key
+
+    def test_owner_paused_restore_recovery_uses_existing_physical_restart_without_resetting_old_claim(self):
+        key = self.paused_restore()
+        previous = copy.deepcopy(self.operational[key])
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertTrue(plan['paused_restore_recovery'])
+        self.assertFalse(any(method in ('resource.invoke', 'resource.spawn') for method, _ in self.ext.calls))
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['paused_restore_recovery'])
+        self.assertEqual(result['state'], 'restarted')
+        self.assertTrue(result['bound'])
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+        self.assertFalse(self.ext.value('view/pane')['publication_paused'])
+        self.assertEqual(self.operational[key], previous)
+        self.assertEqual(len([1 for method, _ in self.ext.calls if method == 'fake.launch']), 1)
+        journals = [row['value'] for row in self.operational.values() if row['value'].get('state') == 'attempted']
+        self.assertTrue(any(row.get('paused_restore_recovery') for row in journals))
+
+    def test_paused_recovery_never_attests_old_typed_notice_routing(self):
+        self.paused_restore()
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        with patch.object(self.flow.continuity, 'attest', wraps=self.flow.continuity.attest) as attest:
+            result = self.execute(plan['ticket'])
+        attest.assert_not_called()
+        self.assertTrue(result['bound'])
+        self.assertEqual(result['notices']['state'], 'held')
+        self.assertEqual(result['notices']['transferred'], 0)
+
+    def test_paused_recovery_owner_purpose_is_pinned_in_existing_physical_journal(self):
+        self.paused_restore()
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['resumed'])
+        journals = [row['value'] for row in self.operational.values() if row['value'].get('ticket') == plan['ticket']]
+        self.assertEqual(len(journals), 1)
+        self.assertEqual(journals[0]['purpose'], 'paused_restore_recovery')
+
+    def test_paused_recovery_refuses_unheld_other_session_id_aliased_to_same_native_file(self):
+        self.paused_restore()
+        self.ext.entries['view/pane']['value']['publication_paused'] = False
+        other = copy.deepcopy(self.source)
+        other.update(id='other', host='other-host', available=False)
+        other['data']['agent']['session']['id'] = 'different-native-id'
+        self.ext.resources['other'] = other
+        with self.assertRaises(VqroError):
+            self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_refuses_unavailable_declared_terminal_file_alias(self):
+        self.paused_restore()
+        self.ext.resources['external'] = {'id': 'external', 'kind': 'terminal', 'state': 'unknown', 'available': False}
+        self.ext.entries['doc/agents/terminals/external'] = {'version': 1, 'value': {
+            'runtime': 'pi', 'session': {'id': 'other-id', 'native': {'file': '/fake/history.jsonl'}}}}
+        with self.assertRaises(VqroError):
+            self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_unknown_endpoint_cannot_lose_its_saved_session_identity(self):
+        self.paused_restore()
+        self.ext.resources['external'] = {'id': 'external', 'kind': 'agent', 'state': 'unknown', 'available': False}
+        self.ext.entries['doc/agent-restore/views/external'] = {'version': 1, 'value': {
+            'runtime': 'pi', 'resource': 'external', 'session': copy.deepcopy(self.record['session'])}}
+        with self.assertRaises(VqroError):
+            self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_stays_human_owner_only_even_for_a_launching_principal(self):
+        self.paused_restore()
+        self.ext.caller_record = {'principal': 'launcher', 'actor': 'launcher', 'initiator': 'launcher'}
+        owner = copy.deepcopy(self.ext.entries['doc/principals/owner'])
+        with patch.object(self.flow, 'requester', return_value=(owner, 'launcher')):
+            with self.assertRaises(VqroError):
+                self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_revalidates_token_and_collection_before_any_stop(self):
+        for field in ('restore_token', 'collections_binding'):
+            with self.subTest(field=field):
+                self.setUp()
+                self.paused_restore()
+                plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+                self.ext.entries['view/pane']['value'][field] = 'retargeted'
+                self.ext.entries['view/pane']['version'] += 1
+                with self.assertRaises(VqroError):
+                    self.execute(plan['ticket'])
+                self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_releases_only_selected_primary_and_keeps_other_alias_hold(self):
+        self.paused_restore()
+        self.ext.entries['view/alias'] = {'version': 6, 'value': copy.deepcopy(self.ext.value('view/pane'))}
+        self.ext.entries['doc/agent-restore/views/alias'] = {'version': 7, 'value': copy.deepcopy(self.record)}
+        self.ext.entries['layout/main']['value']['tabs'].append({'node': {'view': 'alias'}})
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['bound'])
+        self.assertFalse(self.ext.value('view/pane')['publication_paused'])
+        self.assertTrue(self.ext.value('view/alias')['publication_paused'])
+        self.assertEqual(self.ext.value('view/alias')['resource'], 'new')
+        self.assertEqual(self.ext.value('doc/agent-restore/views/alias')['resource'], 'new')
+
+    def test_paused_recovery_requires_known_original_testing_intent_before_stop(self):
+        self.paused_restore()
+        self.record.pop('testing_enabled')
+        with self.assertRaises(VqroError):
+            self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_never_replaces_a_contradictory_unobserved_native_exit(self):
+        self.paused_restore()
+        call = self.ext.call
+        def unknown_native_exit(method, args):
+            answer = call(method, args)
+            if method == 'resource.invoke':
+                return {'outcome': 'observed', 'data': {'exit': {'observed': False, 'code': 0, 'signal': False}}}
+            return answer
+        self.ext.call = unknown_native_exit
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['stop_requested'])
+        self.assertFalse(result['resumed'])
+        self.assertFalse(any(method == 'fake.launch' for method, _ in self.ext.calls))
+
+    def test_paused_recovery_owner_change_at_binding_cut_refuses_all_view_writes(self):
+        self.paused_restore()
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        apply = self.ext.apply
+        def owner_changed(ops, note='', **kwargs):
+            if note == 'pi: exact-session restart in all agent panes':
+                self.ext.entries['doc/principals/owner']['version'] += 1
+                self.ext.entries['doc/principals/owner']['value'] = 'new-owner'
+            return apply(ops, note, **kwargs)
+        self.ext.apply = owner_changed
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['resumed'])
+        self.assertFalse(result['bound'])
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+        self.assertTrue(self.ext.value('view/pane')['publication_paused'])
+        self.assertEqual(len([1 for method, _ in self.ext.calls if method == 'fake.launch']), 1)
+
+    def test_paused_recovery_requires_existing_view_placement_before_native_admission(self):
+        self.paused_restore()
+        self.ext.entries['layout/main']['value'] = {'tabs': []}
+        with self.assertRaises(VqroError):
+            self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        self.assertFalse(any(method in ('resource.invoke', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_ordinary_restart_still_refuses_publication_held_source(self):
+        self.paused_restore()
+        with self.assertRaises(VqroError):
+            self.prepare()
+        self.assertFalse(any(method in ('resource.invoke', 'resource.spawn', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_restore_recovery_rejects_other_or_unknown_matching_native_writer_before_stop(self):
+        for available in (True, False):
+            with self.subTest(available=available):
+                self.paused_restore()
+                other = copy.deepcopy(self.source)
+                other.update(id='other', host='other-host', available=available)
+                self.ext.resources['other'] = other
+                with self.assertRaises(VqroError):
+                    self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+                self.assertFalse(any(method in ('resource.invoke', 'resource.spawn', 'fake.launch') for method, _ in self.ext.calls))
+
+    def test_paused_recovery_does_not_call_lost_binding_reply_an_acknowledged_handoff(self):
+        self.paused_restore()
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'recover_paused': True})
+        apply = self.ext.apply
+        def lost_reply(ops, note='', **kwargs):
+            answer = apply(ops, note, **kwargs)
+            if note == 'pi: exact-session restart in all agent panes':
+                raise VqroError('lost presentation ACK', 'unknown')
+            return answer
+        self.ext.apply = lost_reply
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['resumed'])
+        self.assertFalse(result['bound'])
+        self.assertTrue(result['reconnection_unconfirmed'])
+        self.assertEqual(len([1 for method, _ in self.ext.calls if method == 'fake.launch']), 1)
+        with self.assertRaises(VqroError):
+            self.execute(plan['ticket'])
+
     def test_prepare_has_no_native_effects_and_preserves_exact_configuration(self):
         plan = self.prepare()
         self.assertEqual(plan['state'], 'ready')

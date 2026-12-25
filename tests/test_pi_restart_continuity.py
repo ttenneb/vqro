@@ -70,6 +70,74 @@ class PiContinuityPipelineTests(unittest.TestCase):
 
     execute = native_fixture.Restart.execute
 
+    def paused_recovery(self):
+        key = native_fixture.Restart.paused_restore(self)
+        self.operational[key]['value']['resource'] = 'r1'
+        return self.flow.prepare({'resource': 'r1', 'view': 'pane', 'recover_paused': True})
+
+    def test_paused_recovery_delayed_host_finish_keeps_owner_purpose_and_skips_typed_migration(self):
+        plan = self.paused_recovery()
+        self.delayed = True
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'pending')
+        with patch.object(self.coordination.engine.launch_notices, 'migrate_pending',
+                          wraps=self.coordination.engine.launch_notices.migrate_pending) as migrate:
+            finished = self.flow.finish({'host': result['finish_host']})
+        migrate.assert_not_called()
+        self.assertTrue(finished['paused_restore_recovery'])
+        self.assertTrue(finished['binding_acknowledged'])
+        self.assertTrue(finished['bound'])
+        self.assertEqual(finished['notices']['state'], 'held')
+        self.assertEqual(len([1 for name, _ in self.ext.calls if name == 'fake.launch']), 1)
+
+    def test_paused_recovery_host_finish_cannot_lose_owner_purpose_before_typed_attestation(self):
+        plan = self.paused_recovery()
+        self.delayed = True
+        result = self.execute(plan['ticket'])
+        pending_plan = self.flow.pending[result['finish_host']][0]
+        pending_plan.pop('paused_restore_recovery')  # simulate a host-recovery reconstruction omitting the new field
+        with patch.object(self.coordination.engine.launch_notices, 'migrate_pending',
+                          wraps=self.coordination.engine.launch_notices.migrate_pending) as migrate:
+            finished = self.flow.finish({'host': result['finish_host']})
+        migrate.assert_not_called()
+        self.assertFalse(finished['bound'])
+        self.assertEqual(len([1 for name, _ in self.ext.calls if name == 'fake.launch']), 1)
+
+    def test_paused_recovery_reservation_finish_requires_protected_owner_purpose_and_actual_ack(self):
+        plan = self.paused_recovery()
+        result = self.execute(plan['ticket'])
+        self.assertTrue(result['bound'])
+        reservation = result['notices']['reservation']
+        key = self.flow.attempt_key(self.flow.tickets[plan['ticket']]['source']) if plan['ticket'] in self.flow.tickets else next(
+            key for key, row in self.operational.items() if row['value'].get('ticket') == plan['ticket'])
+        journal = copy.deepcopy(self.operational[key])
+        for mutation in ('missing_proof', 'wrong_purpose', 'missing_ack'):
+            with self.subTest(mutation=mutation):
+                self.operational[key] = copy.deepcopy(journal)
+                value = self.operational[key]['value']
+                if mutation == 'missing_proof': value.pop('paused_restore_recovery')
+                if mutation == 'wrong_purpose': value['purpose'] = 'ordinary'
+                if mutation == 'missing_ack':
+                    value.pop('binding_acknowledged')
+                    value.pop('binding_ack_versions')
+                self.flow = PiRestarts(self.pi)  # no launcher RAM; only protected witness/proof remains
+                if mutation != 'missing_ack':
+                    with self.assertRaises(VqroError):
+                        self.flow.finish({'reservation': reservation})
+                else:
+                    finished = self.flow.finish({'reservation': reservation})
+                    self.assertTrue(finished['resumed'])
+                    self.assertFalse(finished['bound'])
+                    self.assertTrue(finished['reconnection_unconfirmed'])
+        self.operational[key] = journal
+        self.flow = PiRestarts(self.pi)
+        finished = self.flow.finish({'reservation': reservation})
+        self.assertTrue(finished['paused_restore_recovery'])
+        self.assertTrue(finished['binding_acknowledged'])
+        self.assertTrue(finished['bound'])
+        self.assertEqual(finished['notices']['state'], 'held')
+        self.assertEqual(len([1 for name, _ in self.ext.calls if name == 'fake.launch']), 1)
+
     def test_cancel_during_owner_authorization_compacts_the_late_positive_intent(self):
         invoke = self.ext.invoke
         owner_callback = copy.deepcopy(self.ext.caller())

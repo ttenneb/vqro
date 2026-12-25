@@ -26,7 +26,8 @@ class Bulk(unittest.TestCase):
         def invoke(name, args):
             self.calls.append((name, copy.deepcopy(args)))
             if name == 'pi.restart.prepare':
-                return {'ticket': args['resource'], 'state': self.states[args['resource']]}
+                return {'ticket': args['resource'], 'state': self.states[args['resource']],
+                        **({'paused_restore_recovery': True} if args.get('recover_paused') else {})}
             if name == 'pi.restart.authorize': return {'state':'authorized','ticket':args['ticket']}
             if name == 'pi.restart.inspect': return {'state': self.states[args['ticket']]}
             if name == 'pi.restart.cancel': return {'state': 'cancelled'}
@@ -452,6 +453,44 @@ class Bulk(unittest.TestCase):
             closer.join(3)
         self.assertTrue(closed.is_set())
         self.assertEqual(self.flow.in_flight, {})
+
+    def test_paused_recovery_preview_forwards_explicit_owner_intent_to_existing_runtime(self):
+        self.ext.entries['view/pane-r1']['value']['publication_paused'] = True
+        self.ext.entries['doc/agent-restore/views/pane-r1']['value']['pause_reason'] = 'restart'
+        plan = self.flow.prepare({'resource': 'r1', 'view': 'pane-r1', 'recover_paused': True})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        prepare = next(args for name, args in self.calls if name == 'pi.restart.prepare')
+        self.assertTrue(prepare['recover_paused'])
+        self.assertTrue(row['paused_restore_recovery'])
+        self.assertFalse(self.executed)
+
+    def test_paused_recovery_never_moves_pending_inbox_even_in_live_owner_callback(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(job=plan['job'], in_callback=True, paused_restore_recovery=True)
+        native = self.ext.call
+        def call(method, args):
+            if method == 'command.invoke':
+                return {'state': 'restarted', 'resumed': True, 'bound': True, 'agent': 'r9', 'host': 'r8',
+                        'paused_restore_recovery': True}
+            return native(method, args)
+        self.ext.call = call
+        with patch('agent_restart_inbox.capture', return_value={'source': 'r1'}), \
+             patch('agent_restart_inbox.pending', return_value=[{'delivery': 'd:pending'}]), \
+             patch('agent_restart_inbox.finish', return_value={'state': 'moved', 'moved': 1}) as finish:
+            result = self.flow.restart_one(row)
+        finish.assert_not_called()
+        self.assertIn('not moved', result['inbox_notice'])
+        self.assertTrue(result['resumed'])
+
+    def test_paused_recovery_cannot_later_move_old_inbox_from_retained_ui_metadata(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(paused_restore_recovery=True, resumed=True, inbox={'source': 'r1', 'destination': 'r9', 'pending': []})
+        with patch('agent_restart_inbox.finish', return_value={'state': 'moved'}) as finish:
+            with self.assertRaises(VqroError):
+                self.flow.move_inbox({'job': plan['job'], 'resource': 'r1'})
+        finish.assert_not_called()
 
     def test_worker_defers_inbox_handover_to_an_explicit_owner_click(self):
         plan = self.flow.prepare({})

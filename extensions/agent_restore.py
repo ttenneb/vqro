@@ -191,10 +191,10 @@ def refusal_matches(refusal, record):
                     and rid != record.get('resource') for rid in ids) and ids == sorted(set(ids)))
 
 
-def elsewhere_locations(entries, resource):
+def elsewhere_locations(entries, resource, *, include_paused=False):
     views = {key[5:] for key, entry in entries.items() if key.startswith('view/')
              and mapping(entry.get('value')).get('resource') == resource
-             and mapping(entry.get('value')).get('publication_paused') is not True}
+             and (include_paused or mapping(entry.get('value')).get('publication_paused') is not True)}
     result = []
     for key, entry in sorted(entries.items()):
         if key.startswith('layout/') and isinstance(entry.get('value'), dict):

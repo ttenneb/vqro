@@ -86,8 +86,62 @@ class PiRestarts:
             raise VqroError('Exact old Pi exit evidence is unavailable; no replacement started.', 'indeterminate')
         return source
 
+    @staticmethod
+    def paused_recovery_proof(view, entries, epoch):
+        from pi_restart_bindings import digest
+        binding, record = entries['view/' + view], entries[PREFIX + view]
+        return {'core_epoch': epoch, 'view': view, 'binding_version': binding['version'],
+                'restore_version': record['version'], 'binding_digest': digest(binding['value']),
+                'restore_digest': digest(record['value'])}
+
+    @staticmethod
+    def valid_paused_recovery(journal, epoch):
+        proof = journal.get('paused_restore_recovery')
+        required = {'core_epoch', 'view', 'binding_version', 'restore_version', 'binding_digest', 'restore_digest'}
+        return (journal.get('purpose') == 'paused_restore_recovery' and isinstance(proof, dict)
+                and set(proof) == required and proof['core_epoch'] == epoch and journal.get('core_epoch') == epoch
+                and isinstance(proof['view'], str) and proof['view'] == journal.get('view')
+                and all(type(proof[name]) is int and proof[name] > 0 and proof[name] == journal.get(name)
+                        for name in ('binding_version', 'restore_version'))
+                and all(isinstance(proof[name], str) and len(proof[name]) == 64
+                        and all(char in '0123456789abcdef' for char in proof[name])
+                        for name in ('binding_digest', 'restore_digest')))
+
+    def recovery_writers(self, record, rows=None):
+        """Managed observations only: unknown matching writers block; this is not an outside lease."""
+        session = record.get('session') or {}
+        native_file = (session.get('native') or {}).get('file')
+        rows = self.ext.resources.values() if rows is None else rows
+        for row in rows:
+            rid = row.get('id')
+            if rid in (record.get('resource'), record.get('host')) or row.get('kind') not in ('agent', 'terminal'):
+                continue
+            native = facts(row)
+            if row.get('state') == 'finished' or native.get('lifecycle') == 'ended':
+                continue
+            candidates = [native.get('session') or {}]
+            if row.get('kind') == 'terminal':
+                declared = self.ext.value('doc/agents/terminals/' + str(rid)) or {}
+                candidates.append(declared.get('session') or {})
+            elif (row.get('available') is not True or not candidates[0].get('id')
+                  or not (candidates[0].get('native') or {}).get('file')):
+                # Lost native facts do not erase a retained matching identity.
+                candidates.extend((entry['value'].get('session') or {}) for key, entry in self.ext.entries.items()
+                                  if key.startswith(PREFIX) and isinstance(entry.get('value'), dict)
+                                  and entry['value'].get('resource') == rid)
+            if any(other.get('id') == session.get('id')
+                   or native_file and (other.get('native') or {}).get('file') == native_file for other in candidates):
+                raise VqroError('Another or unknown managed writer uses this saved session; nothing resumed.', 'conflict')
+
     def prepare(self, args):
         owner, principal = self.requester()
+        recover_paused = args.get('recover_paused', False)
+        if type(recover_paused) is not bool:
+            raise VqroError('recover_paused must be a boolean.', 'invalid')
+        if recover_paused:
+            self.owner()  # a new human intent, never a launcher or a borrowed worker callback
+            if args.get('target_account') is not None:
+                raise VqroError('Paused recovery keeps its exact account; account changes are separate.', 'forbidden')
         if principal != owner['value'] and args.get('target_account') is not None:
             raise VqroError('Account changes remain owner-only; launcher restart keeps its exact account.', 'forbidden')
         self.ext.fresh()
@@ -140,6 +194,13 @@ class PiRestarts:
         fresh_status = any(row.get('name') == 'get_state' for row in native.get('commands') or [] if isinstance(row, dict))
         legacy = (not guarded and not fresh_status and args.get('allow_legacy') is True
                   and isinstance((native.get('caps') or {}).get('agent.stop'),dict))
+        if recover_paused:
+            backend = self.ext.providers.get(record.get('provider')) or {}
+            if (record.get('pause_reason') != 'restart' or type(record.get('testing_enabled')) is not bool
+                    or not provider.get('connected') or not provider.get('synced')
+                    or not backend.get('connected') or not backend.get('synced')):
+                raise VqroError('Fresh saved-restored Pi inventory is required for owner recovery.', 'unavailable')
+            self.recovery_writers(record)
         if not guarded and args.get('allow_older') is True and not fresh_status and not legacy:
             raise VqroError(CAPABILITY_REFUSAL + (' ' + CUSTOM_GUARD_NOTE if custom else ''), 'unsupported')
         external = not guarded and args.get('allow_older') is True and fresh_status and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
@@ -148,7 +209,8 @@ class PiRestarts:
                  and provider.get('host') == source.get('host') and isinstance((provider.get('capabilities') or {}).get('agent.command'), dict)
                  and (guarded or external or legacy)
                  and binding.get('owner') == 'agents' and binding.get('kind') == 'panel'
-                 and binding.get('resource') == source['id'] and binding.get('publication_paused') is not True
+                 and binding.get('resource') == source['id']
+                 and (binding.get('publication_paused') is not True or recover_paused)
                  and record.get('runtime') == 'pi' and record.get('resource') == source['id']
                  and record.get('host') == source.get('host') and same_session
                  and record.get('principal') == native.get('tool_principal')
@@ -167,6 +229,8 @@ class PiRestarts:
         params = self.parameters(effective, model)
         open_pane = view not in {item for key,row in self.ext.entries.items() if key.startswith('layout/')
                                  for item in views_in(row.get('value') or {})}
+        if recover_paused and open_pane:
+            raise VqroError('Place this existing saved view before owner paused recovery; nothing stopped.', 'unsupported')
         with self.lock:
             if source['id'] in self.sources:
                 raise VqroError('Agent is already restarting; cancel or finish its existing restart first.', 'busy')
@@ -184,7 +248,9 @@ class PiRestarts:
                                         'digest':digest(entries[PREFIX+view]['value'])} if open_pane else None),
                                     'record': effective, 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
-                                    'reservation': args.get('reservation') or ticket}
+                                    'reservation': args.get('reservation') or ticket,
+                                    **({'paused_restore_recovery': self.paused_recovery_proof(view, entries, self.ext.epoch)}
+                                       if recover_paused else {})}
         from accounts_manual import prepare as account_prepare
         source_effective = effective
         try:
@@ -203,7 +269,9 @@ class PiRestarts:
         except Exception:
             self.cancel({'ticket': ticket})
             raise
-        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) and not legacy else 'waiting',
+        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane,
+                **({'paused_restore_recovery': True, 'session': copy.deepcopy(session)} if recover_paused else {}),
+                'state': 'ready' if idle(source) and not legacy else 'waiting',
                 'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
                 'current_model': copy.deepcopy(model), 'current_account': (source_effective.get('account') or {}).get('account'),
                 'account_choices': choices if principal == owner['value'] else [], 'account_revision': revision,
@@ -238,6 +306,11 @@ class PiRestarts:
             raise VqroError('Restart belongs to another core epoch; nothing dispatched.', 'conflict')
         if owner != plan['owner']:
             raise VqroError('Workspace owner changed; restart cancelled.', 'conflict')
+        if plan.get('paused_restore_recovery'):
+            expected = self.paused_recovery_proof(plan['view'], plan['entries'], plan['core_epoch'])
+            if (plan['paused_restore_recovery'] != expected or plan.get('requester') != owner['value']):
+                raise VqroError('Exact human paused-recovery intent changed; nothing dispatched.', 'conflict')
+            self.recovery_writers(plan['record'])
         if plan.get('requester_authority'):
             query = ({'intent': plan['continuity_intent']} if plan.get('continuity_intent')
                      else {'source': plan['source']['id']})
@@ -434,7 +507,9 @@ class PiRestarts:
                 or journal.get('bindings') != (guards(plan['bindings']) if 'bindings' in plan else None)
                 or journal.get('unplaced_source', False) != plan.get('unplaced_source', False)
                 or journal.get('canonical_restore', False) != plan.get('canonical_restore', False)
-                or journal.get('canonical_source') != plan.get('canonical_source')):
+                or journal.get('canonical_source') != plan.get('canonical_source')
+                or journal.get('paused_restore_recovery') != plan.get('paused_restore_recovery')
+                or (journal.get('purpose') == 'paused_restore_recovery') != bool(plan.get('paused_restore_recovery'))):
             raise VqroError('Protected presentation attempt does not match; no binding dispatched.', 'conflict')
         # Fence before the claim RPC too: a lost receipt never licenses this
         # caller to continue. The protected CAS serializes host/reservation
@@ -461,7 +536,8 @@ class PiRestarts:
             'account': binding['account'], 'revision': binding['revision'],
             'ref': {name: copy.deepcopy(binding['ref'][name])
                     for name in ('native_provider', 'login_ref', 'secret_ref', 'host') if name in binding['ref']}}
-        value = {'state': 'claimed', 'purpose': 'manual_account' if plan.get('manual_account') else 'ordinary',
+        value = {'state': 'claimed', 'purpose': ('paused_restore_recovery' if plan.get('paused_restore_recovery')
+                                                else 'manual_account' if plan.get('manual_account') else 'ordinary'),
                  'owner': copy.deepcopy(plan['owner']), 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
                  **({'requester':plan['requester'], 'requester_authority':copy.deepcopy(plan['requester_authority'])}
                     if plan.get('requester_authority') else {}),
@@ -471,6 +547,8 @@ class PiRestarts:
                  'open_pane': plan.get('open_pane', False), 'unplaced_source':plan.get('unplaced_source', False),
                  'canonical_restore':plan.get('canonical_restore', False),
                  'canonical_source':copy.deepcopy(plan.get('canonical_source')),
+                 **({'paused_restore_recovery': copy.deepcopy(plan['paused_restore_recovery'])}
+                    if plan.get('paused_restore_recovery') else {}),
                  'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
                  'effective_account': effective_account,
                  'effective_account_observation': copy.deepcopy(plan.get('expected_account_observation')) if plan.get('manual_account')
@@ -538,6 +616,23 @@ class PiRestarts:
             result.pop('finish_reservation', None)
         return result
 
+    def acknowledge_recovery_binding(self, plan, result, receipt):
+        """Retain an ACTUAL workspace ACK, not matching readback, in the existing physical claim."""
+        versions = {row.get('key'): row.get('version') for row in (receipt or {}).get('changes', [])}
+        if any(type(versions.get(op['key'])) is not int or versions[op['key']] <= 0 for op in plan['binding_ops']):
+            raise VqroError('Paused recovery presentation ACK is incomplete; nothing repeated.', 'indeterminate')
+        key, entry = self.physical.read(plan['source'])
+        value = (entry or {}).get('value') or {}
+        if (value.get('state') != 'attempted' or value.get('ticket') != plan['ticket']
+                or value.get('core_epoch') != self.ext.epoch
+                or plan['paused_restore_recovery'].get('core_epoch') != self.ext.epoch
+                or value.get('paused_restore_recovery') != plan['paused_restore_recovery']
+                or value.get('binding_agent') != result['agent'] or not value.get('binding_attempted')):
+            raise VqroError('Paused recovery binding claim changed; nothing repeated.', 'conflict')
+        self.physical.write(key, entry['version'], dict(value, binding_acknowledged=True,
+                            binding_ack_versions=versions), 'pi: retain acknowledged paused-recovery presentation')
+        result['binding_acknowledged'] = True
+
     def binding_readback(self, plan, agent, host, session):
         if 'bindings' in plan:
             if not plan['bindings'] and not plan.get('canonical_restore'):
@@ -564,6 +659,25 @@ class PiRestarts:
         else:
             result['bound'] = result.get('bindings_committed') is True
             result.pop('binding_notice', None)
+
+    def completion_recovery(self, plan, result):
+        # Host and protected-reservation recovery must not forget the owner-only
+        # purpose before typed-notice attestation or presentation is approached.
+        _, entry = self.physical.read(plan['source'])
+        journal = (entry or {}).get('value') or {}
+        proof = journal.get('paused_restore_recovery')
+        recovery = journal.get('purpose') == 'paused_restore_recovery'
+        if recovery or proof is not None or plan.get('paused_restore_recovery') or result.get('paused_restore_recovery'):
+            owner = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
+            if (not self.valid_paused_recovery(journal, self.ext.epoch) or proof != plan.get('paused_restore_recovery')
+                    or journal.get('ticket') != plan['ticket'] or journal.get('owner') != plan['owner']
+                    or journal.get('owner') != owner or journal.get('core_epoch') != self.ext.epoch
+                    or proof.get('core_epoch') != self.ext.epoch or proof.get('view') != plan['view']
+                    or journal.get('requester_authority') or journal.get('requester', (owner or {}).get('value')) != (owner or {}).get('value')):
+                raise VqroError('Protected human paused-recovery purpose changed; nothing reconnected or transferred.', 'conflict')
+            result['paused_restore_recovery'] = True
+            if result.get('binding_acknowledged') and journal.get('binding_acknowledged') is not True:
+                raise VqroError('Protected paused-recovery ACK is unavailable; nothing reconnected.', 'conflict')
 
     def complete(self, plan, source, answer, result):
         partial_setup = answer.get('state') == 'partial' and answer.get('setup_confirmed') is False
@@ -604,6 +718,7 @@ class PiRestarts:
                       model={'id': actual_model['id'], 'provider': (actual_model.get('native') or {}).get('provider'),
                              'thinking': actual_model['effort']},
                       account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
+        self.completion_recovery(plan, result)
         if plan.get('unplaced_source'):
             # The successor is verified even if its configuration CAS later
             # refuses. Offer the ordinary canonical pane, never a hidden view.
@@ -620,7 +735,13 @@ class PiRestarts:
             result['notice'] += ' ' + testing_notice + '.'
         notice_error = None
         try:
-            result['notices'] = self.continuity.attest(plan, resumed)
+            if plan.get('paused_restore_recovery'):
+                # Attestation also migrates typed notice inbox rows. This fresh
+                # owner recovery grants neither old routing nor old deliveries.
+                result['notices'] = {'state': 'held', 'reservation': plan['continuity_reservation'], 'transferred': 0}
+                result['notice'] += ' Old launch-notice routing and inbox rows remain held; nothing transferred.'
+            else:
+                result['notices'] = self.continuity.attest(plan, resumed)
         except Exception as error:
             notice_error = error
             result['notices'] = {'state': 'unconfirmed', 'reservation': plan.get('continuity_reservation'),
@@ -642,6 +763,8 @@ class PiRestarts:
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
         if result.get('binding_attempted') and not result.get('bound'):
+            if plan.get('paused_restore_recovery') and result.get('binding_acknowledged') is not True:
+                raise VqroError('Paused recovery presentation ACK is unconfirmed; binding is not repeated.', 'indeterminate')
             # Readback is not redispatch: a committed write whose reply was
             # lost may already have reconnected the exact saved pane.
             result['bound'] = self.binding_readback(plan, resumed['id'], answer['host'], actual_session)
@@ -653,10 +776,12 @@ class PiRestarts:
             if result.get('binding_attempted') or plan['binding_ops']:
                 self.binding_fence(plan, result, resumed['id'], answer['host'])
                 try:
-                    self.ext.apply(plan['binding_ops'], 'pi: exact-session restart in all agent panes',
-                                   preconditions=plan.get('binding_preconditions', []))
+                    receipt = self.ext.apply(plan['binding_ops'], 'pi: exact-session restart in all agent panes',
+                                             preconditions=plan.get('binding_preconditions', []))
+                    if plan.get('paused_restore_recovery'):
+                        self.acknowledge_recovery_binding(plan, result, receipt)
                 except Exception as error:
-                    if not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
+                    if plan.get('paused_restore_recovery') or not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
                         raise
                     result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
         result.update(state='restarted', bindings_committed=True, bound=False)
@@ -760,7 +885,8 @@ class PiRestarts:
             self.tickets[ticket]['state'] = 'attempted'
         result = {'state': 'failed', 'resource': source['id'], 'view': plan['view'], 'stopped': False,
                   'resumed': False, 'bound': False, 'notice': NOTICE, 'path': plan['path'],
-                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {})}
+                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
+                  **({'paused_restore_recovery': True} if plan.get('paused_restore_recovery') else {})}
         fence = None
         try:
             fence = self.fence(plan)
@@ -853,6 +979,9 @@ class PiRestarts:
                     native_exit = native_exit if isinstance(native_exit, dict) else {}
                     positive_death = (isinstance(native_exit, dict) and native_exit.get('observed') is not False
                                       and (type(native_exit.get('code')) is int or native_exit.get('signal') is True))
+                    if plan.get('paused_restore_recovery') and (native_exit.get('observed') is False
+                            or not clean and not (native_exit.get('observed') is True and positive_death)):
+                        raise VqroError('Exact positive native exit is unconfirmed; no paused-recovery replacement started.', 'indeterminate')
                     human_fixed_stop = (human and result.get('stop_actor') == 'extension:agents'
                                         and stopped.get('outcome') == 'observed' and positive_death)
                     if human and (native_exit.get('observed') is False or not clean and not human_fixed_stop):
@@ -873,6 +1002,8 @@ class PiRestarts:
                 time.sleep(.1)
             from agent_restore import elsewhere_refusal
             inventory = self.ext.vqro.call('resource.list', {}).get('resources', [])
+            if plan.get('paused_restore_recovery'):
+                self.recovery_writers(plan['record'], inventory)
             if elsewhere_refusal(plan['record'], inventory, self.ext.entries):
                 raise VqroError('Another observed native writer uses this session; old Pi stopped but no replacement started.', 'conflict')
             # No custom presenter can create a new pane. Shared launch observation

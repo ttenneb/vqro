@@ -150,6 +150,20 @@ class PiRestartContinuity:
         if saved.get('epoch') != self.ext.epoch:
             raise VqroError('Protected Pi readback expectations belong to another core epoch.', 'conflict')
         journal = ((saved.get('entry') or {}).get('value') or {})
+        paused_recovery = journal.get('purpose') == 'paused_restore_recovery'
+        proof = journal.get('paused_restore_recovery')
+        if paused_recovery or proof is not None:
+            if (not self.flow.valid_paused_recovery(journal, self.ext.epoch)
+                    or journal.get('owner') != owner or authority.get('kind') == 'launching_principal'
+                    or journal.get('requester_authority') or expected_requester != owner['value']
+                    or journal.get('requester', owner['value']) != owner['value']):
+                raise VqroError('Protected owner paused-recovery purpose/proof changed; nothing repeated.', 'conflict')
+            if journal.get('binding_acknowledged') is True:
+                versions = journal.get('binding_ack_versions')
+                keys = [row.get('key') for row in journal.get('binding_proofs', [])]
+                if (not isinstance(versions, dict) or not keys
+                        or any(type(versions.get(key)) is not int or versions[key] <= 0 for key in keys)):
+                    raise VqroError('Protected paused-recovery binding ACK is incomplete; nothing repeated.', 'conflict')
         if authority.get('kind') == 'launching_principal' and (
                 journal.get('requester') != expected_requester or journal.get('requester_authority') != authority
                 or journal.get('owner') != owner):
@@ -194,6 +208,8 @@ class PiRestartContinuity:
                 'unplaced_source':journal.get('unplaced_source', False),
                 'canonical_restore':journal.get('canonical_restore', False),
                 'canonical_source':copy.deepcopy(journal.get('canonical_source')),
+                **({'paused_restore_recovery': copy.deepcopy(journal['paused_restore_recovery'])}
+                   if journal.get('paused_restore_recovery') else {}),
                 'continuity_intent':record['intent'],'continuity_reservation':reservation,
                 'record':copy.deepcopy((restored or {}).get('value') or {}),
                 'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},
@@ -227,6 +243,17 @@ class PiRestartContinuity:
                   'path':journal.get('path','observed prior restart'),
                   'old_exit_evidence':'protected local spawn witness after the original exit gate',
                   'binding_attempted':journal.get('binding_attempted') is True}
+        if plan.get('paused_restore_recovery'):
+            proof = plan['paused_restore_recovery']
+            if (not isinstance(proof, dict) or proof.get('core_epoch') != self.ext.epoch
+                    or proof.get('view') != view or proof.get('binding_version') != journal['binding_version']
+                    or proof.get('restore_version') != journal['restore_version']
+                    or expected_requester != owner['value']):
+                raise VqroError('Protected owner paused-recovery proof is incomplete; nothing repeated.', 'conflict')
+            result.update(paused_restore_recovery=True,
+                          binding_acknowledged=journal.get('binding_acknowledged') is True)
+            if result['binding_acknowledged'] is not True:
+                result['bindings_committed'] = False  # readback is not an acknowledged recovery handoff
         if plan.get('canonical_restore'):
             result['configuration_carried'] = already_bound
         if journal.get('unplaced_source'):

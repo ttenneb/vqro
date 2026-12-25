@@ -151,6 +151,8 @@ def operations(ext, plan, record, presentation, *, canonical_record=None):
     if bindings is None:  # protected pre-upgrade attempts retain their original scope
         bindings = {view: {'view': plan['entries']['view/' + view], 'record': plan['entries'][PREFIX + view]}}
     ops, preconditions = [], []
+    if plan.get('paused_restore_recovery'):
+        preconditions.append({'key': 'doc/principals/owner', 'expect': plan['owner']['version']})
     if plan.get('canonical_restore'):
         preconditions.append(canonical_source_fence(ext, plan))
         if canonical_record is None:

@@ -69,5 +69,42 @@ hint acknowledgements are reported without undoing the completed native handoff 
 Original RED inputs,
 review verdict and prior pin remain preserved.
 
-Independent protected re-review, release gates and a fresh real N-session/N-original-view core plus
-backend reboot regression are still required. No native reboot PASS is asserted here.
+The original range through `3db0c31225a55a239ba840c4c94f89940752f589` subsequently received protected
+re-review, current gates and a separately receipted N3 native qualification, with the explicit two-view-only
+visual acceptance in its retained OFFER. That cold/backend-restarted case did not qualify migration of
+legacy receipts while the old native Pis keep running across a new core epoch.
+
+## Separate owner recovery of legacy rescued Pis
+
+A new core epoch leaves the old rescued Pi receipt stale; a held rescue may also have no acknowledged
+binding version. Installation does not backfill either. Legacy Reopen still lacks pre-dispatch proof.
+The installed-receipt epoch gate can require a full install rather than an extension-only release; ordinary
+auto-restore may then reconsider complete old saved sources. Outside copies must not be assumed excluded.
+
+The bounded new path extends **existing** `agents.restart` → `pi.restart`, not the reboot restore authority.
+`agents.restart_paused` requires a fresh human-owner intent, an already placed exact saved Pi view and known
+profile/account/model/testing/session/file/host/principal. It carries its purpose and exact entry proof in
+the existing protected physical journal. Ordinary held restart and launching-principal authority do not
+widen. Managed unknown writers, file aliases (including declared terminals) and retained unknown session
+identities refuse before Stop/resume; no outside-session lease is claimed.
+
+Positive old native exit precedes exactly one saved-session resume. Only a definite acknowledged primary
+binding releases that chosen hold; other held aliases remain held. The current owner version participates
+in the same presentation CAS. Host and protected-reservation Finish recheck owner purpose before typed
+attestation and never turn matching readback into a missing ACK. Old agent-restore claims remain history;
+Unpause/Reopen guards and native once-only fences are unchanged.
+
+Both ordinary `after_resume` inbox continuation AND typed notice `continuity.attest` migration are suppressed
+for this recovery. Old routing/reservations/messages remain held, and retained recovery UI cannot later
+move them. Local conversation usability does **not** claim that old cooperative routing is restored.
+Existing owner current-resource scope resume/grants can permit a fresh cooperative send, but old names,
+membership, routes and exact grants need explicit current configuration; old typed lineage has no existing
+future-only activation independent of its pending-notice migration. That limit belongs in the human choice.
+
+Tests use fake native/core facts, including actual coordination handlers for host/reservation recovery.
+RED evidence retained outside Git covers held admission, inbox/typed migration, host-purpose omission,
+unavailable/file-alias/declared-terminal writers, unknown retained identities, missing ACK, positive-exit
+contradiction, owner CAS and placed-view admission. Supplemental controls cover token/collection/launcher
+refusals and preservation of other held aliases. The first package iteration's manifest error/timeout is
+retained rather than promoted to PASS. New source still needs protected review, current gates and the
+separately authorized ONE warm-core legacy N3 actual Pi case; no new native PASS is asserted here.
