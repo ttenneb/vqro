@@ -158,6 +158,16 @@ mod tests {
         same_charge("p", "i", None, &facts("empty"));
     }
     #[test]
+    fn measured_sizes_match_legacy_numeric_extrema_and_populated_host_facts() {
+        let mut f = facts("numeric-host");
+        f.data = json!({"integers":[i64::MIN,i64::MAX,u64::MAX],"floats":[-0.0,1.0e-200,1.0e200]});
+        f.status = json!({"nested":[{"minimum":i64::MIN,"maximum":u64::MAX,"negative_zero":-0.0}]});
+        f.machine = crate::machine::Machine {id:Some("a".repeat(64)),os_family:"posix".into(),name:Some("fixture 雪".into()),source:Some("fixture".into())};
+        f.files_shared = crate::shared_files::SharedFiles {state:"yes".into(),epoch:"epoch".into(),connection:"connection".into(),root:Some("/fixture/shared/雪".into()),source:Some("fixture".into())};
+        assert!(f.machine.valid() && f.files_shared.valid());
+        for host in [None, Some("host\\\"雪")] { same_charge("provider", "instance", host, &f); }
+    }
+    #[test]
     fn measured_whole_fact_boundaries_match_legacy_without_relaxing_limit() {
         for size in [MAX_FACT_BYTES-1, MAX_FACT_BYTES, MAX_FACT_BYTES+1] {
             let mut f = facts("boundary"); f.status = json!("");

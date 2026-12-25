@@ -1047,6 +1047,53 @@ pub fn add_adapter(core: &Shared, handle: AdapterHandle, events: mpsc::Unbounded
         }
     }
     #[tokio::test]
+    async fn snapshot_replacement_at_retained_limit_reuses_an_existing_pending_charge(){
+        let root=tempfile::tempdir().unwrap();let mut c=Core::new(Store::in_memory(),Some(root.path().into()),root.path().join("unused"),false).unwrap();
+        let(tx,_rx)=mpsc::unbounded_channel();c.install_adapter(AdapterHandle{name:"batch".into(),session:None,context:None,capabilities:json!({}),cmds:tx},true).unwrap();
+        c.on_adapter_event("batch",AdapterEvent::Registered(crate::provider::ProviderInfo{connection:1,instance:"A".into(),role:"backend".into(),software:json!({"name":"fixture","version":"1"})}));
+        let fact=|reference:&str,incarnation:&str,status:String|->ResourceFacts{serde_json::from_value(json!({"backend_ref":reference,"incarnation":incarnation,"kind":"terminal","state":"live","status":status})).unwrap()};
+        // Independent legacy merged-object accounting constructs a genuinely full published inventory.
+        let legacy=|facts:&ResourceFacts|{
+            let mut value=serde_json::to_value(facts).unwrap();
+            value["id"]=json!("r18446744073709551615");value["provider"]=json!("batch");value["adapter"]=json!("batch");
+            value["instance"]=json!("A");value["provider_generation"]=json!(u64::MAX);value["available"]=json!(false);value["stale"]=json!(false);value["host"]=json!(null);
+            crate::resource_admission::encoded_bytes(&value)
+        };
+        let old=fact("replace","old","old".into());let replacement=fact("replace","new","new".into());let pending=fact("pending","new","pending".into());
+        let target=crate::resource_admission::MAX_RESOURCE_BYTES-legacy(&replacement)-legacy(&pending);
+        let mut published=vec![old.clone()];let mut published_bytes=legacy(&old);
+        let mut tail=fact("tail","steady",String::new());let tail_base=legacy(&tail);
+        loop {
+            let next=fact(&format!("held-{}",published.len()),"steady","x".repeat(120*1024));let bytes=legacy(&next);
+            if published_bytes+bytes+tail_base>target{break;}
+            published_bytes+=bytes;published.push(next);
+        }
+        tail.status=json!("x".repeat(target-published_bytes-tail_base));
+        assert!(tail.valid());assert!(crate::resource_admission::encoded_bytes(&tail)<=crate::resource_admission::MAX_FACT_BYTES);
+        published_bytes+=legacy(&tail);published.push(tail);assert_eq!(published_bytes,target);
+        c.on_adapter_event("batch",AdapterEvent::Snapshot(published.clone()));
+        assert_eq!(c.resources.len(),published.len());assert!(c.provider_persistence_error("batch").is_none());
+        let old_id=c.identities.lookup(&provider::identity("batch","A",&old)).unwrap().to_string();
+        // A real failed identity write retains this row, without publishing it.
+        c.identities.set_writer(Arc::new(|_,_|Err(std::io::Error::other("injected pending write").into())));
+        assert_eq!(c.upsert_resource("batch",pending.clone()).unwrap_err().kind(),"io");
+        assert_eq!(c.pending_facts["batch"]["pending"].1,pending);
+        assert_eq!(c.resources.len(),published.len());
+        c.identities.set_writer(Arc::new(crate::store::write_atomic));
+        // Staging must retain the old incarnation charge, add its replacement, and
+        // subtract/reuse (not duplicate) the existing pending row: exactly32MiB.
+        assert_eq!(published_bytes+legacy(&replacement)+legacy(&pending),crate::resource_admission::MAX_RESOURCE_BYTES);
+        let old_count=published.len();published[0]=replacement.clone();published.push(pending.clone());
+        let before=c.identities.writes();c.on_adapter_event("batch",AdapterEvent::Snapshot(published));
+        assert_eq!(c.identities.writes()-before,1,"one durable batch write at the retained boundary");
+        assert!(c.provider_persistence_error("batch").is_none());assert!(c.pending_facts.values().all(|rows|rows.is_empty()));
+        assert_eq!(c.resources.len(),old_count+1);assert!(!c.resources.contains_key(&old_id));assert!(!c.identities.active(&old_id));
+        let new_id=c.identities.lookup(&provider::identity("batch","A",&replacement)).unwrap();assert_ne!(new_id,old_id);
+        assert!(c.identities.lookup(&provider::identity("batch","A",&pending)).is_some());
+        assert!(c.resources.values().all(|resource|resource.available));
+        assert_eq!(c.resources.values().map(|resource|legacy(&resource.facts)).sum::<usize>(),crate::resource_admission::MAX_RESOURCE_BYTES-legacy(&old));
+    }
+    #[tokio::test]
     async fn inventory_is_one_durable_write_with_a_bounded_core_lock_hold(){
         let root=tempfile::tempdir().unwrap();let core=Arc::new(Mutex::new(Core::new(Store::in_memory(),Some(root.path().into()),root.path().join("unused"),false).unwrap()));
         let(tx,_rx)=mpsc::unbounded_channel();let mut c=core.lock().unwrap();
