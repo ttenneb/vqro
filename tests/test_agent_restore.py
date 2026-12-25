@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(os.environ.get(
     'VQRO_TEST_EXTENSIONS_DIR', pathlib.Path(__file__).resolve().parents[1] / 'extensions'))))
 from agent_restore import PREFIX, Restore, agent_restore_views, record_launch
-from vqro_ext import VqroError
+from vqro_ext import VqroError, views_in
 
 
 def panel_items(content):
@@ -797,9 +797,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)  # already in flight; never replayed
         self.assertEqual(self.attempts.get('agents-r2')['state'], 'superseded')
         self.assert_human_binding_preserved(core)
-        tabs = [args for name, args in self.invokes if name == 'tabs.show']
-        self.assertEqual(len(tabs), 1)
-        rescued = tabs[0]['view']
+        # Rescue declaration and visible placement now commit together, not a
+        # separate tabs.show that can lose a CAS and leave a hidden runtime.
+        rescues = [view for view in agent_restore_views(self.ext) if view.startswith('restored-')]
+        self.assertEqual(len(rescues), 1)
+        rescued = rescues[0]
+        self.assertIn(rescued, views_in(self.ext.value('layout/main')))
         self.assertNotEqual(rescued, 'agents-r2')
         self.assertEqual(self.ext.value('view/' + rescued)['resource'], 'r3')
         self.assertEqual(self.ext.value(PREFIX + rescued)['resource'], 'r3')

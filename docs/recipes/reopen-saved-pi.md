@@ -1,9 +1,11 @@
-# Reopen a closed saved Pi session
+# Reopen a saved Pi session
 
 Candidate: private real-Pi/UI qualification must pass before installation or human use.
 
-This owner action is for a **missing pane** with a retained Pi restore record. It is not Restart of a live
-agent, arbitrary-file import, account-cutover recovery, or a promise to recover the original tab position.
+This owner action is for a **missing pane** with a retained Pi restore record, or an **existing paused
+pane with durable proof that its superseded restore never reached native dispatch**. A state named
+“superseded” alone is not that proof. It is not Restart of a live agent, arbitrary-file import,
+account-cutover recovery, or a promise to recover a closed pane's original tab position.
 
 1. Quit every other Pi using that same saved file, at idle, and wait for its own shell prompt. Do not start
    another copy during recovery. Verify the outside Pi used this file, not a different fork/session.
@@ -12,8 +14,8 @@ agent, arbitrary-file import, account-cutover recovery, or a promise to recover 
    (the profile, session ID and file are also in **Details**). These are saved observations, not current-file
    claims; missing fields say **not observed**, and old records may be stale. **Cancel** is selected
    initially. Only when ready, choose **Reopen in vqro**.
-4. A **new tab** opens while the managed restore finishes. Wait for the resumed/paused confirmation and
-   choose **Unpause**. Verify the latest saved history before entering new work. Input stays paused until
+4. A **new tab** opens for a missing pane. A proven pre-launch superseded pane is reused in place,
+   without adding a tab or closing anything. Wait for the resumed/paused confirmation and choose **Unpause**. Verify the latest saved history before entering new work. Input stays paused until
    Unpause accepts; a default-denied card can hide history until then.
 
 The saved configuration, account observation and original per-agent testing selection are retained, rather
@@ -34,8 +36,10 @@ history. The file's current branch/recent bounded history is loaded; divergent c
 ## Refusals and uncertain outcomes
 
 - Only the human workspace owner can select, confirm or cancel. A confirmation is bound to that owner,
-  core epoch, owner revision, exact record/version, selected runtime definition and destination layout
-  version. Changing or replacing the pane/layout wins.
+  core epoch, owner revision, exact record/version and selected runtime definition. A new tab also fences
+  its destination layout version; an existing pane fences its semantic binding, including publication hold,
+  restore token and collection binding. A real retarget or owner/binding change wins; derived card text alone
+  is not a new native launch authority.
 - Current backend inventory and environment capability are required. Any published managed holder of the
   session ID/file or original endpoint/host refuses, including unavailable or retained ended holders.
   Undeclared/pending bridges, path aliases and unmanaged normal Pis may not be visible. **This is not an
@@ -47,8 +51,13 @@ history. The file's current branch/recent bounded history is loaded; divergent c
   a later same-name runtime/bridge/profile definition cannot silently replace the confirmed parameters.
 - Reopen is admitted at most once per original restore-record version. Protected claim ACK, view CAS and
   normal restore admission precede native effects. View and tab are placed atomically before dispatch so
-  the normal stale-panel pruner cannot remove a transient unplaced pane. Existing attempts are never reset, including old-epoch
-  or unknown ones. An uncertain reply, changed version or restarted extension does not authorize replay.
+  the normal stale-panel pruner cannot remove a transient unplaced pane. An existing paused pane is admitted
+  only with an acknowledged protected `not_started` dispatch phase, matching epoch/source, exact saved
+  record/version/fingerprint and binding identity, and no native resource, pending/uncertain attempt or
+  consumed retry intent. Its prior proof is retained inside the new protected one-shot intent, never cleared.
+  The dispatch phase is durably advanced before invoking native restore. Legacy minimal superseded markers,
+  post-dispatch, old-epoch and unknown attempts remain refused. An uncertain reply, changed record or
+  restarted extension does not authorize replay.
   Only acknowledged intent data crosses to a fresh managed worker; no owner invocation context is copied.
   The normal restore actor records the pause where granted. Without that revocable grant, a positively
   confirmed native restore remains default-denied and the existing owner Unpause path is still required.
@@ -59,5 +68,6 @@ history. The file's current branch/recent bounded history is loaded; divergent c
 - Earlier input is not replayed. This action does not invoke account recovery, fabricate a cutover claim,
   borrow an owner callback, create a fixed `--session` runtime or send a model prompt.
 
-See `tests/test_agent_restore_reopen.py` for owner, Cancel-default, version/binding races, managed writer,
-configuration/testing preservation, Unpause and unknown-ACK/restart fences.
+See `tests/test_agent_restore_reopen.py` and `tests/test_agent_restore_regressions.py` for owner,
+Cancel-default, version/binding races, managed writer, configuration/testing preservation, Unpause,
+pre-dispatch proof retention and unknown-ACK/restart fences.
