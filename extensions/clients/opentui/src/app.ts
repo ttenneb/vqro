@@ -2362,6 +2362,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
         offset += w + 1;
       });
       r.item = { ...r.item, text: " ".repeat(lead) + columnText(r.item.columns, widths, aligns), _cell_actions: actions, _cell_styles:styles,
+        ...(typeof r.item.description === "string" ? { _description_x: table.noteX(spec, widths, start) } : {}),
         _column_extent: lead + widths.reduce((n, w) => n + w, 0) + Math.max(0, widths.filter(w => w > 0).length - 1) };
     }
     if (spec.some((c: Json) => typeof c?.label === "string") && y < bottom) {
@@ -2585,6 +2586,15 @@ const rowHeight = (row: m.Row, w: number, c?: m.Composer, icon:(v:Json)=>string=
 const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 
 /** Shared dialog context: clip only at the height budget, with an explicit final marker. */
+/** A row's `description` line, dim. In a table it starts under the first fill column with "↳ ", so it reads as that
+ *  row's note rather than stray text between rows (relay-146; same rule as the Rust client); elsewhere at `x`. */
+function drawDescription(buf: OptimizedBuffer, r: { x: number; w: number }, it: Json, y: number, x: number, p: Palette) {
+  const at = Number.isInteger(it._description_x) ? r.x + it._description_x : null;
+  const under = at !== null && r.x + r.w - at >= 12;
+  const left = under ? at! : x, shown = (under ? "↳ " : "") + clean(it.description);
+  if (r.x + r.w - left > 0) text(buf, left, y, fit(shown, r.x + r.w - left), p.color("dim"));
+}
+
 function dialogHeading(title:string,description:string|undefined,w:number,budget:number) {
   const titles=wrapText(clean(title),Math.max(1,w)).filter(Boolean);
   let lines=[...titles,...(description?wrapText(clean(description),Math.max(1,w)).filter(Boolean):[])];
@@ -2823,7 +2833,7 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     hit(r.x,r.w);
     return Math.min(r.h,Math.max(1,(layout.at(-1)?.y??0)+1-skipLines));
   }
-  if(skipLines>0&&k==="text"&&typeof it.description==="string") {text(buf,r.x+indent+2,r.y,fit(clean(it.description),Math.max(0,r.w-indent-2)),p.color("dim"));hit(r.x,r.w);return 1;}
+  if(skipLines>0&&k==="text"&&typeof it.description==="string") {drawDescription(buf,r,it,r.y,r.x+indent+2,p);hit(r.x,r.w);return 1;}
   let [fg, attr] = labelStyle(p, it, it.disabled ? "dim" : k === "text" ? "muted" : null);
   let bg: RGBA | undefined;
   if (selected) {
@@ -2933,7 +2943,7 @@ function drawRowContent(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     text(buf, at, r.y, t, p.color("badge_text"), b.style && b.style !== "dim" ? p.color(b.style) : p.color("badge"));
   }
   if (typeof it.description === "string" && it.description && r.h > 1) {
-    text(buf, r.x + indent + 2, r.y + 1, fit(clean(it.description), r.w - indent - 2), p.color("dim"));
+    drawDescription(buf, r, it, r.y + 1, r.x + indent + 2, p);
     return 2;
   }
   return 1;

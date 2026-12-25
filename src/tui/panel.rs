@@ -889,7 +889,9 @@ fn facet_line(buf: &mut Buffer, area: Rect, v: &Value, st: &State, pal: &Palette
 }
 
 /// Where columns start and how wide they are, for one pane (feature `columns`).
-struct ColumnLayout { start: u16, widths: Vec<usize>, aligns: Vec<bool>, header: Option<String>, actions: Option<(u16, u16)> }
+/// `note`: where a row's `description` starts (cells from the row's left), under the first shown `"fill"` column
+/// (else the widest), so a table row's note reads as that row's, not as a stray line between rows.
+struct ColumnLayout { start: u16, widths: Vec<usize>, aligns: Vec<bool>, header: Option<String>, actions: Option<(u16, u16)>, note: usize }
 
 fn inline_actions(item: &Value) -> impl Iterator<Item = (usize, &str)> {
     item["actions"].as_array().into_iter().flatten().enumerate().filter_map(|(i, a)|
@@ -971,7 +973,10 @@ fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> Co
     let aligns = spec.iter().map(|c| c["align"] == "right").collect::<Vec<_>>();
     let labelled = spec.iter().any(|c| c["label"].is_string());
     let header = labelled.then(|| join_cells(spec.iter().map(|c| cell_text(&c["label"])).collect(), &widths, &aligns));
-    ColumnLayout { start, widths, aligns, header, actions }
+    let fill = spec.iter().zip(&widths).position(|(c, &w)| c["width"] == "fill" && w > 0)
+        .or_else(|| widths.iter().enumerate().max_by_key(|(i, w)| (**w, std::cmp::Reverse(*i))).map(|(i, _)| i)).unwrap_or(0);
+    let note = start as usize + widths[..fill.min(widths.len())].iter().map(|&w| if w > 0 { w + 1 } else { 0 }).sum::<usize>();
+    ColumnLayout { start, widths, aligns, header, actions, note }
 }
 
 /// A group's `child_table` lays out only its immediate children. Descendants and
@@ -1061,6 +1066,8 @@ impl ColumnLayout {
         let mut out = r.clone();
         out.body_bound = false;
         out.item["text"] = Value::String(format!("{}{line}", " ".repeat(lead)));
+        // Client-internal: a table row's note (`description`) is drawn under its first fill column (relay-146).
+        if r.item["description"].is_string() { out.item["_description_x"] = Value::from(self.note); }
         // Client-internal padded column extent: after_text suffixes align even when the last cell is short.
         out.item["_column_extent"] = Value::from(lead + self.widths.iter().sum::<usize>()
             + self.widths.iter().filter(|&&w| w > 0).count().saturating_sub(1));
@@ -1473,6 +1480,18 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A row's `description` line, dim. In a table it starts under the first fill column with `↳ `, so it reads as that
+/// row's note rather than stray text between rows (relay-146); elsewhere it starts at `x`.
+fn draw_description(buf: &mut Buffer, row: Rect, item: &Value, y: u16, x: u16, pal: &Palette) {
+    let Some(text) = item["description"].as_str() else { return };
+    // Too little room under the column (a very narrow pane): keep the note readable from the row's own start.
+    let under = item["_description_x"].as_u64().map(|at| row.x.saturating_add(at.min(u16::MAX as u64) as u16))
+        .filter(|&at| row.right().saturating_sub(at) >= 12);
+    let (x, text) = match under { Some(at) => (at, format!("↳ {text}")), None => (x, text.to_string()) };
+    let room = row.right().saturating_sub(x) as usize;
+    if room > 0 { buf.set_string(x, y, truncate(&text, room), pal.style(Some("dim"))); }
+}
+
 fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     if kind(&r.item) == "composer" {
         if r.item["_tui_compact"]==true{return draw_compact_composer(buf,row,&r.item,i,hits,pal,comp);}
@@ -1496,7 +1515,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
     let text = item["text"].as_str().unwrap_or("");
     let indent = (r.depth * 2) as u16;
     if skip>0 && !matches!(kind(item),"text"|"chips") {
-        if let Some(description)=item["description"].as_str(){buf.set_string(row.x,y,truncate(description,w),pal.style(Some("dim")));hits.rows.push((row,i));}return;
+        if item["description"].is_string(){draw_description(buf,row,item,y,row.x,pal);hits.rows.push((row,i));}return;
     }
     match kind(item) {
         "chips" => {
@@ -1726,11 +1745,8 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 buf.set_string(bx, y, t, s);
                 if spinner { hits.record_spinner(buf, row, bx.saturating_add(1), y); }
             }
-            if let Some(d) = item["description"].as_str() {
-                if y + 1 < row.bottom() {
-                    let dx = row.x + indent + 4;
-                    buf.set_string(dx, y + 1, truncate(d, w.saturating_sub(dx as usize - row.x as usize)), pal.style(Some("dim")));
-                }
+            if item["description"].is_string() && y + 1 < row.bottom() {
+                draw_description(buf, row, item, y + 1, row.x + indent + 4, pal);
             }
             hits.rows.push((row, i));
         }
@@ -2292,7 +2308,10 @@ mod tests {
             // relay-146: a multi-line cell (a bash command) stays on its own row as `pwd⏎…`, never a stray line.
             assert_eq!(find("pwd⏎").1,find("bash").1,"{lines:?}");
             assert!(lines.iter().all(|l|!l.trim_start().starts_with("echo")),"no stray continuation row: {lines:?}");
-            assert_eq!(find("Next ›").1,find("pwd").1+1,"pager directly follows the last tool row: {lines:?}");
+            // A table row's description is its note under the Target column, then the pager.
+            assert_eq!(find("↳ exit 2").1,find("pwd").1+1,"{lines:?}");
+            assert_eq!(find("↳ exit 2").0,find("Target").0,"note starts under the fill column: {lines:?}");
+            assert_eq!(find("‹ Prev").1,find("pwd").1+2,"pager directly follows the last tool row and its note: {lines:?}");
             assert!(!hits.column_actions.is_empty());
             println!("TABLE_WIDTH={width}\n{}\nTABLE_END",lines.join("\n"));
         }

@@ -251,7 +251,10 @@ test("shared child table fixture has Rust cell positions, palette roles and grou
     const cmd=writes.find(v=>v.s.includes("pwd⏎"))!;
     expect(cmd.y).toBe(writes.find(v=>v.s.includes("bash"))!.y);
     expect(writes.some(v=>v.s.trimStart().startsWith("echo"))).toBe(false);
-    expect(writes.find(v=>v.s.includes("Next ›"))!.y).toBe(cmd.y+1);
+    const note=writes.find(v=>v.s.startsWith("↳ exit 2"))!;
+    expect(note.y).toBe(cmd.y+1);
+    expect(note.x).toBe(head.x+head.s.indexOf("Target"));
+    expect(writes.find(v=>v.s.includes("‹ Prev"))!.y).toBe(cmd.y+2);
     const st=a.state("p");st.sel=4;
     const hit=a.hits.find(h=>h.rect.y===head.y&&h.rect.x===head.x+head.s.indexOf("Tool"))!;
     expect(hit).toBeDefined();hit.act({button:0} as any);writes.length=0;

@@ -2741,7 +2741,10 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   `"fill"` columns share the rest; one-cell gaps; long cells are truncated with `…`; badges still go at the right
   edge. A cell is always drawn on one line: a line break shows as `⏎` (`\r\n` once, trailing breaks dropped) and
   any other control character as a space, before sizing and truncation; the full value stays in the row's data,
-  so put it in `detail` or a copy action when the whole text matters (a multi-line command). **Columns degrade by width:** while a column with `min_width` (a non-negative integer) would get less, the
+  so put it in `detail` or a copy action when the whole text matters (a multi-line command). A table row's
+  `description` stays its second line but starts under the first shown `"fill"` column (else the widest) with `↳ `,
+  so it reads as that row's note, not as stray text between rows; with under 12 cells left there it starts at the
+  row's usual description indent. **Columns degrade by width:** while a column with `min_width` (a non-negative integer) would get less, the
   shown column with the lowest `priority` (a number) is dropped, the rightmost first among equals; that may be the
   short column itself. Columns without `priority` are never dropped, so a short column with nothing left to drop
   stays short. A narrow pane thus keeps a readable title rather than squeezing every column. A header line shows when any column has a label. `text` stays required and is what clients

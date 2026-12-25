@@ -39,6 +39,13 @@ export function actionMenu(item:Json):Json[] {
   }
   return menu;
 }
+/** Where a table row's `description` starts (cells from the row's left): under the first shown "fill" column, else
+ *  the widest, so the note reads as that row's rather than a stray line between rows (relay-146; Rust ColumnLayout.note). */
+export function noteX(spec:Json[],widths:number[],start:number):number {
+  let k=spec.findIndex((c,i)=>c?.width==="fill"&&widths[i]>0);
+  if(k<0)k=widths.reduce((best,w,i)=>w>widths[best]?i:best,0);
+  return start+widths.slice(0,k).reduce((n,w)=>n+(w>0?w+1:0),0);
+}
 function actionColumns(spec:Json[],data:m.Row[],available:number,wanted:number) {
   const baseline=m.columnWidths(spec,data,available);
   if(!wanted)return {widths:baseline,actionWidth:0};
@@ -88,7 +95,7 @@ export function childTables(rows:m.Row[], width:number, icon:(v:Json)=>string, f
         line+=(right?" ".repeat(pad)+cut:cut+" ".repeat(pad));offset+=cw;
       });
       const actionHeader=wanted>0&&r.item.table_header===true&&typeof r.item.detail==="string"?r.item.detail.trimEnd():null;
-      r.item={...r.item,text:" ".repeat(lead)+line.trimEnd(),_child_table_width:w,_column_extent:lead+extent,_cell_styles:styles,_cell_actions:actions,
+      r.item={...r.item,text:" ".repeat(lead)+line.trimEnd(),_child_table_width:w,...(typeof r.item.description==="string"?{_description_x:noteX(spec,widths,start)}:{}),_column_extent:lead+extent,_cell_styles:styles,_cell_actions:actions,
         ...(actionHeader!==null?{_table_action_header:actionHeader,detail:undefined}:{}),
         _column_sort_group:rows[parent].id,_column_sort_hits:sortHits,
         ...(wanted?{_table_actions:[start+extent+1,actionWidth]}:{})};
