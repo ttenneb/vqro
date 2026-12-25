@@ -798,10 +798,10 @@ impl Core {
         let mut staged=(list.len()>1).then(||self.admission.clone());let mut prepared=Vec::with_capacity(list.len());
         for (facts,identity) in list.into_iter().zip(&identities){
             let host=if facts.kind=="agent"{agent_host.clone()}else{None};
-            let bytes=crate::resource_admission::charge(name,&instance,host.as_deref(),&facts);
+            let charge=crate::resource_admission::measure(name,&instance,host.as_deref(),&facts);let bytes=charge.retained_bytes();
             let unchanged=self.identities.lookup(identity).and_then(|id|self.resources.get(id)).is_some_and(|r|r.facts.as_ref()==&facts&&r.available&&r.provider_generation==provider_generation);
             if !unchanged {
-                if let Err(mut error)=staged.as_ref().unwrap_or(&self.admission).check(name,&facts.backend_ref,&facts,bytes){
+                if let Err(mut error)=staged.as_ref().unwrap_or(&self.admission).check(name,&facts.backend_ref,charge){
                     let data=error.data.as_mut().unwrap();data["outcome"]=json!("indeterminate");data["backend_outcome"]=json!("observed");data["provider"]=json!(name);data["instance"]=json!(instance);data["resource_facts"]=json!(facts);
                     self.on_adapter_event(name,AdapterEvent::Connected(false,Some(error.message.clone())));return Err(error);
                 }
