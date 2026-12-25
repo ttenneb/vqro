@@ -14,11 +14,125 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 from e2e_agent_menu import MenuProof, REPO, locate
-from pi_provider_e2e import identity, live
+from pi_provider_e2e import identity
 from python_interpreter import python
+
+
+# Mirror the accepted ui_process_cleanup.stop_ui_groups pattern locally: this
+# standalone harness must not depend on a helper from another branch.
+def ui_process_identity(pid):
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    except FileNotFoundError:
+        return None
+    return {'pid': pid, 'birth': fields[19], 'state': fields[0], 'group': int(fields[2])}
+
+
+def ui_process_environment(pid):
+    try:
+        raw = Path(f'/proc/{pid}/environ').read_bytes()
+    except FileNotFoundError:
+        return None
+    return dict(part.split(b'=', 1) for part in raw.split(b'\0') if b'=' in part)
+
+
+def ui_group_members(group):
+    members = []
+    for name in os.listdir('/proc'):
+        if not name.isdigit():
+            continue
+        info = ui_process_identity(int(name))
+        if info and info['group'] == group and info['state'] != 'Z':
+            try:
+                info['exe'] = os.path.realpath(os.readlink(f'/proc/{name}/exe'))
+            except FileNotFoundError:
+                info['exe'] = None
+            members.append(info)
+    return members
+
+
+def capture_owned_bun_group(bun, env):
+    """Custody comes only from this private tmux pane's exact birth identity."""
+    info = ui_process_identity(bun['pid'])
+    if not info or info['birth'] != bun['birth'] or info['state'] == 'Z':
+        raise AssertionError('owned Bun exited before UI group custody was captured')
+    group, home = info['group'], env['HOME']
+    if group <= 1 or group == os.getpgrp() or not os.path.isabs(home):
+        raise AssertionError('refusing caller, invalid or non-private UI process group')
+    members = ui_group_members(group)
+    for member in members:
+        values = ui_process_environment(member['pid'])
+        if member['exe'] is None or values is None or values.get(b'HOME') != os.fsencode(home):
+            raise AssertionError('UI group ownership metadata is foreign or unavailable')
+    if not any(member['pid'] == bun['pid'] and member['birth'] == bun['birth'] for member in members):
+        raise AssertionError('owned Bun disappeared before group custody was captured')
+    return {'group': group, 'home': home, 'witnesses': members}
+
+
+def stop_owned_bun_group(captured, log, *, grace=1.0, forced=4.0):
+    """TERM -> bounded grace -> KILL -> bounded exit proof; disclose escalation."""
+    group = captured['group']
+    report = {'group': group, 'grace_seconds': grace, 'forced_seconds': forced,
+              'kill_needed': False, 'kill_sent': False, 'exit_proved': False}
+    log.append({'owned_bun_stop': report})
+    if group <= 1 or group == os.getpgrp():
+        raise AssertionError('refusing caller or invalid UI process group')
+    witnesses = list(captured['witnesses'])
+
+    def send(sig, deadline):
+        nonlocal witnesses
+        while True:
+            current = ui_group_members(group)
+            if not current:
+                return False
+            if not any(any((now['pid'], now['birth'], now['group']) ==
+                           (old['pid'], old['birth'], old['group'])
+                           for old in witnesses) for now in current):
+                raise AssertionError('refusing reused or unwitnessed UI process group')
+            ready = True
+            for now in current:
+                values = ui_process_environment(now['pid'])
+                if values is not None and b'HOME' in values and values[b'HOME'] != os.fsencode(captured['home']):
+                    raise AssertionError('refusing UI group with a foreign HOME')
+                if values is None or b'HOME' not in values or now['exe'] is None:
+                    ready = False
+            if ready:
+                if not any(any((now['pid'], now['birth'], now['group'], now['exe']) ==
+                               (old['pid'], old['birth'], old['group'], old['exe'])
+                               for old in witnesses) for now in current):
+                    raise AssertionError('refusing reused or unwitnessed UI process group')
+                witnesses = current
+                try:
+                    os.killpg(group, sig)
+                except ProcessLookupError:
+                    return False
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError('live UI group ownership metadata stayed unavailable')
+            time.sleep(min(.02, remaining))
+
+    def gone_by(deadline):
+        while ui_group_members(group):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(.02, remaining))
+        return True
+
+    deadline = time.monotonic() + grace
+    send(signal.SIGTERM, deadline)
+    if not gone_by(deadline):
+        report['kill_needed'] = True
+        deadline = time.monotonic() + forced
+        report['kill_sent'] = send(signal.SIGKILL, deadline)
+        if not gone_by(deadline):
+            raise AssertionError('owned UI process group survived bounded SIGKILL wait')
+    report['exit_proved'] = True
 
 
 class PolishProof(MenuProof):
@@ -164,17 +278,10 @@ class PolishProof(MenuProof):
         argv = json.loads(self.args.opentui_client)
         assert isinstance(argv,list) and argv and all(isinstance(s,str) for s in argv)
         bun = self.start_client('opentui',argv,40)
+        owned_bun = capture_owned_bun_group(bun, self.env)
         self.shared_metadata(40,target='opentui')
         self.log.append({'opentui_shared_data_smoke':'PASS'})
-        # Stop only this owned Bun process/group before the common five-second survivor check.
-        if live(bun):
-            pid = bun['pid']
-            try:
-                if os.getpgid(pid) == pid: os.killpg(pid,signal.SIGTERM)
-                else: os.kill(pid,signal.SIGTERM)
-            except ProcessLookupError:
-                pass  # It may have exited between the birth-identity check and the stop.
-            self.wait(lambda: not live(bun),'owned Bun smoke exit',timeout=5)
+        stop_owned_bun_group(owned_bun, self.log)
 
 
 def main():

@@ -1224,7 +1224,7 @@ pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>
         // Recovery explains the measured refusal without changing any admission surface.
         if rect.height>1 {
             canvas.set_stringn(rect.x,rect.y," ".repeat(rect.width as usize),rect.width as usize,Style::new().bg(pal.surface));
-            canvas.set_stringn(rect.x,rect.y,notice,rect.width as usize,pal.style(Some("warn")));
+            canvas.set_stringn(rect.x,rect.y,truncate(notice,rect.width as usize),rect.width as usize,pal.style(Some("warn")));
         }
         hits.zooms.retain(|zoom|!zoom.intersects(rect));
         hits.zooms.extend(recovery.zooms);

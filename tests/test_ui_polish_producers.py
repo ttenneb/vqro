@@ -1,5 +1,6 @@
-"""Producer-only UI-polish controls: no workers, sockets, processes or model calls."""
+"""Light UI-polish controls: producers and mocked teardown; no workers or real signals."""
 import copy
+import signal
 import unittest
 
 from agents import Agents, COMPOSER_COMMAND_HELP
@@ -96,6 +97,68 @@ class CaptureFixtureControls(unittest.TestCase):
             self.assertEqual(layout['tabs'][0]['node'], {'view': view})
             self.assertTrue(layout['tabs'][0]['expanded'])
             self.assertEqual(layout['tabs'][0]['size'], {'cells': 20})
+
+
+class OwnedBunStop(unittest.TestCase):
+    def exercise(self, mode):
+        from unittest import mock
+        import e2e_ui_polish as harness
+        member = {'pid': 42, 'birth': '1', 'state': 'S', 'group': 42, 'exe': '/bun'}
+        captured = {'group': 42, 'home': '/private-ui', 'witnesses': [member]}
+        state = {'gone': False, 'clock': 0.0}
+        log, signals = [], []
+
+        def members(group):
+            self.assertEqual(group, 42)
+            return [] if state['gone'] else [dict(member, birth='2' if mode == 'reused' else '1')]
+
+        def send(group, sig):
+            self.assertEqual(group, 42)
+            signals.append(sig)
+            if mode == 'term' or mode == 'kill' and sig == harness.signal.SIGKILL:
+                state['gone'] = True
+
+        def sleep(seconds):
+            state['clock'] += seconds
+
+        error = None
+        with mock.patch.object(harness, 'ui_group_members', side_effect=members), \
+             mock.patch.object(harness, 'ui_process_environment', return_value={b'HOME': b'/private-ui'}), \
+             mock.patch.object(harness.os, 'getpgrp', return_value=99), \
+             mock.patch.object(harness.os, 'killpg', side_effect=send), \
+             mock.patch.object(harness.time, 'monotonic', side_effect=lambda: state['clock']), \
+             mock.patch.object(harness.time, 'sleep', side_effect=sleep):
+            try:
+                harness.stop_owned_bun_group(captured, log, grace=.01, forced=.02)
+            except AssertionError as failure:
+                error = str(failure)
+        return log[0]['owned_bun_stop'], signals, error
+
+    def test_term_exit_is_proved_without_kill(self):
+        report, signals, error = self.exercise('term')
+        self.assertIsNone(error)
+        self.assertEqual(signals, [signal.SIGTERM])
+        self.assertFalse(report['kill_needed'])
+        self.assertTrue(report['exit_proved'])
+
+    def test_slow_exit_escalates_and_discloses_kill(self):
+        report, signals, error = self.exercise('kill')
+        self.assertIsNone(error)
+        self.assertEqual(signals, [signal.SIGTERM, signal.SIGKILL])
+        self.assertTrue(report['kill_needed'] and report['kill_sent'] and report['exit_proved'])
+
+    def test_surviving_kill_remains_a_failure(self):
+        report, signals, error = self.exercise('survivor')
+        self.assertIn('survived bounded SIGKILL', error)
+        self.assertEqual(signals, [signal.SIGTERM, signal.SIGKILL])
+        self.assertTrue(report['kill_needed'])
+        self.assertFalse(report['exit_proved'])
+
+    def test_reused_group_never_receives_a_signal(self):
+        report, signals, error = self.exercise('reused')
+        self.assertIn('reused or unwitnessed', error)
+        self.assertEqual(signals, [])
+        self.assertFalse(report['exit_proved'])
 
 
 if __name__ == '__main__':

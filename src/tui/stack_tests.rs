@@ -236,6 +236,14 @@ fn assert_paused_recovery_label(position: usize, top: usize, too_small: bool, la
         assert!(!app.hit.viewports[&key].safe);
         assert_eq!(app.pstate[&key].composers["draft"].editor.string(), "keep");
         if !too_small { assert!(!body.contains(panel::PANE_TOO_SMALL), "{body}"); }
+        if width == 40 {
+            if !too_small {
+                let recovery = body.lines().find(|row| row.contains(label)).unwrap();
+                assert!(recovery.contains('…'), "40-column recovery must mark its cut: {recovery}");
+            }
+            let status = line(&frame,45);
+            assert!(status.contains("Input paused") && status.trim_end().ends_with('…'), "40-column paused prefix must mark its cut: {status}");
+        }
         assert!(app.command_submissions.is_empty());
     }
 }

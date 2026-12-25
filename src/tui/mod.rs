@@ -4875,7 +4875,9 @@ impl App {
             spans.push(Span::styled(" OWNER UNSET: bootstrap + reconnect ",pal.style(Some("warn"))));
         }
         if self.stack_title.is_none() && self.leaves.get(self.focus).and_then(|v|self.hit.viewports.get(v)).is_some_and(|v|!v.safe) {
-            spans.push(Span::styled(" Input paused — reveal focused child ",pal.style(Some("warn"))));
+            let used = spans.iter().map(|span| icons::width(&span.content)).fold(0u16, u16::saturating_add);
+            let hint = icons::truncate(" Input paused — reveal focused child ", usize::from(area.width.saturating_sub(used)));
+            spans.push(Span::styled(hint,pal.style(Some("warn"))));
         }
         // Contributed status-bar buttons.
         let mut x = area.x + spans.iter().map(|s| s.content.chars().count() as u16).sum::<u16>();
