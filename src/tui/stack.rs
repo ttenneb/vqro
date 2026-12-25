@@ -934,6 +934,10 @@ impl App {
                 hit.tabs.push((p, i, r));
             }
         }
+        for (p, r) in local.tab_overflows {
+            let r = visible(x + i64::from(r.x), y + i64::from(r.y), r.width, r.height, clip);
+            if r.width > 0 && r.height > 0 { hit.tab_overflows.push((p, r)); }
+        }
         for (r, item, ctx) in local.buttons {
             let r = visible(
                 x + i64::from(r.x),

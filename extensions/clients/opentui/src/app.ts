@@ -36,7 +36,7 @@ type Overlay =
   | { kind: "pick"; item: Json; ctx: Json; sel: number }
   | { kind: "popup"; view: string; width: number; ctx: Json }
   | { kind: "filter"; key: string; search?: string };  // search: typing a search in that view (feature search)
-type Hit = { rect: Rect; act: (e: MouseEvent) => void; statusKey?:string };
+type Hit = { rect: Rect; act: (e: MouseEvent) => void; statusKey?:string; tabIndex?:number; tabOverflow?:boolean };
 type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number; foldToggle?:boolean; action?:number };
 
 /** How long a popup waits for its view's entries event (see App.openPopup). */
@@ -1682,8 +1682,7 @@ export class Screen extends Renderable {
       let x = r.x;
       // Labels and chip spacing from the shared model (doc/settings/tabs); colours from the palette.
       const style = m.tabStyle(a.ws.entries.get(m.TABS_ENTRY));
-      node.tabs.forEach((t: Json, i: number) => {
-        if (i > 0 && style.chips) x += 1;
+      const labels = node.tabs.map((t: Json, i: number) => {
         const only = typeof t?.node?.view === "string" ? a.ws.entries.get(`view/${t.node.view}`) : null;
         const shown = m.tabTitle(a.ws.entries.get(m.TABS_ENTRY), t?.title ?? "tab", only ? a.ws.resources.get(only.resource) ?? null : null);
         let label = m.tabLabel(style, i, clean(shown));
@@ -1692,23 +1691,43 @@ export class Screen extends Renderable {
         const mark = a.tabMark(t, on&&(!inherited||intersect({...r,h:1},inherited.clip).h>0));
         const glyph = mark ? iconText(a, { name: mark, text: ({ blocked: "⚠", error: "✗", done: "✓" } as Json)[mark] ?? "•" }) : "";
         if (glyph) label = label.replace(/ $/, "");
-        const ended = m.tabState(t) !== null || t.title === "unknown command";  // programs ended (tabs extension hint): dim, title unchanged
-        text(buf, x, r.y, fit(label, r.x + r.w - x), on ? a.pal.color("tab_active_text") : a.pal.color(ended ? "dim" : "muted"), bg,
-          on ? (ended ? TextAttributes.DIM : TextAttributes.BOLD) : TextAttributes.NONE);
-        if (glyph) {  // inside the chip after the name, in the mark's semantic colour
-          const color = a.pal.color(({ blocked: "warn", error: "error", done: "ok" } as Json)[mark!] ?? "info");
-          text(buf, x + width(label), r.y, fit(` ${glyph} `, r.x + r.w - x - width(label)), color, bg);
-          label += ` ${glyph} `;
+        return {t,label,on,bg,mark,glyph,width:width(label)+(glyph?width(` ${glyph} `):0)};
+      });
+      for (const chip of m.tabLayout(labels.map((cell:any)=>cell.width),active,r.h>0?r.w:0,style.chips?1:0)) {
+        x=r.x+chip.x;
+        const rect={x,y:r.y,w:chip.width,h:1};
+        const hitRect=inherited?intersect(rect,inherited.clip):rect;
+        if(chip.index===null) {
+          text(buf,x,r.y,`+${chip.hidden}`,a.pal.color("control"),a.pal.color("tab_bar"));
+          if(hitRect.w>0&&hitRect.h>0)a.hits.push({rect:hitRect,tabOverflow:true,act:(e)=>{
+            if(e.button!==0)return;
+            a.openOver({kind:"menu",title:"Tabs",sel:active,at:{x:rect.x,y:rect.y+1},
+              ctx:a.win.invocationContext(a.ws,{tab_path:path}),
+              items:labels.map((cell:any,i:number)=>({label:m.tabLabel(style,i,clean(cell.t?.title??"tab")).trim(),command:"client.tab",args:{to:i+1}}))});
+          }});
+          x+=chip.width;continue;
         }
-        const rect = { x, y: r.y, w: width(label), h: 1 };
-        a.hits.push({ rect, act: (e) => {
+        const i=chip.index,{t,label,on,bg,mark,glyph}=labels[i];
+        const ended = m.tabState(t) !== null || t.title === "unknown command";
+        const fg=on?a.pal.color("tab_active_text"):a.pal.color(ended?"dim":"muted");
+        const attrs=on?(ended?TextAttributes.DIM:TextAttributes.BOLD):TextAttributes.NONE;
+        buf.fillRect(x,r.y,chip.width,1,bg);
+        if(chip.width<labels[i].width)text(buf,x,r.y,fit(label+(glyph?` ${glyph} `:""),chip.width),fg,bg,attrs);
+        else {
+          text(buf,x,r.y,label,fg,bg,attrs);
+          if(glyph) {
+            const color=a.pal.color(({blocked:"warn",error:"error",done:"ok"} as Json)[mark!]??"info");
+            text(buf,x+width(label),r.y,` ${glyph} `,color,bg);
+          }
+        }
+        if(hitRect.w>0&&hitRect.h>0)a.hits.push({ rect:hitRect, tabIndex:i, act: (e:MouseEvent) => {
           const gesture = e.button === 2 ? a.ws.gesture("mouse.right", "tab") : e.button === 1 ? a.ws.gesture("mouse.middle", "tab") : null;
           const w = a.win.context(a.ws);
           if (gesture) a.activate(gesture, { layout: w.layout, layout_version: w.layout_version, tab_path: path, tab_index: i, tab_title: t?.title ?? null });
           else a.tabTo(i + 1, { tab_path: path });
         } });
-        x += width(label);
-      });
+        x += chip.width;
+      }
       if (style.chips) x += 1;
       if (path.length === 0 || !a.hits.some((h) => (h as any).tabbar)) {
         for (const item of a.ws.menuEntries("tabbar", a.win.invocationContext(a.ws, {}))) {

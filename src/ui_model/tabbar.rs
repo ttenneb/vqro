@@ -76,6 +76,55 @@ pub fn describe(setting: Option<&Value>, titles: &[&str], active: usize) -> Valu
            "active": active, "gap": style.gap(), "chips": style.chips})
 }
 
+/// One drawn chip in strip-local cells. A tab has `index`; an overflow has `hidden` tabs and reads `+N`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Chip { pub index: Option<usize>, pub hidden: usize, pub x: usize, pub width: usize }
+
+/// Keep a contiguous window containing the active tab, with counted overflow chips on either side.
+/// Widths include labels and marks (measured by the renderer). Prefer earlier neighbours, then later ones;
+/// if even one label is too long, clip only that active label. At tiny widths the active cell wins over
+/// overflow indicators that cannot fit. No off-screen or zero-width chip is returned.
+pub fn layout(widths: &[usize], active: usize, width: usize, gap: usize) -> Vec<Chip> {
+    if widths.is_empty() || width == 0 { return Vec::new(); }
+    let active = active.min(widths.len() - 1);
+    let marker = |count: usize| if count == 0 { 0 } else { count.to_string().len() + 1 };
+    let extent = |start: usize, end: usize, sum: usize| {
+        let chips = end - start + usize::from(start > 0) + usize::from(end < widths.len());
+        sum.saturating_add(marker(start)).saturating_add(marker(widths.len() - end))
+            .saturating_add(gap.saturating_mul(chips.saturating_sub(1)))
+    };
+    let all = widths.iter().fold(0usize, |sum, w| sum.saturating_add((*w).max(1)));
+    let (mut start, mut end, mut sum) = (active, active + 1, widths[active].max(1));
+    if extent(0, widths.len(), all) <= width { start = 0; end = widths.len(); }
+    else {
+        while start > 0 {
+            let next = sum.saturating_add(widths[start - 1].max(1));
+            if extent(start - 1, end, next) > width { break; }
+            start -= 1; sum = next;
+        }
+        while end < widths.len() {
+            let next = sum.saturating_add(widths[end].max(1));
+            if extent(start, end + 1, next) > width { break; }
+            end += 1; sum = next;
+        }
+    }
+    let mut before = marker(start);
+    let mut after = marker(widths.len() - end);
+    let reserved = |before: usize, after: usize| before.saturating_add(after)
+        .saturating_add(gap.saturating_mul(usize::from(before > 0) + usize::from(after > 0)));
+    if reserved(before, after) >= width { after = 0; }
+    if reserved(before, after) >= width { before = 0; }
+    let mut chips = Vec::new();
+    let mut x = 0usize;
+    if before > 0 { chips.push(Chip { index: None, hidden: start, x, width: before }); x = before.saturating_add(gap); }
+    for (i, natural) in widths.iter().enumerate().take(end).skip(start) {
+        let cells = if i == active { (*natural).max(1).min(width - reserved(before, after)) } else { (*natural).max(1) };
+        chips.push(Chip { index: Some(i), hidden: 0, x, width: cells }); x = x.saturating_add(cells).saturating_add(gap);
+    }
+    if after > 0 { chips.push(Chip { index: None, hidden: widths.len() - end, x, width: after }); }
+    chips
+}
+
 /// A resource's reported command, preserving unknown versus known default input.
 pub fn command_label(resource: &Value) -> &str {
     match resource["argv"].as_array() {
@@ -168,4 +217,59 @@ pub fn tab_mark(setting: Option<&Value>, now: &[&Value], seen: &[&Value], reache
         (!was.is_null() && r["title"].is_string() && r["title"] != was["title"]).then_some("activity")
     };
     now.iter().enumerate().filter_map(|(i, r)| mark(i, r)).min_by_key(|m| MARKS.iter().position(|x| x == m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_window_is_contiguous_bounded_and_counts_each_hidden_side() {
+        for n in 1..32 { for gap in [0, 1] { for width in 1..90 {
+            let widths: Vec<_> = (0..n).map(|i| 3 + (i * 7) % 29).collect();
+            for active in [0, n / 2, n - 1] {
+                let chips = layout(&widths, active, width, gap);
+                let shown: Vec<_> = chips.iter().filter_map(|c| c.index).collect();
+                assert!(shown.contains(&active));
+                assert!(shown.windows(2).all(|w| w[0] + 1 == w[1]));
+                assert!(chips.iter().all(|c| c.width > 0 && c.x + c.width <= width));
+                assert!(chips.windows(2).all(|c| c[0].x + c[0].width + gap == c[1].x));
+                for c in chips.iter().filter(|c| c.index.is_none()) {
+                    assert_eq!(c.hidden, if c.x == 0 { shown[0] } else { n - shown.last().unwrap() - 1 });
+                    assert_eq!(c.width, format!("+{}", c.hidden).len());
+                }
+                for c in chips.iter().filter(|c| c.index.is_some_and(|i| i != active)) {
+                    assert_eq!(c.width, widths[c.index.unwrap()]);
+                }
+            }
+        } } }
+    }
+
+    #[test]
+    fn recovery_tabs_at_40_and_80_keep_first_middle_and_last_active() {
+        let widths = [13, 13, 13, 14, 14];
+        for active in [0, 2, 3, 4] {
+            let wide = layout(&widths, active, 80, 1);
+            assert_eq!(wide.iter().filter_map(|c| c.index).collect::<Vec<_>>(), (0..5).collect::<Vec<_>>());
+            let narrow = layout(&widths, active, 40, 1);
+            assert_eq!(narrow.iter().find(|c| c.index == Some(active)).unwrap().width, widths[active]);
+        }
+        let recovery = layout(&widths, 3, 40, 1);
+        assert_eq!(recovery.iter().map(|c| c.index).collect::<Vec<_>>(), [None, Some(2), Some(3), None]);
+        assert_eq!(recovery.first().unwrap().hidden, 2);
+        assert_eq!(recovery.last().unwrap().hidden, 1);
+    }
+
+    #[test]
+    fn empty_tiny_long_and_invalid_active_stay_in_bounds() {
+        assert!(layout(&[], 0, 40, 1).is_empty());
+        assert!(layout(&[30], 0, 0, 1).is_empty());
+        for width in 1..20 {
+            let chips = layout(&[100, 100, 100], 1, width, 1);
+            assert!(chips.iter().any(|c| c.index == Some(1) && c.width > 0));
+            assert!(chips.iter().all(|c| c.x + c.width <= width));
+        }
+        assert_eq!(layout(&[100], usize::MAX, 40, 1), [Chip { index: Some(0), hidden: 0, x: 0, width: 40 }]);
+        assert_eq!(layout(&[0], 0, 1, 1)[0].width, 1);
+    }
 }

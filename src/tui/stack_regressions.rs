@@ -197,12 +197,14 @@ async fn nested_ordinary_tab_hits_cannot_cross_the_pinned_heading() {
     paint(&mut app, 40, 14);
     let key = app.hit.stacks[0].key.clone();
     assert!(!app.hit.tabs.is_empty());
+    assert!(!app.hit.tab_overflows.is_empty());
     app.scroll_stack(&key, 3);
     paint(&mut app, 40, 14);
     assert!(
         app.hit.tabs.is_empty(),
         "the nested tab bar is above the list, not over the pinned heading"
     );
+    assert!(app.hit.tab_overflows.is_empty(), "overflow controls clip with their strip");
     let before = app.ws.entries["layout/main"].clone();
     tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 5, 0);
     assert_eq!(app.ws.entries["layout/main"], before);

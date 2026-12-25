@@ -356,3 +356,12 @@ fn tab_bar_labels_like_the_model() {
         tabbar::describe(case.get("setting"), &titles, case["active"].as_u64().unwrap() as usize)
     });
 }
+
+#[test]
+fn tab_strip_active_window_like_the_model() {
+    check("tabstrip.json", |case| {
+        let widths: Vec<_> = case["widths"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as usize).collect();
+        json!(tabbar::layout(&widths, case["active"].as_u64().unwrap() as usize,
+            case["width"].as_u64().unwrap() as usize, case["gap"].as_u64().unwrap() as usize))
+    });
+}

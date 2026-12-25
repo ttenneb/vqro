@@ -39,6 +39,7 @@ mod clip_buffer;
 #[cfg(test)] mod plan_3_tests;
 #[cfg(test)] mod relay136b_fix_tests;
 #[cfg(test)] mod scroll_anchor_tests;
+#[cfg(test)] mod tab_strip_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -269,6 +270,7 @@ struct Hit {
     /// Layout path of each leaf, aligned with `leaves`.
     leaf_paths: Vec<Vec<usize>>,
     tabs: Vec<(Vec<usize>, usize, Rect)>,
+    tab_overflows: Vec<(Vec<usize>, Rect)>,
     /// Clickable menu items drawn inline (tab bar, status bar), with their context.
     buttons: Vec<(Rect, Item, Value)>,
     dividers: Vec<Divider>,
@@ -3482,6 +3484,21 @@ impl App {
         self.select_tab(&path, i);
     }
 
+    /// Overflow uses the existing pick-one menu and tab-selection command, scoped to this tab group.
+    fn tab_choices(&mut self, path: &[usize], at: Position) {
+        let Some((_, mut root)) = self.active_layout() else { return };
+        let Some(group) = node_at_mut(&mut root, path) else { return };
+        let Some(tabs) = group["tabs"].as_array().filter(|tabs| !tabs.is_empty()) else { return };
+        let active = (group["active"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
+        let style = crate::ui_model::tabbar::Style::from_setting(self.ws.entries.get(crate::ui_model::tabbar::ENTRY));
+        let items = tabs.iter().enumerate().map(|(i, tab)| Item::from_entry(&json!({
+            "label": style.label(i, tab["title"].as_str().unwrap_or("tab")).trim(),
+            "command": "client.tab", "args": {"to": i + 1}
+        }))).collect();
+        self.open_over(Overlay::Menu { items, ctx: self.ctx_tab(path, active), sel: active, at,
+            query: String::new(), mouse: false, title: Some("Tabs".into()), description: None });
+    }
+
     /// Open a menu, prompt or picker. From inside a popup, the popup waits underneath and returns.
     fn open_over(&mut self, ov: Overlay) {
         if self.child_capture(){self.message="Finish the current mouse gesture before opening an overlay".into();return;}
@@ -3713,6 +3730,12 @@ impl App {
                     }
                     if let Some((_, item, ctx)) = self.hit.buttons.iter().find(|(r, _, _)| r.contains(pos)).cloned() {
                         self.activate_item(item, ctx, Some(pos));
+                        return true;
+                    }
+                }
+                if button == MouseButton::Left {
+                    if let Some((path, _)) = self.hit.tab_overflows.iter().find(|(_, r)| r.contains(pos)).cloned() {
+                        self.tab_choices(&path, pos);
                         return true;
                     }
                 }
@@ -5305,22 +5328,31 @@ fn walk(node: &Value, area: Rect, path: &mut Vec<usize>, overrides: &HashMap<Vec
         let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         let mut spans = Vec::new();
         let mut x = bar.x;
-        // Labels and chip spacing come from the shared model (ui_model::tabbar, the tabs setting); colours from the
-        // palette: active chip tab_active/tab_active_text (bold), inactive chip surface/muted, gaps tab_bar.
-        for (i, t) in tabs.iter().enumerate() {
-            if i > 0 && tabstyle.gap() > 0 {
-                spans.push(Span::raw(" ".repeat(tabstyle.gap())));
-                x = x.saturating_add(tabstyle.gap() as u16);
-            }
+        // Measure complete labels (including marks), then draw only the shared model's active-containing window.
+        let labels: Vec<_> = tabs.iter().enumerate().map(|(i, t)| {
             let label = tabstyle.label(i, t["title"].as_str().unwrap_or("tab"));
-            // A mark (inactive tabs, the tabs setting's `marks`) sits inside the chip after the name.
             let mark = t["mark"].as_str().map(|m| {
                 let (text, style) = match m { "blocked" => ("⚠", "warn"), "error" => ("✗", "error"), "done" => ("✓", "ok"), _ => ("•", "accent") };
                 (icons.resolve(&json!({"name": m, "text": text})).unwrap_or(text).to_string(), style)
             });
-            let w = icons::width(&label) + mark.as_ref().map(|(g, _)| icons::width(g) + 1).unwrap_or(0);
-            hit.tabs.push((path.clone(), i, Rect { x, y: bar.y, width: w.min(bar.right().saturating_sub(x)), height: 1 }));
-            x = x.saturating_add(w);
+            let w = (icons::width(&label) as usize).saturating_add(mark.as_ref().map(|(g, _)| icons::width(g) as usize + 1).unwrap_or(0));
+            (label, mark, w)
+        }).collect();
+        let widths: Vec<_> = labels.iter().map(|(_, _, w)| *w).collect();
+        let strip = crate::ui_model::tabbar::layout(&widths, active, if bar.height == 0 { 0 } else { bar.width as usize }, tabstyle.gap());
+        for chip in strip {
+            let left = bar.x.saturating_add(chip.x as u16);
+            spans.push(Span::raw(" ".repeat(left.saturating_sub(x) as usize)));
+            let rect = Rect::new(left, bar.y, chip.width as u16, 1);
+            x = rect.right();
+            let Some(i) = chip.index else {
+                spans.push(Span::styled(format!("+{}", chip.hidden), pal.style(Some("control"))));
+                hit.tab_overflows.push((path.clone(), rect));
+                continue;
+            };
+            hit.tabs.push((path.clone(), i, rect));
+            let (label, mark, natural) = &labels[i];
+            let t = &tabs[i];
             // A tab whose programs ended (`state` hint from the tabs extension) is drawn dim, its title unchanged.
             let ended = crate::ui_model::tabbar::tab_state(t).is_some() || t["title"] == "unknown command";
             let style = match (i == active, tabstyle.chips) {
@@ -5329,14 +5361,24 @@ fn walk(node: &Value, area: Rect, path: &mut Vec<usize>, overrides: &HashMap<Vec
                 (false, true) => Style::new().bg(pal.surface).fg(if ended { pal.dim } else { pal.muted }),
                 (false, false) => pal.style(Some(if ended { "dim" } else { "muted" })),
             };
+            if chip.width < *natural {
+                let text = match mark {
+                    Some((glyph, _)) => label.trim_end_matches(' ').to_string() + " " + glyph + " ",
+                    None => label.clone(),
+                };
+                let clipped = icons::truncate(&text, chip.width);
+                let padding = chip.width.saturating_sub(icons::width(&clipped) as usize);
+                spans.push(Span::styled(clipped + &" ".repeat(padding), style));
+                continue;
+            }
             match mark {
                 Some((glyph, name)) => {
                     spans.push(Span::styled(label.trim_end_matches(' ').to_string() + " ", style));
-                    let fg = pal.style(Some(name)).fg.unwrap_or(pal.muted);
-                    spans.push(Span::styled(glyph, style.fg(fg)));
+                    let fg = pal.style(Some(*name)).fg.unwrap_or(pal.muted);
+                    spans.push(Span::styled(glyph.clone(), style.fg(fg)));
                     spans.push(Span::styled(" ", style));
                 }
-                None => spans.push(Span::styled(label, style)),
+                None => spans.push(Span::styled(label.clone(), style)),
             }
         }
         if tabstyle.chips && !tabbar.is_empty() {
@@ -5348,7 +5390,7 @@ fn walk(node: &Value, area: Rect, path: &mut Vec<usize>, overrides: &HashMap<Vec
             for item in tabbar {
                 let label = format!(" {} ", icons.item_label(&item.icon, &item.label, item.icon_after));
                 let w = icons::width(&label);
-                if x + w > bar.right() {
+                if w > bar.right().saturating_sub(x) || bar.height == 0 {
                     break;
                 }
                 hit.buttons.push((Rect { x, y: bar.y, width: w, height: 1 }, item.clone(), json!({"tab_path": path.clone()})));

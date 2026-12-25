@@ -2901,6 +2901,7 @@ written by the tabs extension (`tabs.settings`) and read by every client (render
 - **Label** for tab *i* (1-based) titled *t*, padding included. After the name (default): ` t₁ `, ` t¹ `, ` t 1 `.
   Before it: ` ₁ t `, ` ¹t `, ` 1 t `, or the flat ` 1:t ` with `chips: false` and plain numbers. `none`: ` t `.
   Numbers past 9 use more digits (`₁₀`).
+- **Overflow:** keep the active tab visible, clipping its label only when necessary; counted `+N` chips on hidden sides open a tab choice through the existing menu mechanism when space permits, and only drawn chips receive hit regions (contributed buttons remain fit-only; conformance: `tabstrip.json`).
 - **Chips** (default on): one `tab_bar` cell between labels; the active label on `tab_active`/`tab_active_text` in
   bold, others on `surface` with `muted` text. Off: labels touch, inactive ones in `muted` on the bar.
 - **Fallbacks:** missing setting means subscript numbers after the name, in chips; an unknown `numbers` value reads

@@ -410,6 +410,78 @@ test("tab bar", async () => {
   for (const c of (await fixture("tabbar.json")).cases) expect(m.tabBar(c.setting, c.titles, c.active), c.name).toEqual(c.expect);
 });
 
+test("tab strip active window matches shared geometry",async()=>{
+  for(const c of (await fixture("tabstrip.json")).cases)expect(m.tabLayout(c.widths,c.active,c.width,c.gap),c.name).toEqual(c.expect);
+  for(let n=1;n<20;n++)for(const gap of [0,1])for(let width=1;width<70;width++)for(const active of [0,Math.floor(n/2),n-1]) {
+    const widths=Array.from({length:n},(_,i)=>3+(i*7)%29),chips=m.tabLayout(widths,active,width,gap);
+    const shown=chips.filter(c=>c.index!==null).map(c=>c.index!);
+    expect(shown.includes(active)).toBe(true);
+    expect(chips.every(c=>c.width>0&&c.x+c.width<=width)).toBe(true);
+    expect(shown.slice(1).every((i,k)=>i===shown[k]+1)).toBe(true);
+    expect(chips.slice(1).every((c,k)=>c.x===chips[k].x+chips[k].width+gap)).toBe(true);
+  }
+});
+
+test("tab strip paints the active recovery tab and exact visible hits at80/40",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const c of (await fixture("tabstrip.json")).cases.filter((c:any)=>c.titles&&c.active===3)) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const root={active:3,tabs:c.titles.map((title:string)=>({title,node:{view:"p"}}))};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.versions.set("layout/main",1);
+    const writes:{s:string,x:number,y:number}[]=[];
+    const buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
+    (screen as any).walk(buf,root,{x:3,y:2,w:c.width,h:8},[],[]);
+    expect(writes.some(w=>w.s.includes("Recovered 0₄")),c.name).toBe(true);
+    expect(writes.every(w=>w.x>=3&&w.x+Bun.stringWidth(w.s)<=3+c.width),c.name).toBe(true);
+    const tabs=(a.hits as any[]).filter(h=>h.tabIndex!==undefined),overflow=(a.hits as any[]).filter(h=>h.tabOverflow);
+    expect(tabs.map(h=>h.tabIndex),c.name).toEqual(c.expect.filter((cell:any)=>cell.index!==null).map((cell:any)=>cell.index));
+    expect(a.hits.every(h=>h.rect.w>0&&h.rect.x>=3&&h.rect.x+h.rect.w<=3+c.width)).toBe(true);
+    for(const cell of c.expect) {
+      const hit=cell.index===null?overflow.find(h=>h.rect.x===3+cell.x):tabs.find(h=>h.tabIndex===cell.index);
+      expect(hit.rect).toEqual({x:3+cell.x,y:2,w:cell.width,h:1});
+    }
+    if(c.width===40) {
+      const calls:any[]=[];a.peer={call:async(method:string,args:any)=>{calls.push({method,args});return {};}} as any;
+      overflow[0].act({button:0} as any);
+      expect(a.overlay?.kind).toBe("menu");
+      if(a.overlay?.kind==="menu") {
+        expect(a.overlay.title).toBe("Tabs");expect(a.overlay.items.length).toBe(5);expect(a.overlay.ctx.tab_path).toEqual([]);
+        expect(a.overlay.at).toEqual({x:overflow[0].rect.x,y:3});
+        a.activate(a.overlay.items[4],a.overlay.ctx);
+        expect(calls[0].method).toBe("workspace.apply");expect(calls[0].args.ops[0].value.active).toBe(4);
+      }
+    } else expect(overflow).toEqual([]);
+  }
+});
+
+test("tab strip clips a wide active label and keeps contributed buttons fit-only",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const columns of [1,4,12,40,80])for(const chips of [false,true]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    a.ws.entries.set(m.TABS_ENTRY,{chips});
+    a.ws.menuEntries=((where:string)=>where==="tabbar"?[{label:"+",command:"client.none"}]:[]) as any;
+    const root={active:1,tabs:[{title:"Before",node:{view:"p"}},{title:"漢字".repeat(80),node:{view:"p"}},{title:"After",node:{view:"p"}}]};
+    (screen as any).walk({drawText(){},fillRect(){}},root,{x:5,y:2,w:columns,h:8},[],[]);
+    const tabs=(a.hits as any[]).filter(h=>h.tabIndex!==undefined);expect(tabs.map(h=>h.tabIndex)).toEqual([1]);
+    expect(a.hits.every(h=>h.rect.w>0&&h.rect.x>=5&&h.rect.x+h.rect.w<=5+columns)).toBe(true);
+    expect((a.hits as any[]).some(h=>h.tabbar)).toBe(false);
+  }
+});
+
+test("nested overflow hits clip with their strip, never the pinned Stack heading",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const tabs={active:3,tabs:Array.from({length:5},(_,i)=>({title:`Long tab ${i}`,node:{view:"p"}}))};
+  const root={presentation:"stack",id:"s",title:"Pinned heading",tabs:[
+    {id:"nested",title:"Nested",size:{cells:6},node:tabs},{id:"last",title:"Last",size:{cells:8},node:{view:"p"}}]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);
+  const buf={drawText(){},fillRect(){},pushScissorRect(){},popScissorRect(){}},draw=()=>{a.hits=[];(screen as any).walk(buf,root,{x:0,y:0,w:40,h:14},[],[]);};
+  draw();expect(a.hits.some(h=>h.tabOverflow)).toBe(true);
+  a.stacks.get("s")!.state.scroll=3;draw();expect(a.hits.some(h=>h.tabOverflow)).toBe(false);
+  a.onMouse({type:"down",button:0,x:5,y:0,modifiers:{}} as any);
+  expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind==="menu")expect(a.overlay.title).toBe("Pinned heading");
+});
+
 test("tab marks", async () => {
   for (const c of (await fixture("tabmark.json")).cases) expect(m.tabMark(c.setting, c.now, c.seen, c.reached), c.name).toEqual(c.expect);
 });

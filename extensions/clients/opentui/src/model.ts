@@ -1534,6 +1534,36 @@ export function tabLabel(style: TabStyle, index: number, title: string): string 
   return ` ${number}${joiner}${title} `;
 }
 
+export type TabChip = { index: number | null; hidden: number; x: number; width: number };
+
+/** ui_model::tabbar::layout: measured labels/marks, active-containing window, counted overflow on both sides.
+ * Prefer earlier neighbours, then later ones; clip an oversized active label. At tiny widths the active cell
+ * takes priority over overflow indicators that cannot fit. No off-screen/zero-width hit is returned. */
+export function tabLayout(widths: number[], active: number, width: number, gap: number): TabChip[] {
+  if (!widths.length || width <= 0) return [];
+  active = Math.max(0, Math.min(active, widths.length - 1));
+  const marker = (n: number) => n ? String(n).length + 1 : 0;
+  const extent = (start: number, end: number, sum: number) => sum + marker(start) + marker(widths.length-end)
+    + gap * (end-start + Number(start>0) + Number(end<widths.length)-1);
+  let start=active, end=active+1, sum=Math.max(1,widths[active]);
+  const all=widths.reduce((n,w)=>n+Math.max(1,w),0);
+  if (extent(0,widths.length,all)<=width) {start=0;end=widths.length;}
+  else {
+    while(start>0) {const next=sum+Math.max(1,widths[start-1]);if(extent(start-1,end,next)>width)break;start--;sum=next;}
+    while(end<widths.length) {const next=sum+Math.max(1,widths[end]);if(extent(start,end+1,next)>width)break;end++;sum=next;}
+  }
+  let before=marker(start), after=marker(widths.length-end);
+  const reserved=()=>before+after+gap*(Number(before>0)+Number(after>0));
+  if(reserved()>=width)after=0;
+  if(reserved()>=width)before=0;
+  const chips:TabChip[]=[];let x=0;
+  if(before) {chips.push({index:null,hidden:start,x,width:before});x+=before+gap;}
+  for(let i=start;i<end;i++) {const cells=i===active?Math.min(Math.max(1,widths[i]),width-reserved()):Math.max(1,widths[i]);
+    chips.push({index:i,hidden:0,x,width:cells});x+=cells+gap;}
+  if(after)chips.push({index:null,hidden:widths.length-end,x,width:after});
+  return chips;
+}
+
 export function commandLabel(resource: Json): string {
   const argv = resource?.argv;
   return Array.isArray(argv) ? (argv[0] ?? "default shell") : "unknown command";
