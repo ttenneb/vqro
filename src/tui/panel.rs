@@ -1175,7 +1175,8 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
         if let Some(line)=layout.rows.get(first+dy as usize){hits.text.capture(buf,Rect::new(draft.x,y,width,1),if dy==0||line.hard_break{"\n"}else{""});}
     }
     let newline=if item["submit"]=="C-Enter"{"Enter new line"}else if super::keys::shift_enter_reported(){"Shift-Enter line"}else{"Alt-Enter line"};
-    let send=if !editing{"Enter to edit"}else if item["submit"]=="C-Enter"{"Ctrl-Enter send"}else{"Enter send"};
+    let action=crate::ui_model::composer::send_label(item).to_lowercase();
+    let send=if !editing{"Enter to edit".to_string()}else if item["submit"]=="C-Enter"{format!("Ctrl-Enter {action}")}else{format!("Enter {action}")};
     let hx=draft.x+width+1;
     if hx<editor.right(){buf.set_stringn(hx,editor.y,send,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));if editing&&editor.height>1{buf.set_stringn(hx,editor.y+1,newline,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));}}
     hits.rows.push((editor,index));hits.composers.push((draft,index,first));
@@ -1286,18 +1287,21 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
         }
     }
     if item["send_button"] != false {
-        button("[Send]".into(), &mut x, buf, hits);
+        button(format!("[{}]", composer::send_label(item)), &mut x, buf, hits);
     }
     // The new-line key that works here: Shift-Enter when the terminal reports it (keyboard enhancement), else Alt-Enter
     // (Ctrl-J works everywhere).
     let shift = super::keys::shift_enter_reported();
+    let action = composer::send_label(item).to_lowercase();
     let send = match (item["submit"] == "C-Enter", shift) {
-        (true, _) => "Ctrl-Enter send · Enter new line",
-        (false, true) => "Enter send · Shift-Enter new line",
-        (false, false) => "Enter send · Alt-Enter new line",
+        (true, _) => format!("Ctrl-Enter {action} · Enter new line"),
+        (false, true) => format!("Enter {action} · Shift-Enter new line"),
+        (false, false) => format!("Enter {action} · Alt-Enter new line"),
     };
-    let hw = icons::width(send);
-    if editing && c.status().is_none() && x.saturating_add(hw) < row.right() { buf.set_string(row.right() - hw, y, send, pal.style(Some("dim"))); }
+    let short = format!("{} {action}", if item["submit"] == "C-Enter" { "Ctrl-Enter" } else { "Enter" });
+    let hint = if x.saturating_add(icons::width(&send)) < row.right() { &send } else { &short };
+    let hw = icons::width(hint);
+    if editing && c.status().is_none() && x.saturating_add(hw) < row.right() { buf.set_string(row.right() - hw, y, hint, pal.style(Some("dim"))); }
 }
 
 /// Shared markdown tags contain only semantic roles and attributes. Keep text/message/fold rendering identical.
@@ -1931,6 +1935,72 @@ mod tests {
 
     fn buffer_line(buf: &Buffer, row: Rect, dy: u16) -> String {
         (row.x..row.right()).map(|x| buf[(x, row.y + dy)].symbol()).collect()
+    }
+
+    #[test]
+    fn composer_send_label_defaults_and_ignores_invalid_values() {
+        use crate::ui_model::composer::send_label;
+        assert_eq!(send_label(&json!({})), "Send");
+        for value in [Value::Null, json!(3), json!(""), json!("   ")] {
+            assert_eq!(send_label(&json!({"send_label":value})), "Send");
+        }
+        assert_eq!(send_label(&json!({"send_label":"  Save  "})), "Save");
+    }
+
+    #[test]
+    fn composer_send_label_controls_action_and_key_hints_at_80_and_40() {
+        use crate::ui_model::composer::{Composer, Outcome};
+        for width in [80, 40] {
+            for label in [None, Some("Save")] {
+                for ctrl in [false, true] {
+                    let mut item = json!({"type":"composer","id":"c","text":"Message","prefill":"draft",
+                        "submit":if ctrl {"C-Enter"} else {"Enter"},"send_button":false});
+                    if let Some(label) = label { item["send_label"] = json!(label); }
+                    let action = label.unwrap_or("Send");
+                    let hint = format!("{} {}", if ctrl {"Ctrl-Enter"} else {"Enter"}, action.to_lowercase());
+                    let mut composer = Composer::new(&item);
+                    let row = Rect::new(0, 0, width, 4);
+                    let mut buf = Buffer::empty(row);
+                    draw_composer(&mut buf, row, &item, true, 0, 0, &mut Hits::default(), &Palette::default(),
+                        &Icons::new(None, false), Some((&composer, true)));
+                    let controls = buffer_line(&buf, row, 3);
+                    assert!(controls.contains(hint.as_str()), "width={width} ctrl={ctrl}: {controls}");
+                    assert!(!controls.contains(if label.is_some() {"Enter send"} else {"Enter save"}), "{controls}");
+
+                    item["send_button"] = json!(true);
+                    let mut buf = Buffer::empty(row);
+                    draw_composer(&mut buf, row, &item, true, 0, 0, &mut Hits::default(), &Palette::default(),
+                        &Icons::new(None, false), Some((&composer, false)));
+                    assert!(buffer_line(&buf, row, 3).contains(format!("[{action}]").as_str()));
+                    let compact = Rect::new(0, 0, width, 2);
+                    let mut buf = Buffer::empty(compact);
+                    draw_compact_composer(&mut buf, compact, &item, 0, &mut Hits::default(), &Palette::default(),
+                        Some((&composer, true)));
+                    assert!(buffer_line(&buf, compact, 0).contains(hint.as_str()), "compact width={width} ctrl={ctrl}");
+                    assert_eq!(composer.editor.key(if ctrl {"C-Enter"} else {"Enter"}), Outcome::Submit);
+                    if ctrl { assert_eq!(composer.editor.key("Enter"), Outcome::Edited); }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn composer_send_label_hint_survives_held_edit_popup_at_80_and_40() {
+        for viewport in [80u16, 40] {
+            // draw_popup's outer margin and border/body insets, default width60.
+            let width = 60.min(viewport.saturating_sub(2)).saturating_sub(4);
+            let item = json!({"type":"composer","id":"c","prefill":"held draft","send_button":false,
+                "send_label":"Save","controls":[{"type":"button","text":"Save",
+                    "command":"client.composer","args":{"action":"send"}}]});
+            let composer = crate::ui_model::composer::Composer::new(&item);
+            let row = Rect::new(0, 0, width, 4);
+            let mut buf = Buffer::empty(row);
+            draw_composer(&mut buf, row, &item, true, 0, 0, &mut Hits::default(), &Palette::default(),
+                &Icons::new(None, false), Some((&composer, true)));
+            let controls = buffer_line(&buf, row, 3);
+            assert!(controls.contains("Save") && controls.contains("Enter save"), "viewport={viewport}: {controls}");
+            assert!(!controls.contains("Enter send"), "{controls}");
+        }
     }
 
     #[test]

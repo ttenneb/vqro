@@ -3196,7 +3196,7 @@ class Agents:
                 'Send again replaces this queue row. The earlier attempt may still arrive.'},
             {'type': 'composer', 'id': 'edit-' + record['delivery'], 'text': 'Message', 'prefill': record['text'],
              'command': 'agents.send_edit_save' if held else 'agents.compose', 'args': submit,
-             'rows': COMPOSER_ROWS, 'max_bytes': 65536, 'autofocus': True, 'send_button': False,
+             'rows': COMPOSER_ROWS, 'max_bytes': 65536, 'autofocus': True, 'send_button': False, 'send_label': action,
              'controls': [{'type': 'button', 'text': action, 'command': 'client.composer', 'args': {'action': 'send'}}]}]}))
         return {'client': {'popup': {'view': editor, 'reveal': 'edit-' + record['delivery']},
                            'composer': {'panel': editor, 'row': 'edit-' + record['delivery'], 'action': 'focus'}}}

@@ -2415,7 +2415,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   at most 64 KiB): clients with the feature open a multi-line editor; others their one-line prompt.
 - **A composer row** (feature `composer`): `{type: "composer", id, text, command, args?, placeholder?, prefill?, rows?
   (1-12, default 3), max_bytes?, submit?: "Enter" | "C-Enter", autofocus?, clear_on_submit?, controls?: [select | chips row with an
-  `arg` | button], send_button?, fallback?}`. `send_button: false` hides the drawn Send (Enter still sends). A
+  `arg` | button], send_button?, send_label?, fallback?}`. `send_button: false` hides the drawn Send (Enter still submits).
+  Optional `send_label` is a nonempty string (default `Send`) labeling the submit button and editing key hint; it
+  changes neither keys nor the invoked command. Older clients may ignore it. A
   **`button` control** (feature `composer_buttons`) is `{type: "button", text?, icon?, style?, command, args?,
   input?}`: one `[icon text]` button on the control line, in order; a click or Enter runs `command` in the panel's
   context and the draft stays. Clients without the feature skip unknown control types, so put the same command in

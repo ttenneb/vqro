@@ -422,6 +422,11 @@ pub fn reply_text(reply: &Value) -> Option<String> {
 
 /// A composer row's controls: `select` and `chips` rows with an `arg`, and `button`s with a `command` (feature
 /// `composer_buttons`). Others are skipped.
+/// Display label for the existing submit action; does not change keys or dispatch.
+pub fn send_label(row: &Value) -> &str {
+    row["send_label"].as_str().map(str::trim).filter(|label| !label.is_empty()).unwrap_or("Send")
+}
+
 pub fn controls(row: &Value) -> Vec<&Value> {
     row["controls"].as_array().into_iter().flatten().filter(|c| match c["type"].as_str() {
         Some("select" | "chips") => c["arg"].is_string(),
