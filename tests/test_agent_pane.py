@@ -339,12 +339,45 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual((read["text"], read["columns"][5], read["expanded"]), ("✓ read   ci.yml", "200 ms", False))
         self.assertNotIn("badges", read)
         self.assertIn("/w/ci.yml:4", [c["text"] for c in read["children"]])
-        self.assertEqual((test["text"], test["style"], test["description"]), ("✗ bash   npm test", "plain", "line 0 of the test log"), "a failure says why")
+        self.assertEqual((test["text"], test["style"], test["description"]), ("✗ bash   npm test", "plain", "failed"), "stdout is not a failure reason")
         self.assertEqual(agent_transcript.tool_row("f", {"title": "read", "status": "failed"})["description"], "failed")
         texts = [c["text"] for c in test["children"]]
         self.assertEqual(texts[0], "timeout 10000", "other arguments as name value, never JSON")
         self.assertEqual(texts[-1], "… 18 more lines", "output cut at 12 lines")
         self.assertEqual(len(test["children"][-1]["children"]), 18)
+
+    def test_failed_shell_row_never_describes_stdout(self):
+        # Pi 1.5.2 core/tools/bash.js appends status after stdout; the
+        # persisted toolResult has no structuredContent (agent-loop.js).
+        secret = "SECRET-LINE stdout must stay in details"
+        cases = [
+            (secret + "\n\nCommand exited with code 3", "Command exited with code 3"),
+            (secret + "\n\nCommand timed out after 1 seconds", "Command timed out after 1 seconds"),
+            (secret + "\n\nCommand aborted", "Command aborted"),
+            (secret + "\n\nCommand terminated without an exit code", "Command terminated without an exit code"),
+            (secret, "failed"),
+            ("Command exited with code 9\n" + secret, "failed"),
+            (secret + "\n\nCommand timed out after 1 seconds. The shell exited with code 3 after 0.1 seconds, but background processes it started kept writing output until the timeout.",
+             "Command timed out after 1 seconds"),
+        ]
+        for output, reason in cases:
+            with self.subTest(reason=reason, output=output):
+                row = agent_transcript.tool_row("f", {"title": "bash", "status": "failed", "content": text(output)})
+                self.assertEqual(row["description"], reason)
+                self.assertNotIn(secret, row["description"])
+                self.assertIn(secret, json.dumps(row["children"]), "expanded output remains unchanged")
+
+    def test_failed_non_shell_row_uses_native_error_message(self):
+        # Pi createErrorToolResult puts thrown tool errors in content, details {}.
+        row = agent_transcript.tool_row("f", {"title": "read", "status": "failed",
+            "native": {"details": {}}, "content": text("ENOENT: no such file or directory, access '/missing'\nSECRET-LATER-LINE")})
+        self.assertEqual(row["description"], "ENOENT: no such file or directory, access '/missing'")
+        self.assertNotIn("SECRET-LATER-LINE", row["description"])
+        completed = agent_transcript.tool_row("f", {"title": "read", "status": "completed", "content": text("not an error")})
+        self.assertNotIn("description", completed)
+        long = agent_transcript.tool_row("f", {"title": "custom", "status": "failed", "content": text("x" * 500)})
+        self.assertLessEqual(len(long["description"]), 120)
+        self.assertEqual(agent_transcript.tool_row("f", {"title": "custom", "status": "failed"})["description"], "failed")
 
     def test_a_file_a_tool_names_opens_in_an_editor_only_from_its_menu(self):
         """Step 5 without row actions yet: the tool row's menu offers links.open for the files it names (AS10e)."""
@@ -620,7 +653,7 @@ class TranscriptRows(unittest.TestCase):
                          [({"status": "completed", "tool": "read"}, 0), ({"status": "failed", "tool": "bash"}, 30)])
         self.assertEqual((table["title_right"], table["search"]), ("2 tools · 1 failed · 4.8s", True))
         self.assertFalse({"badges", "children", "actions"} & set(table["items"][0]), "one line of cells; open/copy in its menu")
-        self.assertEqual(table["items"][1]["description"], "line 0 of the test log", "a failure still says why")
+        self.assertEqual(table["items"][1]["description"], "failed", "stdout is not a failure reason")
 
     def test_short_output_is_packed_and_placeholders_never_appear(self):
         listing = agent_transcript.output_rows("/w\n" + "\n".join(f"file{i}.md" for i in range(20)))

@@ -809,6 +809,33 @@ def tool_record_output(value):
     return amount + ' · ' + destination
 
 
+def tool_failure_reason(name, value, output):
+    """Shell output is not an error message. Pi 1.5.2 appends its own final
+    status (core/tools/bash.js); thrown non-shell errors are content text
+    (pi-agent-core agent-loop.js). Never promote a shell's stdout to the row.
+    """
+    lines = ANSI.sub("", output).strip().split("\n")
+    if name.lower() in ("bash", "shell", "powershell"):
+        native = value.get("native")
+        structured = native.get("structuredContent") if isinstance(native, dict) else None
+        code = structured.get("exit_code") if isinstance(structured, dict) else None
+        if type(code) is int and code != 0:
+            return f"Command exited with code {code}"
+        # Persisted Pi toolResult messages omit structuredContent. Match only
+        # the terminal native status grammar, not arbitrary output or prefixes.
+        last = lines[-1].strip()
+        if re.fullmatch(r"Command (?:exited with code -?\d+|aborted|terminated without an exit code)", last):
+            return last
+        timeout = re.fullmatch(
+            r"(Command timed out after \d+(?:\.\d+)? seconds)"
+            r"(?:\. The shell exited with code -?\d+ after \d+(?:\.\d+)? seconds, "
+            r"but background processes it started kept writing output until the timeout\.)?", last)
+        return timeout[1] if timeout else "failed"
+    # A failed/isError non-shell result is the tool's own error message;
+    # custom/MCP tools control that text. Later lines stay in details only.
+    return clip(next((line.strip() for line in lines if line.strip()), "failed"), 120)
+
+
 def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
     """One line per tool call (redesign): icon, name, its main argument; size and time on the right. Opening it shows
     the other arguments as "name value" lines and the output, wrapped and cut."""
@@ -871,8 +898,8 @@ def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
             "style": "plain",
             **({"copy": copy} if copy else {}),
             **({"badges": [{"text": b, "style": "dim"} for b in badges]} if badges else {}),
-            # A failed call says why on its line (the first line of what it returned), else just "failed".
-            **({"description": clip(plain(next((l.strip() for l in ANSI.sub("", output).split("\n") if l.strip()), "failed")), 200)}
+            # Keep stdout in expanded details; the failed row says only why.
+            **({"description": clip(plain(tool_failure_reason(name, value, output)), 200)}
                if status == "failed" else {}),
             **({"children": children} if children else {}), "expanded": False}
 
