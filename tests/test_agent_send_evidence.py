@@ -201,7 +201,7 @@ class SendEvidenceTests(unittest.TestCase):
         summary = next(row for row in bottom if row.get('id') == 'send-queue')
         self.assertEqual(summary['text'], 'Queue · 1')
         self.assertTrue(summary['expanded'])
-        self.assertIn('Follow-up', str(summary))
+        self.assertIn('waiting until Other agent finishes', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
