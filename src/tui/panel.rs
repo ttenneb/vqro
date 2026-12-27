@@ -819,8 +819,11 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if let Some(anchor) = previous_anchor.as_ref().filter(|anchor| st.manual_scroll || !anchor.following) {
         if let Some(rebased) = anchored_top(anchor, st.top, list, &heights) { top = rebased; anchored = true; }
     }
+    // Set when this frame follows the end; then the end means "the last full page", whatever the reader anchor said.
+    let mut to_end = false;
     if v["follow"] == true && !st.manual_scroll && !(st.sel >= pinned && st.sel < first_bottom) {
         top = u32::MAX;  // following while the selection is on a pinned row: keep the list at its end
+        to_end = true;
     } else if st.sel >= pinned && st.sel < first_bottom && !st.manual_scroll {
         let s = st.sel - pinned;
         let sel_start = sum_heights(&heights[..s]);
@@ -834,7 +837,9 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     }
     // A surviving reader anchor can have fewer lines below it after removal. Filling that
     // space by moving the reader is not navigation; only an explicit return to tail follows.
-    top = top.min(if anchored && !explicit_down { total.saturating_sub(1) } else { total.saturating_sub(scroll_height) });
+    // relay-151: not when this frame follows the end (e.g. a click moved the selection from a list row to the input):
+    // that allowance would leave only the last line at the top with blank space below.
+    top = top.min(if anchored && !explicit_down && !to_end { total.saturating_sub(1) } else { total.saturating_sub(scroll_height) });
     let resumed = st.manual_scroll && v["follow"] == true && explicit_down && top >= total.saturating_sub(scroll_height);
     if resumed {
         st.manual_scroll = false;

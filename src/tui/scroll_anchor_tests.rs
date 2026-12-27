@@ -256,3 +256,29 @@ fn explicit_filter_reset_wins_over_saved_anchor_at_80_and_40() {
         assert_eq!(state.scroll_anchor.as_ref().unwrap().row, "r0000");
     }
 }
+
+/// relay-151: a click on the input (selection moves from a list row to the bottom-pinned composer) follows the end as a
+/// full page. Before the fix, the reader anchor's "may sit near the end" allowance left only the last line at the top.
+#[test]
+fn moving_selection_from_a_list_row_to_the_input_shows_a_full_last_page_at_80_and_40() {
+    for width in [80, 40] {
+        let mut value = (*publication(200, 0, None, 0)).clone();
+        value["items"].as_array_mut().unwrap().push(json!({"id":"input","type":"composer","pin":"bottom",
+            "essential":true,"command":"example.send","rows":3}));
+        let value = Arc::new(value);
+        let mut state = State::default();
+        draw(&value, &mut state, width);
+        state.sel = 5;  // selection on an early list row: the anchor is not following
+        draw(&value, &mut state, width);
+        assert!(!state.scroll_anchor.as_ref().unwrap().following, "width{width}");
+        let input = panel::rows(&value, &state).iter().position(|row| row.id == "input").unwrap();
+        state.sel = input;  // the click on the input
+        let line = draw(&value, &mut state, width);
+        assert_eq!(selected(&value, &state), "input", "width{width}");
+        assert!(!line.contains("Row 0199"), "only the last line at the top (width{width}): {line}");
+        assert!(line.contains("Row 01"), "a full last page (width{width}): {line}");
+        assert!(state.top > 0 && !state.manual_scroll);
+        // And it is stable: drawing again changes nothing.
+        assert_eq!(draw(&value, &mut state, width), line, "width{width}");
+    }
+}
