@@ -469,6 +469,8 @@ drafts; conformance in `spec/agent-v0-conformance.md`):
 3. **Restart.** After a vqro restart agents come back paused and unsent mail is held; resume is explicit and
    cascading (workspace, project, team = coordinator and everyone under it, or one agent). A message caught mid-send
    stays `unknown` and is never resent.
+   > **Refined by D32.** Only agents that were actually relaunched come back paused; agents whose process and
+   > conversation are unchanged keep working through a vqro restart or install.
 4. **Undo.** `u` undoes the presser's own changes. Other principals' changes stay attributed and explicitly
    revertable. The inbox is outside global undo: withdraw or edit while pending, "too late" after dispatch.
 5. **Grants are coordination, not security.** No human/agent split; grants are additive; each call declares its
@@ -755,3 +757,22 @@ OpenTUI parity, 16% of every release check to the testing extension; most bugs w
 and paths never exercised for real. The human uses OpenTUI almost never.
 **Un-pausing.** Each paused area resumes by a human decision; first step is always: rerun its moved checks per change,
 then a parity/catch-up pass before new features. Nothing paused is deleted.
+
+## D32. Restore puts each agent back where it was; restarts don't stop working agents (2026-12-26, CONFIRMED by the human)
+**Decision.**
+- **Restore into the original pane, always.** After any restart or reboot each agent resumes its last conversation in
+  the same pane, workspace, tab and Stack position. Restore no longer infers "this pane now shows another agent" and
+  has no rescue path that opens new tabs. One restore record per conversation; running restore twice gives the same
+  result. If the human moved things by hand while restore runs, **restore wins**; the human can move the agent after.
+- **Working agents keep working.** Agents whose process and conversation are unchanged keep working through a vqro
+  restart or install. Only agents that were actually relaunched come back paused, with one working "Resume here"
+  button on their card (refines D28.3).
+- **Herdr resumes the session it last saw.** A team pane resumes the conversation it last observed; launch options
+  that select or fork a session are never re-run; if the last session is unknown, the pane holds with a note.
+- **Messaging permissions:** default-deny stays.
+- **Priority:** this rework (review R1-R4, R6) comes before held agent messages (relay-134 Stage 2) and the agent inbox.
+**Why.** The 24 Dec reboot put agents into the wrong views, skipped two, hid two running ones, and left cards whose
+buttons could not work; Herdr resumed a team pane on an old forked-from session. Independent review:
+`docs/research/` entry to follow; its guarantees G1-G9 (same conversation, same place, same settings, one writer, no
+replay, visible and controllable, team keeps working, idempotent, honest reports) are the acceptance tests, proven by a
+simulated-reboot test with the human's Stack layout on a real Pi.
