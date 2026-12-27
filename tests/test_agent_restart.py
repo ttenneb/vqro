@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 from agent_fixture import FakeCore
 from agent_restart import AgentRestarts
+from agent_restart_text import HUMAN_CONFIRM
 from vqro_ext import VqroError
 
 
@@ -189,7 +190,7 @@ class Bulk(unittest.TestCase):
         self.assertEqual(self.executed,[])
         self.assertEqual(sum(name=='pi.restart.arm' for name,_ in self.calls),2)
         self.assertFalse(any(name=='pi.restart.confirm_idle' for name,_ in self.calls))
-        self.assertIn('Restart now (I can see it is idle)',str(self.ext.live['agents-restart-report']))
+        self.assertIn(repr(HUMAN_CONFIRM), str(self.ext.live['agents-restart-report']))
         self.flow.confirm_idle({'job':plan['job'],'resource':'r1'})
         self.assertEqual(self.executed,['r1'])
         self.assertEqual([args['ticket'] for name,args in self.calls if name=='pi.restart.confirm_idle'],['r1'])
@@ -212,7 +213,7 @@ class Bulk(unittest.TestCase):
         self.flow.confirm({'job': plan['job']})
         report = str(self.ext.live['agents-restart-report'])
         self.assertIn("vqro can't confirm r1 is idle.", report)
-        self.assertIn('Restart now (I can see it is idle)', report)
+        self.assertIn(repr(HUMAN_CONFIRM), report)
         actions = [item['command'] for item in self.ext.live['agents-restart-report']['items'] if item.get('command')]
         self.assertEqual(actions[:2], ['agents.restart.cancel', 'agents.restart.confirm_idle'])
         self.assertEqual(self.executed, [])

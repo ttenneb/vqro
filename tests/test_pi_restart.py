@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 from agent_fixture import FakeCore
 from vqro_ext import VqroError
 from pi_restart import PiRestarts
+from agent_restart_text import CAPABILITY_REFUSAL, CUSTOM_GUARD_NOTE, FRESH_REFUSAL
 import test_coordination_service as coordination_fixture
 
 SESSION = '01234567-89ab-4cde-8fab-0123456789ab'
@@ -741,7 +742,7 @@ class Restart(unittest.TestCase):
         with patch('pi_restart.launch', side_effect=self.launch):
             result = self.flow.restart({'ticket':plan['ticket'],'older_confirmed':True})
         self.assertEqual(events, ['local send acknowledged; native turn running','local admission drained','native status read','own admission released'])
-        self.assertIn('cannot prove it is idle right now', result['reason'])
+        self.assertIn(FRESH_REFUSAL, result['reason'])
         self.assertFalse(result['stop_requested'])
         self.assertEqual(self.native['lifecycle'], 'live')
         self.assertFalse(any(method == 'resource.invoke' and args['op'] == 'agent.stop' for method, args in self.ext.calls))
@@ -753,13 +754,13 @@ class Restart(unittest.TestCase):
         self.native['caps']['agent.stop'] = {}
         plan = self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
         self.assertEqual(plan['path'], 'external idle check')
-        self.assertIn('custom bridge_argv must load the restart guard itself', plan['launcher_notice'])
+        self.assertIn(CUSTOM_GUARD_NOTE, plan['launcher_notice'])
         self.assertNotIn('predates', plan['risk'])
         self.flow.cancel({'ticket':plan['ticket']})
         self.native['commands'] = []
         with self.assertRaises(VqroError) as error:
             self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
-        self.assertIn('custom bridge_argv must load the restart guard itself', str(error.exception))
+        self.assertIn(CUSTOM_GUARD_NOTE, str(error.exception))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
 
     def test_missing_causal_status_capability_refuses_even_with_external_confirmation(self):
@@ -768,11 +769,11 @@ class Restart(unittest.TestCase):
         with self.assertRaises(VqroError) as error:
             self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
         text = str(error.exception)
-        self.assertIn('older or custom bridge', text)
-        self.assertIn('missing', text)
-        self.assertIn('Waiting until idle will not', text)
+        self.assertIn(CAPABILITY_REFUSAL, text)
+        self.assertIn('— next: keep it running.', text)
+        self.assertLessEqual(len(text), 130)
         self.assertNotIn('after it finishes', text)
-        self.assertNotIn('cannot prove it is idle right now', text)
+        self.assertNotIn(FRESH_REFUSAL, text)
         self.assertEqual(error.exception.kind, 'unsupported')
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
 

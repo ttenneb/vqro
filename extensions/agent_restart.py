@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM, compact_panel, restart_impact
+from agent_restart_text import NOTICE, NOTICE_DETAILS, EXTERNAL_PATH, EXTERNAL_RISK, EXTERNAL_DETAILS, LEGACY_PATH, LEGACY_NOTICE, LEGACY_DETAILS, HUMAN_CONFIRM, compact_panel, restart_impact, pane_notices
 from agent_restart_watch import LegacyWatches, facts, activity
 from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
@@ -759,14 +759,27 @@ class AgentRestarts:
             binding = self.ext.vqro.call('workspace.get', {'key': 'view/' + row['view']})
             if (binding or {}).get('value', {}).get('resource') != result.get('agent'):
                 return  # a newer human binding wins
-            items = [{'type': 'text', 'style': 'warn', 'text': NOTICE}]
-            if result.get('inbox_notice'):
-                items.append({'type': 'text', 'style': 'warn', 'text': result['inbox_notice']})
-                if 'pending' in result.get('inbox', {}) and not result.get('inbox_move_attempted'):
-                    items.append({'type': 'button', 'label': 'Move pending messages to this restarted agent',
-                                  'command': 'agents.restart.move_inbox', 'args': {'job': row['job'], 'resource': row['resource']}})
-            self.ext.invoke('agents.bind', {'view': row['view'], 'resource': result['agent'], 'expect': binding['version'],
-                                           'notice_items': items})
+            current = binding['value'].get('agent_notice') or []
+            if not isinstance(current, list) or any(not isinstance(item, dict) for item in current):
+                return
+            # Clear only our own reminder and the exact historical generic banner;
+            # newer unrelated notices and human binding changes still win.
+            items = [item for item in pane_notices(current) if item.get('id') != 'agents-restart-inbox']
+            pending = result.get('inbox', {}).get('pending')
+            moved = result.get('inbox_result', {}).get('state') == 'moved'
+            if result.get('inbox_error') or (pending and not moved):
+                children = [{'type': 'text', 'style': 'dim', 'wrap': True,
+                             'text': result.get('inbox_notice') or 'Pending messages need review.'}]
+                if pending and not result.get('inbox_move_attempted'):
+                    children.append({'text': 'Move pending messages', 'command': 'agents.restart.move_inbox',
+                                     'args': {'job': row['job'], 'resource': row['resource']}})
+                children.append({'text': 'Restart details', 'command': 'agents.restart.report',
+                                 'args': {'job': row['job'], 'details': True}})
+                items.append({'id': 'agents-restart-inbox', 'text': 'Messages need review — next: open Details.',
+                              'style': 'dim', 'expanded': False, 'children': children})
+            if items != current:
+                self.ext.invoke('agents.bind', {'view': row['view'], 'resource': result['agent'], 'expect': binding['version'],
+                                               'notice_items': items})
         except Exception as error:
             result['pane_notice_error'] = str(error)
 
@@ -929,9 +942,15 @@ class AgentRestarts:
     def publish(self, job_id):
         with self.lock:
             job = copy.deepcopy(self.jobs[job_id])
-        items = []
+        items = [{'type': 'text', 'style': 'dim', 'text': NOTICE_DETAILS}]
         for row in job['agents']:
             state = row['state']
+            if row.get('notice'):
+                items.append({'type': 'text', 'style': 'dim', 'text': row['notice']})
+            if row.get('path') == LEGACY_PATH:
+                items.append({'type': 'text', 'style': 'dim', 'text': LEGACY_DETAILS})
+            elif row.get('path') == EXTERNAL_PATH:
+                items.append({'type': 'text', 'style': 'dim', 'text': EXTERNAL_DETAILS})
             if row.get('reconnection_unconfirmed'):
                 text = row['final_message']
             elif row.get('startup_terminal'):
@@ -993,7 +1012,7 @@ class AgentRestarts:
         with self.lock:
             job = copy.deepcopy(self.jobs[job_id])
         waiting = sum(row['state'] == 'waiting' for row in job['agents'])
-        items = [{'type': 'text', 'style': 'warn', 'text': NOTICE},
+        items = [{'type': 'text', 'style': 'dim', 'text': NOTICE_DETAILS},
                  {'type':'text','text':str(waiting) + ' waiting; ' + str(sum(row['state'] == 'skipped' for row in job['agents'])) + ' skipped.'}]
         for row in job['agents']:
             items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ': ' + row['state']

@@ -157,7 +157,7 @@ class ConciseRestart(unittest.TestCase):
                     {'text':'Confirm restart','command':'agents.restart.confirm',
                      'args':{'job':'bulk','older_confirmed':weak==EXTERNAL_PATH}}],confirmation=True)
                 items=self.compact(panel)
-                self.assertIn('Concurrent input',items[0]['text'])
+                self.assertIn('A message could be cut off',items[0]['text'])
                 self.assertEqual(items[0]['style'],'warn')
                 self.assertEqual(sum(bool(row.get('command')) for row in items),1)
 
@@ -247,7 +247,7 @@ class ConciseRestart(unittest.TestCase):
         panel = compact_panel({'job': 'done', 'agents': [{'resource': 'r1', 'state': 'restarted',
             'stopped': True, 'stop_requested': True, 'resumed': True, 'bound': True}]}, [])
         self.assertFalse(any(row.get('display_hint') == 'status' for row in panel['items']))
-        self.assertEqual(panel['items'][0]['text'], 'r1 restarted.')
+        self.assertEqual(panel['items'][0]['text'], 'Restarted: same conversation, nothing re-sent.')
 
     def test_recovery_card_tolerates_missing_presentation_state_without_inventing_success(self):
         from agent_restart_text import compact_panel

@@ -202,7 +202,7 @@ class PiRestarts:
                 raise VqroError('Fresh saved-restored Pi inventory is required for owner recovery.', 'unavailable')
             self.recovery_writers(record)
         if not guarded and args.get('allow_older') is True and not fresh_status and not legacy:
-            raise VqroError(CAPABILITY_REFUSAL + (' ' + CUSTOM_GUARD_NOTE if custom else ''), 'unsupported')
+            raise VqroError(CUSTOM_GUARD_NOTE if custom else CAPABILITY_REFUSAL, 'unsupported')
         external = not guarded and args.get('allow_older') is True and fresh_status and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
         valid = (source.get('kind') == 'agent' and source.get('available') is True
                  and native.get('lifecycle') == 'live' and provider.get('role') == 'runtime'
@@ -760,8 +760,15 @@ class PiRestarts:
             canonical_record = launch_record(self.ext, resumed, 'Pi', plan['record'])
             canonical_record.update(provider=record['provider'], notice_parent=None, resume_current_model=True)
             canonical_record.pop('notice_parent_error', None)
+        # The finished restart's generic disclosure belongs to report Details,
+        # not a permanent warning under replies. Keep a distinct testing issue
+        # reachable without carrying the old generic banner into this pane.
+        testing_items = ([{'id': 'agents-restart-testing', 'text': 'Testing setup needs review — next: open Details.',
+                           'style': 'dim', 'expanded': False,
+                           'children': [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': testing_notice}]}]
+                         if testing_notice else [])
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
-                            agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
+                            agent_notice=testing_items)
         if result.get('binding_attempted') and not result.get('bound'):
             if plan.get('paused_restore_recovery') and result.get('binding_acknowledged') is not True:
                 raise VqroError('Paused recovery presentation ACK is unconfirmed; binding is not repeated.', 'indeterminate')

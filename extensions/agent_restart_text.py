@@ -1,19 +1,32 @@
 """Shared restart disclosures; presentation never supplies lifecycle authority."""
 from vqro_display import label
-NOTICE = ('Protected launch-notice links follow only an attested same-session successor; Off and pause still win. '
-          'Notice and ordinary inbox outcomes are reported separately. Earlier input is never replayed.')
+NOTICE = 'Same conversation; nothing is re-sent.'
+# Exact historical pane banner: also used to clear already-stuck display rows.
+# Never prefix-match this text: additional/unknown notices must remain untouched.
+_OLD_PANE_NOTICE = ('Protected launch-notice links follow only an attested same-session successor; Off and pause still win. '
+                    'Notice and ordinary inbox outcomes are reported separately. Earlier input is never replayed.')
+NOTICE_DETAILS = ('Helper messages follow only when the same conversation is confirmed. Disabled delivery and pauses stay in force. '
+                  'Helper notices and ordinary inbox messages have separate handovers. No earlier input is sent again.')
 EXTERNAL_PATH = 'external idle check'
 LEGACY_PATH = 'bridge publication wait'
-LEGACY_NOTICE = ("This older agent has no native idle guard. Wait until the agent's bridge reports its turn finished "
-                 'with nothing queued, or give a separate per-agent human confirmation. This coalesced bridge report '
-                 'is not a native event-bound queue or quiescence proof; sends made directly through resource.invoke are not held.')
-HUMAN_CONFIRM = 'Restart now (I can see it is idle)'
-EXTERNAL_RISK = ('This agent is missing the safe restart check; vqro checks native status after draining local input, '
-              'but a message sent to it by some other route at the same moment could be cut off.')
-CAPABILITY_REFUSAL = ('This older or custom bridge is missing a native restart guard and a fresh idle check. '
-                      'Waiting until idle will not add those capabilities. Nothing restarted.')
-FRESH_REFUSAL = ('This agent cannot prove it is idle right now; restart it after it finishes, or stop it yourself.')
-CUSTOM_GUARD_NOTE = 'A custom bridge_argv must load the restart guard itself to get the safe path.'
+LEGACY_NOTICE = 'vqro cannot yet confirm this agent is idle — next: wait, or confirm it yourself.'
+LEGACY_DETAILS = ("The bridge can report a completed turn with nothing queued. That coalesced report is not a native "
+                  'event-bound queue or quiescence proof. Direct resource.invoke sends are not held.')
+HUMAN_CONFIRM = "Restart — I can see it's idle"
+EXTERNAL_RISK = 'A message sent outside vqro could be cut off — next: confirm the risk or cancel.'
+EXTERNAL_DETAILS = ('vqro checks native status after draining local input. This is weaker than an atomic native restart guard; '
+                    'a message arriving through another route at that moment could be interrupted.')
+CAPABILITY_REFUSAL = "This agent can't be restarted safely here — next: keep it running."
+CAPABILITY_DETAILS = ('This launcher lacks both a safe restart method and a fresh idle report. Waiting will not add them. '
+                      'Use a supported launcher; nothing was restarted.')
+FRESH_REFUSAL = 'Idle is not confirmed — next: wait for this turn to finish.'
+CUSTOM_GUARD_NOTE = 'This launcher needs a safer restart method — next: use a supported launcher.'
+
+
+def pane_notices(notices):
+    """Display-only cleanup of the exact old generic banner; retain every other notice."""
+    return [row for row in notices if row.get('text') != _OLD_PANE_NOTICE]
+
 
 
 def restart_impact(resources):
@@ -53,8 +66,10 @@ def refusal_text(reason):
         (('fresh work refuses resume, prompt-bearing or unrecognized native argv',),
          'its launcher has a fixed session or unsupported startup arguments.'),
         (('recorded backend cannot spawn',), "its terminal backend can't restart this agent."),
-        (('missing a native restart guard', 'missing the safe restart check'), 'its bridge has no safe restart check.'),
-        (('cannot prove it is idle', 'busy, queued or native idle is unknown'), "it hasn't confirmed an empty queue."),
+        (('missing a native restart guard', 'missing the safe restart check', "can't be restarted safely here", 'needs a safer restart method'),
+         'it cannot be restarted safely here.'),
+        (('cannot prove it is idle', 'busy, queued or native idle is unknown', 'idle is not confirmed'),
+         "it hasn't confirmed an empty queue."),
         (('exact pi runtime/account/model/session/pane restart evidence',), "its restart information couldn't be verified."),
         (('recorded execution backend changed',), 'its terminal backend changed.'),
         (('no longer observable', 'host ended', 'host unavailable', 'not live'), 'the original agent is no longer connected.'),
@@ -75,7 +90,14 @@ def refusal_text(reason):
 
 def confirmation_details(rows, items, job):
     """Short safety/placement facts; protocol diagnostics remain in the full report."""
-    result = [{'type':'text','text':'No earlier input is resent.'}]
+    result = [{'type':'text','text':'No earlier input is resent.'},
+              {'type':'text','text':NOTICE_DETAILS}]
+    if any(row.get('path') == LEGACY_PATH for row in rows):
+        result.append({'type':'text','text':LEGACY_DETAILS})
+    if any(row.get('path') == EXTERNAL_PATH for row in rows):
+        result.append({'type':'text','text':EXTERNAL_DETAILS})
+    if any(row.get('paused_restore_recovery') for row in rows):
+        result.append({'type':'text','text':'Notices from helpers started before the restart stay held.'})
     if any(row.get('state') == 'waiting' for row in rows):
         result += [{'type':'text','text':'Busy agents wait. You can cancel before they stop.'},
                    {'type':'text','text':"Messages sent outside the agent controls aren't held."}]
@@ -87,6 +109,8 @@ def confirmation_details(rows, items, job):
             plain = ('Restart is not supported yet for this type of agent.'
                      if 'Native restart for this runtime' in row.get('reason', '') else refusal_text(row.get('reason', '')))
             result.append({'type':'text','text':rid + ': ' + (plain or 'Restart is unavailable.')})
+            if any(message in row.get('reason', '') for message in (CAPABILITY_REFUSAL, CUSTOM_GUARD_NOTE)):
+                result.append({'type':'text','text':CAPABILITY_DETAILS})
         elif any(value in choice for value in ('not placed', 'not shown', 'placed panes', 'All its panes')):
             result.append({'type':'text','text':choice})  # retain explicit alias/unplaced-pane disclosure
         elif row.get('open_pane'):
@@ -123,7 +147,7 @@ def compact_panel(job, items, *, confirmation=False):
             suffix = (' with ' + str(name) + ' (' + str(model.get('effort', '')) + ')') if name else ''
             headline = 'Restart ' + single['resource'] + suffix + '?'
             if single.get('path') in (EXTERNAL_PATH, LEGACY_PATH):
-                headline = 'Restart ' + single['resource'] + ' without a native idle guard? Concurrent input may be cut off.'
+                headline = 'Restart ' + single['resource'] + '? A message could be cut off — next: confirm the risk or cancel.'
                 style = 'warn'
             elif single.get('values_changed'):
                 style = 'warn'
@@ -138,7 +162,7 @@ def compact_panel(job, items, *, confirmation=False):
             headline = 'Restart ' + str(len(waiting)) + ' agents?'
             weak = sum(row.get('path') in (EXTERNAL_PATH, LEGACY_PATH) for row in waiting)
             if weak:
-                headline += ' Concurrent input may be lost (' + str(weak) + ' without a native guard).'
+                headline += ' A message could be cut off — next: confirm the risk or cancel.'
                 style = 'warn'
     elif single:
         rid, state = single['resource'], single.get('state', 'unknown')
@@ -154,13 +178,13 @@ def compact_panel(job, items, *, confirmation=False):
             if single.get('forced_stop'):
                 headline, style = rid + ' was stopped forcibly; its saved session was kept.', 'warn'
             else:
-                headline, style = rid + ' restarted.', 'ok'
+                headline, style = 'Restarted: same conversation, nothing re-sent.', 'ok'
         elif state == 'waiting':
             headline = 'Waiting for ' + rid + ' to become idle.'
             if single.get('human_available'):
                 headline, style = "vqro can't confirm " + rid + ' is idle.', 'warn'
             elif single.get('path') == LEGACY_PATH:
-                headline, style = rid + ' has no native idle guard; concurrent input may be cut off.', 'warn'
+                headline, style = LEGACY_NOTICE.replace('this agent', rid), 'warn'
         elif state == 'restarting':
             headline = 'Restarting ' + rid + '.'
         elif state == 'cancelled':
@@ -255,7 +279,7 @@ def compact_panel(job, items, *, confirmation=False):
             item['children'].append({'type': 'chips', 'chips': [dict(action)]})
         return {'title': 'Restart', 'items': [item]}
     if confirmation and job.get('impact'):
-        headline = job['impact'] + '. ' + headline
+        details.insert(0, {'type': 'text', 'style': 'dim', 'text': job['impact']})
     result = [{'type': 'text', 'style': style, 'text': headline}]
     if confirmation and single and single.get('state') == 'waiting' and single.get('account_choices'):
         result.append({'type':'select','text':'Account (same current model/provider)',

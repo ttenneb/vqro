@@ -4113,6 +4113,8 @@ class Agents:
         notices = entry.get('agent_notice') or []
         if not isinstance(notices, list) or len(notices) > 4 or any(not isinstance(item, dict) for item in notices):
             return content
+        from agent_restart_text import pane_notices
+        notices = pane_notices(notices)  # display-only removal of the exact pre-fix restart banner
         warnings = restarts.pane_warning(entry.get('resource')) if restarts is not None else []
         return dict(content, items=[*content.get('items', []), *notices, *warnings]) if notices or warnings else content
 
