@@ -15,13 +15,13 @@ import test_agent_pane as source
 
 
 class HistoryRemoval(unittest.TestCase):
-    def test_live_and_restored_rows_are_identical_and_own_sender_is_you(self):
+    def test_live_and_restored_rows_keep_the_same_quiet_unattributed_caption(self):
         names = transcript.Names({'r2': {'name': 'Pi'}}, 'r2')
         value = {'role': 'user', 'position': 1, 'content': source.text('Hello'), 'at_ms': 1234567890000}
         restored = dict(value, historical=True, history_label='restored history')
         self.assertEqual(transcript.message_rows('one', value, names, {}),
                          transcript.message_rows('one', restored, names, {}))
-        self.assertTrue(transcript.message_rows('one', restored, names, {})[0]['text'].startswith('You'))
+        self.assertEqual(transcript.message_rows('one', restored, names, {})[0]['text'], '· ' + transcript.when(value['at_ms']))
         self.assertNotIn('history_label', transcript.DEFAULT_VIEW)
 
     def test_profile_contract_has_only_tools_and_thinking(self):

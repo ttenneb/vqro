@@ -172,7 +172,7 @@ class TranscriptRows(unittest.TestCase):
 
     def test_senders_come_from_the_recorded_origin_in_order(self):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
-        self.assertEqual(headers[0].split(" · ")[0], "Message from unknown sender", "as recorded, never inferred to be the viewer")
+        self.assertTrue(headers[0].startswith('· '), "unresolved attribution stays quiet, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
         self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi"], "activity never rewrites sender labels")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
@@ -186,7 +186,7 @@ class TranscriptRows(unittest.TestCase):
         own = {"kind": "human", "principal": "p:owner"}
         via = {"kind": "human", "principal": "undeclared", "actor": "agents"}
         self.assertEqual(names.sender({"role": "user", "origin": own})[0], "You")
-        self.assertEqual(names.sender({"role": "user", "origin": via})[0], "Message from unknown sender")
+        self.assertEqual(names.sender({"role": "user", "origin": via})[0], '')
 
     def test_senders_are_named_from_the_core_recorded_principal(self):
         """C2: the sender's principal (core-recorded) names it via the resource its launcher tagged; claims say so."""
@@ -195,8 +195,8 @@ class TranscriptRows(unittest.TestCase):
         sender = lambda origin: names.sender({"role": "user", "origin": origin})[0]
         self.assertEqual(sender({"kind": "human", "principal": "me"}), "You")
         self.assertEqual(sender({"kind": "agent", "principal": "p:lead"}), "Message from vqro-lead [r7]")
-        self.assertEqual(sender({"kind": "agent", "principal": "undeclared", "agent": "r8"}), "Message from unknown sender")
-        self.assertEqual(sender({"kind": "human", "principal": "alice"}), "Message from unknown sender")
+        self.assertEqual(sender({"kind": "agent", "principal": "undeclared", "agent": "r8"}), '')
+        self.assertEqual(sender({"kind": "human", "principal": "alice"}), '')
         self.assertEqual(sender({"kind": "agent", "principal": "p:lead", "agent": "r8"}), "Message from vqro-lead [r7]",
                          "the recorded principal wins over a claimed agent id")
 
@@ -207,9 +207,9 @@ class TranscriptRows(unittest.TestCase):
                                         "r9": {"name": "term", "kind": "terminal", "principal": "p:solo"},
                                         "r10": {"name": "solo", "kind": "agent", "principal": "p:solo"}}, "r2", owner=None)
         sender = lambda origin: names.sender({"role": "user", "origin": origin})[0]
-        self.assertEqual(sender({"kind": "agent", "principal": "p:host"}), "Message from unknown sender")
+        self.assertEqual(sender({"kind": "agent", "principal": "p:host"}), '')
         self.assertEqual(sender({"kind": "agent", "principal": "p:solo"}), "Message from solo [r10]", "an agent over its terminal")
-        self.assertEqual(sender({"kind": "human", "principal": "owner"}), "Message from unknown sender")
+        self.assertEqual(sender({"kind": "human", "principal": "owner"}), '')
 
     def test_unknown_coverage_does_not_invent_missing_messages(self):
         names = agent_transcript.Names({}, "r2")
@@ -299,12 +299,12 @@ class TranscriptRows(unittest.TestCase):
             if stage != "rejected":
                 self.assertNotIn("not delivered", row["text"], "only a definite rejection says not delivered")
 
-    def test_native_user_is_you_but_recorded_other_human_stays_distinct(self):
+    def test_unattributed_native_user_is_quiet_and_unresolved_human_stays_plain(self):
         bare = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True}}
-        self.assertEqual(self.rows(bare)[0]["text"], "You")
+        self.assertEqual(self.rows(bare)[0]["text"], '')
         other = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True,
                                     "origin": {"kind": "human", "principal": "alice"}}}
-        self.assertEqual(self.rows(other)[0]["text"], "Message from unknown sender")
+        self.assertEqual(self.rows(other)[0]["text"], '')
 
     def test_semantic_styles_keep_sender_and_tool_state_meanings(self):
         names = agent_transcript.Names({"r2": {"name": "Pi", "kind": "agent"},
@@ -746,7 +746,7 @@ class ViewSettings(unittest.TestCase):
                 for i in range(2)}
         rows = base(agent_transcript.rows({k: (1, v) for k, v in long.items()}, names, None, agent_transcript.view_settings({"density": "compact"})))
         headers = [r["text"] for r in rows if str(r.get("id", "")).startswith("m:")]
-        self.assertEqual(headers, ["Message from unknown sender · " + agent_transcript.when(1_763_600_000_000)] * 2,
+        self.assertEqual(headers, ['· ' + agent_transcript.when(1_763_600_000_000)] * 2,
                          "density is ignored and every message keeps its reported time")
         fold = next(r for r in rows if r.get("text") == "20 more lines")
         self.assertEqual((fold["expanded"], len(fold["children"])), (False, 20))
@@ -1701,7 +1701,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(summary['pin'], 'bottom')
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertTrue(summary['expanded'])
-        self.assertIn('waiting until Pi finishes', str(summary))
+        self.assertIn('waiting for Pi', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertIn('bump the lockfile', str(summary))
         native = next(row for row in summary['children'] if row.get('id', '').startswith('native-item:'))

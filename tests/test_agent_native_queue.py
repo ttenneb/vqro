@@ -327,7 +327,7 @@ class NativeQueueRows(unittest.TestCase):
         rendered = json.dumps(items, ensure_ascii=False)
         for expected in ("In Pi's queue", 'Steer', 'Follow-up', 'Pi [r7]', 'Steer body', 'Follow-up body'):
             self.assertIn(expected, rendered)
-        self.assertIn('sent from this pane earlier', rendered)
+        self.assertIn('From this pane · earlier', rendered)
         self.assertNotIn('Queued at', rendered, 'native enqueue time was not reported')
         self.assertFalse(any(item.get('actions') or item.get('menu') or item.get('command') for item in walk(items)))
 

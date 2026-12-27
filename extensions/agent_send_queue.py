@@ -11,7 +11,8 @@ import uuid
 from vqro_display import plain, sender_text
 from vqro_ext import VqroError
 from agent_wording import QUEUE_PREVIEW_PREFIX, delivery_label, queue_mode_words, send_words
-from agent_transcript import TablePager, clip, when
+from agent_transcript import TablePager, clip, when, complete_user_text
+import agent_send_attribution as attribution
 
 MAX_ENTRIES = 32
 MAX_BYTES = 256 * 1024
@@ -65,6 +66,7 @@ def control_stage(value):
 class SendQueue:
     def __init__(self, live, entries):
         self.records, self.pruned = {}, {}
+        self.transcript_candidates = {}  # <=32 deliveries, at most two ambiguity witnesses each
         self.history_gap = True
         self.pruned_resources = set()  # drained by the admitting caller before publishing; <=MAX_ENTRIES
 
@@ -414,6 +416,32 @@ class SendQueue:
                 self.update(record, 'inserted')  # Exact adapter-proved linkage, never text resemblance.
             if isinstance(control, dict):
                 self.command_result(record, control)
+
+    def transcript_attribution(self, resource, entities):
+        """Display correlation only. Text matches never echo, settle, retire or advance a send."""
+        facts = (resource.get('data') or {}).get('agent') or {}
+        if not isinstance(facts.get('epoch'), str):
+            return {}
+        records = attribution.eligible(resource, facts, self.records.values(), include_echoed=True)
+        items = {eid: {'delivery': value.get('delivery') or value.get('submission_id'),
+                       'text': complete_user_text(value), 'complete': complete_user_text(value) is not None,
+                       'at_ms': value.get('at_ms')}
+                 for (kind, eid), (_, value) in entities.items() if kind == 'message'
+                 and isinstance(value, dict) and value.get('role') == 'user' and not value.get('child')}
+        graph = attribution.candidates(items, records)
+        self.transcript_candidates = {key: value for key, value in self.transcript_candidates.items() if key in self.records}
+        for eid, candidates in graph.items():
+            if items[eid]['delivery']:
+                continue
+            for record in candidates:
+                seen = self.transcript_candidates.setdefault(record['delivery'], set())
+                if len(seen) < 2:
+                    seen.add(eid)
+                    if len(candidates) > 1 and len(seen) < 2:
+                        seen.add(None)  # a retired competing report cannot make an old ambiguous row proof
+                # Two witnesses permanently block text-only guesses, even after rows/reports disappear.
+        return {eid: record for eid, record in attribution.mutual(graph).items()
+                if items[eid]['delivery'] or len(self.transcript_candidates.get(record['delivery'], ())) == 1}
 
     def export(self, rid):
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]

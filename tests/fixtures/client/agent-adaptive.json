@@ -6,8 +6,8 @@
     {
       "type": "message",
       "id": "m:question",
-      "text": "You",
-      "title": "You",
+      "text": "",
+      "title": "",
       "body": "Please inspect",
       "look": "card",
       "fold": 40,
@@ -24,7 +24,7 @@
           "type": "text",
           "focusable": true,
           "id": "m:question",
-          "text": "You",
+          "text": "",
           "style": "you",
           "copy": "Please inspect"
         },
@@ -34,6 +34,22 @@
           "focusable": true,
           "text": "Please inspect",
           "style": "plain"
+        }
+      ],
+      "group": "agent-output",
+      "compact": "omit"
+    },
+    {
+      "id": "sender:question",
+      "text": "Sender details",
+      "style": "dim",
+      "expanded": false,
+      "children": [
+        {
+          "type": "text",
+          "style": "dim",
+          "wrap": true,
+          "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
         }
       ],
       "group": "agent-output"

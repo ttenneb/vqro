@@ -675,9 +675,13 @@ concatenated.
   effect deadline; failure does not invent a binding or resend input. Every bound label includes its stable
   resource id, so duplicate names, look-alikes and later name collisions remain distinguishable to the receiving
   model. The name itself is only a display observation, never authority. Full principal/actor/initiator and claim fields remain in receipt/message
-  metadata; the pane exposes them in collapsed **Sender details**. Native role and owner rendering are unchanged.
+  metadata; the pane exposes them in collapsed **Sender details**. Native role and owner prompt rendering are unchanged.
   This applies to Pi, Codex and the shared Claude framing path. Native history predating this change retains
-  its old wording; renderers never parse or strip user text that resembles a former frame.
+  its old wording; renderers never infer a former frame from look-alike user text. The agents producer may move
+  an exact unknown-sender `sender_header` preface into collapsed Sender details only with the same delivery ID,
+  matching receipt/origin, declared `attributed_user`/`sender_header` framing and a non-owner/human frame-producing
+  origin. The sender line remains visible, original source/copy and canonical native text stay unchanged, and the
+  preface the agent actually received remains inspectable. Missing proof or unknown framing preserves the body.
   Frame metadata is single-line text: principal/actor, claimed kind/agent, sender or sender.principal, and quoted
   label/principal/kind reject Unicode Cc, Cf, Zl and Zp characters as `invalid` before any native write. This
   validation never filters or rewrites the literal content body.

@@ -1461,7 +1461,9 @@ class Agents:
         c = self.conversations.get(rid)
         if c is not None:
             with c.lock:
-                seen = agent_transcript.senders(c.view.entities, agent_transcript.Names(self.ext.resources, rid, self.ext.owner()))
+                attribution = self.send_queue.transcript_attribution(r, c.view.entities) if self.stream_current(c, r) else {}
+                seen = agent_transcript.senders(c.view.entities, agent_transcript.Names(
+                    self.ext.resources, rid, self.ext.owner(), attribution=attribution))
             items += self.view_rows(rid, self.view_of(rid), seen)
             effective, conflicts, count = self.effective_view(rid)
             if conflicts:
@@ -1958,8 +1960,9 @@ class Agents:
         c = self.conversations.get(r["id"])
         if c is None:
             return None
-        names = agent_transcript.Names(self.ext.resources, r["id"], self.ext.owner())
         with c.lock:
+            attribution = self.send_queue.transcript_attribution(r, c.view.entities) if self.stream_current(c, r) else {}
+            names = agent_transcript.Names(self.ext.resources, r["id"], self.ext.owner(), attribution=attribution)
             notes = []
             if c.incompatible or c.rejections:
                 notes.append({"type": "text", "style": "warn", "text": incompatible_note(c)})

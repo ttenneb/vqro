@@ -269,12 +269,12 @@ class ViewModes(unittest.TestCase):
                         return ([value['command']] if 'command' in value else []) + [target for child in value.get('children', []) for target in targets(child)]
                     self.assertEqual(targets(bounded), [fitting['command'], fitting['command']])
 
-    def test_retired_history_setting_is_ignored_and_headers_are_you(self):
+    def test_retired_history_setting_cannot_upgrade_unattributed_headers(self):
         value = {('message', 'old'): {'position': 1, 'role': 'user', 'historical': True,
                                     'content': [{'type': 'text', 'text': '**past**', 'format': 'markdown'}]}}
         shown = self.rows(value)
         self.assertEqual(self.rows(value, history_label='hidden'), shown)
-        self.assertEqual(shown[0]['text'], 'You')
+        self.assertEqual(shown[0]['text'], '')
         self.assertNotIn('history_label', transcript.view_settings({'history_label': 'shown'}))
 
     def test_history_label_controls_are_retired_not_silently_saved(self):

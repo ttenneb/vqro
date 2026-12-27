@@ -24,7 +24,7 @@ class QueueWording(unittest.TestCase):
         rows = self.bottom([{'id': None, 'delivery': record['delivery'], 'mode': 'settle', 'preview': 'full message'}])
         item = self.native_items(rows)[0]
         self.assertTrue(item['text'].startswith('From you · '), item)
-        self.assertIn(' · waiting until Pi finishes · ', item['text'])
+        self.assertIn(' · waiting for Pi · ', item['text'])
         self.assertNotIn('—', item['text'])
         self.assertFalse(any(row.get('id') == 'send-reports' for row in walk(rows)))
         self.assertFalse(any(row.get('table_header') for row in walk(rows)))
@@ -40,10 +40,10 @@ class QueueWording(unittest.TestCase):
         rows = self.bottom([item])
         self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
         rows = self.bottom([item, item])
-        self.assertTrue(all('sent from this pane earlier' in row['text'] for row in self.native_items(rows)))
+        self.assertTrue(all('From this pane · earlier' in row['text'] for row in self.native_items(rows)))
         for changes in ({'preview_complete': False}, {'observed_at_ms': record['dispatched_ms'] + 60001}):
             rows = self.bottom([dict(item, **changes)])
-            self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+            self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
 
     def test_two_dispatches_one_item_never_guesses_sender(self):
         self.make_v0(queue=[])
@@ -52,7 +52,7 @@ class QueueWording(unittest.TestCase):
             record['dispatched_ms'] = record['created_ms']
         rows = self.bottom([{'mode': 'settle', 'preview': 'identical', 'preview_complete': True,
                              'observed_at_ms': record['dispatched_ms'] + 10}])
-        self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+        self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
 
     def test_edited_and_truncated_previews_never_match(self):
         self.make_v0(queue=[])
@@ -61,7 +61,7 @@ class QueueWording(unittest.TestCase):
         for preview in ('original', 'edited text'):
             rows = self.bottom([{'mode': 'settle', 'preview': preview, 'preview_complete': True,
                                  'observed_at_ms': record['dispatched_ms'] + 10}])
-            self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+            self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
 
     def test_pi_complete_preview_uses_first_observation_not_redraw_time(self):
         self.make_v0(queue=[])
@@ -83,7 +83,7 @@ class QueueWording(unittest.TestCase):
             record = self.report(text='a' * length)
             record['dispatched_ms'] = record['created_ms']
             rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
-            self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+            self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
 
     def test_asymmetric_candidate_graph_requires_mutual_uniqueness(self):
         resource = {'id': 'r', 'incarnation': 'i', 'status': {'app': 'pi'}}
@@ -147,14 +147,14 @@ class QueueWording(unittest.TestCase):
                             {'mode': 'settle', 'preview': 'external earlier item'}])
         reports = [row for row in walk(rows) if row.get('id') == 'send-reports']
         self.assertEqual([row['text'] for row in reports], ['1 earlier message may be in this list'])
-        self.assertIn('sent from this pane earlier', self.native_items(rows)[1]['text'])
+        self.assertIn('From this pane · earlier', self.native_items(rows)[1]['text'])
 
     def test_stale_epoch_or_session_never_matches_delivery(self):
         self.make_v0(queue=[])
         record = self.report()
         record['epoch'] = 'different'
         rows = self.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}])
-        self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+        self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
 
     def test_many_native_items_show_newest_five_then_collapsed_remainder(self):
         rows = self.bottom([{'mode': 'settle', 'preview': 'message ' + str(i)} for i in range(8)])

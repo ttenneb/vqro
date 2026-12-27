@@ -42,7 +42,9 @@
   other adapters need an explicit complete-preview fact. Candidate uniqueness is checked on both sides of the
   full item/submission graph. First sightings stay fixed across unrelated queue changes, gaps and reappearance;
   a bounded 256-signature display cache per target epoch refuses new text matches when full (ID matching remains).
-  Edited, clipped, duplicate or out-of-window text never supplies sender/time. Unmatched items say **sent from this pane earlier**, without inventing a time.
+  Edited, clipped, duplicate or out-of-window text never supplies sender/time. Unmatched lines say
+  **From this pane · earlier · waiting for Pi · …**, without inventing a time; known senders/times replace those fields.
+  The ordinary follow-up state is the shorter **waiting for Pi** (or the reported agent name).
   Positive handoff rows remain in sent history/Details, including after placement becomes unknown. Only unmatched
   earlier reports contribute the hint **1 earlier message may be in this list** (pluralized as needed).
   Matching changes display only: no receipt, delivery stage, retry/clear permission or capacity changes.
@@ -52,6 +54,23 @@
   For literal sends, inspect declared modes first: Pi's `settle`, when declared, queues in Pi itself while working
   and follows its declared idle policy; `start` requires evidenced readiness and does not wait. No local idle-holding
   outbox is added here. This help improvement alone does not complete the separate failed-message popup work.
+- Transcript sender lines keep a known recorded owner/agent origin authoritative. Otherwise, the same bounded
+  same-target send ledger may supply display attribution by mutually unique delivery ID, or mutually unique exact
+  complete final text within 60 seconds of dispatch and the native message's reported timestamp. Missing time,
+  edited/partial/media text, stale epoch/session/incarnation and duplicates never guess a sender. Unattributed
+  matches may show their actual sender, but collapsed **Sender details** states the basis, for example
+  **Matched to your send at 13:28 by its exact text (no delivery id recorded).** Agent matches name the actual
+  bound sender's send. A recorded owner/agent origin remains authoritative without a spurious inferred basis.
+  Any missing/ambiguous attribution has no sender caption, only its reported time in normal user-turn styling. Collapsed
+  **Sender details** says **Sender not recorded (typed in the Pi pane or from before vqro recorded senders).**
+  Pi is named only when the runtime reports it; otherwise the explanation says **the agent pane**.
+  Old history follows the same quiet rule. During the producer lifetime, duplicate occurrence/ambiguous-report
+  witnesses remain with their retained send report even after rows/reports disappear; an echoed
+  report cannot be recycled for a later unidentified occurrence. No receipt/stage/retry/permission changes result.
+  Only an exact delivery plus matching receipt/origin and declared `attributed_user`/`sender_header` proof may move
+  the bridge's unknown-sender preface out of the visible body. The resolved sender stays plainly visible; the agent's
+  original preface remains under collapsed **Sender details**, and **Copy source** keeps the complete original text.
+  Literal look-alike text, owner/human literal paths, missing proof and unknown native framing stay untouched.
 - **Clear failed** on the Queue header appears only for two or more eligible failed reports and selects those exact
   deliveries and revisions. A row's **Dismiss** targets only that report; an unconfirmed selection asks once, Cancel
   first. For **message rows**, delivered messages, locally Waiting drafts and every retained positive native handoff

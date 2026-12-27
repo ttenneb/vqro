@@ -10,8 +10,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -28,7 +28,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -38,6 +38,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -388,8 +404,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -406,7 +422,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -416,6 +432,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -825,8 +857,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -843,7 +875,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -853,6 +885,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -1119,8 +1167,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -1137,7 +1185,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -1147,6 +1195,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -1637,8 +1701,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -1655,7 +1719,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -1665,6 +1729,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -2214,8 +2294,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -2232,7 +2312,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -2242,6 +2322,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -2648,8 +2744,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -2666,7 +2762,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -2676,6 +2772,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -2924,8 +3036,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -2942,7 +3054,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -2952,6 +3064,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -3259,8 +3387,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -3277,7 +3405,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -3287,6 +3415,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -3444,8 +3588,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -3462,7 +3606,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -3472,6 +3616,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -3962,8 +4122,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -3980,7 +4140,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -3990,6 +4150,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -4539,8 +4715,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -4557,7 +4733,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -4567,6 +4743,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -4973,8 +5165,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -4991,7 +5183,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -5001,6 +5193,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -5351,8 +5559,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -5369,7 +5577,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -5379,6 +5587,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -5788,8 +6012,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -5806,7 +6030,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -5816,6 +6040,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -6406,8 +6646,8 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -6424,7 +6664,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -6434,6 +6674,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:question",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -8173,8 +8429,8 @@
           {
             "type": "message",
             "id": "m:u",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -8191,7 +8447,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:u",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -8201,6 +8457,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:u",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -8354,7 +8626,7 @@
                 "id": "native-item:57a96f439e983dfcae11a452:0",
                 "type": "text",
                 "focusable": true,
-                "text": "sent from this pane earlier · waiting until Pi finishes · Owned follow-up",
+                "text": "From this pane · earlier · waiting for Pi · Owned follow-up",
                 "wrap": false,
                 "expanded": false,
                 "children": [
@@ -8516,8 +8788,8 @@
           {
             "type": "message",
             "id": "m:u",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -8534,7 +8806,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:u",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -8544,6 +8816,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:u",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -8619,7 +8907,7 @@
                 "id": "native-item:57a96f439e983dfcae11a452:0",
                 "type": "text",
                 "focusable": true,
-                "text": "sent from this pane earlier · waiting until Pi finishes · Owned follow-up",
+                "text": "From this pane · earlier · waiting for Pi · Owned follow-up",
                 "wrap": false,
                 "expanded": false,
                 "children": [
@@ -8984,8 +9272,8 @@
           {
             "type": "message",
             "id": "m:u",
-            "text": "You",
-            "title": "You",
+            "text": "",
+            "title": "",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
@@ -9002,7 +9290,7 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:u",
-                "text": "You",
+                "text": "",
                 "style": "you",
                 "copy": "Inspect"
               },
@@ -9012,6 +9300,22 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
+              }
+            ],
+            "group": "agent-output",
+            "compact": "omit"
+          },
+          {
+            "id": "sender:u",
+            "text": "Sender details",
+            "style": "dim",
+            "expanded": false,
+            "children": [
+              {
+                "type": "text",
+                "style": "dim",
+                "wrap": true,
+                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"

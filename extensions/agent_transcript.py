@@ -470,11 +470,59 @@ def sender_label(resource, rid):
     return f'{sender_text(name)} [{rid}]'
 
 
-class Names:
-    """Who a message is from, by the recorded origin (agent-v0 section 3.2) and the workspace's resources."""
+def complete_user_text(value):
+    """One complete literal native text block; previews/media/unfinished input do not prove equality."""
+    content = value.get('content')
+    if value.get('role') != 'user' or value.get('final') is not True or not isinstance(content, list) or len(content) != 1:
+        return None
+    block = content[0]
+    if not isinstance(block, dict) or block.get('type') != 'text' or not isinstance(block.get('text'), str) or block.get('_display_note'):
+        return None
+    if '_preview_bytes' in block or '_preview_shown' in block:
+        original, shown = block.get('_preview_bytes'), block.get('_preview_shown')
+        if type(original) is not int or type(shown) is not int or original != shown or shown > len(block['text'].encode()):
+            return None
+    return block['text']
 
-    def __init__(self, resources, agent, owner=None):
+
+def display_user_message(value, receipts, names):
+    """Move only an exact receipt-proved sender_header preface into source/Details."""
+    resource = names.resources.get(names.agent) or {}
+    data = resource.get('data')
+    agent = data.get('agent') if isinstance(data, dict) else {}
+    caps = agent.get('caps') if isinstance(agent, dict) else {}
+    send = caps.get('agent.send') if isinstance(caps, dict) else {}
+    origins = send.get('origin') if isinstance(send, dict) else None
+    if not isinstance(origins, list) or not any(isinstance(row, dict) and row.get('as') == 'attributed_user'
+                                               and row.get('role') == 'user' and row.get('frame') == 'sender_header'
+                                               for row in origins):
+        return value  # unknown/custom native framing is never inferred from body text
+    delivery = value.get('delivery')
+    receipt = receipts.get(delivery) if isinstance(delivery, str) else None
+    text = complete_user_text(value)
+    if not isinstance(receipt, dict) or text is None or receipt.get('rendering') != 'attributed_user':
+        return value
+    origin = receipt.get('origin')
+    if (receipt.get('delivery', delivery) != delivery or not isinstance(origin, dict)
+            or origin != value.get('origin') or not isinstance(origin.get('kind'), str)
+            or origin['kind'] in ('owner', 'human')):
+        return value  # owner/human attributed_user may be literal text: contract.rs owner_human
+    prefix = 'Message from unknown sender (unverified)'
+    if receipt.get('quoted') is not None:
+        prefix += '\nForwarded attribution is unverified.'
+    prefix += '\n\n'
+    if not text.startswith(prefix):
+        return value
+    return dict(value, content=[dict(value['content'][0], text=text[len(prefix):])],
+                _source_text=text, _native_preface=prefix)
+
+
+class Names:
+    """Recorded origin first; uniquely matched local sends can add display-only attribution."""
+
+    def __init__(self, resources, agent, owner=None, attribution=None):
         self.resources, self.agent, self.owner = resources, agent, owner
+        self.attribution = attribution or {}
         self._principals = None
 
     def by_principal(self, principal):
@@ -494,7 +542,7 @@ class Names:
         r = self.resources.get(rid) or {}
         return plain(str(r.get("name") or rid))
 
-    def sender(self, value):
+    def sender(self, value, eid=None):
         """(label, style, key): the key names the sender for filtering (you, agent, agent:rN, human:p, user)."""
         role = value.get("role")
         if role == "assistant":
@@ -511,9 +559,32 @@ class Names:
             label = sender_label(holder[1], holder[0])
             if label:
                 return "Message from " + label, "other_agent", "principal:" + principal
-        if origin:
-            return "Message from unknown sender", "plain", "human:" + principal if known else "human:undeclared"
-        return "You", "you", "user"  # presentation only; keep the unrecorded-origin identity key
+        matched = self.attribution.get(eid)
+        if matched and (not known or matched.get('principal') == principal):
+            sender = matched.get('principal')
+            if isinstance(sender, str) and sender not in ('', 'undeclared', 'owner-unset'):
+                if sender == self.owner:
+                    return 'You', 'you', 'you'
+                holder = self.by_principal(sender)
+                label = sender_label(holder[1], holder[0]) if holder else None
+                return ('Message from ' + label, 'other_agent', 'principal:' + sender) if label else (
+                    'From ' + sender_text(sender), 'plain', 'human:' + sender)
+        key = 'human:' + principal if known else 'human:undeclared' if origin else 'user'
+        return '', 'plain' if known else 'you', key  # native role is known; never guess a sender caption
+
+    def match_basis(self, value, eid):
+        """Disclose inferred attribution, not an already authoritative recorded origin."""
+        matched = self.attribution.get(eid)
+        if not matched or self.sender(value)[0] or not self.sender(value, eid)[0]:
+            return None
+        principal = matched['principal']
+        holder = self.by_principal(principal)
+        subject = ('your send' if principal == self.owner else
+                   sender_text(self.agent_name(holder[0]) if holder else principal) + "'s send")
+        at = when(matched.get('dispatched_ms'))
+        identity = ('its delivery id.' if value.get('delivery') else 'its submission id.' if value.get('submission_id')
+                    else 'its exact text (no delivery id recorded).')
+        return 'Matched to ' + subject + (' at ' + at if at else '') + ' by ' + identity
 
     def sender_name(self, key):
         """A short name for a sender key, for the senders filter."""
@@ -523,8 +594,10 @@ class Names:
             return self.agent_name(key[6:])
         if key.startswith("principal:"):
             holder = self.by_principal(key[10:])
-            return (sender_label(holder[1], holder[0]) if holder else None) or "Unknown sender"
-        return {"you": "You", "user": "You"}.get(key, "Unknown sender")
+            return (sender_label(holder[1], holder[0]) if holder else None) or 'From this pane'
+        if key.startswith('human:') and any(record.get('principal') == key[6:] for record in self.attribution.values()):
+            return 'From ' + sender_text(key[6:])
+        return {'you': 'You', 'user': 'User input'}.get(key, 'From this pane')
 
 
 def transform_names(names):
@@ -535,10 +608,12 @@ def transform_names(names):
 
 
 def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",)):
-    sender, style, _ = names.sender(value)
+    sender, style, _ = names.sender(value, eid)
     head = [sender]
-    if show_time and when(value.get("at_ms")):
-        head.append(when(value["at_ms"]))
+    matched = names.attribution.get(eid) or {}
+    at = value.get('at_ms') or matched.get('dispatched_ms') or matched.get('created_ms')
+    if show_time and when(at):
+        head.append(when(at))
     delivery = value.get("delivery")
     if isinstance(delivery, str) and delivery in receipts:
         receipt = receipts[delivery]
@@ -551,8 +626,11 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     if isinstance(invoked, dict) and invoked.get("kind") in ("skill", "template", "command") and isinstance(invoked.get("name"), str):
         head.append("ran " + invoked["kind"] + " " + clip(plain(invoked["name"]), 128))
     # The sender line is selectable and copies the whole message (client.copy, bound to y in the pane).
-    whole = copyable(text_of(value))
-    rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": " · ".join(head), "style": style or "bold",
+    whole = copyable(value.get('_source_text', text_of(value)))
+    caption = ' · '.join(head)
+    if not sender:
+        caption = caption.lstrip()
+    rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": caption, "style": style or "bold",
              **({"copy": whole} if whole else {})}]
     quoted = value.get("quoted")
     if isinstance(quoted, dict) and quoted.get("label"):
@@ -1413,9 +1491,9 @@ def amount(n):
 def senders(entities, names):
     """Every sender seen in the conversation (for the filter), in first-seen order."""
     seen = {}
-    for (kind, _), (_, value) in sorted(entities.items(), key=lambda kv: (kv[1][1].get("position", 0) if isinstance(kv[1][1], dict) else 0)):
+    for (kind, eid), (_, value) in sorted(entities.items(), key=lambda kv: (kv[1][1].get("position", 0) if isinstance(kv[1][1], dict) else 0)):
         if kind == "message" and isinstance(value, dict) and value.get("role") not in ("thought", "system"):
-            key = names.sender(value)[2]
+            key = names.sender(value, eid)[2]
             seen.setdefault(key, names.sender_name(key))
     return seen
 
@@ -2132,14 +2210,15 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     working = None
 
     def ordinary_message(eid, value):
+        value = display_user_message(value, receipts, names)
         if testing_state(value) is not None:
             return []  # Structured custom observations are shown once as status, not reply content.
-        if value.get("role") == "user" and value.get("final") is False and names.sender(value)[2] == "user":
+        if value.get("role") == "user" and value.get("final") is False and names.sender(value, eid)[2] == "user":
             return []  # still a turn boundary, never an invented typing indicator
         if value.get("final") is not False and not content_rows(value.get("content")) and not thought_text(value) \
                 and not (isinstance(value.get("delivery"), str) and value["delivery"] in receipts):
             return []
-        label_, _, key = names.sender(value)
+        label_, _, key = names.sender(value, eid)
         other = value.get("role") not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
         body = message_rows(eid, value, names, receipts, True, OTHER_FOLD if other else FOLD_LINES,
                             "hide", view["summary"])
@@ -2147,15 +2226,29 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
         if value.get("role") == "user":
             rendered = framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
-            if isinstance(value.get("origin"), dict):
-                metadata = {field: value[field] for field in ("origin", "quoted", "delivery") if field in value}
-                children = []
-                for line in json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2).split('\n'):
+            quiet_origin = not label_
+            basis = names.match_basis(value, eid)
+            if isinstance(value.get("origin"), dict) or quiet_origin or basis:
+                metadata = {field: value[field] for field in ("origin", "quoted", "delivery", "submission_id") if field in value}
+                resource = names.resources.get(names.agent) or {}
+                status = resource.get('status') if isinstance(resource, dict) else None
+                native_pane = 'the Pi pane' if isinstance(status, dict) and status.get('app') == 'pi' else 'the agent pane'
+                children = ([{'type': 'text', 'style': 'dim', 'wrap': True,
+                              'text': 'Sender not recorded (typed in ' + native_pane + ' or from before vqro recorded senders).'}]
+                            if quiet_origin else [])
+                if basis:
+                    children.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': basis})
+                metadata_lines = json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2).split('\n') if metadata else []
+                for line in metadata_lines:
                     safe = sender_text(line)
                     children.extend({'type': 'text', 'style': 'dim', 'wrap': True, 'text': safe[start:start + 512]}
                                     for start in range(0, max(1, len(safe)), 512))
                 # Keep the latest body/fold last: the recursive oldest/newest budget must not prefer metadata
                 # over a large message's tail. A one-row card still gets its details immediately underneath.
+                if value.get('_native_preface'):
+                    children.append({'text': 'Original preface sent to the agent', 'expanded': False, 'children': [
+                        {'type': 'text', 'style': 'dim', 'wrap': True, 'text': value['_native_preface'],
+                         'copy': value['_native_preface']}]})
                 rendered.insert(1, {"id": "sender:" + eid, "text": "Sender details", "style": "dim", "expanded": False,
                                     "children": children})
             return rendered

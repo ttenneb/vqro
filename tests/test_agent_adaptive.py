@@ -170,7 +170,7 @@ class AdaptiveAgent(unittest.TestCase):
         self.fixture.feed(source.snapshot(self.values, coverage='tail'))
         live = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')
         self.assertEqual(restored, live)
-        self.assertEqual(live['title'], 'You')
+        self.assertEqual(live['title'], '')
 
     def test_restored_turn_uses_the_same_source_and_compact_annotation_as_live(self):
         before = self.panel()

@@ -154,6 +154,10 @@
       "destination": "agent_send_queue.py"
     },
     {
+      "source": "extensions/agent_send_attribution.py",
+      "destination": "agent_send_attribution.py"
+    },
+    {
       "source": "extensions/agent_native_queue.py",
       "destination": "agent_native_queue.py"
     },

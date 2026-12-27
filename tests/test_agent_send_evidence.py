@@ -92,7 +92,7 @@ class SendEvidenceTests(unittest.TestCase):
         self.assertEqual(origin, {'kind': 'unknown'})
         origin = dict(origin, principal='owner-unset', actor='extension:agents')
         self.assertEqual(Names(self.core.resources, 'r2', None).sender({'role': 'user', 'origin': origin}),
-                         ('Message from unknown sender', 'plain', 'human:undeclared'))
+                         ('', 'you', 'human:undeclared'))
 
     def test_binding_snapshot_is_locked_and_survives_notification_update_at_unlock(self):
         # A deterministic notification hook runs exactly when the cache lock is released: no sleeps or races.
@@ -201,7 +201,7 @@ class SendEvidenceTests(unittest.TestCase):
         summary = next(row for row in bottom if row.get('id') == 'send-queue')
         self.assertEqual(summary['text'], 'Queue · 1')
         self.assertTrue(summary['expanded'])
-        self.assertIn('waiting until Other agent finishes', str(summary))
+        self.assertIn('waiting for Other agent', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
