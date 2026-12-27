@@ -122,8 +122,12 @@ cannot replace the newer presentation. The confirmed resumed agent is shown in a
 tab with “restored here: the original pane now shows another agent”, preserving access without
 touching the human's current agent or gate. Records follow public binding changes using the bound
 agent's existing restore metadata, or explicit unknown/unresumable metadata when none exists. Native account limits still apply; null account means shared
-login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.
-Unsupported/missing launchers show “restore for <runtime> not available yet” with Start fresh/Close.
+login. Another pane cannot resume a reserved session; its paused card names a working next step.
+Unsupported/missing launchers show a paused recovery card, not an unimplemented fresh-agent action.
+Refusals end with “— next: …”: close the card when no recovery applies. When exactly one live held
+saved Pi matches that card's native session, the card offers **Restart this paused saved Pi as owner…**.
+That action freshly authenticates the human owner before placing an unplaced existing view and opening
+the existing owner-confirmed restart preview for that exact Pi; it never launches without confirmation.
 A visible **Unpause** action is present in the restored agent's notice and pane menu. Only the
 human workspace owner can invoke it, using the authenticated human caller's authority. It launches
 nothing. Protected current-epoch confirmed old/new identity receipts authorize the restore extension's
@@ -146,9 +150,9 @@ or changed native state, unknown account binding and publication suspension also
 Without a linked reporting membership, the same checks apply to `agent:<new-id>` only. Outcomes
 include accepted members and bounded per-agent skipped/failed-report reasons. Only accepted
 members lose their notice/menu, and captured binding CAS preserves newer pane changes even after
-accepted admission. No uncertain response is automatically retried; no input is resent. Start fresh
-remains explicitly unavailable. Runtime-native children remain inside their runtime, not invented
-independently resumable vqro endpoints.
+accepted admission. No uncertain response is automatically retried; no input is resent. No Start fresh
+action or command is registered while fresh launch is unimplemented. Runtime-native children remain
+inside their runtime, not invented independently resumable vqro endpoints.
 
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
 account and last session. Later history projection changes WHAT it shows, not its structure.
