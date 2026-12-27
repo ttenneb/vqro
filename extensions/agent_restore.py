@@ -2969,7 +2969,7 @@ class Restore:
         saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + str(view)})
         record = (saved or {}).get('value')
         if identity_record(record):
-            raise VqroError('Identity-only observers have no inbox/Unpause authority — next: Close this card', 'unsupported')
+            raise VqroError('identity-only observers have no inbox/Unpause authority — next: Close this card', 'unsupported')
         attempt = self.attempts.get(str(view)) or {}
         if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
                 or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
