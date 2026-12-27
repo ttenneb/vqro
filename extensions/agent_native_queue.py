@@ -1,12 +1,14 @@
-"""Bounded native queue presentation, independent of the local send ledger.
+"""Bounded queue presentation. Correlation supplies display attribution only.
 
-Pi reports no occurrence IDs. Nothing here associates, merges, edits or advances a delivery.
 The generated row keys are disposable presentation keys, never native item identities.
+Nothing here edits, advances, or replays a delivery.
 """
 import hashlib
 import json
+import time
 
 from vqro_display import plain, sender_text
+from agent_transcript import when
 
 MAX_ITEMS = 32
 PREVIEW_BYTES = 256
@@ -18,7 +20,60 @@ def bounded(value, limit):
     return value.encode('utf-8', errors='replace')[:limit].decode('utf-8', errors='ignore')
 
 
-def rows(resource, facts, pager, can_clear=False):
+def matches(resource, facts, records, observation=None):
+    """Unique, same-target matches only; truncated previews never establish equality."""
+    queue = facts.get('queue')
+    if (not isinstance(queue, list) or len(queue) > MAX_ITEMS or resource.get('stale')
+            or resource.get('available') is False or facts.get('lifecycle') == 'ended'
+            or 'queue' in (facts.get('incomplete') or [])):
+        if observation is not None:
+            observation.clear()
+        return {}
+    stamp = hashlib.sha256(json.dumps([resource.get('incarnation'), facts.get('epoch'),
+                           facts.get('session'), queue], sort_keys=True).encode()).hexdigest()
+    observation = observation if observation is not None else {}
+    if observation.get('stamp') != stamp:
+        observation.update(stamp=stamp, at_ms=time.time_ns() // 1_000_000)
+    eligible = [record for record in records if record.get('resource') == resource['id']
+                and not record.get('command') and not record.get('echoed')
+                and record.get('epoch') == facts.get('epoch')
+                and record.get('session') == (facts.get('session') or {}).get('id')
+                and record.get('incarnation') == resource.get('incarnation')
+                and (record.get('native_outcome') in ('dispatched', 'accepted', 'observed')
+                     or record.get('stage') == 'dispatched')]
+    candidates = {}
+    for index, item in enumerate(queue):
+        if not isinstance(item, dict):
+            continue
+        delivery = item.get('delivery') or item.get('submission_id')
+        possible = []
+        for record in eligible:
+            if delivery:
+                equal = delivery == record['delivery']
+            else:
+                dispatched = record.get('dispatched_ms')
+                observed = item.get('observed_at_ms', observation['at_ms'])
+                preview = item.get('preview')
+                # The qualified Pi bridge clips at 256 UTF-8 bytes (queue.rs).
+                # A clipped UTF-8 codepoint can leave 1–3 unused bytes. Treat 253–256
+                # bytes as ambiguous; unknown adapters need an explicit completeness fact.
+                complete = item.get('preview_complete') is True or (
+                    item.get('preview_complete') is None and (resource.get('status') or {}).get('app') == 'pi'
+                    and isinstance(preview, str) and len(preview.encode('utf-8')) < PREVIEW_BYTES - 3)
+                equal = (complete and preview == record['text']
+                         and item.get('mode') == record.get('mode')
+                         and type(dispatched) is int and type(observed) is int
+                         and 0 <= observed - dispatched <= 60_000)
+            if equal:
+                possible.append(record)
+        if len(possible) == 1:
+            candidates[index] = possible[0]
+    return {index: record for index, record in candidates.items()
+            if sum(other['delivery'] == record['delivery'] for other in candidates.values()) == 1}
+
+
+def rows(resource, facts, pager, can_clear=False, matched=None, owner=None):
+    matched = matched or {}
     name = sender_text(bounded(str(resource.get('name') or resource['id']), 80))
     queue = facts.get('queue')
     caps = facts.get('caps') if isinstance(facts.get('caps'), dict) else {}
@@ -62,8 +117,18 @@ def rows(resource, facts, pager, can_clear=False):
         if first.startswith('Message from ') and first[len('Message from '):]:
             sender = sender_text(first[len('Message from '):])
             body = rest.lstrip('\n') if separator else ''
-        label = {'boundary': 'Steer', 'settle': 'Follow-up'}.get(mode,
-                    'Mode: ' + sender_text(mode) if mode else 'Mode not reported')
+        record = matched.get(index)
+        at = None
+        if record:
+            principal = record.get('principal')
+            sender = ('From you' if principal and principal == owner else
+                      'From ' + sender_text(principal) if principal and principal != 'undeclared' else
+                      'sent from this pane earlier')
+            at = when(record.get('dispatched_ms') or record.get('created_ms'))
+        else:
+            sender = 'sent from this pane earlier'
+        label = {'boundary': 'waiting for the next tool break', 'settle': 'waiting until ' + name + ' finishes'}.get(mode,
+                    'waiting in ' + name)
         short = plain(body).replace('\n', ' ').replace('\t', ' ') or 'Preview not reported'
         details = [{'type': 'text', 'style': 'dim', 'wrap': True,
                     'text': 'Sender wording is reported native text, not authenticated attribution. Native scheduling belongs to the runtime.'},
@@ -72,11 +137,12 @@ def rows(resource, facts, pager, can_clear=False):
                     'text': 'Bounded native preview: ' + (plain(preview) or 'not reported')},
                    {'type': 'text', 'style': 'dim', 'wrap': True,
                     'text': 'Native item identity, queued-at time and attachments are not reported here. This observation is independent of earlier send reports.'}]
+        if record:
+            details[0]['text'] = 'Sender and send time come from the matched vqro submission. This does not prove insertion.'
+            details[-1]['text'] = 'Matched submission: ' + record['delivery']
+        text = ' · '.join(part for part in (sender, at, label, short) if part)
         items.append({'id': f'native-item:{stamp}:{index}', 'type': 'text', 'focusable': True,
-                      'text': 'in ' + name + ' · ' + sender + ' · ' + label + ' · ' + short, 'wrap': False, 'expanded': False,
-                      'columns': [label if mode in ('boundary', 'settle') else 'Unknown',
-                                  'in ' + name + ' · ' + sender + ' · ' + short, '—'],
-                      'column_styles': ['dim', None, 'dim'], 'column_sort': [mode, preview, None],
+                      'text': text, 'wrap': False, 'expanded': False,
                       'children': [{'type': 'text', 'style': 'dim', 'text': f"In {name}'s queue · " + short, 'wrap': False},
                                    {'text': 'Details', 'expanded': False, 'children': details}]})
     key = 'send-native-queue'

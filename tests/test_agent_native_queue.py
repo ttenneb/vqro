@@ -89,7 +89,7 @@ class NativeQueueRows(unittest.TestCase):
         sections = self.queue_sections(rows)
         self.assertEqual(len(sections), 1)
         self.assertEqual(sections[0]['text'], 'Queue · 2')
-        self.assertIn('child_table', sections[0])
+        self.assertNotIn('child_table', sections[0])
         self.assertEqual(len(self.native_items(sections)), 1)
         self.assertTrue(any(row.get('id') == 'send:' + record['delivery'] for row in walk(sections)))
 
@@ -224,7 +224,7 @@ class NativeQueueRows(unittest.TestCase):
                 original = self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))[0]
                 row = next(item for item in walk(rows) if item.get('id') == 'send:' + record['delivery'])
                 self.assertEqual(row['columns'][1], tag + ' · ' + original['columns'][1])
-                self.assertIn(' · ' + tag + ' · ', row['text'])
+                self.assertIn(('Waiting in vqro' if stage == 'choosing' else original['columns'][0]) + ' · source tag fixture', row['text'])
                 self.assertEqual(row['children'], original['children'], 'source copy cannot change delivery/Details evidence')
                 self.assertEqual(row['actions'], original['actions'])
                 self.assertEqual(row['column_sort'], original['column_sort'])
@@ -327,7 +327,7 @@ class NativeQueueRows(unittest.TestCase):
         rendered = json.dumps(items, ensure_ascii=False)
         for expected in ("In Pi's queue", 'Steer', 'Follow-up', 'Pi [r7]', 'Steer body', 'Follow-up body'):
             self.assertIn(expected, rendered)
-        self.assertIn('Sender not reported', rendered)
+        self.assertIn('sent from this pane earlier', rendered)
         self.assertNotIn('Queued at', rendered, 'native enqueue time was not reported')
         self.assertFalse(any(item.get('actions') or item.get('menu') or item.get('command') for item in walk(items)))
 
@@ -349,9 +349,9 @@ class NativeQueueRows(unittest.TestCase):
             self.assertTrue(any(child.get('text') == 'Details' for child in item['children']))
         composer = next(i for i, row in enumerate(rows) if row.get('type') == 'composer')
         self.assertGreater(composer, rows.index(native))
-        # One root + hint + table header + two collapsed items + pager.
+        # One root + hint + two collapsed items + pager; no table header.
         # Actual80/40x32 visibility remains a separate gate.
-        self.assertEqual(1 + len(native['children']), 6)
+        self.assertEqual(1 + len(native['children']), 5)
 
     def test_compact_native_pager_leaves_room_for_the_40_column_report(self):
         # Actual Pi/TUI R2 at40x32 wrapped the redundant "native items" label,
@@ -372,7 +372,7 @@ class NativeQueueRows(unittest.TestCase):
         rows = self.bottom([copy.deepcopy(entry), copy.deepcopy(entry)])
         self.assertEqual(len(self.native_items(rows)), 2, 'even guessed/shared-looking IDs confer no association here')
         earlier = next(row for row in walk(rows) if row.get('id') == 'send-reports')
-        self.assertEqual(earlier['text'], '1 sent earlier may be among these')
+        self.assertEqual(earlier['text'], '1 earlier message may be in this list')
         self.assertFalse(earlier.get('children'))
         self.assertEqual(earlier['command'], 'agents.send_queue')
         self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
@@ -418,7 +418,7 @@ class NativeQueueRows(unittest.TestCase):
                             {'mode': 'settle', 'preview': 'a' * 256}])
         self.assertEqual(len(self.native_items(rows)), 2)
         self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
-        self.assertIn('1 sent earlier may be among these', str(rows))
+        self.assertIn('1 earlier message may be in this list', str(rows))
 
     def test_unknown_native_mode_and_controls_are_literal_bounded_observations(self):
         rows = self.bottom([{'mode': 'future-mode', 'preview': 'Message from sender\x1b[31m\n\nbody\x07' + 'z' * 4096},
@@ -508,7 +508,7 @@ class NativeQueueRows(unittest.TestCase):
         self.agents.send_queue.update(record, 'unknown')
         rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
         earlier = next(row for row in walk(rows) if row.get('id') == 'send-reports')
-        self.assertEqual(earlier['text'], '1 sent earlier may be among these')
+        self.assertEqual(earlier['text'], '1 earlier message may be in this list')
         self.assertFalse(any(row.get('id') == 'send:' + record['delivery'] for row in walk(rows)))
         local = next(row for row in self.agents.send_queue.rows('r2', self.agents.modes(self.resource()))
                      if row.get('id') == 'send:' + record['delivery'])

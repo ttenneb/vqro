@@ -7,6 +7,7 @@ import test_agent_pane as pane
 class ProducerStatusTests(unittest.TestCase):
     def setUp(self):
         pane.AgentPane.setUp(self)
+        self.core.entries['extension/test-unit'] = {'value': {'enabled': True}, 'version': 1}
         self.resource = self.core.resources['r2']
         self.core.providers['items']['capabilities'].update({'agent.send': {}})
         self.resource['data']['agent'] = {'v': 0, 'state': 'idle', 'lifecycle': 'live', 'epoch': 'e1',
@@ -17,7 +18,7 @@ class ProducerStatusTests(unittest.TestCase):
 
     def test_testing_status_uses_structured_evidence_and_removes_old_reply_blocks(self):
         for state, headline, style in (('out_of_date', 'Tests out of date', 'warn'),
-                                       ('unavailable', 'Tests unavailable', 'warn'),
+                                       ('unavailable', 'Tests unavailable: private testing evidence and receipt', 'warn'),
                                        ('failed', 'Tests failed', 'error')):
             self.feed(pane.snapshot({('notice', 'testing-status'): {'position': 1,
                 'text': 'private testing evidence and receipt', 'vqro_status': {'id': 'testing', 'state': state}}}))
@@ -33,7 +34,8 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertNotIn('essential', status)
             self.assertFalse(status['expanded'])
             self.assertIn('private testing evidence', str(status['children']))
-            self.assertFalse(any('private testing evidence' in row.get('text', '') for row in rows))
+            self.assertFalse(any('private testing evidence' in row.get('text', '') for row in rows
+                                 if row.get('display_hint') != 'status'))
         self.feed(pane.snapshot({
             ('notice', 'old'): {'position': 1, 'text': 'private old error', 'vqro_status': {'id': 'testing', 'state': 'failed'}},
             ('notice', 'new'): {'position': 2, 'text': 'private current receipt', 'vqro_status': {'id': 'testing', 'state': 'ok'}}}))
@@ -45,9 +47,10 @@ class ProducerStatusTests(unittest.TestCase):
             'content': pane.text('private live testing detail'), 'vqro_status': {'id': 'testing', 'state': 'unavailable'}}}))
         rows = self.core.live['agents-r2']['items']
         status = next(row for row in rows if row.get('display_hint') == 'status')
-        self.assertEqual(status['text'], 'Tests unavailable')
+        self.assertEqual(status['text'], 'Tests unavailable: private live testing detail')
         self.assertIn('private live testing detail', str(status['children']))
-        self.assertFalse(any('private live testing detail' in row.get('text', '') for row in rows))
+        self.assertFalse(any('private live testing detail' in row.get('text', '') for row in rows
+                             if row.get('display_hint') != 'status'))
         self.assertFalse(any(row.get('id', '').startswith('sys:') for row in rows))
 
     def test_delivered_rows_linger_in_history_not_pinned_and_have_details_only(self):
@@ -92,13 +95,11 @@ class ProducerStatusTests(unittest.TestCase):
                          'the native handoff body remains retained, not duplicated in the pin')
         self.assertTrue(group['expanded'])
         self.assertEqual(group['pin'], 'bottom')
-        self.assertIn('child_table', group)
+        self.assertNotIn('child_table', group)
         self.assertLess(items.index(group), next(i for i, row in enumerate(items) if row.get('type') == 'composer'))
-        header = next(row for row in group['children'] if row.get('table_header'))
+        self.assertFalse(any(row.get('table_header') for row in group['children']))
         self.assertFalse(any(row.get('id') == 'send-queue-clear' for row in group['children']),
                          'one failed row uses exact Dismiss; bulk Clear failed requires two eligible failures')
-        self.assertEqual(header['columns'], ['State', 'Message', 'Time'])
-        self.assertEqual(header['detail'].strip(), 'Action')
         rows = []
         while True:
             page = [row for row in group['children'] if row.get('id', '').startswith('send:')]
@@ -230,25 +231,15 @@ class ProducerStatusTests(unittest.TestCase):
         self.resource['data']['agent']['queue'] = []
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.agents.bottom_rows(self.resource)))
 
-    def test_queue_column_hints_keep_preview_readable_in_40_column_acceptance_budget(self):
-        from clients import vqro_client_model as model
-        self.agents.send_queue.admit(self.resource, 'private readable preview', 'start')
+    def test_single_queued_item_has_one_plain_line_without_table_chrome(self):
+        self.agents.send_queue.admit(self.resource, 'private readable preview', 'start', principal='owner')
         group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
-        columns = group['child_table']['columns']
-        self.assertEqual(columns[1]['min_width'], 8)
-        self.assertIn('priority', columns[2])
-        self.assertNotIn('priority', columns[0], 'keep State rather than dropping it')
-        self.assertNotIn('priority', columns[1], 'Message must not be the dropped column')
-        rows = [{'item': row} for row in group['children'] if 'columns' in row]
-        # Acceptance's 40-column pane leaves 26 cells for columns after chrome/actions:
-        # the previous fixed 16/7 plus two gaps squeezed Message to one cell. State now sizes to
-        # its widest shown caption ("Queued"), so Message and Time both fit (follow-up c).
-        widths = model.column_widths(columns, rows, 40 - 14)
-        self.assertEqual(widths, [len('Queued'), 11, 7])
-        self.assertGreaterEqual(widths[1], 8)
-        wide = model.column_widths(columns, rows, 80 - 14)
-        self.assertEqual(wide[2], 7, 'Time returns when it fits without squeezing Message')
-        self.assertGreaterEqual(wide[1], 8)
+        self.assertNotIn('child_table', group)
+        self.assertFalse(any(row.get('table_header') for row in group['children']))
+        row = next(row for row in group['children'] if row.get('id', '').startswith('send:'))
+        self.assertTrue(row['text'].startswith('From you · '))
+        self.assertIn(' · Queued · private readable preview', row['text'])
+        self.assertFalse(row['expanded'])
 
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
         for stage in ('unknown', 'unknown', 'rejected', 'admitted'):

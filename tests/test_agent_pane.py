@@ -1701,7 +1701,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(summary['pin'], 'bottom')
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertTrue(summary['expanded'])
-        self.assertIn('Follow-up', str(summary))
+        self.assertIn('waiting until Pi finishes', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertIn('bump the lockfile', str(summary))
         native = next(row for row in summary['children'] if row.get('id', '').startswith('native-item:'))

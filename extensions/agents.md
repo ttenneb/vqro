@@ -29,19 +29,21 @@
   queue list/clear, not per-message move/replace. Its row offers no convert, resend or clear action; it says the
   message waits in the agent for after current work. Explicit delivery choices never fall back to another mode.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
-- **Queue** is one section/table for runtime-reported items and locally held/unsettled entries, with source tags
-  and one count of independent entries, never inferred unique native work. When native observation is unavailable,
-  the count says **local only**; ordinary unknown observations without local context stay quiet, even while busy.
-  Finished command feedback and earlier positive handoff reports are not counted as queued. Pi items start collapsed as one
-  line with reported sender wording, Steer/Follow-up and a bounded preview; sender wording is not authority.
-  Expanding a row shows **In Pi's queue** and that item's own **Details**, including canonical mode and provenance
-  caveats. Native items are read-only and paged two at a time.
-  Pi reports no item IDs: identical native occurrences remain distinct, and no text/count/order/ACK association
-  merges them with local reports. Positive handoff rows leave the pinned Queue and remain in sent history/Details,
-  including after placement becomes unknown. One line, **1 sent earlier may be among these**, discloses possible
-  overlap directly under the native Queue header, without another report group or an inferred match (pluralized
-  as needed). This presentation changes no receipt,
-  retry/clear permission or capacity. Unknown/stale queue details are not an empty queue.
+- **Queue** is one section for runtime-reported items and locally held/unsettled entries: one plain line per item,
+  sender · time (when known) · state · preview, with details collapsed and no table header. When native observation
+  is unavailable, the count says **local only**; ordinary unknown observations without local context stay quiet.
+  Finished command feedback and earlier positive handoff reports are not counted as queued. Native items are
+  read-only and paged two at a time. Identical occurrences remain distinct.
+  Display attribution uses a unique same-target delivery/submission ID, or exact complete text and mode uniquely
+  matching one dispatched send within 60 seconds of the queue snapshot's first local observation. Pi's qualified
+  256-byte preview bound permits text matching only below 253 UTF-8 bytes (clipping can leave three unused bytes);
+  other adapters need an explicit complete-preview fact. Edited, clipped, duplicate or out-of-window text never
+  supplies sender/time. Unmatched items say **sent from this pane earlier**, without inventing a time.
+  Positive handoff rows remain in sent history/Details, including after placement becomes unknown. Only unmatched
+  earlier reports contribute the hint **1 earlier message may be in this list** (pluralized as needed).
+  Matching changes display only: no receipt, delivery stage, retry/clear permission or capacity changes.
+  Unknown/stale queue details are not an empty queue. Saved testing-status chips are hidden while the testing
+  extension is off; when on, an unavailable status includes the reported reason or says no current result was reported.
   **Clear agent's queue** remains the separate whole-native-queue action; there is no per-item edit/cancel/reorder.
   For literal sends, inspect declared modes first: Pi's `settle`, when declared, queues in Pi itself while working
   and follows its declared idle policy; `start` requires evidenced readiness and does not wait. No local idle-holding

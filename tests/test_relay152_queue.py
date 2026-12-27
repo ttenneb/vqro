@@ -1,0 +1,135 @@
+"""Queue attribution is display-only; no inferred placement or replay."""
+import unittest
+from unittest.mock import patch
+
+import test_agent_native_queue as native
+from test_agent_native_queue import walk
+import test_agent_pane as pane
+
+
+class QueueWording(unittest.TestCase):
+    setUp = native.NativeQueueRows.setUp
+    feed = native.NativeQueueRows.feed
+    make_v0 = native.NativeQueueRows.make_v0
+    resource = native.NativeQueueRows.resource
+    bottom = native.NativeQueueRows.bottom
+    report = native.NativeQueueRows.report
+    native_items = native.NativeQueueRows.native_items
+    queue_sections = native.NativeQueueRows.queue_sections
+
+    def test_delivery_match_shows_sender_time_without_speculative_report(self):
+        self.make_v0(queue=[])
+        record = self.report(text='full message ' * 40)
+        rows = self.bottom([{'id': None, 'delivery': record['delivery'], 'mode': 'settle', 'preview': 'full message'}])
+        item = self.native_items(rows)[0]
+        self.assertTrue(item['text'].startswith('From you · '), item)
+        self.assertIn(' · waiting until Pi finishes · ', item['text'])
+        self.assertNotIn('—', item['text'])
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in walk(rows)))
+        self.assertFalse(any(row.get('table_header') for row in walk(rows)))
+        self.assertNotIn('child_table', self.queue_sections(rows)[0])
+        self.assertEqual(record['stage'], 'queued')
+
+    def test_exact_complete_text_in_dispatch_window_matches_only_unique_item(self):
+        self.make_v0(queue=[])
+        record = self.report(text='exact short message')
+        record['dispatched_ms'] = record['created_ms']
+        item = {'mode': 'settle', 'preview': record['text'], 'preview_complete': True,
+                'observed_at_ms': record['dispatched_ms'] + 20}
+        rows = self.bottom([item])
+        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
+        rows = self.bottom([item, item])
+        self.assertTrue(all('sent from this pane earlier' in row['text'] for row in self.native_items(rows)))
+        for changes in ({'preview_complete': False}, {'observed_at_ms': record['dispatched_ms'] + 60001}):
+            rows = self.bottom([dict(item, **changes)])
+            self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+
+    def test_two_dispatches_one_item_never_guesses_sender(self):
+        self.make_v0(queue=[])
+        for _ in range(2):
+            record = self.report(text='identical')
+            record['dispatched_ms'] = record['created_ms']
+        rows = self.bottom([{'mode': 'settle', 'preview': 'identical', 'preview_complete': True,
+                             'observed_at_ms': record['dispatched_ms'] + 10}])
+        self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+
+    def test_edited_and_truncated_previews_never_match(self):
+        self.make_v0(queue=[])
+        record = self.report(text='original text')
+        record['dispatched_ms'] = record['created_ms']
+        for preview in ('original', 'edited text'):
+            rows = self.bottom([{'mode': 'settle', 'preview': preview, 'preview_complete': True,
+                                 'observed_at_ms': record['dispatched_ms'] + 10}])
+            self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+
+    def test_pi_complete_preview_uses_first_observation_not_redraw_time(self):
+        self.make_v0(queue=[])
+        self.resource()['status'] = {'app': 'pi'}
+        record = self.report(text='complete short text')
+        record['dispatched_ms'] = record['created_ms']
+        with patch('agent_native_queue.time.time_ns', return_value=(record['dispatched_ms'] + 5) * 1_000_000):
+            rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
+        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
+        with patch('agent_native_queue.time.time_ns', return_value=(record['dispatched_ms'] + 600000) * 1_000_000):
+            rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
+        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
+
+    def test_pi_utf8_clip_boundary_is_not_treated_as_complete(self):
+        self.make_v0(queue=[])
+        self.resource()['status'] = {'app': 'pi'}
+        for length in (253, 254, 255, 256):
+            self.agents.send_queue.records.clear()
+            record = self.report(text='a' * length)
+            record['dispatched_ms'] = record['created_ms']
+            rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
+            self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+
+    def test_other_sender_is_shown_only_for_proven_match(self):
+        self.make_v0(queue=[])
+        record = self.report()
+        record['principal'] = 'liaison'
+        rows = self.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': 'body'}])
+        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From liaison · '))
+
+    def test_only_unmatched_earlier_report_has_plain_disclaimer(self):
+        self.make_v0(queue=[])
+        matched = self.report(text='matched')
+        self.report(text='different earlier send')
+        rows = self.bottom([{'delivery': matched['delivery'], 'mode': 'settle', 'preview': 'matched'},
+                            {'mode': 'settle', 'preview': 'external earlier item'}])
+        reports = [row for row in walk(rows) if row.get('id') == 'send-reports']
+        self.assertEqual([row['text'] for row in reports], ['1 earlier message may be in this list'])
+        self.assertIn('sent from this pane earlier', self.native_items(rows)[1]['text'])
+
+    def test_stale_epoch_or_session_never_matches_delivery(self):
+        self.make_v0(queue=[])
+        record = self.report()
+        record['epoch'] = 'different'
+        rows = self.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}])
+        self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+
+    def test_global_testing_off_hides_saved_unavailable_status(self):
+        self.core.entries['extension/test-unit'] = {'value': {'enabled': False}, 'version': 1}
+        self.feed(pane.snapshot({('notice', 'testing'): {'position': 1, 'text': 'Testing checker cannot connect',
+                  'vqro_status': {'id': 'testing', 'state': 'unavailable'}}}))
+        self.assertFalse(any(row.get('id') == 'agents:r2:testing' for row in self.core.live['agents-r2']['items']))
+
+    def test_testing_toggle_republishes_without_new_agent_events(self):
+        self.core.entries['extension/test-unit'] = {'value': {'enabled': True}, 'version': 1}
+        self.feed(pane.snapshot({('notice', 'testing'): {'position': 1, 'text': 'No current result',
+                  'vqro_status': {'id': 'testing', 'state': 'unavailable'}}}))
+        self.assertTrue(any(row.get('id') == 'agents:r2:testing' for row in self.core.live['agents-r2']['items']))
+        self.core.entries['extension/test-unit'] = {'value': {'enabled': False}, 'version': 2}
+        self.agents.event('entries', {'changes': [{'key': 'extension/test-unit'}]})
+        self.assertFalse(any(row.get('id') == 'agents:r2:testing' for row in self.core.live['agents-r2']['items']))
+
+    def test_global_testing_on_shows_plain_unavailable_reason(self):
+        self.core.entries['extension/test-unit'] = {'value': {'enabled': True}, 'version': 1}
+        self.feed(pane.snapshot({('notice', 'testing'): {'position': 1, 'text': 'Testing checker cannot connect',
+                  'vqro_status': {'id': 'testing', 'state': 'unavailable'}}}))
+        status = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'agents:r2:testing')
+        self.assertEqual(status['text'], 'Tests unavailable: Testing checker cannot connect')
+
+
+if __name__ == '__main__':
+    unittest.main()

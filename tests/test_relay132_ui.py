@@ -323,7 +323,7 @@ class QueueUI(unittest.TestCase):
         self.assertNotEqual(occurrences[0]['id'], occurrences[1]['id'])
         self.assertNotIn(record['delivery'], str(occurrences))
         self.assertEqual(native['children'][0]['id'], 'send-reports')
-        self.assertEqual(native['children'][0]['text'], '1 sent earlier may be among these')
+        self.assertEqual(native['children'][0]['text'], '1 earlier message may be in this list')
         self.assertEqual(len([row for row in rows if row.get('id') == 'send-queue']), 1)
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in rows))
 
@@ -347,7 +347,7 @@ class QueueUI(unittest.TestCase):
         self.assertTrue(self.agents.send_queue.earlier_report(record))
         pinned = self.agents.send_queue.rows('r2', {'start': {}}, section='pinned', native_items_visible=True)
         self.assertEqual([row['id'] for row in pinned], ['send-reports'])
-        self.assertEqual(pinned[0]['text'], '1 sent earlier may be among these')
+        self.assertEqual(pinned[0]['text'], '1 earlier message may be in this list')
         content = self.agents.queue_panel(self.resource)
         history = next(row for row in content['items'] if row.get('text') == 'History')
         self.assertEqual(history['children'][0]['id'], 'send:' + record['delivery'])

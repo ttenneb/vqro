@@ -8,7 +8,7 @@ import json
 import time
 import uuid
 
-from vqro_display import plain
+from vqro_display import plain, sender_text
 from vqro_ext import VqroError
 from agent_wording import QUEUE_PREVIEW_PREFIX, delivery_label, queue_mode_words, send_words
 from agent_transcript import TablePager, clip, when
@@ -45,7 +45,7 @@ def queue_columns(rows):
 
 
 MUTABLE = frozenset(('stage', 'mode', 'error', 'error_kind', 'error_outcome', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome', 'revision',
-                     'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired', 'command_cleared'))
+                     'command', 'command_final', 'command_phase', 'reporting_deadline', 'settled_mono', 'pin_retired', 'command_cleared', 'dispatched_ms'))
 
 
 def size(value):
@@ -320,6 +320,8 @@ class SendQueue:
             return
         if stage in ('admitted', 'accepted') and record['stage'] == 'queued':
             return
+        if stage == 'dispatched':
+            record.setdefault('dispatched_ms', time.time_ns() // 1_000_000)
         record['stage'] = stage if stage in CAPTIONS or stage == 'queued' else 'unknown'
         for key in ('error', 'error_kind', 'error_outcome'):
             record.pop(key, None)
@@ -447,9 +449,10 @@ class SendQueue:
                 (record.get('native_outcome') in ('accepted', 'observed') or
                  record['stage'] in ('admitted', 'accepted', 'queued', 'inserted', 'read', 'completed')))
 
-    def rows(self, rid, modes, section='all', pager=None, manage_pager=True, native_items_visible=False):
+    def rows(self, rid, modes, section='all', pager=None, manage_pager=True, native_items_visible=False, matched_deliveries=(), owner=None):
         # Receipt delivery stays visible until exact native linkage supplies the conversation row.
         records = [r for r in self.records.values() if r['resource'] == rid and not r.get('echoed')
+                   and not (section == 'pinned' and r['delivery'] in matched_deliveries)
                    and not (r.get('command_cleared') and not self.command_settled(r))]
         rows, reports = [], []
         if section == 'settled':
@@ -548,7 +551,15 @@ class SendQueue:
                 # Source of this row, never a guess about where an uncertain send landed.
                 source = 'in vqro' if stage == 'choosing' else 'vqro report'
                 row['columns'][1] = source + ' · ' + preview
-                row['text'] = caption + ' · ' + source + ' · ' + preview
+                if not command:
+                    principal = record.get('principal')
+                    sender = ('From you' if principal and principal == owner else
+                              'From ' + sender_text(principal) if principal and principal != 'undeclared' else
+                              'From this pane')
+                    row['text'] = ' · '.join(part for part in (sender, when(record.get('created_ms')),
+                                              caption + (' in vqro' if stage == 'choosing' else ''), preview) if part)
+                else:
+                    row['text'] = caption + ' · ' + source + ' · ' + preview
             if section == 'feedback':
                 if self.command_ok(record):
                     row['style'] = row['column_styles'][0] = 'dim'
@@ -581,8 +592,8 @@ class SendQueue:
                 header['detail'] = 'Action'
             return {'id': key, 'pin': 'bottom', 'text': title, 'expanded': False,
                     **({'actions': [clear], 'menu': [dict(clear, label=clear['text'])]} if clear else {}),
-                    'child_table': {'columns': queue_columns(children), 'max_width': 128},
-                    'children': [header] + ([{'id': key + '-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else []) + children}
+                    **({'child_table': {'columns': queue_columns(children), 'max_width': 128}} if len(data) > 1 else {}),
+                    'children': ([header] if len(data) > 1 else []) + ([{'id': key + '-clear', 'type': 'chips', 'requires_absent': ['actions'], 'chips': [clear]}] if clear else []) + children}
         groups = []
         if rows:
             unconfirmed = sum(r['stage'] == 'unknown' and not self.earlier_report(r) for r in records)
@@ -593,7 +604,8 @@ class SendQueue:
         if reports:
             # Speculative aggregate copy is not an association: every native occurrence and local
             # report remains independent. Actual report rows are available only in sent history.
-            title = f'{len(reports)} sent earlier' + (' may be among these' if native_items_visible else '')
+            title = (f'{len(reports)} earlier message' + ('s' if len(reports) != 1 else '') + ' may be in this list'
+                     if native_items_visible else f'{len(reports)} sent earlier')
             groups.append({'id': 'send-reports', 'type': 'text', 'pin': 'bottom', 'style': 'dim',
                            'text': title, 'wrap': True, 'focusable': True,
                            'command': 'agents.send_queue', 'args': {'resource': rid}})

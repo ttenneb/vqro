@@ -1775,11 +1775,16 @@ class Agents:
         target = target or view(rid)
         pager = self.queue_pages.setdefault((rid, target), agent_transcript.TablePager(rid, target))
         pager.begin()
-        native = agent_native_queue.rows(r, agent_facts(r), pager, can_clear=self.supported(r, 'clear_queue'))
+        if not hasattr(pager, 'queue_observation'):
+            pager.queue_observation = {}
+        matched = agent_native_queue.matches(r, agent_facts(r), self.send_queue.records.values(), pager.queue_observation)
+        native = agent_native_queue.rows(r, agent_facts(r), pager, can_clear=self.supported(r, 'clear_queue'),
+                                         matched=matched, owner=self.ext.owner())
         native_visible = any(child.get('id', '').startswith('native-item:')
                              for group in native for child in group.get('children', []))
         groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager,
-                                      manage_pager=False, native_items_visible=native_visible)
+                                      manage_pager=False, native_items_visible=native_visible,
+                                      matched_deliveries={record['delivery'] for record in matched.values()}, owner=self.ext.owner())
         feedback = self.send_queue.rows(rid, self.modes(r), section='feedback', pager=pager)
         pager.finish()
         self.schedule_queue_retirement()
@@ -1832,18 +1837,12 @@ class Agents:
                 menus.extend(local.get('menu', []))
                 actions.extend(local.get('actions', []))
             children.extend(row for row in groups if row is not local and row.get('id') == 'send-reports')
-            # Context stays above the single table header, not another Queue root.
+            # One plain line per queued item; details and actions remain collapsed/reachable.
             hints = [row for row in children if row.get('id') in ('send-reports', 'send-native-queue')]
             children = [row for row in children if row.get('id') not in ('send-reports', 'send-native-queue')]
-            header = {'id': 'send-queue-header', 'type': 'text', 'text': 'State · Message · Time',
-                      'columns': ['State', 'Message', 'Time'], 'style': 'heading',
-                      'focusable': False, 'table_header': True}
-            if any(row.get('actions') for row in children):
-                header.update(text=header['text'] + ' · Action', detail='Action')
             combined = {'id': 'send-queue', 'pin': 'bottom', 'expanded': True,
                         'text': f'Queue · {count}' + (' local only' if local_only else ''),
-                        'child_table': {'columns': queue_columns(children), 'max_width': 128},
-                        'children': hints + [header] + children,
+                        'children': hints + children,
                         **({'menu': menus} if menus else {}), **({'actions': actions} if actions else {})}
             groups = [row for row in groups if row is not local and row.get('id') != 'send-reports']
             native = [combined]
@@ -1986,7 +1985,9 @@ class Agents:
                                                 presentation=presentation,
                                                 thinking_state=self.thinking_pager(r, c) if alias else saved[1]) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
-            out += agent_transcript.status_rows(c.view.entities, r['id'])
+            testing = (self.ext.entries.get('extension/test-unit') or {}).get('value')
+            if isinstance(testing, dict) and testing.get('enabled', True) is True:
+                out += agent_transcript.status_rows(c.view.entities, r['id'])
             gap_seen, unique = False, []
             for row in out:
                 if row.get('id') == agent_transcript.HISTORY_GAP['id']:
@@ -2739,6 +2740,10 @@ class Agents:
                 # Identity is core-bound; classification is not a body claim.
                 native["origin"] = self.send_origin()
                 caller_refusal = caller_refusal or native['origin'].get('kind') == 'agent'
+                with timing.held(self.lock):
+                    if queued is not None and 'dispatched_ms' not in queued:
+                        queued['dispatched_ms'] = time.time_ns() // 1_000_000
+                        self.send_queue.touch(queued)
                 result = self.invoke_agent({"resource": r["id"], "op": "agent.send", "args": native})
                 reply_data = result.get('data') if isinstance(result.get('data'), dict) else {}
                 if caller_refusal and result.get('outcome') == 'rejected':
@@ -4268,7 +4273,7 @@ class Agents:
                 keys = [c.get("key", "") for c in event.get("changes") or [] if isinstance(c, dict)]
                 with self.ext.cache_lock:
                     selected_profiles = profile_keys(self.ext.entries)
-                if (VIEW_DEFAULTS in keys or "doc/settings/collections" in keys or selected_profiles.intersection(keys) or
+                if (VIEW_DEFAULTS in keys or "doc/settings/collections" in keys or "extension/test-unit" in keys or selected_profiles.intersection(keys) or
                         any(key.startswith(('layout/', 'view/')) for key in keys)):
                     self.publish_panels([self.ext.resources[rid] for rid in self.conversations if rid in self.ext.resources])
                 else:

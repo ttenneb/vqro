@@ -8006,8 +8006,8 @@
                   },
                   {
                     "text": "· 14–24 of 24 tools ·",
-                    "style": "dim",
-                    "short": "14–24/24"
+                    "short": "14–24/24",
+                    "style": "dim"
                   },
                   {
                     "text": "Next ›",
@@ -8349,61 +8349,14 @@
             "pin": "bottom",
             "expanded": true,
             "text": "Queue · 1",
-            "child_table": {
-              "columns": [
-                {
-                  "width": 9,
-                  "sortable": true
-                },
-                {
-                  "width": "fill",
-                  "min_width": 8,
-                  "sortable": true
-                },
-                {
-                  "width": 7,
-                  "priority": 1,
-                  "sortable": true
-                }
-              ],
-              "max_width": 128
-            },
             "children": [
-              {
-                "id": "send-queue-header",
-                "type": "text",
-                "text": "State · Message · Time",
-                "columns": [
-                  "State",
-                  "Message",
-                  "Time"
-                ],
-                "style": "heading",
-                "focusable": false,
-                "table_header": true
-              },
               {
                 "id": "native-item:57a96f439e983dfcae11a452:0",
                 "type": "text",
                 "focusable": true,
-                "text": "in Pi · kernel · Follow-up · Owned follow-up",
+                "text": "sent from this pane earlier · waiting until Pi finishes · Owned follow-up",
                 "wrap": false,
                 "expanded": false,
-                "columns": [
-                  "Follow-up",
-                  "in Pi · kernel · Owned follow-up",
-                  "—"
-                ],
-                "column_styles": [
-                  "dim",
-                  null,
-                  "dim"
-                ],
-                "column_sort": [
-                  "settle",
-                  "Message from kernel\n\nOwned follow-up",
-                  null
-                ],
                 "children": [
                   {
                     "type": "text",
@@ -8661,62 +8614,14 @@
             "pin": "bottom",
             "expanded": true,
             "text": "Queue · 2",
-            "child_table": {
-              "columns": [
-                {
-                  "width": 9,
-                  "sortable": true
-                },
-                {
-                  "width": "fill",
-                  "min_width": 8,
-                  "sortable": true
-                },
-                {
-                  "width": 7,
-                  "priority": 1,
-                  "sortable": true
-                }
-              ],
-              "max_width": 128
-            },
             "children": [
-              {
-                "id": "send-queue-header",
-                "type": "text",
-                "text": "State · Message · Time · Action",
-                "columns": [
-                  "State",
-                  "Message",
-                  "Time"
-                ],
-                "style": "heading",
-                "focusable": false,
-                "table_header": true,
-                "detail": "Action"
-              },
               {
                 "id": "native-item:57a96f439e983dfcae11a452:0",
                 "type": "text",
                 "focusable": true,
-                "text": "in Pi · kernel · Follow-up · Owned follow-up",
+                "text": "sent from this pane earlier · waiting until Pi finishes · Owned follow-up",
                 "wrap": false,
                 "expanded": false,
-                "columns": [
-                  "Follow-up",
-                  "in Pi · kernel · Owned follow-up",
-                  "—"
-                ],
-                "column_styles": [
-                  "dim",
-                  null,
-                  "dim"
-                ],
-                "column_sort": [
-                  "settle",
-                  "Message from kernel\n\nOwned follow-up",
-                  null
-                ],
                 "children": [
                   {
                     "type": "text",
@@ -8761,7 +8666,7 @@
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
-                "text": "Waiting · in vqro · Owned local draft",
+                "text": "From this pane · Waiting in vqro · Owned local draft",
                 "columns": [
                   "Waiting",
                   "in vqro · Owned local draft",
@@ -9177,25 +9082,6 @@
             "pin": "bottom",
             "expanded": true,
             "text": "Queue · 1 local only",
-            "child_table": {
-              "columns": [
-                {
-                  "width": 7,
-                  "sortable": true
-                },
-                {
-                  "width": "fill",
-                  "min_width": 8,
-                  "sortable": true
-                },
-                {
-                  "width": 7,
-                  "priority": 1,
-                  "sortable": true
-                }
-              ],
-              "max_width": 128
-            },
             "children": [
               {
                 "id": "send-native-queue",
@@ -9220,25 +9106,11 @@
                 ]
               },
               {
-                "id": "send-queue-header",
-                "type": "text",
-                "text": "State · Message · Time · Action",
-                "columns": [
-                  "State",
-                  "Message",
-                  "Time"
-                ],
-                "style": "heading",
-                "focusable": false,
-                "table_header": true,
-                "detail": "Action"
-              },
-              {
                 "type": "text",
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
-                "text": "Waiting · in vqro · Owned local draft",
+                "text": "From this pane · Waiting in vqro · Owned local draft",
                 "columns": [
                   "Waiting",
                   "in vqro · Owned local draft",

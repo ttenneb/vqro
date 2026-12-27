@@ -1479,6 +1479,9 @@ def status_rows(entities, resource):
     if display is None:
         return []
     headline, short, style = display
+    if testing_state(value) == 'unavailable':
+        reason = plain(preview_body(value) or text_of(value)).replace('\n', ' ').strip()
+        headline += ': ' + (clip(reason, 120) if reason else 'no current test result was reported')
     action = {'text': 'Open testing', 'label': 'Open testing', 'style': 'control', 'command': 'test.unit.show', 'args': {}}
     return [{'id': f'agents:{resource}:testing', 'type': 'text', 'focusable': True, 'text': headline, 'short': short,
              'style': style, 'display_hint': 'status', 'command': action['command'], 'args': {}, 'actions': [action],
