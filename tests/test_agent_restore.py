@@ -457,7 +457,7 @@ class Tests(unittest.TestCase):
                 self.done()
                 self.policy.reconcile()
                 self.assertFalse(self.launches)
-                self.assertTrue(any('account binding unknown after a switch' in item.get('text', '')
+                self.assertTrue(any('account binding unknown after a switch' in item.get('text', '').lower()
                     for _, content in self.ext.published for item in panel_items(content)))
 
     def test_changed_reference_must_match_registry(self):
@@ -556,8 +556,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.ext.published), 2)
         self.assertIsNone(self.ext.published[-1][1])
         self.assertEqual(self.ext.effects, [('resource.forget', {'resource': 'r1'})])
-        self.assertEqual([i['text'] for i in self.ext.published[0][1]['items'][-3:]],
-                         ['Unpause', 'Start fresh', 'Close'])
+        self.assertEqual([i['text'] for i in self.ext.published[0][1]['items'][-2:]],
+                         ['Unpause', 'Close'])
 
     def test_one_pass_per_epoch_and_disabled(self):
         self.ext.resources.pop('r2')
@@ -1061,8 +1061,7 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(VqroError, 'No confirmed restored runtime'):
             self.policy.unpause({'view': 'agents-r2'})
         self.assertFalse(self.resumes + self.launches)
-        with self.assertRaisesRegex(VqroError, 'not available yet'):
-            self.policy.fresh({'view': 'agents-r2'})
+        self.assertFalse(hasattr(self.policy, 'fresh'), 'unimplemented fresh is not a command')
 
 
 class RecordValidation(unittest.TestCase):

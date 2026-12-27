@@ -1218,6 +1218,70 @@ class Restore:
         targets = close_targets(projection, [locations[0]['view']], {'_close_identity': True})
         return self.ext.invoke('panes.close', {'context': context, '_close_targets': targets, 'ask': True})
 
+    def paused_restart_target(self, rec):
+        """Presentation hint only: one held, saved Pi with this exact native session.
+        The existing restart command still owns every admission/stop/resume proof.
+        """
+        native = mapping(rec.get('session'))
+        file = mapping(native.get('native')).get('file')
+        if rec.get('runtime') != 'pi' or not native.get('id') or not file:
+            return None
+        targets = []
+        for view in sorted(agent_restore_views(self.ext)):
+            saved = mapping(self.ext.value(PREFIX + view))
+            binding = mapping(self.ext.value('view/' + view))
+            rid = saved.get('resource')
+            resource = mapping(self.ext.resources.get(rid))
+            observed = session(resource)
+            attempt = mapping(self.attempts.get(view))
+            if (binding.get('kind') != 'panel' or binding.get('owner') != 'agents'
+                    or binding.get('publication_paused') is not True or binding.get('agent_binding') is not True
+                    or binding.get('resource') != rid or saved.get('pause_reason') != 'restart'
+                    or attempt.get('state') != 'resumed' or attempt.get('resource') != rid
+                    or attempt.get('session') != native['id']
+                    or resource.get('kind') != 'agent' or resource.get('available') is not True
+                    or resource.get('state') != 'live' or facts(resource).get('lifecycle', 'live') != 'live'
+                    or not self.same_native_descriptor(saved, rec, rid)
+                    or observed.get('id') != native['id'] or mapping(observed.get('native')).get('file') != file
+                    or saved.get('cwd') != rec.get('cwd')
+                    or (observed.get('cwd') or resource.get('cwd')) != rec.get('cwd')):
+                continue
+            targets.append({'view': view, 'resource': rid})
+        return targets[0] if len(targets) == 1 else None
+
+    def recovery_refusal(self, rec, reason):
+        target = self.paused_restart_target(rec)
+        step = ('Restart this paused saved Pi as owner… on ' + target['view'] + ' (' + target['resource'] + ')'
+                if target else 'Close this card')
+        # Stored/driver explanations may predate this UI; never repeat an old
+        # suggested action or promote a multiline diagnostic into the notice.
+        reason = str(reason).split('— next:', 1)[0].split('; use Start fresh', 1)[0].strip().rstrip('.')
+        return label(reason, 200) + ' — next: ' + step
+
+    def restart_paused(self, args):
+        # Cards are shared workspace content, not per-viewer authority. Freshly
+        # authenticate BEFORE even the navigation effect; never borrow a caller.
+        self.ext.fresh()
+        owner = self.ext.owner()
+        caller = mapping(self.ext.caller())
+        current_owner = mapping(self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})).get('value')
+        if (not owner or owner != current_owner or caller.get('principal') != owner or caller.get('initiator') != owner):
+            raise VqroError('Only the human workspace owner can recover this Pi — next: Ask the workspace owner', 'not_authorized')
+        view = args.get('view')
+        rec = mapping(self.ext.value(PREFIX + str(view)))
+        target = self.paused_restart_target(rec)
+        if not target or target != {'view': args.get('target_view'), 'resource': args.get('resource')}:
+            raise VqroError('Saved Pi recovery target changed — next: Reopen this paused card', 'stale')
+        if self.ext.script_mode():
+            raise VqroError('Human preview is required; nothing restarted — next: Open this paused card interactively', 'unsupported')
+        if not any(target['view'] in views_in(mapping(row.get('value'))) for key, row in self.ext.entries.items()
+                   if key.startswith('layout/')):
+            context = mapping(args.get('context'))
+            self.ext.invoke('tabs.show_unplaced', {'view': target['view'], 'title': rec.get('title') or 'Saved Pi',
+                **({'context': {'layout': context['layout']}} if context.get('layout') else {})})
+        # Native recovery remains the existing owner-only, Cancel-first preview.
+        return self.ext.invoke('agents.restart_paused', target)
+
     def card(self, view, rec, reason):
         native = rec.get('session') or {}
         account = rec.get('account')
@@ -1232,15 +1296,18 @@ class Restore:
                              ('Last session', native.get('id') or 'not observed')]:
             items.append({'type': 'text', 'wrap': True, 'text': title + ': ' + label(str(value), 4096)})
         items.append({'text': 'Recovery details', 'expanded': False, 'children': [
-            {'type': 'text', 'wrap': True, 'text': label(reason, 1024)},
+            {'type': 'text', 'wrap': True, 'text': self.recovery_refusal(rec, reason)},
             {'type': 'text', 'wrap': True, 'text': 'Unpause opens available restored reports when reporting membership is linked; otherwise this agent only.'}]})
         items += self.elsewhere_items(view, rec)
         marker = mapping(self.attempts.get(view))
         blocked = marker.get('state') in ('blocked_elsewhere', 'retry_ready') and refusal_matches(marker.get('refusal'), rec)
         ended = (blocked and not marker.get('conflict_overflow') and all(self.conflict_ended(rid, marker, {'resources': list(self.ext.resources.values())})
                                 for rid in marker['targets']))
-        for title, command in [('Unpause', 'agent-restore.unpause'), ('Start fresh', 'agent-restore.fresh'),
-                               ('Close', 'agent-restore.close')]:
+        target = self.paused_restart_target(rec)
+        if target:
+            items.append({'text': 'Restart this paused saved Pi as owner…', 'command': 'agent-restore.restart_paused',
+                          'args': {'view': view, 'target_view': target['view'], 'resource': target['resource']}})
+        for title, command in [('Unpause', 'agent-restore.unpause'), ('Close', 'agent-restore.close')]:
             if title == 'Unpause' and blocked and (not ended or identity_record(rec)):
                 items.append({'type': 'text', 'wrap': True, 'style': 'dim', 'text': 'Unpause unavailable: native end not proved or observer has no inbox authority.'})
             else:
@@ -2640,9 +2707,9 @@ class Restore:
                 reserved.add(key)
                 return
             if session_reserved(key, reserved) and key[1]:
-                claim = self.notice(view, rec, 'Session already reserved by another pane; use Start fresh.', binding)
+                claim = self.notice(view, rec, 'Session already reserved by another pane — next: Close this card', binding)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
-                                         'reason': 'Session already reserved; use Start fresh.'})
+                                         'reason': 'Session already reserved — next: Close this card'})
                 return
             reserved.add(key)
             native = rec.get('session') or {}
@@ -2653,14 +2720,14 @@ class Restore:
                                          'binding_version': claim['version'], 'reason': reason})
                 return
             if rec.get('account_unknown'):
-                claim = self.notice(view, rec, 'cannot resume: account binding unknown after a switch; use Start fresh.', binding)
+                claim = self.notice(view, rec, 'Account binding unknown after a switch — next: Close this card', binding)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
                                          'reason': 'cannot resume: account binding unknown after a switch'})
                 return
             if not native.get('id') or (rec.get('runtime') == 'pi' and not (native.get('native') or {}).get('file')):
-                claim = self.notice(view, rec, 'Native session reference was not observed; use Start fresh.', binding)
+                claim = self.notice(view, rec, 'Native session reference was not observed — next: Close this card', binding)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
-                                         'reason': 'Native session reference missing; use Start fresh.'})
+                                         'reason': 'Native session reference missing — next: Close this card'})
                 return
             command = COMMANDS.get(rec.get('runtime'))
             reason = 'restore for ' + str(rec.get('runtime')) + ' not available yet'
@@ -2700,7 +2767,7 @@ class Restore:
                     if (not reopening and not result.get('resource') and not result.get('host') and
                             self.record_elsewhere(view, rec, record_version, expected_attempt, result.get('refusal'))):
                         return
-                    self.notice(view, rec, result.get('reason') or 'Native resume was not confirmed; use Start fresh.', claim)
+                    self.notice(view, rec, result.get('reason') or 'Native resume was not confirmed — next: Close this card', claim)
                     return
                 # A new endpoint is default-denied already. Record the explicit
                 # pause through the normal, revocable pause-only grant; failure
@@ -2879,53 +2946,53 @@ class Restore:
 
     def unpause(self, args):
         if not self.ext.owner() or mapping(self.ext.caller()).get('principal') != self.ext.owner():
-            raise VqroError('Only the human workspace owner can unpause a restored agent.', 'not_authorized')
+            raise VqroError('Only the human workspace owner can unpause a restored agent — next: Ask the workspace owner', 'not_authorized')
         view = args.get('view') or mapping(args.get('context')).get('view')
         marker = mapping(self.attempts.refresh(str(view)))
         if marker.get('state') in ('blocked_elsewhere', 'retry_ready'):
             with self.lock:
                 if self.running or not self.coordination_ready():
-                    raise VqroError('Restore/coordination is not ready; nothing admitted', 'unavailable')
+                    raise VqroError('Restore/coordination is not ready; nothing admitted — next: Close this card', 'unavailable')
                 result = self.existing_original(str(view), marker, args)
                 if result is not None:
                     return result
             return self.retry_elsewhere(args, str(view))
         if marker.get('state') == 'retry_dispatched':
-            raise VqroError('Native retry outcome is unconfirmed; never replay or unpause it', 'unavailable')
+            raise VqroError('Native retry outcome is unconfirmed; nothing replayed — next: Close this card', 'unavailable')
         return self.unpause_restored(args)
 
     def unpause_restored(self, args):
         owner = self.ext.owner()
         if not owner or (self.ext.caller() or {}).get('principal') != owner:
-            raise VqroError('Only the human workspace owner can unpause a restored agent.', 'not_authorized')
+            raise VqroError('Only the human workspace owner can unpause a restored agent — next: Ask the workspace owner', 'not_authorized')
         view = args.get('view') or (args.get('context') or {}).get('view')
         saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + str(view)})
         record = (saved or {}).get('value')
         if identity_record(record):
-            raise VqroError('identity-only observers have no inbox/Unpause authority', 'unsupported')
+            raise VqroError('Identity-only observers have no inbox/Unpause authority — next: Close this card', 'unsupported')
         attempt = self.attempts.get(str(view)) or {}
         if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
                 or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
-            raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
+            raise VqroError(self.recovery_refusal(mapping(record), 'No confirmed restored runtime is available'), 'unavailable')
         if is_tier1(record):
             require_tier1_restore_platform()
         if is_tier1(record) and attempt.get('state') not in ('resumed', 'unpaused'):
-            raise VqroError('Native terminal resume was not confirmed; nothing unpaused.', 'unavailable')
+            raise VqroError(self.recovery_refusal(record, 'Native terminal resume was not confirmed'), 'unavailable')
         if record.get('account_unknown'):
-            raise VqroError('cannot unpause: account binding unknown after a switch', 'unavailable')
+            raise VqroError(self.recovery_refusal(record, 'Cannot unpause: account binding unknown after a switch'), 'unavailable')
         rid = record['resource']
         try:
             binding = self.binding_snapshot(view, record)
             if binding['value'].get('resource') != rid:
                 raise ViewSuperseded()
         except ViewSuperseded as error:
-            raise VqroError('Restored view binding changed; nothing unpaused.', 'conflict') from error
+            raise VqroError(self.recovery_refusal(record, 'Restored view binding changed; nothing unpaused'), 'conflict') from error
         rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
         resource = next((row for row in rows if row.get('id') == rid), {})
         observed = terminal_session(self.ext, resource, fresh=True) if is_tier1(record) else session(resource)
         if resource.get('kind') != ('terminal' if is_tier1(record) else 'agent') or resource.get('state') != 'live' or not resource.get('available') \
                 or observed.get('id') != (record.get('session') or {}).get('id'):
-            raise VqroError('Restored agent is unavailable or its session changed; nothing unpaused.', 'unavailable')
+            raise VqroError(self.recovery_refusal(record, 'Restored agent is unavailable or its session changed'), 'unavailable')
         claims = self.restored_claims()
         root = claims.get(rid) or {'view': view, 'source': attempt.get('source'),
                                   'pause_receipt': attempt.get('pause_receipt'), 'session': attempt.get('session')}
@@ -2941,7 +3008,7 @@ class Restore:
             scope = 'agent:' + rid
             preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
         if not isinstance(preview.get('gates'), dict):
-            raise VqroError('Coordination pause provenance unavailable; nothing unpaused.', 'unavailable')
+            raise VqroError(self.recovery_refusal(record, 'Coordination pause provenance unavailable; nothing unpaused'), 'unavailable')
         selected, skipped, captures = [], [], {}
         for target in preview.get('targets', [rid]):
             claim = root if target == rid else claims.get(target)
@@ -2993,7 +3060,7 @@ class Restore:
             result = self.ext.invoke('coord.scope', {'action': 'resume', 'scope': scope, 'only': selected,
                 'available_only': True, 'expect': preview['expect'], 'op': self.scope_operation('unpause')})
             if result.get('state') != 'accepted':
-                raise VqroError('Unpause was not confirmed; no automatic retry.', 'unavailable')
+                raise VqroError(self.recovery_refusal(record, 'Unpause was not confirmed; nothing replayed'), 'unavailable')
         accepted = list(result.get('targets') or [])
         cursor = result.get('next')
         while cursor:
@@ -3073,9 +3140,6 @@ class Restore:
         except VqroError:
             self.ext.notify('Unpause accepted; pane refresh unconfirmed. Do not replay the command.', 'warn')
 
-    def fresh(self, args):
-        raise VqroError('Start fresh is not available yet.', 'unavailable')
-
     def close(self, args):
         view = args.get('view')
         if view not in self.cards:
@@ -3093,7 +3157,7 @@ def main():
                                   ('unpause', 'Unpause agent', policy.unpause),
                                   ('configure', 'Choose adopted agent restart settings', policy.configure),
                                   ('elsewhere', 'Switch to or ask to stop a conflicting writer', policy.elsewhere_action),
-                                  ('fresh', 'Start fresh agent', policy.fresh),
+                                  ('restart_paused', 'Restart this paused saved Pi as owner…', policy.restart_paused),
                                   ('close', 'Close paused agent', policy.close)]:
         ext.command('agent-restore.' + name, title)(handler)
     ext.on_event(policy.reconcile)
