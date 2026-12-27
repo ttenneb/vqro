@@ -17,7 +17,11 @@ enum Cmd {
     #[cfg(unix)]
     #[command(name = "__detach", hide = true)]
     Detach {
-        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(long)]
+        report: bool,
+        #[arg(long)]
+        log_file: Option<std::path::PathBuf>,
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         argv: Vec<std::ffi::OsString>,
     },
     /// Run the core.
@@ -124,7 +128,7 @@ async fn main() -> std::process::ExitCode {
 async fn run(cmd: Cmd) -> Result<()> {
     match cmd {
         #[cfg(unix)]
-        Cmd::Detach { argv } => Ok(client::run_detached(argv)?),
+        Cmd::Detach { argv, log_file, report } => Ok(client::run_detached(argv, log_file.as_deref(), report)?),
         Cmd::Serve { safe, fake } => serve(safe, fake).await,
         Cmd::Tui => {
             client::ensure_core().await?;
@@ -137,6 +141,9 @@ async fn run(cmd: Cmd) -> Result<()> {
             match connect_cli().await {
                 Ok((peer, _, hello)) => {
                     writeln!(std::io::stdout(), "running: {hello}")?;
+                    if hello["startup_notice"] == "caller_restart_unprotected" {
+                        writeln!(std::io::stdout(), "{}", client::CORE_CALLER_WARNING)?;
+                    }
                     let mine = client::build_stamp();
                     match peer.call_with_timeout("client.list", Value::Null, std::time::Duration::from_secs(2)).await {
                         Ok(list) => for c in list["clients"].as_array().into_iter().flatten() {
@@ -465,6 +472,28 @@ async fn serve(safe: bool, fake: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_launch_accepts_old_callers_and_explicit_report_options() {
+        let old = Cli::try_parse_from(["vqro", "__detach", "/private/vqro", "serve", "--safe"]).unwrap();
+        match old.cmd {
+            Cmd::Detach { argv, report, log_file } => {
+                assert!(!report && log_file.is_none());
+                assert_eq!(argv, ["/private/vqro", "serve", "--safe"].map(std::ffi::OsString::from));
+            }
+            _ => panic!("wrong command"),
+        }
+        let new = Cli::try_parse_from(["vqro", "__detach", "--report", "--log-file", "/private/a %n/log", "--", "/private/vqro", "serve"]).unwrap();
+        match new.cmd {
+            Cmd::Detach { argv, report, log_file } => {
+                assert!(report);
+                assert_eq!(log_file, Some(std::path::PathBuf::from("/private/a %n/log")));
+                assert_eq!(argv, ["/private/vqro", "serve"].map(std::ffi::OsString::from));
+            }
+            _ => panic!("wrong command"),
+        }
+    }
 
     struct BrokenStderr {
         attempted: Option<tokio::sync::oneshot::Sender<()>>,

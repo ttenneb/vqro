@@ -741,7 +741,7 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
                 "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(), "diagnostic":{"connection":conn.id},
                 "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1","ability/vqro.command-owner@1",crate::commands::INTERACTION_ABILITY,crate::extension_names::ABILITY,crate::event_log::ABILITY],
                 "extension_names":if projection==2{"canonical"}else{"legacy"},
-                "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
+                "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "startup_notice":crate::client::core_startup_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
             });
             if let Some(claim)=observation{reply["observation"]=claim.metadata(&c);}
             Ok(reply)

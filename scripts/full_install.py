@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import restart_offer
@@ -200,6 +201,63 @@ def publish_extensions(r, installed, staged, backup, effects):
             temporary.unlink()
 
 
+CORE_CALLER_WARNING = ('vqro core is not protected from terminal restarts here — next: use an independent OS service '
+                       '(on Linux, enable a user systemd manager and restart the core).')
+
+
+class DetachedCore:
+    """Observe a launcher-reported Linux PID/birth; never pretend it is our waitable child."""
+    def __init__(self, pid):
+        self.pid = pid
+        self.birth = self._identity()
+
+    def _identity(self):
+        try:
+            fields = (Path('/proc') / str(self.pid) / 'stat').read_text().rsplit(') ', 1)[1].split()
+        except FileNotFoundError:
+            return None
+        return None if fields[0] == 'Z' else fields[19]
+
+    def poll(self):
+        return None if self.birth is not None and self._identity() == self.birth else 0
+
+    def wait(self, timeout):
+        deadline = time.monotonic() + timeout
+        while self.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.03)
+        if self.poll() is None:
+            raise subprocess.TimeoutExpired('detached core exit observation', timeout)
+        return 0
+
+
+def launch_core(binary, state, env, effects):
+    log_path = state / 'install-core.log'
+    with log_path.open('ab') as log:
+        if sys.platform.startswith('linux'):
+            # Same internal launcher as the client. Its stdout is a bounded launch report;
+            # the core's stdout/stderr go to the original install log, not this pipe.
+            effects['core_start_submitted'] = True
+            launched = subprocess.run([str(binary), '__detach', '--report', '--log-file', str(log_path), '--', str(binary), 'serve'],
+                                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
+                                      timeout=15, check=True, text=True)
+            report = json.loads(launched.stdout)
+            pid = report['pid']
+            if type(pid) is not int or pid <= 0 or type(report['caller_isolation_limited']) is not bool:
+                raise ValueError('invalid detached-core launch report; no replay')
+            effects['core_start_mechanism'] = report['mechanism']
+            if report['caller_isolation_limited']:
+                print(CORE_CALLER_WARNING, file=sys.stderr)
+                effects['core_start_warning'] = CORE_CALLER_WARNING
+            return DetachedCore(pid)
+        # Unix installer only: preserve the known-child proof on non-Linux platforms.
+        # A new session is not launchd ownership or a containing-job escape guarantee.
+        print(CORE_CALLER_WARNING, file=sys.stderr)
+        effects['core_start_warning'] = CORE_CALLER_WARNING
+        env = dict(env, VQRO_CORE_CALLER_ISOLATION_LIMITED='1')
+        return subprocess.Popen([str(binary), 'serve'], env=env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log, start_new_session=True)
+
+
 def start_core(r, binary, physical, endpoint, effects):
     state = Path(os.environ.get('VQRO_STATE_DIR', Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'vqro'))
     state.mkdir(parents=True, exist_ok=True)
@@ -210,6 +268,7 @@ def start_core(r, binary, physical, endpoint, effects):
     env.pop('VQRO_HOST_CONTEXT', None)
     env.pop('VQRO_OBSERVATION_CONTEXT', None)
     process = None
+    start_attempted = False
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if endpoint.exists():
@@ -221,7 +280,9 @@ def start_core(r, binary, physical, endpoint, effects):
                 try:
                     expected = process.pid if process is not None and process.poll() is None else None
                     proof = r.verify_runtime(peer, binary, state, expected_pid=expected)
-                    if expected == proof['pid']:
+                    if expected == proof['pid'] and not sys.platform.startswith('linux'):
+                        # Linux independently inspects the connected process environment;
+                        # never replace that observation with our requested launch root.
                         proof['package_root'] = str(physical)
                     peer.runtime_proof = proof
                     effects['new_core_pid'] = proof['pid']
@@ -230,8 +291,14 @@ def start_core(r, binary, physical, endpoint, effects):
                     if process is not None and process.pid != proof['pid']:
                         # The verified existing core won. Reap only our losing startup child.
                         try:
-                            process.wait(timeout=2)
+                            # A detached losing candidate can still be waiting on the
+                            # winner's state lock. Observe within the existing total start
+                            # deadline; it is not a waitable child and is never signalled.
+                            remaining = max(0, deadline - time.monotonic()) if isinstance(process, DetachedCore) else 2
+                            process.wait(timeout=remaining)
                         except subprocess.TimeoutExpired:
+                            if isinstance(process, DetachedCore):
+                                raise r.Refused('losing detached startup is still live; inspect install-core.log; no PID signal or replay')
                             process.terminate()
                             process.wait(timeout=3)
                         process = None
@@ -241,12 +308,18 @@ def start_core(r, binary, physical, endpoint, effects):
                 except BaseException:
                     peer.close()
                     raise
-        if process is None:
-            with (state / 'install-core.log').open('ab') as log:
-                process = subprocess.Popen([str(binary), 'serve'], env=env, stdin=subprocess.DEVNULL,
-                                           stdout=log, stderr=log, start_new_session=True)
-            effects['installer_start_pid'] = process.pid
-        elif process.poll() is not None and not endpoint.exists():
+        if process is None and not start_attempted:
+            start_attempted = True
+            try:
+                process = launch_core(binary, state, env, effects)
+                effects['installer_start_pid'] = process.pid
+            except Exception as error:
+                # A client can win while our service exits before reporting its PID.
+                # Observe the connected successor with full native verification, never
+                # replay the launch or substitute the intermediate's PID as evidence.
+                effects['core_start_unconfirmed'] = str(error)
+                print('vqro: core start unconfirmed; checking the existing endpoint without replay', file=sys.stderr)
+        elif process is not None and process.poll() is not None and not endpoint.exists():
             raise r.Refused('new core exited; inspect install-core.log; no qualification written')
         time.sleep(0.03)
     raise r.Refused('new core did not become ready; inspect install-core.log; no qualification written')

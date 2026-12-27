@@ -776,3 +776,25 @@ buttons could not work; Herdr resumed a team pane on an old forked-from session.
 `docs/research/` entry to follow; its guarantees G1-G9 (same conversation, same place, same settings, one writer, no
 replay, visible and controllable, team keeps working, idempotent, honest reports) are the acceptance tests, proven by a
 simulated-reboot test with the human's Stack layout on a real Pi.
+
+## D33. The core owns its lifetime (2026-12-27, DRAFT for protected review)
+**Decision (draft).**
+- **The core runs detached from its launcher.** Closing or restarting the calling client, terminal or containing service
+  must not be an implicit request to end the core. This is a platform-neutral core-start boundary (D12), not a new
+  workspace-process host or a backend lifetime promise (D14/D15).
+- **On Linux with a reachable user systemd manager, use the core's own transient user service.** Reparenting,
+  a different session or a process group is not escape from a caller's containing cgroup. The core unit has no
+  automatic restart. Its teardown must not sweep backend-owned descendants; the core continues to shut down its
+  own supervised extensions. The existing state-directory lock still permits only one core per state directory.
+- **Limits stay visible.** Without independent service ownership, the session-detachment fallback warns plainly at
+  start and in status that caller restarts may still end it. Native macOS/Windows mechanisms and containing-host
+  limits are reported, not upgraded into an unsupported guarantee. A missing/unknown startup notice proves nothing.
+- **Explicit stop owns deliberate termination.** `vqro stop` / `core.shutdown` still end the core; no watchdog,
+  auto-restart, native-input replay or automatic resend is introduced. Explicit foreground `vqro serve` and owned
+  temporary qualification cores keep their existing deliberate lifetimes. Machine/user-manager shutdown is not a
+  caller-terminal survival guarantee.
+**Why.** Independent core audit F3 identified the missing owner for the core's own lifetime: at the 27 Dec14:31
+Herdr cutover, stopping the Herdr user unit coincided with the core's terminate signal. Its replacement inherited a
+terminal's cgroup and session. Preventing an unrelated terminal/unit stop avoids an unnecessary epoch change and
+restore pass without taking execution ownership from backends. Evidence, platform limits and qualification requirements:
+[core caller detachment](research/core-caller-detachment.md).

@@ -5,6 +5,17 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use crate::transport;
+#[cfg(unix)]
+mod core_launch;
+
+pub const CORE_CALLER_WARNING: &str = "vqro core is not protected from terminal restarts here — next: use an independent OS service (on Linux, enable a user systemd manager and restart the core).";
+/// A limited launch is a diagnostic fact, not a backend lifetime capability.
+pub fn core_startup_notice() -> Option<&'static str> {
+    startup_notice_for(std::env::var_os("VQRO_CORE_CALLER_ISOLATION_LIMITED").as_deref())
+}
+fn startup_notice_for(value: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    (value == Some(std::ffi::OsStr::new("1"))).then_some("caller_restart_unprotected")
+}
 /// Best-effort metadata diagnostics on an independent worker/connection (explicit supervision opt-in).
 pub use crate::event_log::client::Emitter as LogEmitter;
 
@@ -119,7 +130,9 @@ pub async fn ensure_core() -> Result<()> {
     let log = std::fs::OpenOptions::new().create(true).append(true).open(state.join("serve.log"))?;
     let mut cmd = std::process::Command::new(executable_path()?);
     // A UI's own window state never reaches the core it starts.
-    cmd.env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT").env_remove("VQRO_OBSERVATION_CONTEXT");
+    cmd.env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT").env_remove("VQRO_OBSERVATION_CONTEXT")
+        .env("VQRO_STATE_DIR", &state).env("VQRO_SOCKET", &socket).env_remove("VQRO_SOCKET_SOURCE")
+        .env("VQRO_EXTENSIONS_DIR", crate::paths::extensions_dir()?);
     cmd.arg("serve").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log.try_clone()?);
     #[cfg(unix)]
     {
@@ -135,10 +148,20 @@ pub async fn ensure_core() -> Result<()> {
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     let mut intermediate = std::process::Command::new(executable_path()?);
-    intermediate.arg("__detach").arg(executable_path()?).arg("serve")
+    intermediate.arg("__detach").arg("--report").arg("--log-file").arg(state.join("serve.log"))
+        .arg("--").arg(executable_path()?).arg("serve")
         .env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT").env_remove("VQRO_OBSERVATION_CONTEXT")
+        .env("VQRO_STATE_DIR", &state).env("VQRO_SOCKET", &socket).env_remove("VQRO_SOCKET_SOURCE")
+        .env("VQRO_EXTENSIONS_DIR", crate::paths::extensions_dir()?)
         .stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
-    spawn_core_process(cmd, intermediate).await?;
+    if let Err(error) = spawn_core_process(cmd, intermediate).await {
+        // A competing startup can win while our candidate exits. Observe once; never launch again.
+        if core_probe_result(transport::connect(&socket).await)? {
+            eprintln!("vqro: startup result unconfirmed ({error}); next: check vqro status; no replay.");
+            return Ok(());
+        }
+        return Err(error.into());
+    }
     for _ in 0..50 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if core_probe_result(transport::connect(&socket).await)? {
@@ -156,11 +179,16 @@ pub async fn ensure_core() -> Result<()> {
 pub async fn spawn_core_process(command: std::process::Command, intermediate: std::process::Command) -> std::io::Result<u32> {
     #[cfg(unix)] {
         drop(command);
-        let mut child = tokio::process::Command::from(intermediate).spawn()?;
-        let pid = child.id().expect("newly spawned intermediate has a process id");
-        let status = child.wait().await?;
-        if !status.success() { return Err(std::io::Error::other(format!("core launch intermediate exited with {status}; see serve.log"))); }
-        Ok(pid)
+        let mut launcher = tokio::process::Command::from(intermediate);
+        launcher.stdout(std::process::Stdio::piped()).kill_on_drop(true);
+        let child = launcher.spawn()?;
+        let output = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output()).await
+            .map_err(|_| std::io::Error::other("core launch outcome unconfirmed after timeout; inspect status/logs; no replay"))??;
+        if !output.status.success() { return Err(std::io::Error::other(format!("core launch intermediate exited with {}; see serve.log; no replay", output.status))); }
+        let report: core_launch::Report = serde_json::from_slice(&output.stdout).map_err(std::io::Error::other)?;
+        if report.pid == 0 { return Err(std::io::Error::other("core launcher reported an invalid PID")); }
+        if report.caller_isolation_limited { eprintln!("{CORE_CALLER_WARNING}"); }
+        Ok(report.pid)
     }
     #[cfg(not(unix))] {
         let _ = intermediate;
@@ -173,11 +201,23 @@ pub async fn spawn_core_process(command: std::process::Command, intermediate: st
 /// remain literal OS strings, never shell code. Its caller waits for this process before exec.
 #[cfg(unix)]
 #[doc(hidden)]
-pub fn run_detached(argv: Vec<std::ffi::OsString>) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    let (program, args) = argv.split_first().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing detached program"))?;
-    std::process::Command::new(program).args(args).process_group(0).spawn()?;
-    Ok(()) // Exit now: init/the session subreaper owns the core before the TUI can exec.
+pub fn run_detached(argv: Vec<std::ffi::OsString>, log: Option<&Path>, report: bool) -> std::io::Result<()> {
+    // An already-running older client can invoke this newly installed binary with
+    // the original argv-only form. Preserve its regular inherited log destination.
+    #[cfg(target_os = "linux")]
+    let inherited_log = (!report && log.is_none()).then(|| std::fs::read_link("/proc/self/fd/1").ok())
+        .flatten().filter(|path| path.is_absolute() && path.is_file());
+    #[cfg(not(target_os = "linux"))]
+    let inherited_log: Option<std::path::PathBuf> = None;
+    let launched = core_launch::launch(argv, log.or(inherited_log.as_deref()))?;
+    if report {
+        use std::io::Write;
+        serde_json::to_writer(std::io::stdout(), &launched).map_err(std::io::Error::other)?;
+        writeln!(std::io::stdout())?;
+    } else if launched.caller_isolation_limited {
+        eprintln!("{CORE_CALLER_WARNING}");
+    }
+    Ok(()) // No core child remains owned by the TUI/installer when this intermediate exits.
 }
 
 /// Installed path, not the running inode: Linux appends ` (deleted)` after atomic replacement.
@@ -237,12 +277,23 @@ pub fn build_stamp() -> Option<u64> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_explicit_limited_launch_publishes_the_diagnostic_notice() {
+        assert_eq!(startup_notice_for(Some(std::ffi::OsStr::new("1"))), Some("caller_restart_unprotected"));
+        for value in [None, Some(std::ffi::OsStr::new("")), Some(std::ffi::OsStr::new("unknown"))] {
+            assert_eq!(startup_notice_for(value), None); // Absence is not a protection claim.
+        }
+        assert!(CORE_CALLER_WARNING.contains("not protected from terminal restarts"));
+        assert!(CORE_CALLER_WARNING.contains("next:"));
+    }
     #[tokio::test]
     async fn exited_core_child_is_reaped_while_client_stays_alive() {
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", "exit 0"]).env_clear().stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        let pid = spawn_core_process(command, std::process::Command::new("/bin/true")).await.unwrap();
+        let mut intermediate = std::process::Command::new("/bin/sh");
+        intermediate.args(["-c", "printf '{\"pid\":%s,\"mechanism\":\"fixture\",\"caller_isolation_limited\":false}\\n' $$"]);
+        let pid = spawn_core_process(command, intermediate).await.unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         let reaped = loop {
             // WNOWAIT observes our child's exit without doing the reaper's job for it.

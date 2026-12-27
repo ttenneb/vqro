@@ -69,6 +69,13 @@ Both legacy routes use the same protected boundaries without upgrading their wea
 aborted restart carries nothing. Off and pause still win; later ordinary inbox moves need an explicit owner action.
 A bridge/plugin-changing install report offers the bulk confirmation, never runs it automatically
 ([restart guide](docs/recipes/agent-restart.md)).
+On Linux, installer and UI auto-start place the core in its own transient user service when a user systemd
+manager is reachable: ending the calling terminal's unit does not stop that service. It does not auto-restart.
+Without that manager, session detachment is limited: a containing group shutdown can still kill the core;
+a plain warning appears at launch and in `vqro status`. `vqro call` remains connect-only. Explicit `vqro serve`
+remains foreground, and `vqro stop` still stops the core without taking over backend process lifetimes.
+See [platform limits and launch evidence](docs/research/core-caller-detachment.md), including macOS/Windows limits.
+
 A normal reinstall restarts the core and any open UI restarts into the new build. For a qualified pure extension commit,
 `./scripts/dev-install.sh --extensions-only` switches an immutable closure through the existing extension lifecycle without
 a core/UI restart; unqualified or mixed changes refuse ([eligibility, effects and Undo](docs/recipes/extension-only-release.md)).

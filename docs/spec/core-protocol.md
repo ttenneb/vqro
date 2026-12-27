@@ -63,6 +63,12 @@ the core forwards `command.invoke` to the connection that registered the command
 | `hello` | `client?` or `extension?` (name), `extension_token?` (supervised lifetime proof), `profiles?`, `features?` (rendering clients, D29; at most 256 names of 1-128 bytes each) | `server`, `version`, `protocol`, `you` (author id), `epoch`, `seq`, `safe_mode` |
 | `core.shutdown` | | `outcome: "accepted"` |
 
+Hello may report `startup_notice: "caller_restart_unprotected"`: this launch lacks independent protection from
+its caller's lifetime. `vqro status` displays a plain warning and next action. Null/absent or unknown notices do
+**not** establish protection; clients ignore unknown values. This diagnostic never grants backend lifetime or
+authority, changes explicit shutdown, or requests automatic restart. Platform launch mechanisms and their limits
+are documented in [core caller detachment](../research/core-caller-detachment.md).
+
 Hello and `workspace.snapshot` also report the core's own informational
 `machine:{id:null|digest,os_family:"posix"|"windows"|"unknown",name?}`. The id is an
 application-namespaced SHA-256 OS-source observation, never a raw OS id or shared-machine proof.

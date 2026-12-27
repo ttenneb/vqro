@@ -20,7 +20,7 @@ async fn exec_probe() {
             .arg(root.join("pid")).arg(root.join("release"))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let mut intermediate = Command::new(env!("CARGO_BIN_EXE_vqro"));
-        intermediate.arg("__detach").arg(core.get_program()).args(core.get_args())
+        intermediate.arg("__detach").arg("--report").arg("--").arg(core.get_program()).args(core.get_args())
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         vqro::client::spawn_core_process(core, intermediate).await.unwrap();
         wait_file(&root.join("pid"));
