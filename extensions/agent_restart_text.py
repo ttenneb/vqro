@@ -30,13 +30,28 @@ def pane_notices(notices):
 
 
 
-def successor_notices(existing, added=()):
-    """Keep each pane's own notices; replace only newly generated restart-owned rows."""
-    existing = existing if isinstance(existing, list) else []
-    replaced = {row['id'] for row in added if isinstance(row, dict) and isinstance(row.get('id'), str)}
-    kept = [row for row in existing if not (isinstance(row, dict)
+def successor_notices(existing, added=(), *, remove_ids=()):
+    """Preserve per-pane notices within the existing four-row display contract.
+
+    Keep new restart-owned rows and the newest others visible; older rows remain
+    intact in a counted fold. Unpack only our own fold so repeated merges do not
+    nest it or hide an owned row that now needs replacement/removal.
+    """
+    rows = []
+    for row in existing if isinstance(existing, list) else []:
+        if (isinstance(row, dict) and row.get('id') == 'agents-restart-notice-overflow'
+                and isinstance(row.get('children'), list)):
+            rows.extend(row['children'])
+        else:
+            rows.append(row)
+    replaced = set(remove_ids) | {row['id'] for row in added if isinstance(row, dict) and isinstance(row.get('id'), str)}
+    kept = [row for row in rows if not (isinstance(row, dict)
             and (row.get('text') == _OLD_PANE_NOTICE or row.get('id') in replaced))]
-    return copy.deepcopy(kept + list(added))
+    combined = copy.deepcopy(kept + list(added))
+    if len(combined) <= 4:
+        return combined
+    return [{'id': 'agents-restart-notice-overflow', 'text': str(len(combined) - 3) + ' more notices',
+             'style': 'dim', 'expanded': False, 'children': combined[:-3]}, *combined[-3:]]
 
 
 def restart_impact(resources):

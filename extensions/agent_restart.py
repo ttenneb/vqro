@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from agent_restart_text import NOTICE, NOTICE_DETAILS, EXTERNAL_PATH, EXTERNAL_RISK, EXTERNAL_DETAILS, LEGACY_PATH, LEGACY_NOTICE, LEGACY_DETAILS, HUMAN_CONFIRM, compact_panel, restart_impact, pane_notices
+from agent_restart_text import NOTICE, NOTICE_DETAILS, EXTERNAL_PATH, EXTERNAL_RISK, EXTERNAL_DETAILS, LEGACY_PATH, LEGACY_NOTICE, LEGACY_DETAILS, HUMAN_CONFIRM, compact_panel, restart_impact, successor_notices
 from agent_restart_watch import LegacyWatches, facts, activity
 from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
@@ -764,7 +764,7 @@ class AgentRestarts:
                 return
             # Clear only our own reminder and the exact historical generic banner;
             # newer unrelated notices and human binding changes still win.
-            items = [item for item in pane_notices(current) if item.get('id') != 'agents-restart-inbox']
+            items = []
             pending = result.get('inbox', {}).get('pending')
             moved = result.get('inbox_result', {}).get('state') == 'moved'
             if result.get('inbox_error') or (pending and not moved):
@@ -777,6 +777,7 @@ class AgentRestarts:
                                  'args': {'job': row['job'], 'details': True}})
                 items.append({'id': 'agents-restart-inbox', 'text': 'Messages need review — next: open Details.',
                               'style': 'dim', 'expanded': False, 'children': children})
+            items = successor_notices(current, items, remove_ids={'agents-restart-inbox'})
             if items != current:
                 self.ext.invoke('agents.bind', {'view': row['view'], 'resource': result['agent'], 'expect': binding['version'],
                                                'notice_items': items})

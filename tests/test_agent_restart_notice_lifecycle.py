@@ -50,6 +50,74 @@ class RestartNoticeLifecycle(unittest.TestCase):
                 self.assertEqual(case.ext.value('view/alias')['agent_notice'], [alias])
                 self.assertEqual(case.ext.value('view/alias')['resource'], 'new')
 
+    def test_notice_capacity_keeps_testing_and_each_panes_other_notices_visible(self):
+        from unittest.mock import patch
+        for recovery in (False, True):
+            with self.subTest(paused_recovery=recovery):
+                case = native_fixture.Restart(); case.setUp()
+                if recovery: case.paused_restore()
+                expected = {}
+                for view in ('pane', 'alias'):
+                    if view == 'alias':
+                        case.ext.entries['view/alias'] = copy.deepcopy(case.ext.entries['view/pane'])
+                        case.ext.entries['doc/agent-restore/views/alias'] = copy.deepcopy(case.ext.entries['doc/agent-restore/views/pane'])
+                        case.ext.entries['layout/main']['value']['tabs'].append({'node': {'view': 'alias'}})
+                    expected[view] = [{'id': view + '-' + str(i), 'text': view + ' warning ' + str(i)} for i in range(4)]
+                    case.ext.entries['view/' + view]['value']['agent_notice'] = copy.deepcopy(expected[view])
+                plan = case.flow.prepare({'resource': 'old', 'view': 'pane', **({'recover_paused': True} if recovery else {})})
+                with patch('pi_testing.restore_notice', return_value='Testing hooks need attention'):
+                    result = case.execute(plan['ticket'])
+                self.assertEqual(result['state'], 'restarted')
+                for view in ('pane', 'alias'):
+                    saved = case.ext.value('view/' + view)
+                    notices = saved['agent_notice']
+                    self.assertLessEqual(len(notices), 4)
+                    self.assertEqual(notices[-1]['id'], 'agents-restart-testing')
+                    self.assertEqual(notices[0]['text'], '2 more notices')
+                    self.assertFalse(notices[0]['expanded'])
+                    self.assertEqual(notices[0]['children'], expected[view][:2])
+                    self.assertEqual(notices[1:3], expected[view][2:])
+                    displayed = Agents.binding_content({'items': [{'text': 'Native reply'}]}, saved)
+                    self.assertEqual(displayed['items'][-1]['id'], 'agents-restart-testing')
+
+    def test_bounded_merge_is_stable_when_its_own_warning_is_replaced(self):
+        existing = [{'id': str(i), 'text': 'Unrelated ' + str(i)} for i in range(4)]
+        warning = {'id': 'agents-restart-testing', 'text': 'Testing detail'}
+        first = text.successor_notices(existing, [warning])
+        again = text.successor_notices(first, [dict(warning, text='Updated testing detail')])
+        self.assertEqual(len(again), 4)
+        self.assertEqual(again[0]['children'], existing[:2], 'do not nest or lose an existing overflow group')
+        self.assertEqual(again[1:3], existing[2:])
+        self.assertEqual(again[-1]['text'], 'Updated testing detail')
+
+    def test_owned_reminder_can_be_removed_after_it_was_folded(self):
+        old = {'id': 'agents-restart-inbox', 'text': 'Old pending-message reminder'}
+        others = [{'id': str(i), 'text': 'Other ' + str(i)} for i in range(4)]
+        testing = {'id': 'agents-restart-testing', 'text': 'Testing detail'}
+        folded = text.successor_notices([old, *others], [testing])
+        self.assertIn(old, folded[0]['children'])
+        cleaned = text.successor_notices(folded, remove_ids={'agents-restart-inbox'})
+        self.assertEqual(len(cleaned), 4)
+        self.assertNotIn(old, cleaned[0]['children'])
+        self.assertEqual(cleaned[0]['children'], others[:2])
+        self.assertEqual(cleaned[1:], [*others[2:], testing])
+
+    def test_pending_inbox_capacity_remains_visible_with_four_other_notices(self):
+        case = ui_fixture.Bulk(); case.setUp()
+        existing = [{'id': str(i), 'text': 'Other ' + str(i)} for i in range(4)]
+        case.ext.entries['view/pane-r1']['value']['agent_notice'] = copy.deepcopy(existing)
+        calls = []
+        def invoke(name, args):
+            self.assertEqual(name, 'agents.bind')
+            calls.append(args)
+        case.ext.invoke = invoke
+        case.flow.pane_notice({'view': 'pane-r1', 'resource': 'old', 'job': 'j1'},
+                             {'agent': 'r1', 'inbox': {'pending': [{'delivery': 'd1'}]}, 'inbox_notice': '1 pending message'})
+        notices = calls[-1]['notice_items']
+        self.assertEqual(len(notices), 4)
+        self.assertEqual(notices[-1]['id'], 'agents-restart-inbox')
+        self.assertEqual(notices[0]['children'], existing[:2])
+
     def test_initial_bind_replaces_only_its_own_testing_row_without_duplicates(self):
         case = native_fixture.Restart(); case.setUp()
         old = {'id': 'agents-restart-testing', 'text': 'Old testing detail'}
