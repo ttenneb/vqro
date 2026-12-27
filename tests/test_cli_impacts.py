@@ -113,7 +113,10 @@ class RestartImpact(unittest.TestCase):
         self.ext._command_context.interaction = 'interactive'
         reply = self.flow.prepare({'resource':'r1'})
         panel = self.ext.live['agents-restart-confirm']
-        self.assertIn(impact, panel['items'][0]['text'])
+        self.assertNotIn(impact, panel['items'][0]['text'])
+        details = next(row for row in panel['items'] if row.get('text') == 'Details')
+        self.assertFalse(details.get('expanded', True))
+        self.assertIn(impact, [row.get('text') for row in details.get('children', [])])
         controls = [row for row in panel['items'] if row.get('command')]
         self.assertEqual(controls[0]['command'], 'agents.restart.cancel')
         self.assertEqual(controls[1]['command'], 'agents.restart.confirm')
