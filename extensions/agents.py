@@ -1779,7 +1779,7 @@ class Agents:
             pager.queue_observation = {}
         matched = agent_native_queue.matches(r, agent_facts(r), self.send_queue.records.values(), pager.queue_observation)
         native = agent_native_queue.rows(r, agent_facts(r), pager, can_clear=self.supported(r, 'clear_queue'),
-                                         matched=matched, owner=self.ext.owner())
+                                         matched=matched, owner=self.ext.owner(), max_items=None)
         native_visible = any(child.get('id', '').startswith('native-item:')
                              for group in native for child in group.get('children', []))
         groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager,
@@ -1840,6 +1840,22 @@ class Agents:
             # One plain line per queued item; details and actions remain collapsed/reachable.
             hints = [row for row in children if row.get('id') in ('send-reports', 'send-native-queue')]
             children = [row for row in children if row.get('id') not in ('send-reports', 'send-native-queue')]
+            if len(children) > 5:
+                older, children = children[:-5], children[-5:]
+                # Keep the fold bounded: older local lines open the existing full-message view,
+                # rather than duplicating every action/choice/detail tree in this status strip.
+                records = {'send:' + record.get('row_id', record['delivery']): record
+                           for record in self.send_queue.records.values() if record['resource'] == rid}
+                folded = []
+                for row in older:
+                    record = records.get(row.get('id'))
+                    if record is not None:
+                        row = {key: value for key, value in row.items()
+                               if key in ('id', 'type', 'text', 'style', 'wrap', 'focusable')}
+                        row.update(command='agents.send_queue', args={'resource': rid, 'delivery': record['delivery']})
+                    folded.append(row)
+                children.append({'id': 'send-queue-more', 'text': f'{len(older)} more queued',
+                                 'style': 'dim', 'expanded': False, 'children': folded})
             combined = {'id': 'send-queue', 'pin': 'bottom', 'expanded': True,
                         'text': f'Queue · {count}' + (' local only' if local_only else ''),
                         'children': hints + children,

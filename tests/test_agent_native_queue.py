@@ -342,27 +342,26 @@ class NativeQueueRows(unittest.TestCase):
         self.assertEqual(hint['command'], 'agents.send_queue')
         self.assertFalse(any(row.get('id') == 'send-reports' for row in rows))
         items = self.native_items(rows)
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 5)
         for index, item in enumerate(items):
             self.assertIs(item['expanded'], False)
             self.assertIn(f'Preview {index}', item['text'])
             self.assertTrue(any(child.get('text') == 'Details' for child in item['children']))
         composer = next(i for i, row in enumerate(rows) if row.get('type') == 'composer')
         self.assertGreater(composer, rows.index(native))
-        # One root + hint + two collapsed items + pager; no table header.
+        # One root + hint + five collapsed items; no table header or pager.
         # Actual80/40x32 visibility remains a separate gate.
-        self.assertEqual(1 + len(native['children']), 5)
+        self.assertEqual(1 + len(native['children']), 7)
 
-    def test_compact_native_pager_leaves_room_for_the_40_column_report(self):
-        # Actual Pi/TUI R2 at40x32 wrapped the redundant "native items" label,
-        # clipping the separate sent-history hint. This model guard is not pixel proof.
+    def test_compact_native_fold_keeps_the_report_without_table_or_pager(self):
         self.make_v0(queue=[])
         self.report()
-        rows = self.bottom([{'mode': 'settle', 'preview': str(i)} for i in range(5)])
-        pager = next(row for row in walk(rows) if row.get('id') == 'pager:send-native-queue')
-        self.assertEqual(pager['text'], '1–2 of 5 items')
-        self.assertLessEqual(len('   '.join(chip['text'] for chip in pager['chips'])), 38)
-        self.assertEqual(len(self.native_items(rows)), 2)
+        rows = self.bottom([{'mode': 'settle', 'preview': str(i)} for i in range(6)])
+        more = next(row for row in walk(rows) if row.get('id') == 'send-queue-more')
+        self.assertEqual(more['text'], '1 more queued')
+        self.assertFalse(more['expanded'])
+        self.assertFalse(any(row.get('id', '').startswith('pager:send-') for row in walk(rows)))
+        self.assertEqual(len(self.native_items(rows)), 6)
         self.assertTrue(any(row.get('id') == 'send-reports' for row in walk(rows)))
 
     def test_identical_native_occurrences_and_local_ack_never_merge(self):
@@ -529,27 +528,18 @@ class NativeQueueRows(unittest.TestCase):
 
     def test_small_native_pages_preserve_all_occurrences_and_do_not_invent_native_ids(self):
         rows = self.bottom([{'id': None, 'mode': 'settle', 'preview': 'body ' + str(i)} for i in range(12)])
-        self.assertLessEqual(len(self.native_items(rows)), 2)
-        self.assertTrue(self.native_items(rows))
-        self.assertIn('agents.table_page', str(rows))
+        group = self.native_group(rows)
+        self.assertEqual(len([row for row in group['children'] if row.get('id', '').startswith('native-item:')]), 5)
+        self.assertEqual(len(self.native_items(rows)), 12)
+        self.assertIn('7 more queued', str(rows))
         self.assertTrue(all('body ' + str(i) in str(self.resource()['data']['agent']['queue']) for i in range(12)))
 
-    def test_native_paging_visits_every_occurrence_once_and_is_not_a_send(self):
-        self.bottom([{'mode': 'settle', 'preview': 'body ' + str(i)} for i in range(8)])
-        seen = []
-        for _ in range(8):
-            rows = self.core.live['agents-r2']['items']
-            seen.extend(row['id'] for row in self.native_items(rows))
-            next_action = next((chip for row in walk(rows) for chip in row.get('chips', [])
-                                if chip.get('args', {}).get('group') == 'send-native-queue'
-                                and chip['args'].get('direction') == 'next'), None)
-            if next_action is None:
-                break
-            self.core.calls.clear()
-            self.core.handlers['agents.table_page'](next_action['args'])
-            self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+    def test_native_fold_preserves_every_occurrence_once_and_is_not_a_send(self):
+        rows = self.bottom([{'mode': 'settle', 'preview': 'body ' + str(i)} for i in range(8)])
+        seen = [row['id'] for row in self.native_items(rows)]
         self.assertEqual(len(seen), 8)
         self.assertEqual(len(set(seen)), 8)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_diagnostic_and_ownership_explanations_are_collapsed_not_visible_paragraphs(self):
         self.make_v0(queue=[])

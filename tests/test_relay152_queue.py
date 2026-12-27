@@ -108,6 +108,36 @@ class QueueWording(unittest.TestCase):
         rows = self.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}])
         self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
 
+    def test_many_native_items_show_newest_five_then_collapsed_remainder(self):
+        rows = self.bottom([{'mode': 'settle', 'preview': 'message ' + str(i)} for i in range(8)])
+        group = self.queue_sections(rows)[0]
+        visible = [row for row in group['children'] if row.get('id', '').startswith('native-item:')]
+        self.assertEqual(len(visible), 5)
+        self.assertTrue(visible[0]['text'].endswith('message 3'))
+        self.assertTrue(visible[-1]['text'].endswith('message 7'))
+        more = next(row for row in group['children'] if row.get('id') == 'send-queue-more')
+        self.assertEqual(more['text'], '3 more queued')
+        self.assertEqual(more['style'], 'dim')
+        self.assertFalse(more['expanded'])
+        self.assertEqual(len(more['children']), 3)
+        self.assertNotIn('child_table', group)
+        self.assertFalse(any(row.get('table_header') for row in walk(rows)))
+
+    def test_many_local_items_show_newest_five_with_singular_fold(self):
+        self.make_v0(queue=[])
+        for i in range(6):
+            record = self.agents.send_queue.admit(self.resource(), 'local ' + str(i), 'settle', principal='owner')
+            self.agents.send_queue.update(record, 'choosing')
+        rows = self.agents.bottom_rows(self.resource())
+        group = self.queue_sections(rows)[0]
+        visible = [row for row in group['children'] if row.get('id', '').startswith('send:')]
+        self.assertEqual(len(visible), 5)
+        self.assertTrue(visible[0]['text'].endswith('local 1'))
+        more = next(row for row in group['children'] if row.get('id') == 'send-queue-more')
+        self.assertEqual(more['text'], '1 more queued')
+        self.assertFalse(more['expanded'])
+        self.assertEqual(len(more['children']), 1)
+
     def test_global_testing_off_hides_saved_unavailable_status(self):
         self.core.entries['extension/test-unit'] = {'value': {'enabled': False}, 'version': 1}
         self.feed(pane.snapshot({('notice', 'testing'): {'position': 1, 'text': 'Testing checker cannot connect',

@@ -100,19 +100,9 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertFalse(any(row.get('table_header') for row in group['children']))
         self.assertFalse(any(row.get('id') == 'send-queue-clear' for row in group['children']),
                          'one failed row uses exact Dismiss; bulk Clear failed requires two eligible failures')
-        rows = []
-        while True:
-            page = [row for row in group['children'] if row.get('id', '').startswith('send:')]
-            self.assertLessEqual(len(page), 2, 'the local page cannot displace the composer')
-            rows = page + rows
-            footer = next((row for row in group['children'] if row.get('id') == 'pager:send-queue'), {})
-            previous = next((action for action in footer.get('chips', [])
-                             if action.get('args', {}).get('direction') == 'prev'), None)
-            if previous is None:
-                break
-            self.agents.table_page(previous['args'])
-            group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        self.assertEqual(len(rows), 4, 'all still-local rows remain across pages; a positive native handoff is history-only')
+        rows = [row for row in group['children'] if row.get('id', '').startswith('send:')]
+        self.assertLessEqual(len(rows), 5, 'the local strip is bounded to five lines')
+        self.assertEqual(len(rows), 4, 'all still-local rows remain; a positive native handoff is history-only')
         for stage, row in zip(('recorded', 'choosing', 'unknown', 'rejected'), rows):
             self.assertEqual('Edit' in [action['text'] for action in row['actions']],
                              stage in ('choosing', 'unknown', 'rejected'), 'never offer Edit after handoff')
@@ -136,7 +126,7 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertEqual(editor['prefill'], row['columns'][1].split(' · ', 1)[1])
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
-    def test_queue_pages_use_existing_pager_with_view_fences_and_no_hidden_rows(self):
+    def test_queue_fold_preserves_local_history_links_and_alias_projection(self):
         for index in range(24):
             record = self.agents.send_queue.admit(self.resource, f'private {index} ' + 'x' * 280, 'start')
             self.agents.send_queue.update(record, 'recorded')
@@ -145,19 +135,16 @@ class ProducerStatusTests(unittest.TestCase):
         self.agents.bind({'view': 'queue-alias', 'resource': 'r2'})
         self.agents.publish_panel(self.resource)
         canonical = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        seen = set()
-        for _ in range(24):
-            group = next(row for row in self.core.live['queue-alias']['items'] if row.get('id') == 'send-queue')
-            page = [row for row in group['children'] if row.get('id', '').startswith('send:')]
-            self.assertFalse(seen & {row['id'] for row in page})
-            seen.update(row['id'] for row in page)
-            footer = next(row for row in group['children'] if row.get('id') == 'pager:send-queue')
-            previous = next((action for action in footer['chips'] if action.get('args', {}).get('direction') == 'prev'), None)
-            if previous is None:
-                break
-            self.assertEqual(previous['args']['view'], 'queue-alias')
-            self.agents.table_page(previous['args'])
-        self.assertEqual(len(seen), 24)
+        group = next(row for row in self.core.live['queue-alias']['items'] if row.get('id') == 'send-queue')
+        visible = [row for row in group['children'] if row.get('id', '').startswith('send:')]
+        self.assertEqual(len(visible), 5)
+        more = next(row for row in group['children'] if row.get('id') == 'send-queue-more')
+        self.assertEqual(more['text'], '19 more queued')
+        self.assertFalse(more['expanded'])
+        self.assertEqual(len({row['id'] for row in visible + more['children']}), 24)
+        for row in more['children']:
+            self.assertEqual(row['command'], 'agents.send_queue')
+            self.assertIn(row['args']['delivery'], self.agents.send_queue.records)
         self.assertEqual(canonical, next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue'))
         self.core.entries['view/queue-alias']['value']['resource'] = 'other'
         from vqro_ext import VqroError

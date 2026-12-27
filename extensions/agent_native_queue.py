@@ -72,7 +72,7 @@ def matches(resource, facts, records, observation=None):
             if sum(other['delivery'] == record['delivery'] for other in candidates.values()) == 1}
 
 
-def rows(resource, facts, pager, can_clear=False, matched=None, owner=None):
+def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_items=PAGE_ITEMS):
     matched = matched or {}
     name = sender_text(bounded(str(resource.get('name') or resource['id']), 80))
     queue = facts.get('queue')
@@ -146,11 +146,13 @@ def rows(resource, facts, pager, can_clear=False, matched=None, owner=None):
                       'children': [{'type': 'text', 'style': 'dim', 'text': f"In {name}'s queue · " + short, 'wrap': False},
                                    {'text': 'Details', 'expanded': False, 'children': details}]})
     key = 'send-native-queue'
-    state = pager.state.setdefault(key, {'anchor': None})
-    if state.get('snapshot') != stamp:
-        # Native lists start at the front, unlike transcript history's default latest page.
-        state.update(snapshot=stamp, anchor=items[min(PAGE_ITEMS, len(items)) - 1]['id'])
-    children = pager.window(key, items, PAGE_BYTES, 'items', max_items=PAGE_ITEMS)
+    if max_items is None:
+        children = items  # The combined pane applies its own five-line fold after merging local rows.
+    else:
+        state = pager.state.setdefault(key, {'anchor': None})
+        if state.get('snapshot') != stamp:
+            state.update(snapshot=stamp, anchor=items[min(max_items, len(items)) - 1]['id'])
+        children = pager.window(key, items, PAGE_BYTES, 'items', max_items=max_items)
     return [{'id': key, 'pin': 'bottom', 'text': f'Queue · {name} reports {len(queue)}', 'expanded': True,
              **({'menu': [{'label': "Clear agent's queue", 'command': 'agents.clear_queue',
                           'args': {'resource': resource['id']}}]} if can_clear else {}), 'children': children}]

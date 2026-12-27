@@ -33,7 +33,9 @@
   sender · time (when known) · state · preview, with details collapsed and no table header. When native observation
   is unavailable, the count says **local only**; ordinary unknown observations without local context stay quiet.
   Finished command feedback and earlier positive handoff reports are not counted as queued. Native items are
-  read-only and paged two at a time. Identical occurrences remain distinct.
+  read-only. The pane shows the newest five lines, with older items under a dim collapsed **N more queued**
+  row. Older local lines open their existing full-message view; standalone history stays separate.
+  Identical occurrences remain distinct.
   Display attribution uses a unique same-target delivery/submission ID, or exact complete text and mode uniquely
   matching one dispatched send within 60 seconds of the queue snapshot's first local observation. Pi's qualified
   256-byte preview bound permits text matching only below 253 UTF-8 bytes (clipping can leave three unused bytes);

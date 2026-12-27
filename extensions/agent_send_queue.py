@@ -584,7 +584,8 @@ class SendQueue:
         if manage_pager:
             pager.begin()
         def group(key, title, data, clear=None):
-            children = pager.window(key, data, QUEUE_TABLE_BYTES, 'local entries', max_items=2)
+            children = (pager.window(key, data, QUEUE_TABLE_BYTES, 'local entries', max_items=2)
+                        if manage_pager else data)
             has_actions = any(row.get('actions') for row in children)
             header = {'id': key + '-header', 'type': 'text', 'text': 'State · Message · Time' + (' · Action' if has_actions else ''),
                       'columns': ['State', 'Message', 'Time'], 'style': 'heading', 'focusable': False, 'table_header': True}
