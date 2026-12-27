@@ -25,6 +25,17 @@ class RestartNoticeLifecycle(unittest.TestCase):
                 self.assertEqual(case.ext.value('view/pane').get('agent_notice'), [], 'completed restart must leave no strip')
                 self.assertIn('notice', result, 'disclosures remain in the diagnostic result, not the pane')
 
+    def test_unrelated_testing_detail_starts_with_the_fact_and_a_working_action(self):
+        case = native_fixture.Restart(); case.setUp()
+        plan = case.flow.prepare({'resource': 'old', 'view': 'pane'})
+        result = case.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted')
+        notice = case.ext.value('view/pane')['agent_notice'][0]
+        self.assertFalse(notice['expanded'])
+        detail = notice['children'][0]['text']
+        self.assertTrue(detail.startswith('testing hooks not restored: original setting unknown'))
+        self.assertIn('— next: ask the workspace owner', detail)
+
     def test_finished_report_has_plain_headline_and_collapsed_technical_details(self):
         case = ui_fixture.Bulk(); case.setUp()
         plan = case.flow.prepare({'resource': 'r1'})

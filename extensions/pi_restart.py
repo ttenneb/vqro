@@ -765,7 +765,8 @@ class PiRestarts:
         # reachable without carrying the old generic banner into this pane.
         testing_items = ([{'id': 'agents-restart-testing', 'text': 'Testing setup needs review — next: open Details.',
                            'style': 'dim', 'expanded': False,
-                           'children': [{'type': 'text', 'style': 'dim', 'wrap': True, 'text': testing_notice}]}]
+                           'children': [{'type': 'text', 'style': 'dim', 'wrap': True,
+                                         'text': testing_notice + ' — next: ask the workspace owner to choose testing before the next restart.'}]}]
                          if testing_notice else [])
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=testing_items)
