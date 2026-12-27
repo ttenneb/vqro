@@ -14,6 +14,7 @@ MAX_ITEMS = 32
 PREVIEW_BYTES = 256
 PAGE_ITEMS = 2
 PAGE_BYTES = 16 * 1024
+MAX_OBSERVATIONS = 256  # fixed-size hashes/times per observed target; saturation disables new text matches
 
 
 def bounded(value, limit):
@@ -25,15 +26,15 @@ def matches(resource, facts, records, observation=None):
     queue = facts.get('queue')
     if (not isinstance(queue, list) or len(queue) > MAX_ITEMS or resource.get('stale')
             or resource.get('available') is False or facts.get('lifecycle') == 'ended'
-            or 'queue' in (facts.get('incomplete') or [])):
-        if observation is not None:
-            observation.clear()
-        return {}
-    stamp = hashlib.sha256(json.dumps([resource.get('incarnation'), facts.get('epoch'),
-                           facts.get('session'), queue], sort_keys=True).encode()).hexdigest()
+            or 'queue' in (facts.get('incomplete') or []) or not isinstance(facts.get('epoch'), str)):
+        return {}  # Unknown observations never refresh the age of previously seen text.
     observation = observation if observation is not None else {}
-    if observation.get('stamp') != stamp:
-        observation.update(stamp=stamp, at_ms=time.time_ns() // 1_000_000)
+    target = [resource.get('incarnation'), facts['epoch']]
+    if observation.get('target') != target:
+        observation.clear()
+        observation.update(target=target, first_seen={})
+    first_seen = observation['first_seen']
+    now = time.time_ns() // 1_000_000
     eligible = [record for record in records if record.get('resource') == resource['id']
                 and not record.get('command') and not record.get('echoed')
                 and record.get('epoch') == facts.get('epoch')
@@ -46,13 +47,18 @@ def matches(resource, facts, records, observation=None):
         if not isinstance(item, dict):
             continue
         delivery = item.get('delivery') or item.get('submission_id')
+        signature = hashlib.sha256(json.dumps([item.get('mode'), item.get('preview')]).encode()).hexdigest()
+        if signature not in first_seen and len(first_seen) < MAX_OBSERVATIONS:
+            first_seen[signature] = now
+        # Retain the earliest sighting across list mutations, reorder, gaps and reappearance.
+        # Pi has no occurrence IDs; seen text must never become new causal evidence for a later send.
+        observed = item.get('observed_at_ms', first_seen.get(signature))
         possible = []
         for record in eligible:
             if delivery:
                 equal = delivery == record['delivery']
             else:
                 dispatched = record.get('dispatched_ms')
-                observed = item.get('observed_at_ms', observation['at_ms'])
                 preview = item.get('preview')
                 # The qualified Pi bridge clips at 256 UTF-8 bytes (queue.rs).
                 # A clipped UTF-8 codepoint can leave 1–3 unused bytes. Treat 253–256
@@ -66,10 +72,11 @@ def matches(resource, facts, records, observation=None):
                          and 0 <= observed - dispatched <= 60_000)
             if equal:
                 possible.append(record)
-        if len(possible) == 1:
-            candidates[index] = possible[0]
-    return {index: record for index, record in candidates.items()
-            if sum(other['delivery'] == record['delivery'] for other in candidates.values()) == 1}
+        candidates[index] = possible
+    # Both degrees come from the FULL candidate graph, including ambiguous items.
+    return {index: possible[0] for index, possible in candidates.items() if len(possible) == 1
+            and sum(any(record['delivery'] == possible[0]['delivery'] for record in others)
+                    for others in candidates.values()) == 1}
 
 
 def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_items=PAGE_ITEMS):

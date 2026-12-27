@@ -5,6 +5,7 @@ from unittest.mock import patch
 import test_agent_native_queue as native
 from test_agent_native_queue import walk
 import test_agent_pane as pane
+import agent_native_queue as queue
 
 
 class QueueWording(unittest.TestCase):
@@ -83,6 +84,53 @@ class QueueWording(unittest.TestCase):
             record['dispatched_ms'] = record['created_ms']
             rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
             self.assertIn('sent from this pane earlier', self.native_items(rows)[0]['text'])
+
+    def test_asymmetric_candidate_graph_requires_mutual_uniqueness(self):
+        resource = {'id': 'r', 'incarnation': 'i', 'status': {'app': 'pi'}}
+        a = {'resource': 'r', 'incarnation': 'i', 'epoch': 'e', 'session': 's', 'native_outcome': 'accepted',
+             'mode': 'settle', 'text': 'identical', 'delivery': 'A', 'dispatched_ms': 100000}
+        b = dict(a, delivery='B', dispatched_ms=120000)
+        for times in ((110000, 130000), (130000, 170000)):
+            facts = {'epoch': 'e', 'session': {'id': 's'}, 'queue': [
+                {'mode': 'settle', 'preview': 'identical', 'observed_at_ms': at} for at in times]}
+            self.assertEqual(queue.matches(resource, facts, [a, b]), {})
+
+    def test_unrelated_queue_mutation_never_refreshes_an_existing_items_age(self):
+        resource = {'id': 'r', 'incarnation': 'i', 'status': {'app': 'pi'}}
+        record = {'resource': 'r', 'incarnation': 'i', 'epoch': 'e', 'session': 's', 'native_outcome': 'accepted',
+                  'mode': 'settle', 'text': 'identical', 'delivery': 'A', 'dispatched_ms': 120000}
+        facts = {'epoch': 'e', 'session': {'id': 's'}, 'queue': [{'mode': 'settle', 'preview': 'identical'}]}
+        observation = {}
+        with patch('agent_native_queue.time.time_ns', return_value=100000 * 1_000_000):
+            self.assertEqual(queue.matches(resource, facts, [], observation), {})
+        with patch('agent_native_queue.time.time_ns', return_value=130000 * 1_000_000):
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {})
+            facts['queue'].append({'mode': 'settle', 'preview': 'unrelated'})
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {})
+            facts['queue'].reverse()
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {})
+            # No native occurrence identity exists: disappearance/reappearance cannot make
+            # an already seen text into new causal evidence for a later local send.
+            facts['queue'] = []
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {})
+            facts['queue'] = [{'mode': 'settle', 'preview': 'identical'}]
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {})
+
+    def test_observation_history_is_bounded_and_saturation_never_invents_age(self):
+        resource = {'id': 'r', 'incarnation': 'i', 'status': {'app': 'pi'}}
+        facts = {'epoch': 'e', 'session': {'id': 's'}, 'queue': []}
+        observation = {}
+        with patch('agent_native_queue.time.time_ns', return_value=130000 * 1_000_000):
+            for index in range(queue.MAX_OBSERVATIONS):
+                facts['queue'] = [{'mode': 'settle', 'preview': str(index)}]
+                queue.matches(resource, facts, [], observation)
+            record = {'resource': 'r', 'incarnation': 'i', 'epoch': 'e', 'session': 's', 'native_outcome': 'accepted',
+                      'mode': 'settle', 'text': 'new', 'delivery': 'A', 'dispatched_ms': 120000}
+            facts['queue'] = [{'mode': 'settle', 'preview': 'new'}]
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {})
+            self.assertEqual(len(observation['first_seen']), queue.MAX_OBSERVATIONS)
+            facts['queue'][0]['delivery'] = 'A'
+            self.assertEqual(queue.matches(resource, facts, [record], observation), {0: record})
 
     def test_other_sender_is_shown_only_for_proven_match(self):
         self.make_v0(queue=[])

@@ -39,8 +39,10 @@
   Display attribution uses a unique same-target delivery/submission ID, or exact complete text and mode uniquely
   matching one dispatched send within 60 seconds of the queue snapshot's first local observation. Pi's qualified
   256-byte preview bound permits text matching only below 253 UTF-8 bytes (clipping can leave three unused bytes);
-  other adapters need an explicit complete-preview fact. Edited, clipped, duplicate or out-of-window text never
-  supplies sender/time. Unmatched items say **sent from this pane earlier**, without inventing a time.
+  other adapters need an explicit complete-preview fact. Candidate uniqueness is checked on both sides of the
+  full item/submission graph. First sightings stay fixed across unrelated queue changes, gaps and reappearance;
+  a bounded 256-signature display cache per target epoch refuses new text matches when full (ID matching remains).
+  Edited, clipped, duplicate or out-of-window text never supplies sender/time. Unmatched items say **sent from this pane earlier**, without inventing a time.
   Positive handoff rows remain in sent history/Details, including after placement becomes unknown. Only unmatched
   earlier reports contribute the hint **1 earlier message may be in this list** (pluralized as needed).
   Matching changes display only: no receipt, delivery stage, retry/clear permission or capacity changes.
