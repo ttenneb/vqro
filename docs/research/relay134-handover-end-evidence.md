@@ -41,6 +41,21 @@ Source/log hashes and failures are retained outside git under `acr/stage2-ended-
   end/replacement checks, owner authority, exact pending-delivery list, held handover plan and no-replay rules
   remain in place. No native command or input is invoked by observation retention.
 
+## Protected review: ready-engine CAS conflict recovery
+
+Review of the initial standalone pin found that one transient observation-write conflict still lost the
+positive payload before gone. The SDK retry is a synthetic missed notification, not this event's body.
+The exact reviewer reproduction is retained; six new CAS tests were RED with5failures/1control pass before
+production edits. A seventh supplemental case checks a durable identity replacement while the cache is gone.
+
+Only the end-evidence observer retries a definite StoreError(conflict), at most3attempts. Each attempt builds
+a new Working snapshot/body/CAS version and repeats the full retained/current identity checks. Existing store
+apply failure invalidation ensures a fresh read; no stale body or competing metadata is overwritten. A
+replacement is refused rather than ended. Bootstrap drain uses the same observer. Exhaustion propagates to
+the existing visible failure log/held state; IO or uncertain writes are not retried. No native input, request
+recipe or external effect enters this retry path. CAS/gone/missed/sweep/handover, competing fields and versions,
+current/durable replacement, exhaustion, uncertain write and bootstrap controls are in the focused suite.
+
 This implements the existing coordination lifecycle contract; it adds no public command or core capability.
 It is not a native qualification, universal absence lease, full-check receipt or installation approval.
 Frozen Stage2 source/harness/failures remain untouched until the standalone pin is reviewed and accepted.

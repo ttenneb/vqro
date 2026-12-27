@@ -2212,24 +2212,32 @@ class Coordinator:
             return False
         agent = fact['id']
         identity = self._resource_identity(fact)
-        with self.lock:
-            if not self.current:
-                return False
-            work = Working(self)
-            stone = self._agent_get(work, agent)
-            if not stone or stone.get('identity') != identity:
-                return False
-            current = self.resources().get(agent)
-            if current is not None:
-                if current.get('kind') != 'agent' or self._resource_identity(current) != identity:
-                    return False  # A delayed old event cannot end the current replacement.
-            self._close_admission([agent])
-            if stone.get('lifecycle') == 'ended' and stone.get('last_evidence') == 'native_ended':
+        for attempt in range(3):
+            with self.lock:
+                if not self.current:
+                    return False
+                # A failed OperationalStore apply invalidates its cache. Rebuild
+                # both the CAS version and body, then recheck the exact identity.
+                work = Working(self)
+                stone = self._agent_get(work, agent)
+                if not stone or stone.get('identity') != identity:
+                    return False
+                current = self.resources().get(agent)
+                if current is not None:
+                    if current.get('kind') != 'agent' or self._resource_identity(current) != identity:
+                        return False  # A delayed old event cannot end the current replacement.
+                self._close_admission([agent])
+                if stone.get('lifecycle') == 'ended' and stone.get('last_evidence') == 'native_ended':
+                    return True
+                stone.update(lifecycle='ended', last_evidence='native_ended')
+                self._agent_put(work, agent, stone)
+                try:
+                    work.commit(control=True)
+                except StoreError as error:
+                    if error.kind != 'conflict' or attempt == 2:
+                        raise  # Caller reports exhaustion/uncertainty; never retry native input.
+                    continue
                 return True
-            stone.update(lifecycle='ended', last_evidence='native_ended')
-            self._agent_put(work, agent, stone)
-            work.commit(control=True)
-            return True
 
     def lifecycle_sweep(self, *, forget=None, grace_ms=60000):
         """Observe native evidence; silence creates unavailable, never ended."""

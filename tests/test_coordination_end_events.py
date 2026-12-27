@@ -195,6 +195,121 @@ class EndEventRetentionTests(unittest.TestCase):
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
         self.assertTrue(any('write unconfirmed' in str(row) for row in self.ext.logs))
 
+    def fail_end_writes(self, *, count, kind='conflict', competing=None):
+        original = self.ext.vqro.call
+        attempts = []
+        def intercept(method, params=None):
+            params = params or {}
+            end_ops = [op for op in params.get('ops', [])
+                       if op.get('op') == 'set' and op.get('key', '').startswith('operational/coord/agents/')
+                       and ((op.get('value') or {}).get('r1') or {}).get('lifecycle') == 'ended']
+            if method == 'operational.apply' and end_ops:
+                attempts.append(copy.deepcopy(end_ops))
+                if len(attempts) <= count:
+                    if competing:
+                        competing()
+                    raise StoreError(kind, 'review fixture end-event persistence failure')
+            return original(method, params)
+        self.ext.vqro.call = intercept
+        return original, attempts
+
+    def observe_without_losing_positive_fact(self, ended):
+        try:
+            self.observe(ended)
+        except StoreError as error:
+            self.fail('positive end lost on recoverable CAS conflict: ' + error.kind)
+
+    def test_one_conflict_then_gone_missed_and_sweep_preserves_exact_handover(self):
+        # Same cut as rev-hand/review_runner.py: only the event write conflicts once.
+        original, attempts = self.fail_end_writes(count=1)
+        self.observe_without_losing_positive_fact(self.ended())
+        self.assertEqual(len(attempts), 2)
+        self.ext.vqro.call = original
+        self.gone()
+        self.service.on_event('missed', {'reason': 'retry'})
+        self.service.engine.lifecycle_sweep()
+        self.assert_ended()
+        self.assertEqual(self.handover()['reason'], 'handover_pending')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
+
+    def test_conflict_reloads_concurrent_tombstone_fields_after_resource_gone(self):
+        key = self.service.engine._agent_key('r1')
+        def competing():
+            current = self.ext.vqro.store.get(key)
+            page = copy.deepcopy(current['value'])
+            page['r1']['last_seen_ms'] = 99123
+            self.ext.vqro.store.apply([{'op': 'set', 'key': key, 'expect': current['version'], 'value': page}], control=True)
+            self.gone()
+        original, attempts = self.fail_end_writes(count=1, competing=competing)
+        self.observe_without_losing_positive_fact(self.ended())
+        self.assert_ended()
+        self.assertEqual(self.service.engine.tombstones()['r1']['last_seen_ms'], 99123)
+        self.assertEqual(len(attempts), 2)
+        self.assertNotEqual(attempts[0][0]['expect'], attempts[1][0]['expect'])
+
+    def test_conflict_rechecks_replacement_instead_of_writing_old_end(self):
+        def competing():
+            self.ext.resources['r1']['incarnation'] = 'replacement'
+            self.ext.resources['r1']['data']['agent']['lifecycle'] = 'live'
+        original, attempts = self.fail_end_writes(count=1, competing=competing)
+        self.observe_without_losing_positive_fact(self.ended())
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(self.service.engine.tombstones()['r1']['lifecycle'], 'live')
+        self.assertIsNone(self.service.engine.tombstones()['r1']['last_evidence'])
+
+    def test_conflict_rechecks_replaced_durable_identity_after_cache_gone(self):
+        key = self.service.engine._agent_key('r1')
+        def competing():
+            current = self.ext.vqro.store.get(key)
+            page = copy.deepcopy(current['value'])
+            page['r1']['identity']['incarnation'] = 'replacement'
+            self.ext.vqro.store.apply([{'op': 'set', 'key': key, 'expect': current['version'], 'value': page}], control=True)
+            self.gone()
+        original, attempts = self.fail_end_writes(count=1, competing=competing)
+        self.observe_without_losing_positive_fact(self.ended())
+        self.assertEqual(len(attempts), 1)
+        stone = self.service.engine.tombstones()['r1']
+        self.assertEqual(stone['identity']['incarnation'], 'replacement')
+        self.assertEqual(stone['lifecycle'], 'live')
+        self.assertIsNone(stone['last_evidence'])
+
+    def test_end_conflicts_are_bounded_and_exhaustion_is_reported_held(self):
+        original, attempts = self.fail_end_writes(count=100)
+        with self.assertRaises(StoreError) as caught:
+            self.observe(self.ended())
+        self.assertEqual(caught.exception.kind, 'conflict')
+        self.assertEqual(len(attempts), 3)
+        self.assertTrue(any('write unconfirmed' in str(row) for row in self.ext.logs))
+        self.ext.vqro.call = original
+        self.gone()
+        with self.assertRaises(PolicyError):
+            self.handover()
+        self.assertNotEqual(self.service.engine.tombstones()['r1']['lifecycle'], 'ended')
+
+    def test_uncertain_end_write_is_not_retried_or_invented(self):
+        original, attempts = self.fail_end_writes(count=100, kind='durability_unconfirmed')
+        with self.assertRaises(StoreError):
+            self.observe(self.ended())
+        self.assertEqual(len(attempts), 1)
+        self.assertTrue(any('write unconfirmed' in str(row) for row in self.ext.logs))
+        self.ext.vqro.call = original
+        self.assertNotEqual(self.service.engine.tombstones()['r1']['lifecycle'], 'ended')
+
+    def test_bootstrap_end_drain_retries_only_its_conflicted_observation(self):
+        ended = self.ended()
+        replacement = FakeExtension()
+        replacement.resources = copy.deepcopy(self.ext.resources)
+        replacement.vqro.store = self.ext.vqro.store
+        self.ext = replacement
+        self.service = CoordinationService(replacement, defer_bootstrap=True)
+        self.observe(ended)
+        self.gone()
+        original, attempts = self.fail_end_writes(count=1)
+        self.service._bootstrap()
+        self.assertEqual(self.service.bootstrap_state, 'ready')
+        self.assert_ended()
+        self.assertEqual(len(attempts), 2)
+
     def test_unknown_end_schema_cannot_be_promoted_by_fallback_sweep(self):
         for version in (False, 1, '0'):
             with self.subTest(version=version):
