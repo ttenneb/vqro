@@ -345,13 +345,15 @@ pub fn resolve_provider(name:&str) -> Result<PathBuf,String> {
             ("UI launch", include_str!("ui_launch.rs"), 1),
             ("TUI restart", include_str!("tui/mod.rs"), 1),
             ("Unix kill fallback", include_str!("main.rs"), 1),
-            ("core launch, Unix intermediate and owned inert fixtures", include_str!("client.rs"), 5),
+            ("core platform launch and owned inert fixtures", include_str!("client.rs"), 4),
+            ("Unix core detachment and user-manager commands", include_str!("client/core_launch.rs"), 4),
             ("Unix Rex fixtures", include_str!("bin/vqro-rex/status_tests.rs"), 2),
             ("unexecuted Pi env fixture", include_str!("bin/vqro-bridge-pi/tests.rs"), 1),
         ] {
             assert_eq!(source.matches("Command::new(").count(), calls, "new constructor: {name}");
         }
         let core = include_str!("client.rs").split_whitespace().collect::<String>();
+        assert!(core.contains("#[cfg(unix)]modcore_launch;"), "raw core detachment constructors must remain Unix-only");
         assert!(core.contains("cmd.creation_flags(DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP)"));
     }
 
