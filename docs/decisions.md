@@ -786,6 +786,9 @@ simulated-reboot test with the human's Stack layout on a real Pi.
   a different session or a process group is not escape from a caller's containing cgroup. The core unit has no
   automatic restart. Its teardown must not sweep backend-owned descendants; the core continues to shut down its
   own supervised extensions. The existing state-directory lock still permits only one core per state directory.
+- **Preserve the selected launch environment, including absence.** Native service defaults must not reintroduce
+  keys the caller did not select. Values are never exposed as command-line arguments or global-manager changes;
+  the final exec boundary retains only caller-selected keys, including empty values, without spawning another core.
 - **Limits stay visible.** Without independent service ownership, the session-detachment fallback warns plainly at
   start and in status that caller restarts may still end it. Native macOS/Windows mechanisms and containing-host
   limits are reported, not upgraded into an unsupported guarantee. A missing/unknown startup notice proves nothing.

@@ -31,8 +31,14 @@ were originally reached through a provider. The core still shuts down its own su
 backend host, watchdog or persistence policy. Stopping the whole user manager, logging out under its native policy, or
 machine shutdown remains outside this caller-unit isolation.
 
-Caller environment values are inherited through `systemd-run --setenv=NAME`, not command-line values or a global manager
-environment change. UI-only identity/layout context is stripped, the caller's working directory/umask is retained, and
+Caller environment values are supplied through `systemd-run --setenv=NAME`, not command-line values or a global manager
+environment change. **That overlay alone is insufficient:** protected review P2 found that manager-only keys absent in
+the caller would otherwise reach the core and its descendants. The service now enters a private exec-only bootstrap
+with a whitelist taken from the caller **before** submission. It reads only those named values, clears the environment,
+and execs exactly that selected environment into the direct core `serve` entry. Empty values remain present; omitted
+keys remain absent. No values are stored in files or argv. The same service PID, file descriptors, cwd and umask survive
+exec; the bootstrap cannot select UI/auto-start/launcher modes or another executable, and does not launch a second core.
+UI-only identity/layout context is stripped, the caller's working directory/umask is retained, and
 log paths remain `serve.log` for auto-start versus `install-core.log` for installation. Paths/arguments sent to the user
 service require UTF-8; unsupported data reports an error rather than silently selecting a weaker mechanism.
 The checked systemd259 D-Bus path carries argv/environment/working directory literally; do not double percent signs as
@@ -65,6 +71,11 @@ Native tests must use only private state/home/bin/extensions/backend endpoints a
 client auto-start, assert the native core cgroup is **outside** the caller unit, stop that caller with `systemctl --user
 stop`, and observe the same core PID/birth/epoch and successful status. Also exercise caller tree/group termination,
 normal `vqro stop` with native exit proof, competing state ownership, existing log routing, a backend-lifetime sentinel,
-and the visibly limited no-manager fallback. A session-only baseline/fallback surviving a single kill is not a passing
+and the visibly limited no-manager fallback. Environment controls additionally inject inert manager-side configuration
+only into private test service properties (never the real manager globally): a copied pre-fix image must actually leak
+those keys, and the fix must preserve their absence in the target, provider and native stand-in on **both** routes.
+Observe delivery in the service's real Environment property, selected empty/literal values, target PID/entry/cwd/umask,
+and one start, not only configured overrides. This is an explicitly labelled per-unit overlay model, not a claim of a
+separate manager daemon or a live-user reproduction of P2. A session-only baseline/fallback surviving a single kill is not a passing
 cgroup-isolation test. Never use the live core or actual user panes as test subjects. Native results must be receipted
 separately; this document records requirements, not an unexecuted pass.

@@ -1,9 +1,7 @@
 //! Internal launch mechanism, not a workspace-process supervisor.
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
-use std::ffi::OsStr;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     path::Path,
     process::{Command, Stdio},
@@ -52,6 +50,59 @@ pub fn launch(argv: Vec<OsString>, log: Option<&Path>) -> io::Result<Report> {
     })
 }
 
+/// The user manager overlays its environment even when a key is absent in the caller.
+/// Replace it at the final exec boundary; only explicitly selected keys are ever read.
+/// exec preserves the service main PID and already selected stdio/cwd/umask.
+pub fn exec_selected(keys: Vec<OsString>, argv: Vec<OsString>) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    // This private entry can only exec this installed core's foreground serve mode.
+    // It cannot call a UI/auto-start route or recursively invoke either launcher.
+    let executable =
+        super::executable_path().map_err(|error| io::Error::other(error.to_string()))?;
+    require_core_target(&executable, &argv)?;
+    let mut command = selected_command(&keys, &argv, |key| std::env::var_os(key))?;
+    Err(command.exec())
+}
+
+fn require_core_target(executable: &Path, argv: &[OsString]) -> io::Result<()> {
+    if argv.get(1).map(OsString::as_os_str) != Some(OsStr::new("serve")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "core exec accepts only the direct serve entry, never a launcher/UI",
+        ));
+    }
+    let target = Path::new(&argv[0]).canonicalize()?;
+    if target != executable.canonicalize()? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "core exec target must be the selected core executable",
+        ));
+    }
+    Ok(())
+}
+
+fn selected_command(
+    keys: &[OsString],
+    argv: &[OsString],
+    mut value: impl FnMut(&OsStr) -> Option<OsString>,
+) -> io::Result<Command> {
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing core exec target"))?;
+    let mut command = Command::new(program);
+    command.args(args).env_clear();
+    for key in keys {
+        let selected = value(key).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "selected core environment key missing before exec",
+            )
+        })?;
+        command.env(key, selected);
+    }
+    Ok(command)
+}
+
 fn redirect(command: &mut Command, log: Option<&Path>) -> io::Result<()> {
     if let Some(path) = log {
         let file = std::fs::OpenOptions::new()
@@ -81,6 +132,7 @@ fn user_manager_available() -> bool {
 #[cfg(target_os = "linux")]
 fn service_args(
     unit: &str,
+    bootstrap: &OsStr,
     program: &OsStr,
     args: &[OsString],
     log: Option<&Path>,
@@ -127,12 +179,22 @@ fn service_args(
         "VQRO_INSTALL_LOCKED",
     ];
     result.push(format!("--property=UnsetEnvironment={}", stripped.join(" ")).into());
-    for key in environment {
-        if !stripped.iter().any(|name| key == *name) {
-            let mut option = OsString::from("--setenv=");
-            option.push(key);
-            result.push(option);
-        }
+    let selected: Vec<OsString> = environment
+        .into_iter()
+        .filter(|key| !stripped.iter().any(|name| key == *name))
+        .collect();
+    for key in &selected {
+        let mut option = OsString::from("--setenv=");
+        option.push(key);
+        result.push(option);
+    }
+    result.push("--".into());
+    result.push(utf8_literal(bootstrap)?.into());
+    result.push("__core-exec".into());
+    for key in selected {
+        let mut option = OsString::from("--keep-env=");
+        option.push(key);
+        result.push(option);
     }
     result.push("--".into());
     result.push(utf8_literal(program)?.into());
@@ -166,8 +228,11 @@ fn launch_user_service(
         .as_nanos();
     let unit = format!("vqro-core-{}-{stamp}.service", std::process::id());
     let absolute_log = log.map(Path::canonicalize).transpose()?;
+    let bootstrap =
+        super::executable_path().map_err(|error| io::Error::other(error.to_string()))?;
     let mut arguments = service_args(
         &unit,
+        bootstrap.as_os_str(),
         program,
         args,
         absolute_log.as_deref(),
@@ -220,6 +285,7 @@ mod tests {
     fn launch_arguments_preserve_data_and_backend_lifetime_without_secrets_in_argv() {
         let args = service_args(
             "vqro-test.service",
+            OsStr::new("/private/bootstrap-vqro"),
             OsStr::new("/private/a %n/bin/vqro"),
             &["serve".into(), "$literal ; 'quoted' %u".into()],
             Some(Path::new("/private/a %n/serve.log")),
@@ -244,6 +310,10 @@ mod tests {
             "--property=KillMode=process",
             "--setenv=HOME",
             "--setenv=TOKEN",
+            "--keep-env=HOME",
+            "--keep-env=TOKEN",
+            "__core-exec",
+            "/private/bootstrap-vqro",
             "--property=StandardOutput=append:/private/a %n/serve.log",
         ] {
             assert!(text.contains(&flag), "missing {flag}");
@@ -268,11 +338,85 @@ mod tests {
     }
 
     #[test]
+    fn exact_exec_reads_only_selected_keys_and_preserves_empty_and_literal_values() {
+        let keys: Vec<OsString> = ["EMPTY", "LITERAL"].into_iter().map(Into::into).collect();
+        let argv: Vec<OsString> = ["/private/core", "serve"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let mut read = Vec::new();
+        let command = selected_command(&keys, &argv, |key| {
+            read.push(key.to_owned());
+            match key.to_str().unwrap() {
+                "EMPTY" => Some("".into()),
+                "LITERAL" => Some("space %n $HOME 'quoted'".into()),
+                "MANAGER_ONLY" => panic!("manager-only value must not even be read"),
+                _ => None,
+            }
+        })
+        .unwrap();
+        assert_eq!(read, keys);
+        assert_eq!(command.get_program(), OsStr::new("/private/core"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [OsStr::new("serve")]
+        );
+        let selected = command
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.unwrap().to_owned()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected,
+            [
+                (OsString::from("EMPTY"), OsString::from("")),
+                (
+                    OsString::from("LITERAL"),
+                    OsString::from("space %n $HOME 'quoted'")
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_selected_value_fails_instead_of_accepting_an_incomplete_environment() {
+        let error =
+            selected_command(&["MISSING".into()], &["/private/core".into()], |_| None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn exec_bootstrap_refuses_recursive_or_autostart_targets() {
+        for mode in ["__core-exec", "__detach", "tui", "ui", "call", "status"] {
+            let error = require_core_target(
+                Path::new("/not-accessed"),
+                &["/not-accessed".into(), mode.into()],
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("vqro");
+        let other = root.path().join("other");
+        std::fs::write(&executable, b"inert").unwrap();
+        std::fs::write(&other, b"inert").unwrap();
+        require_core_target(
+            &executable,
+            &[executable.as_os_str().to_owned(), "serve".into()],
+        )
+        .unwrap();
+        assert!(
+            require_core_target(&executable, &[other.as_os_str().to_owned(), "serve".into()])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn unsupported_service_arguments_fail_before_submission_instead_of_losing_bytes() {
         use std::os::unix::ffi::OsStringExt;
         let invalid = OsString::from_vec(vec![0xff]);
         let error = service_args(
             "test.service",
+            OsStr::new("/private/bootstrap-vqro"),
             &invalid,
             &[],
             None,

@@ -220,6 +220,13 @@ pub fn run_detached(argv: Vec<std::ffi::OsString>, log: Option<&Path>, report: b
     Ok(()) // No core child remains owned by the TUI/installer when this intermediate exits.
 }
 
+/// Final service exec preserves exactly the launcher's selected environment, not manager extras.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn exec_core_selected(keys: Vec<std::ffi::OsString>, argv: Vec<std::ffi::OsString>) -> std::io::Result<()> {
+    core_launch::exec_selected(keys, argv)
+}
+
 /// Installed path, not the running inode: Linux appends ` (deleted)` after atomic replacement.
 /// Preserve argv[0]'s symlink path so a new install can also replace the symlink's target.
 pub fn executable_path() -> Result<std::path::PathBuf> {

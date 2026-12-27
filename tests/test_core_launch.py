@@ -182,5 +182,32 @@ class LaunchControls(unittest.TestCase):
                 core.wait(timeout=2)
 
 
+class ManagerEnvironmentFixtureControls(unittest.TestCase):
+    def test_manager_fixture_deliberately_omits_config_and_preserves_empty_caller_value(self):
+        import core_detach_e2e as fixture
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.dict(os.environ, {'PATH': '/usr/bin:/bin', 'XDG_RUNTIME_DIR': '/private/runtime',
+                                     'CORE_DETACH_MANAGER_ONLY_CONFIG': 'must-not-be-selected'}, clear=True):
+            root = Path(temporary)
+            ordinary = fixture.environment(root)
+            self.assertEqual(ordinary['VQRO_HERDR'], '["/bin/false"]')
+            (root / 'manager-environment').touch()
+            selected = fixture.environment(root)
+            self.assertNotIn('VQRO_HERDR', selected)
+            self.assertNotIn('CORE_DETACH_MANAGER_ONLY_CONFIG', selected)
+            self.assertEqual(selected['CORE_DETACH_CALLER_EMPTY'], '')
+            self.assertEqual(selected['CORE_DETACH_CALLER_LITERAL'], "space %n $HOME 'quoted' literal")
+            self.assertNotEqual(selected['HC_SOCKET'], '/private/runtime')
+            self.assertEqual(selected['HC_SESSION'], 'core-detach-private')
+
+    def test_proc_observation_retains_only_named_inert_fixture_keys(self):
+        import core_detach_e2e as fixture
+        sample = b'CORE_DETACH_CALLER_EMPTY=\0CORE_DETACH_CALLER_LITERAL=literal %n $HOME\0OTHER_PRIVATE_VALUE=never-publish\0'
+        with patch.object(Path, 'read_bytes', return_value=sample):
+            selected = fixture.selected_environment(1234, {'CORE_DETACH_CALLER_EMPTY', 'CORE_DETACH_CALLER_LITERAL'})
+        self.assertEqual(selected, {'CORE_DETACH_CALLER_EMPTY': '', 'CORE_DETACH_CALLER_LITERAL': 'literal %n $HOME'})
+        self.assertNotIn('OTHER_PRIVATE_VALUE', selected)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -24,6 +24,14 @@ enum Cmd {
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         argv: Vec<std::ffi::OsString>,
     },
+    #[cfg(unix)]
+    #[command(name = "__core-exec", hide = true)]
+    CoreExec {
+        #[arg(long = "keep-env", allow_hyphen_values = true)]
+        keys: Vec<std::ffi::OsString>,
+        #[arg(required = true, num_args = 1.., last = true, allow_hyphen_values = true)]
+        argv: Vec<std::ffi::OsString>,
+    },
     /// Run the core.
     Serve {
         /// Start with all extensions stopped.
@@ -129,6 +137,8 @@ async fn run(cmd: Cmd) -> Result<()> {
     match cmd {
         #[cfg(unix)]
         Cmd::Detach { argv, log_file, report } => Ok(client::run_detached(argv, log_file.as_deref(), report)?),
+        #[cfg(unix)]
+        Cmd::CoreExec { keys, argv } => Ok(client::exec_core_selected(keys, argv)?),
         Cmd::Serve { safe, fake } => serve(safe, fake).await,
         Cmd::Tui => {
             client::ensure_core().await?;
@@ -489,6 +499,19 @@ mod tests {
             Cmd::Detach { argv, report, log_file } => {
                 assert!(report);
                 assert_eq!(log_file, Some(std::path::PathBuf::from("/private/a %n/log")));
+                assert_eq!(argv, ["/private/vqro", "serve"].map(std::ffi::OsString::from));
+            }
+            _ => panic!("wrong command"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn core_exec_parses_only_key_names_and_a_literal_direct_target() {
+        let parsed = Cli::try_parse_from(["vqro", "__core-exec", "--keep-env=EMPTY", "--keep-env=LITERAL", "--", "/private/vqro", "serve"]).unwrap();
+        match parsed.cmd {
+            Cmd::CoreExec { keys, argv } => {
+                assert_eq!(keys, ["EMPTY", "LITERAL"].map(std::ffi::OsString::from));
                 assert_eq!(argv, ["/private/vqro", "serve"].map(std::ffi::OsString::from));
             }
             _ => panic!("wrong command"),

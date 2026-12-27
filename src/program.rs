@@ -346,7 +346,7 @@ pub fn resolve_provider(name:&str) -> Result<PathBuf,String> {
             ("TUI restart", include_str!("tui/mod.rs"), 1),
             ("Unix kill fallback", include_str!("main.rs"), 1),
             ("core platform launch and owned inert fixtures", include_str!("client.rs"), 4),
-            ("Unix core detachment and user-manager commands", include_str!("client/core_launch.rs"), 4),
+            ("Unix core detachment, exact-env exec and user-manager commands", include_str!("client/core_launch.rs"), 5),
             ("Unix Rex fixtures", include_str!("bin/vqro-rex/status_tests.rs"), 2),
             ("unexecuted Pi env fixture", include_str!("bin/vqro-bridge-pi/tests.rs"), 1),
         ] {

@@ -27,6 +27,20 @@ def cgroup(pid):
     return (Path('/proc') / str(pid) / 'cgroup').read_text().strip().split('::', 1)[1]
 
 
+def process_umask(pid):
+    return next(line.split(':', 1)[1].strip() for line in (Path('/proc') / str(pid) / 'status').read_text().splitlines() if line.startswith('Umask:'))
+
+
+def selected_environment(pid, keys):
+    # Inspect only named inert fixture variables, never publish an entire environment.
+    result = {}
+    for entry in (Path('/proc') / str(pid) / 'environ').read_bytes().split(b'\0'):
+        key, sep, value = entry.partition(b'=')
+        if sep and key.decode(errors='replace') in keys:
+            result[key.decode()] = value.decode()
+    return result
+
+
 def wait(check, label, seconds=15):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -42,13 +56,17 @@ def environment(root):
     state = work / 'st'
     path = os.environ['PATH']
     path = str(root / 'tools') + ':' + path
-    return dict(HOME=str(root / 'home'), PATH=path, LANG='C.UTF-8',
+    env = dict(HOME=str(root / 'home'), PATH=path, LANG='C.UTF-8',
                 # User-manager orchestration needs its scoped runtime; backend routes are
                 # independently private/disabled, never selected from this directory.
                 XDG_RUNTIME_DIR=os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())),
                 DBUS_SESSION_BUS_ADDRESS=os.environ.get('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/run/user/' + str(os.getuid()) + '/bus'),
                 VQRO_STATE_DIR=str(state), VQRO_SOCKET=str(state / 's'), VQRO_EXTENSIONS_DIR=str(work / 'ext'),
-                VQRO_HERDR='["/bin/false"]', HC_SOCKET=str(root / 'private-hc.sock'), HC_SESSION='core-detach-private')
+                VQRO_HERDR='["/bin/false"]', HC_SOCKET=str(root / 'private-hc.sock'), HC_SESSION='core-detach-private',
+                CORE_DETACH_CALLER_EMPTY='', CORE_DETACH_CALLER_LITERAL="space %n $HOME 'quoted' literal")
+    if (root / 'manager-environment').is_file():
+        env.pop('VQRO_HERDR')
+    return env
 
 
 def command(binary, env, *args):
@@ -77,7 +95,7 @@ def caller(root, route, scripts):
     # The first TERM probes the whole caller tree. The second, from stop, exits cleanly.
     signal.signal(signal.SIGTERM, stop_after_tree_probe)
     binary = root / 'literal %n space/bin/vqro'
-    report = {'route': route}
+    report = {'route': route, 'cwd': str(Path.cwd()), 'umask': process_umask(os.getpid())}
     if route in ('client', 'race'):
         pid, master = pty.fork()
         if pid == 0:
@@ -116,6 +134,8 @@ def unit_call(*args, env=None):
 def run_case(args):
     root = Path(tempfile.mkdtemp(prefix='cd-', dir=args.scratch_parent)).resolve()
     (root / '.private-core-detach').touch()
+    if args.manager_environment:
+        (root / 'manager-environment').touch()
     (root / 'tools').mkdir()
     (root / 'submitted').mkdir()
     observer = root / 'tools/systemd-run'
@@ -137,7 +157,11 @@ if (root/'race-winner').is_file():
         while not (root/'literal %n space/st/serve.pid').is_file():
             assert time.monotonic()<deadline,'winner did not publish its real PID'
             time.sleep(.01)
-os.execv('/usr/bin/systemd-run',['systemd-run',*sys.argv[1:]])
+arguments=sys.argv[1:]
+if (root/'manager-environment').is_file():
+    at=arguments.index('--')
+    arguments[at:at]=['--setenv=VQRO_HERDR=["/bin/false"]','--setenv=CORE_DETACH_MANAGER_ONLY_CONFIG=inert-manager-only']
+os.execv('/usr/bin/systemd-run',['systemd-run',*arguments])
 ''')
     observer.chmod(0o700)
     if args.route == 'race':
@@ -151,7 +175,7 @@ os.execv('/usr/bin/systemd-run',['systemd-run',*sys.argv[1:]])
     for path in (root / 'home', root / 'runtime', work / 'st', work / 'ext', work / 'bin'):
         path.mkdir(parents=True, exist_ok=True)
     sentinel_script = work / 'ext/sentinel.py'
-    sentinel_script.write_text('import os,subprocess,sys\\nfrom pathlib import Path\\np=subprocess.Popen(["/bin/sleep","120"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)\\nPath(os.environ["VQRO_STATE_DIR"]).joinpath("sentinel.pid").write_text(str(p.pid))\\nsys.stdin.buffer.read()\\n'.replace('\\n', '\n'))
+    sentinel_script.write_text('import os,subprocess,sys\\nfrom pathlib import Path\\np=subprocess.Popen(["/bin/sleep","120"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)\\nPath(os.environ["VQRO_STATE_DIR"]).joinpath("provider.pid").write_text(str(os.getpid()))\\nPath(os.environ["VQRO_STATE_DIR"]).joinpath("sentinel.pid").write_text(str(p.pid))\\nsys.stdin.buffer.read()\\n'.replace('\\n', '\n'))
     (work / 'ext/defaults.json').write_text(json.dumps({'version': 1, 'extensions': [
         {'name': 'sentinel', 'argv': [sys.executable, str(sentinel_script)], 'kind': 'provider'}]}) + '\n')
     binary = work / 'bin/vqro'
@@ -163,6 +187,7 @@ os.execv('/usr/bin/systemd-run',['systemd-run',*sys.argv[1:]])
     (root / 'units-before.txt').write_text(before_units + '\n')
     assert unit not in before_units, 'private caller unit collision'
     report = {'root': str(root), 'route': args.route, 'race_winner': args.race_winner, 'baseline': args.baseline, 'limited': args.limited,
+              'manager_environment_fixture': args.manager_environment, 'environment_negative_control': args.environment_negative_control,
               'caller_unit': unit, 'result': 'FAIL', 'cleanup': 'FAIL'}
     stopped = False
     stop_attempted = False
@@ -198,6 +223,42 @@ os.execv('/usr/bin/systemd-run',['systemd-run',*sys.argv[1:]])
         report.update(core_identity=known, sentinel_identity=sentinel, epoch=before['epoch'], core_cgroup=core_group,
                       caller_cgroup=caller_group, caller=launched)
         assert inside == (args.baseline or args.limited), 'protected core must be outside caller unit; baseline/limited must remain inside'
+        report['core_cwd'] = str((Path('/proc') / str(pid) / 'cwd').resolve())
+        report['core_umask'] = process_umask(pid)
+        assert report['core_cwd'] == launched['cwd'], 'core cwd changed'
+        assert report['core_umask'] == launched['umask'], 'core umask changed'
+        if not args.baseline and not args.limited:
+            core_unit = core_group.rsplit('/', 1)[-1]
+            report['service_main_pid'] = int(unit_call('show', core_unit, '--property=MainPID', '--value', env=driver_env))
+            assert report['service_main_pid'] == pid, 'bootstrap did not exec in the service main PID'
+            kernel_argv = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
+            assert kernel_argv[1] == b'serve' and b'__core-exec' not in kernel_argv, 'bootstrap recursed or selected auto-start'
+        if args.manager_environment:
+            assert 'VQRO_HERDR' not in env and 'CORE_DETACH_MANAGER_ONLY_CONFIG' not in env
+            core_unit = core_group.rsplit('/', 1)[-1]
+            service_environment = unit_call('show', core_unit, '--property=Environment', '--value', env=driver_env)
+            assert 'VQRO_HERDR=' in service_environment and 'CORE_DETACH_MANAGER_ONLY_CONFIG=' in service_environment, 'manager-side fixture was not delivered to the service'
+            provider_file = Path(env['VQRO_STATE_DIR']) / 'provider.pid'
+            wait(provider_file.is_file, 'provider PID observation')
+            provider_pid = int(provider_file.read_text())
+            report['environment_observations'] = {}
+            keys = {'VQRO_HERDR', 'CORE_DETACH_MANAGER_ONLY_CONFIG', 'CORE_DETACH_CALLER_EMPTY', 'CORE_DETACH_CALLER_LITERAL'}
+            for role, observed_pid in [('core', pid), ('provider', provider_pid), ('stand_in', sentinel[0])]:
+                observed = selected_environment(observed_pid, keys)
+                present = 'VQRO_HERDR' in observed and 'CORE_DETACH_MANAGER_ONLY_CONFIG' in observed
+                assert present == args.environment_negative_control, role + ' manager-only absence not preserved'
+                if present:
+                    assert observed['VQRO_HERDR'] == '["/bin/false"]' and observed['CORE_DETACH_MANAGER_ONLY_CONFIG'] == 'inert-manager-only'
+                else:
+                    assert 'VQRO_HERDR' not in observed and 'CORE_DETACH_MANAGER_ONLY_CONFIG' not in observed
+                assert observed.get('CORE_DETACH_CALLER_EMPTY') == ''
+                assert observed.get('CORE_DETACH_CALLER_LITERAL') == env['CORE_DETACH_CALLER_LITERAL']
+                report['environment_observations'][role] = {'pid': observed_pid, 'manager_only_present': present, 'empty_preserved': True, 'literal_preserved': True}
+            report['manager_injection_observed_in_service'] = True
+            report['manager_only_keys_configured'] = ['VQRO_HERDR', 'CORE_DETACH_MANAGER_ONLY_CONFIG']
+            submissions = [json.loads(p.read_text()) for p in (root / 'submitted').glob('*.json')]
+            assert len(submissions) == 1, 'bootstrap recursed or replayed service start'
+            report['service_start_count'] = len(submissions)
         if args.limited:
             assert before['startup_notice'] == 'caller_restart_unprotected'
             observed_status = command(binary, env, 'status')
@@ -327,6 +388,8 @@ def main():
     parser.add_argument('--route', choices=['installer', 'client', 'race'], required=True)
     parser.add_argument('--race-winner', choices=['installer', 'client'], default='client')
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--manager-environment', action='store_true', help='per-private-service manager-side Environment overlay fixture')
+    parser.add_argument('--environment-negative-control', action='store_true', help='copied pre-fix image must really leak the fixture variables')
     parser.add_argument('--limited', action='store_true', help='mock manager unavailability; assert warning and native cgroup-exit limit')
     parser.add_argument('--scripts', type=Path, default=REPO / 'scripts')
     parser.add_argument('--caller', type=Path, help=argparse.SUPPRESS)
@@ -338,6 +401,10 @@ def main():
         parser.error('explicit --run --binary --scratch-parent required; never ordinary unit discovery')
     if not sys.platform.startswith('linux') or any(key.startswith('HERDR_') for key in os.environ):
         parser.error('Linux and an env-i driver with no HERDR variables are required')
+    if args.environment_negative_control and not args.manager_environment:
+        parser.error('environment-negative-control requires manager-environment')
+    if args.manager_environment and (args.baseline or args.limited or args.route == 'race'):
+        parser.error('manager-environment cases use the direct installer/client routes only')
     args.scratch_parent.mkdir(parents=True, exist_ok=True)
     run_case(args)
 
