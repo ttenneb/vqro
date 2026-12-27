@@ -1,4 +1,5 @@
 """Shared restart disclosures; presentation never supplies lifecycle authority."""
+import copy
 from vqro_display import label
 NOTICE = 'Same conversation; nothing is re-sent.'
 # Exact historical pane banner: also used to clear already-stuck display rows.
@@ -27,6 +28,15 @@ def pane_notices(notices):
     """Display-only cleanup of the exact old generic banner; retain every other notice."""
     return [row for row in notices if row.get('text') != _OLD_PANE_NOTICE]
 
+
+
+def successor_notices(existing, added=()):
+    """Keep each pane's own notices; replace only newly generated restart-owned rows."""
+    existing = existing if isinstance(existing, list) else []
+    replaced = {row['id'] for row in added if isinstance(row, dict) and isinstance(row.get('id'), str)}
+    kept = [row for row in existing if not (isinstance(row, dict)
+            and (row.get('text') == _OLD_PANE_NOTICE or row.get('id') in replaced))]
+    return copy.deepcopy(kept + list(added))
 
 
 def restart_impact(resources):

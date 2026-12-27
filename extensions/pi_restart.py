@@ -20,7 +20,7 @@ COMMAND = 'vqro-restart-quiesce'
 LIMIT = 128
 EXIT_WAIT = 8
 TERMINAL_STARTUP = frozenset(('ended', 'replaced', 'lost', 'ambiguous', 'retired'))
-from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE, successor_notices
 
 
 from agent_restart_watch import facts, idle, identity, human_available, activity
@@ -769,7 +769,7 @@ class PiRestarts:
                                          'text': testing_notice + ' — next: ask the workspace owner to choose testing before the next restart.'}]}]
                          if testing_notice else [])
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
-                            agent_notice=testing_items)
+                            agent_notice=successor_notices(binding['value'].get('agent_notice'), testing_items))
         if result.get('binding_attempted') and not result.get('bound'):
             if plan.get('paused_restore_recovery') and result.get('binding_acknowledged') is not True:
                 raise VqroError('Paused recovery presentation ACK is unconfirmed; binding is not repeated.', 'indeterminate')
@@ -779,7 +779,8 @@ class PiRestarts:
         if not result.get('bound'):
             from pi_restart_bindings import operations, proofs
             if not result.get('binding_attempted'):
-                ops, preconditions = operations(self.ext, plan, record, presentation, canonical_record=canonical_record)
+                ops, preconditions = operations(self.ext, plan, record, presentation, canonical_record=canonical_record,
+                                                new_notices=testing_items)
                 plan.update(binding_ops=ops, binding_proofs=proofs(ops), binding_preconditions=preconditions)
             if result.get('binding_attempted') or plan['binding_ops']:
                 self.binding_fence(plan, result, resumed['id'], answer['host'])

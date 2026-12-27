@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 from vqro_ext import VqroError, is_stack, views_in
+from agent_restart_text import successor_notices
 
 PREFIX = 'doc/agent-restore/views/'
 
@@ -143,7 +144,7 @@ def canonical_restore_operation(ext, verified):
     return {'op':'set','key':key,'expect':(current or {}).get('version',0),'value':value}
 
 
-def operations(ext, plan, record, presentation, *, canonical_record=None):
+def operations(ext, plan, record, presentation, *, canonical_record=None, new_notices=()):
     """One CAS batch includes aliases and only the affected ended/gone hints."""
     validate(ext, plan)
     view = plan['view']
@@ -161,7 +162,7 @@ def operations(ext, plan, record, presentation, *, canonical_record=None):
     for target, saved in bindings.items():
         original = saved['view']
         value = dict(original['value'], resource=record['resource'], agent_binding=True,
-                     agent_notice=copy.deepcopy(presentation['agent_notice']))
+                     agent_notice=successor_notices(original['value'].get('agent_notice'), new_notices))
         if target == view:
             value = presentation
         ops.append({'op': 'set', 'key': 'view/' + target, 'expect': original['version'], 'value': value})

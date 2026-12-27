@@ -25,6 +25,44 @@ class RestartNoticeLifecycle(unittest.TestCase):
                 self.assertEqual(case.ext.value('view/pane').get('agent_notice'), [], 'completed restart must leave no strip')
                 self.assertIn('notice', result, 'disclosures remain in the diagnostic result, not the pane')
 
+    def test_initial_bind_preserves_each_panes_notices_in_both_restart_modes(self):
+        for recovery in (False, True):
+            with self.subTest(paused_recovery=recovery):
+                case = native_fixture.Restart(); case.setUp()
+                case.record['testing_enabled'] = False
+                if recovery: case.paused_restore()
+                primary = {'id': 'unrelated-review', 'text': 'Testing hooks need attention',
+                           'expanded': False, 'children': [{'text': 'Preserve this separate warning.'}]}
+                alias = {'id': 'alias-warning', 'text': 'Separate alias fact', 'expanded': False,
+                         'children': [{'text': 'Alias-specific warning, not the primary warning.'}]}
+                extended = {'text': OLD_NOTICE + ' Extra historical fact.', 'style': 'warn'}
+                case.ext.entries['view/pane']['value']['agent_notice'] = [
+                    {'text': OLD_NOTICE, 'style': 'warn'}, copy.deepcopy(primary), copy.deepcopy(extended)]
+                case.ext.entries['view/alias'] = copy.deepcopy(case.ext.entries['view/pane'])
+                case.ext.entries['view/alias']['value']['agent_notice'] = [
+                    {'text': OLD_NOTICE, 'style': 'warn'}, copy.deepcopy(alias)]
+                case.ext.entries['doc/agent-restore/views/alias'] = copy.deepcopy(case.ext.entries['doc/agent-restore/views/pane'])
+                case.ext.entries['layout/main']['value']['tabs'].append({'node': {'view': 'alias'}})
+                plan = case.flow.prepare({'resource': 'old', 'view': 'pane', **({'recover_paused': True} if recovery else {})})
+                result = case.execute(plan['ticket'])
+                self.assertEqual(result['state'], 'restarted')
+                self.assertEqual(case.ext.value('view/pane')['agent_notice'], [primary, extended])
+                self.assertEqual(case.ext.value('view/alias')['agent_notice'], [alias])
+                self.assertEqual(case.ext.value('view/alias')['resource'], 'new')
+
+    def test_initial_bind_replaces_only_its_own_testing_row_without_duplicates(self):
+        case = native_fixture.Restart(); case.setUp()
+        old = {'id': 'agents-restart-testing', 'text': 'Old testing detail'}
+        other = {'text': 'Keep this separate warning'}
+        case.ext.entries['view/pane']['value']['agent_notice'] = [copy.deepcopy(old), copy.deepcopy(other)]
+        plan = case.flow.prepare({'resource': 'old', 'view': 'pane'})
+        result = case.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted')
+        notices = case.ext.value('view/pane')['agent_notice']
+        self.assertEqual(notices[0], other)
+        self.assertEqual(sum(row.get('id') == old['id'] for row in notices), 1)
+        self.assertIn('original setting unknown', str(notices[1]))
+
     def test_unrelated_testing_detail_starts_with_the_fact_and_a_working_action(self):
         case = native_fixture.Restart(); case.setUp()
         plan = case.flow.prepare({'resource': 'old', 'view': 'pane'})
