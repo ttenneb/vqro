@@ -468,7 +468,7 @@ async fn fresh_creation_after_known_previous_incarnation_can_bind() {
         id,
         Ok(json!({"outcome":"observed","data":{"facts":facts("new")}})),
     );
-    assert!(task.await.unwrap().is_ok());
+    task.await.unwrap().expect("a fresh creation after the previous incarnation may bind");
     let (peer, _) = f.observer(&proof).await;
     f.stop().await;
     peer.close();

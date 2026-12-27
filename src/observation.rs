@@ -141,7 +141,15 @@ impl Reservation {
             finished: false,
         })
     }
-    /// Called under the same core lock as record_spawn, never bind to a reported id later.
+    pub(crate) fn binding(&self) -> Binding { self.binding.clone() }
+    pub(crate) fn finish_binding(&mut self, core: &Shared) {
+        let mut c=core.lock().unwrap();
+        let adopted=c.observation_identity_for_token(&self.token).is_some_and(|(id,_,_,_)|c.resources.get(&id).is_some_and(|r|r.available));
+        if let Some(state)=c.observations.pending.remove(&self.token){state.send_replace(if adopted{State::Ready}else{State::Invalid});}
+        self.finished=true;
+    }
+    /// Standalone synchronous binding; running cores bind in the spawn candidate.
+    #[cfg(test)]
     pub fn bind_locked(&mut self, c: &mut Core, resource: &str) -> Result<(), RpcError> {
         let result = c.bind_observation_identity(resource, self.binding.clone());
         let adopted = result.is_ok()

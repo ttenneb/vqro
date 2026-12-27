@@ -255,10 +255,52 @@ mutex holds/admission waits), `writes`, `suppressed`, submission `ts_unix_ms`, `
 Numeric request ids remain numeric; string ids use the same bounded hash as `slow_commit`. Native adapter
 notifications without an RPC request report an unknown locator. Startup/direct internal calls outside an
 observed scope do not gain fabricated request attribution. These are elapsed times, including descheduling,
-not CPU time or proof of device contention. The instrumentation does not move, omit or retry writes.
+not CPU time or proof of device contention. Identity and runtime-token replacements use one ordered,
+cancellation-independent bookkeeping writer: candidate capture and admission happen under the core mutex;
+encoding, atomic replacement and file/directory flushes happen off it. Queued candidates coalesce in order,
+without discarding retirement or allocation high-water evidence. New resource ids are not published or replied
+until replacement; a clean failure exposes no candidate id, while a post-rename failure adopts the candidate
+and reports `durability_unconfirmed`. Replies wait for that writer, never while holding the core mutex.
+Registered providers become connected/admissible only after identity adoption; retirement during that write
+cannot be undone by its late completion. Effects selecting a known pending registration wait for adoption
+**off the core lock**, pinned to that provider source/generation; the wait consumes the existing effect deadline
+rather than starting another full budget. No native work is dispatched before adoption. Registration failure,
+retirement or expiry refuses cleanly (`unavailable` or `timeout`, `outcome: rejected`); a new explicit request
+after readiness is not a replay of native work, but core never retries automatically. A provider that is genuinely
+absent/disconnected is not a pending-registration wait policy. Native waiters also consume prior accepted metadata
+before first dispatch, so a disconnect queued during the write wins. Wire EOF is rechecked before publication.
+A wire registration is not execution-active until its success reply is locally written/flushed on that SAME
+connection. A one-shot fence holds both routing admission and the wire command pump; no native command/query
+is sent to establish it. Reply enqueue/flush failure, EOF or an error/depth rewrite cancels activation and
+performs no native work. This local transport receipt does not claim remote application consumption, but the
+ordered byte stream puts the registration reply before later effect records. No core lock spans the flush;
+the existing bounded reply-flush and effect deadlines are unchanged.
+Native effect fact/retirement bookkeeping first acknowledges prior
+accepted native observations (including startup inventory), off the core lock. This uses one native FIFO
+consumption acknowledgement plus at most128 queued acknowledgements, not another native command, query or replay.
+Closed/overloaded consumption after native work is `indeterminate`, retaining the known `backend_outcome`;
+the existing effect deadline covers the wait. Wire providers retain their existing protocol ordering.
+Hello no longer waits for background identity writes: provider/adapter and command events can therefore
+interleave differently at startup. Different event kinds have no promised relative order; consumers match
+the relevant kind and entity rather than assuming their event is the next global record.
+Provider source/generation and availability are revalidated before available facts are published; a retired
+caller cannot undo a replacement that already happened. The dispatched writer retains the process state-lock
+handle until its filesystem work ends, including beyond a shutdown deadline. No input or native effect is replayed.
+The bookkeeping queue admits at most128 requests and32MiB of retained request payload, including in-flight work;
+pending resource facts remain charged against normal resource admission. A refused bookkeeping admission after
+native work is `indeterminate`, not a claim the native effect was rejected. A native source whose refused
+facts were not retained becomes unavailable rather than silently keeping stale available rows. Refused initial
+registration also ends that matching source's private pending state and wakes waiters; only a genuinely new
+registration can recover, never hidden replay of the refused record. Candidate
+allocation, writing and adoption use one owned writer thread and immutable shared snapshots, avoiding
+full-map allocator retention across runtime workers without changing resource limits. Runtime credential rotation still
+persists current+previous credentials before a successful registration reply; retirement persists credential
+revocation on the same lane after identity replacement. Identity tombstones reject removed hosts even when
+credential persistence fails; such failures are reported, not silently promoted to durable success.
 
 Only fixed timing counters are updated on the identity-write/core-lock path. The enclosing request/event
-scope offers its record **after** synchronous writers and core guards have ended. Formatting and stderr I/O
+scope offers its record **after** writer receipts and core guards have ended. Off-thread persistence and
+prepare/adopt lock counters return with the receipt; coalesced requests can share the same batch-write timing. Formatting and stderr I/O
 use the existing detached slow-commit sink (one queued record plus one in flight, at most one output/second,
 400-byte line cap). Offers never wait; loss is counted in the next successful identity offer. No scope joins
 or drains that worker, and cancellation can lose the observation. Lock timing covers the observed spawn,

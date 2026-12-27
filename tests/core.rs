@@ -39,6 +39,12 @@ async fn until<F: FnMut() -> bool>(mut f: F) {
     panic!("condition not reached");
 }
 
+// Hello is a responsive core connection, not a native-provider readiness barrier.
+// Only fixtures about to exercise native effects opt into this precondition.
+async fn fake_ready(core:&vqro::core::Shared){
+    until(||core.lock().unwrap().providers.get("fake").is_some_and(|provider|provider.synced&&provider.health.borrow().connected)).await;
+}
+
 async fn ext_status(p: &Peer, name: &str) -> String {
     let l = p.call("extension.list", Value::Null).await.unwrap();
     l["extensions"][name]["status"].as_str().unwrap_or("").to_string()
@@ -49,6 +55,7 @@ async fn provider_capabilities_and_unavailable_resources_are_exported() {
     let e = env();
     let core = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (p, _rx) = connect(&e).await;
+    fake_ready(&core).await;
     let spawned = p.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap();
     let id = spawned["resource"]["id"].clone();
     let snap = p.call("workspace.snapshot", Value::Null).await.unwrap();
@@ -71,6 +78,7 @@ async fn changed_incarnation_retires_ids_instead_of_resurrecting_them() {
     let e = env();
     let core = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (p, _rx) = connect(&e).await;
+    fake_ready(&core).await;
     let first = p.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap()["resource"]["id"].as_str().unwrap().to_string();
     let original = core.lock().unwrap().resources[&first].facts.as_ref().clone();
     let mut changed = serde_json::to_value(&original).unwrap();
@@ -89,6 +97,7 @@ async fn new_fake_instance_cannot_reuse_a_previous_vqro_id() {
     let e = env();
     let _old = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (old, _rx) = connect(&e).await;
+    fake_ready(&_old).await;
     let first = old.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap()["resource"]["id"].clone();
     // A restart stops the old writer first; two live cores must not share one state directory.
     vqro::server::shutdown(&_old).await;
@@ -100,6 +109,7 @@ async fn new_fake_instance_cannot_reuse_a_previous_vqro_id() {
     // A child another test forked may share the old lock until its exec; start waits that out.
     let _new = start(socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (new, _rx, _) = client::connect(&socket, "test").await.unwrap();
+    fake_ready(&_new).await;
     let second = new.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap()["resource"]["id"].clone();
     assert_ne!(first, second, "same ref on a new backend instance is not the same resource");
 }
@@ -109,6 +119,7 @@ async fn open_attach_and_type() {
     let e = env();
     let _core = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (p, mut rx) = connect(&e).await;
+    fake_ready(&_core).await;
     let r = p.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap();
     let res = r["resource"]["id"].as_str().unwrap().to_string();
     p.call("command.invoke", json!({"name": "vqro.layout.reset"})).await.unwrap();
@@ -198,6 +209,7 @@ async fn stalled_socket_flood_closes_only_its_stream_explicitly() {
     let e = env();
     let _core = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (controller, _controller_rx) = connect(&e).await;
+    fake_ready(&_core).await;
     let resource = controller.call("resource.spawn", json!({"argv": ["flood", "--output-bytes-per-sec", "32000000"]})).await.unwrap()["resource"]["id"].clone();
     let socket = tokio::net::UnixStream::connect(&e.socket).await.unwrap();
     let (r, mut w) = socket.into_split();
@@ -239,6 +251,7 @@ async fn slow_consumer_closes_the_writing_stream_and_spares_its_idle_sibling_and
     let e = env();
     let _core = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
     let (controller, _controller_rx) = connect(&e).await;
+    fake_ready(&_core).await;
     let flood = controller.call("resource.spawn", json!({"argv": ["flood", "--output-bytes-per-sec", "8000000"]})).await.unwrap()["resource"]["id"].clone();
     let idle = controller.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap()["resource"]["id"].clone();
     // Another connection reads the same flooding resource throughout.
@@ -498,9 +511,15 @@ async fn failed_workspace_write_has_no_state_history_or_event_effect() {
 async fn resource_map_write_failure_is_reported_without_hiding_backend_effect() {
     let e = env();
     let core = start(e.socket.clone(), e.state.clone(), false, Backend::Fake, None).unwrap();
-    // Force a rename failure without relying on permissions (also works as root).
-    std::fs::create_dir(e.state.join("resources.json")).unwrap();
     let (p, _rx) = connect(&e).await;
+    fake_ready(&core).await;
+    // Fail the post-native map replacement, not the initial Registered write.
+    // This private startup map is empty; no user resource data is discarded.
+    let map=e.state.join("resources.json");
+    let initial:Value=serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
+    assert!(initial["ids"].as_object().unwrap().is_empty());
+    std::fs::remove_file(&map).unwrap();
+    std::fs::create_dir(&map).unwrap();
     let error = p.call("resource.spawn", json!({"argv": ["sh"]})).await.unwrap_err();
     assert_eq!(error.kind(), "io");
     let data = error.data.unwrap();

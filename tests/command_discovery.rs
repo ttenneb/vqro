@@ -22,9 +22,14 @@ fn declaration(name: &str) -> Value {
 async fn metadata_is_detailed_only_and_replacement_clears_it() {
     let (_root, core, peer) = fixture().await;
     let mut events = core.lock().unwrap().events.subscribe();
+    // Cross-kind background events may precede the registration event.
+    core.lock().unwrap().emit("fixture.unrelated",json!({}));
     let declaration = declaration("fixture.show");
     let registered = peer.call("command.register", declaration.clone()).await.unwrap();
-    let (_, event) = events.recv().await.unwrap();
+    let event=loop{
+        let(_,event)=events.recv().await.unwrap();
+        if event["type"]=="command"&&event["data"]["name"]=="fixture.show"{break event;}
+    };
     assert_eq!(event["type"],"command"); assert_eq!(event["data"]["name"],"fixture.show");
     for row in [registered, event["data"].clone()] {
         assert!(row.get("args_schema").is_none(), "registration replies/events stay lean");

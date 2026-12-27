@@ -32,12 +32,19 @@ fn credential_comparison_preserves_exact_opaque_equality() {
 
 #[derive(Clone)] enum State { Pending, Ready(String), Invalid }
 #[derive(Clone, Serialize, Deserialize)] struct Resume { host: String, provider: String, instance: String }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Tokens {
     pending: BTreeMap<String, watch::Sender<State>>,
-    resumes: BTreeMap<String, Resume>,
+    resumes: Arc<BTreeMap<String, Resume>>,
     path: Option<PathBuf>,
+    staged: bool,
+    dirty: bool,
+    needs_sync: bool,
+    removed_pending: BTreeMap<String, bool>,
+    writer: Option<crate::store::DurableWriter>,
+    revoked_hosts: std::collections::BTreeSet<String>,
 }
+#[derive(Clone)]
 pub struct Claim { pub host: String, pub resuming: bool }
 /// Shared credential entropy only; callers choose their own lifetime/storage.
 pub(crate) fn random_token() -> Result<String, RpcError> {
@@ -55,22 +62,58 @@ impl Tokens {
         let resumes = match &path {
             Some(path) => match std::fs::read(path) {
                 Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Arc::new(BTreeMap::new()),
                 Err(e) => return Err(e.into()),
             },
-            None => BTreeMap::new(),
+            None => Arc::new(BTreeMap::new()),
         };
-        Ok(Self { pending: BTreeMap::new(), resumes, path })
+        Ok(Self { pending: BTreeMap::new(), resumes, path, ..Default::default() })
     }
-    fn save(&mut self, candidate: BTreeMap<String, Resume>) -> Result<(), RpcError> {
-        if let Some(path) = &self.path {
+    pub(crate) fn set_writer(&mut self,writer:crate::store::DurableWriter){self.writer=Some(writer);}
+    pub(crate) fn staged_copy(&self) -> Self {
+        let mut candidate = self.clone();
+        candidate.staged = true;
+        candidate.dirty = self.needs_sync;
+        candidate.removed_pending.clear();
+        candidate.revoked_hosts.clear();
+        candidate
+    }
+    pub(crate) fn staged_changed(&self)->bool{self.dirty||!self.removed_pending.is_empty()}
+    pub(crate) fn persist_staged(&mut self) -> Result<(), RpcError> {
+        self.staged = false;
+        if !self.dirty { return Ok(()); }
+        let result=self.save(self.resumes.clone());
+        self.needs_sync=result.is_err();
+        result
+    }
+    /// Identity retirement is already adopted even if saving its credential revocation failed.
+    /// Keep the in-memory fence without accidentally adopting an unpersisted rotation.
+    pub(crate) fn adopt_revocations(&mut self,candidate:&Self){
+        self.needs_sync|=!candidate.revoked_hosts.is_empty();
+        Arc::make_mut(&mut self.resumes).retain(|_,resume|!candidate.revoked_hosts.contains(&resume.host));
+        for (token,invalid) in &candidate.removed_pending{
+            if *invalid{if let Some(state)=self.pending.remove(token){state.send_replace(State::Invalid);}}
+        }
+    }
+    pub(crate) fn adopt(&mut self, candidate: Self) {
+        self.resumes = candidate.resumes;
+        self.needs_sync=candidate.needs_sync;
+        for (token, invalid) in candidate.removed_pending {
+            if let Some(state) = self.pending.remove(&token) {
+                if invalid { state.send_replace(State::Invalid); }
+            }
+        }
+    }
+    fn save(&mut self, candidate: Arc<BTreeMap<String, Resume>>) -> Result<(), RpcError> {
+        if let Some(path) = self.path.as_ref().filter(|_| !self.staged) {
             let bytes = serde_json::to_vec(&candidate).map_err(|e| RpcError::new("io", e.to_string()))?;
-            if let Err(error) = crate::store::write_atomic(path, &bytes) {
+            if let Err(error) = crate::identity_timing::write(||match &self.writer{Some(writer)=>writer(path,&bytes),None=>crate::store::write_atomic(path,&bytes)}) {
                 if error.renamed { self.resumes = candidate; return Err(RpcError::new("durability_unconfirmed", "runtime credential rotation adopted but directory durability is unconfirmed")); }
                 return Err(RpcError::new("io", format!("could not persist runtime credentials: {error}")));
             }
         }
         self.resumes = candidate;
+        self.dirty |= self.staged;
         Ok(())
     }
     pub fn valid_claim(&self, token: &str, claim: &Claim, provider: &str, instance: &str) -> bool {
@@ -85,11 +128,12 @@ impl Tokens {
         // Keep exactly the presented credential and the newly issued one for this host.
         // Presenting current acknowledges receipt and retires the older previous credential;
         // presenting previous after a lost reply preserves it while replacing unseen current.
-        candidate.retain(|old, resume| resume.host != claim.host || old == token);
-        candidate.insert(token.into(), Resume { host: claim.host.clone(), provider: provider.into(), instance: instance.into() });
-        candidate.insert(next.clone(), Resume { host: claim.host.clone(), provider: provider.into(), instance: instance.into() });
+        let records=Arc::make_mut(&mut candidate);
+        records.retain(|old, resume| resume.host != claim.host || old == token);
+        records.insert(token.into(), Resume { host: claim.host.clone(), provider: provider.into(), instance: instance.into() });
+        records.insert(next.clone(), Resume { host: claim.host.clone(), provider: provider.into(), instance: instance.into() });
         let result = self.save(candidate);
-        if result.is_ok() || result.as_ref().is_err_and(|e| e.kind() == "durability_unconfirmed") { self.pending.remove(token); }
+        if result.is_ok() || result.as_ref().is_err_and(|e| e.kind() == "durability_unconfirmed") { self.pending.remove(token); if self.staged { self.removed_pending.insert(token.into(), false); } }
         result.map_err(|mut error| {
             if error.kind() == "durability_unconfirmed" { error.data.as_mut().unwrap()["resume_token"] = json!(next); }
             error
@@ -99,14 +143,16 @@ impl Tokens {
     pub fn expire_host(&mut self,host:&str)->Result<(),RpcError>{self.expire_matching(|id|id==host)}
     pub fn expire_hosts(&mut self,hosts:&std::collections::HashSet<&str>)->Result<(),RpcError>{self.expire_matching(|id|hosts.contains(id))}
     fn expire_matching(&mut self,expired:impl Fn(&str)->bool)->Result<(),RpcError>{
-        self.pending.retain(|_, token| {
+        if self.staged{self.revoked_hosts.extend(self.resumes.values().filter(|resume|expired(&resume.host)).map(|resume|resume.host.clone()));}
+        self.pending.retain(|key, token| {
             let remove = matches!(&*token.borrow(), State::Ready(id) if expired(id));
-            if remove { token.send_replace(State::Invalid); }
+            if remove && !self.staged { token.send_replace(State::Invalid); }
+            if remove && self.staged { self.removed_pending.insert(key.clone(), true); }
             !remove
         });
         if !self.resumes.values().any(|resume|expired(&resume.host)){return Ok(());}
         let mut candidate = self.resumes.clone();
-        candidate.retain(|_, resume| !expired(&resume.host));
+        Arc::make_mut(&mut candidate).retain(|_, resume| !expired(&resume.host));
         // Identity tombstones independently reject this host even if persisting revocation fails.
         self.resumes = candidate.clone();
         self.save(candidate)
@@ -168,12 +214,24 @@ pub async fn claim(core: &Shared, peer: &Peer, token: &str) -> Result<Claim, Rpc
     Ok(Claim { host, resuming: false })
 }
 
+#[cfg(test)]
+#[test]
+fn staged_token_snapshots_share_immutable_records_without_publishing_rotations(){
+    let mut original=Tokens::open(None).unwrap();
+    Arc::make_mut(&mut original.resumes).insert("presented".into(),Resume{host:"r1".into(),provider:"fixture".into(),instance:"instance".into()});
+    let mut staged=original.staged_copy();let checkpoint=staged.clone();
+    assert!(Arc::ptr_eq(&original.resumes,&staged.resumes));assert!(Arc::ptr_eq(&staged.resumes,&checkpoint.resumes));
+    let claim=Claim{host:"r1".into(),resuming:true};let next=staged.rotate("presented",&claim,"fixture","instance").unwrap();
+    assert!(!original.resumes.contains_key(&next));assert!(!checkpoint.resumes.contains_key(&next));
+    staged.persist_staged().unwrap();original.adopt(staged);assert!(original.resumes.contains_key(&next));
+}
+
 #[cfg(test)] mod contention_profile {
     use super::*;
     #[test] #[ignore="private credential rotation profile"]
     fn rotation_400_hosts() {
         let root=tempfile::tempdir().unwrap();let mut tokens=Tokens::open(Some(root.path().join("tokens.json"))).unwrap();
-        for i in 0..400 {for j in 0..2 {tokens.resumes.insert(format!("{i}-{j}"),Resume {host:format!("r{i}"),provider:format!("p{i}"),instance:"instance".into()});}}
+        for i in 0..400 {for j in 0..2 {Arc::make_mut(&mut tokens.resumes).insert(format!("{i}-{j}"),Resume {host:format!("r{i}"),provider:format!("p{i}"),instance:"instance".into()});}}
         let mut token="0-1".to_string();let mut times=Vec::new();
         for _ in 0..100 {let t=std::time::Instant::now();token=tokens.rotate(&token,&Claim {host:"r0".into(),resuming:true},"p0","instance").unwrap();times.push(t.elapsed().as_secs_f64()*1000.);}
         times.sort_by(f64::total_cmp);eprintln!("credential400 p50_ms={} p99_ms={} max_ms={}",times[50],times[98],times[99]);

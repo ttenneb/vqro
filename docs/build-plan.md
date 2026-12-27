@@ -1,5 +1,26 @@
 # Build plan
 
+## Off-lock resource identity and runtime credential writer (2026-12-27, candidate)
+
+Resource ids, cached identity reservations, observation bindings and runtime credential rotations/revocations
+use one bounded ordered writer, following the workspace committer's prepare/write/adopt and cancellation-independent
+receipt pattern. Queued candidates coalesce without dropping allocation high-water or retirement evidence;
+filesystem encoding/replacement/flushes run off the global core mutex. New ids remain unpublished until actual
+replacement, clean failures retain pending observed facts, and post-rename candidates are adopted and explicitly
+unconfirmed. Publication revalidates provider source/generation; dispatched writers retain the state lock through
+shutdown. Existing principal-only launch stamp events remain distinct from bridge metadata. Identity diagnostics
+now carry off-thread write timings separately from lock hold/wait. The ordered RPC dispatcher stays awaited
+inline but is boxed, preventing its enlarged temporary frame from being retained by every idle provider connection;
+allocation and task-frame evidence is in `research/core-identity-off-lock-memory.md`. The added identity/token two-second writer
+regressions use wall-clock RPC budgets; crash-boundary, cancellation/coalescing, stale-source and late-writer
+state-lock tests cover the new lane. Registered health is now published only after adoption, with retirement
+fencing. Native effects selected during known pending registration wait off-lock within their original deadline,
+then dispatch once; failed/retired/expired registration dispatches nothing. Accepted metadata is consumed before
+that first dispatch so queued transport loss wins. A bounded native FIFO-consumption acknowledgement prevents earlier startup inventory from retiring a
+later creation. The smaller publication-only fix passed its health test but failed the independent inventory-order
+test; details and RED/GREEN evidence are in `research/core-identity-native-order.md`. No native command or wire
+admission policy was added. Protected review and release qualification remain separate from these tests.
+
 ## Typed partial launch setup evidence (2026-12-21, candidate)
 
 Diagnostics-only follow-up27 preserves a closed setup substep/category in partial result/progress metadata,

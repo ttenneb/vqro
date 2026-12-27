@@ -9,9 +9,15 @@ async fn command_input_hint_is_bounded_and_carried_by_registration_list_snapshot
     let core=server::start(socket.clone(),root.path().join("st"),false,Backend::Fake,None).unwrap();
     let(peer,_rx,_)=client::connect(&socket,"command-owner").await.unwrap();
     let mut events=core.lock().unwrap().events.subscribe();
+    // Cross-kind background events may precede the registration event.
+    core.lock().unwrap().emit("fixture.unrelated",json!({}));
     let registered=peer.call("command.register",json!({"name":"hinted","title":"Needs text","input":"Folder path"})).await.unwrap();
     assert_eq!(registered["input"],"Folder path");
-    let (_,event)=events.recv().await.unwrap();assert_eq!(event["data"]["input"],"Folder path");
+    let event=loop{
+        let(_,event)=events.recv().await.unwrap();
+        if event["type"]=="command"&&event["data"]["name"]=="hinted"{break event;}
+    };
+    assert_eq!(event["data"]["input"],"Folder path");
     for method in ["command.list","workspace.snapshot"] {
         let rows=peer.call(method,json!({})).await.unwrap();
         assert_eq!(rows["commands"].as_array().unwrap().iter().find(|row|row["name"]=="hinted").unwrap()["input"],"Folder path");

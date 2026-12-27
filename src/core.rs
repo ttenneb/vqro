@@ -171,7 +171,8 @@ pub struct Core {
     pub(crate) committer: crate::commit::Committer,
     pub(crate) operational:crate::operational::Registry,
     pub resources: BTreeMap<String, Resource>,
-    identities: IdentityMap,
+    pub(crate) identities: IdentityMap,
+    pub(crate) identity_committer: crate::identity_commit::Committer,
     admission: crate::resource_admission::Admission,
     pub bridge_tokens: crate::bridge_tokens::Tokens,
     pub(crate) observations:crate::observation::Contexts,
@@ -229,6 +230,14 @@ pub struct Core {
     pub state_dir: Option<PathBuf>,
 }
 
+struct PreparedUpsert {
+    name:String, instance:String, provider_generation:u64, source:u64,
+    identities:Vec<provider::Identity>, prepared:Vec<(ResourceFacts,Option<String>,usize,bool)>, newly_synced:bool,
+}
+
+#[path="core_identity.rs"]
+mod identity;
+
 impl Core {
     pub(crate) fn insert_command(&mut self, info: CommandInfo) {
         self.remove_command(&info.name);
@@ -265,6 +274,7 @@ impl Core {
             committer: crate::commit::Committer::new(),
             resources: BTreeMap::new(),
             identities,
+            identity_committer: crate::identity_commit::Committer::new(),
             admission: Default::default(),
             bridge_tokens: crate::bridge_tokens::Tokens::open(state_dir.as_ref().map(|dir| dir.join("runtime-tokens.json")))?,
             observations:Default::default(),
@@ -311,6 +321,16 @@ impl Core {
         })
     }
 
+    /// Per-core identity/token latency and fault seams, fixed before runtime admission.
+    pub fn configure_identity_writer(&mut self,writer:crate::store::DurableWriter)->Result<(),RpcError>{
+        if self.identity_committer.started(){return Err(RpcError::new("conflict","identity writer already started"));}
+        self.identities.set_writer(writer);Ok(())
+    }
+    pub fn configure_runtime_token_writer(&mut self,writer:crate::store::DurableWriter)->Result<(),RpcError>{
+        if self.identity_committer.started(){return Err(RpcError::new("conflict","identity writer already started"));}
+        self.bridge_tokens.set_writer(writer);Ok(())
+    }
+
     /// Configure the in-process workspace writer before serving mutations (latency/fault harness).
     pub fn configure_workspace_writer(&mut self, writer: crate::store::DurableWriter) -> Result<(), RpcError> {
         if self.committer.started() { return Err(RpcError::new("conflict", "workspace writer cannot change after commit admission begins")); }
@@ -326,6 +346,8 @@ impl Core {
 
     /// Admitted durable mutations across domains, including the active writer (harness metric).
     pub fn workspace_pending_commits(&self) -> usize { self.committer.pending() }
+    /// Admitted identity bookkeeping, including the active batch (harness metric).
+    pub fn identity_pending_commits(&self)->usize{self.identity_committer.pending()}
 
     /// Invalidate old sources immediately; stopping transport workers never kills backend terminals.
     pub fn fence_providers(&mut self, owner: Option<&str>) -> Vec<AdapterHandle> {
@@ -486,11 +508,15 @@ impl Core {
         self.resources.get(id).ok_or_else(|| RpcError::new("not_found", format!("no resource {id}")))
     }
 
-    pub fn provider_route(&self, name: Option<&str>, capability: &str) -> Result<Route, RpcError> {
+    pub(crate) fn provider_name<'a>(&'a self,name:Option<&'a str>)->Result<&'a str,RpcError>{
         // A declared default is not interchangeable with whichever backend happened to register first.
         let preferred=self.store.entries().iter().find_map(|(key,entry)| (entry.value["kind"]=="provider" && entry.value["default"]==true).then(||key.strip_prefix("extension/")).flatten());
         let preferred_provider=preferred.and_then(|owner| self.providers.iter().find(|(name,p)| name.as_str()==owner || p.metadata["owner_extension"].as_str()==Some(owner)).map(|(name,_)|name.as_str())).or(preferred);
-        let name = name.or(preferred_provider).or(self.default_adapter.as_deref()).ok_or_else(|| provider::rejected("unavailable", "no backend provider configured; open recovery choices"))?;
+        name.or(preferred_provider).or(self.default_adapter.as_deref()).ok_or_else(|| provider::rejected("unavailable", "no backend provider configured; open recovery choices"))
+    }
+
+    pub fn provider_route(&self, name: Option<&str>, capability: &str) -> Result<Route, RpcError> {
+        let name=self.provider_name(name)?;
         self.providers.get(name).ok_or_else(|| provider::rejected("unavailable", format!("configured backend {name} is not connected; open recovery choices")))?.route(capability)
     }
 
@@ -554,6 +580,7 @@ impl Core {
     pub fn has_resource_identity(&self, id: &str) -> bool { self.identities.active(id) }
     pub(crate) fn observation_identity_for_token(&self,token:&str)->Option<(String,provider::Identity,String,String)>{self.identities.observation_for_token(token)}
     pub(crate) fn observation_identity_matches(&self,id:&str,identity:&provider::Identity,context_id:&str,terminal_incarnation:&str)->bool{self.identities.observation_matches(id,identity,context_id,terminal_incarnation)}
+    #[cfg(test)]
     pub(crate) fn bind_observation_identity(&mut self,id:&str,binding:crate::observation::Binding)->Result<(),RpcError>{
         let resource=self.resources.get(id).filter(|resource|resource.available&&resource.facts.kind=="terminal").ok_or_else(||RpcError::new("forbidden","observation spawn did not record an available terminal"))?;
         let identity=provider::identity(&resource.adapter,&resource.instance,&resource.facts);
@@ -579,7 +606,7 @@ impl Core {
             eprintln!("vqro: resource identities for {provider}: {error}");
             self.identity_failures.insert(provider.into(), error.clone());
             self.emit("persistence.error", json!({"scope": "resources", "provider": provider, "message": error.message, "error": error}));
-            self.provider_event(provider);
+            if self.providers.contains_key(provider){self.provider_event(provider);}
         }
         error
     }
@@ -588,7 +615,7 @@ impl Core {
         if self.identity_failures.remove(provider).is_some() {
             eprintln!("vqro: resource identity persistence recovered for {provider}");
             self.emit("persistence.recovered", json!({"scope": "resources", "provider": provider}));
-            self.provider_event(provider);
+            if self.providers.contains_key(provider){self.provider_event(provider);}
         }
     }
 
@@ -631,6 +658,10 @@ impl Core {
         if ids.is_empty(){return;}
         let hosts=ids.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
         if let Err(error)=self.bridge_tokens.expire_hosts(&hosts){eprintln!("vqro: runtime credential revocation persistence failed: {error}");self.emit("persistence.error",json!({"scope":"runtime_tokens","message":error.message}));}
+        self.retire_visible_adopted(ids,reason,reported);
+    }
+
+    fn retire_visible_adopted(&mut self,ids:Vec<String>,reason:&str,reported:Option<(&str,Value)>) {
         for id in ids {
             self.admission.remove_resource(&id);
             if let Some(resource) = self.resources.remove(&id) {self.creations.observe(&resource.adapter,&resource.facts.backend_ref,None);resource.life.send_replace(false);}
@@ -734,6 +765,7 @@ impl Core {
 
     /// A spawn reply describes creation, not a new observation after every concurrent event.
     /// Reuse an already-published identity without rolling its newer facts back to that snapshot.
+    #[cfg(test)]
     pub(crate) fn record_spawn(&mut self,name:&str,facts:ResourceFacts,principal:Option<String>,bridge:bool,creation:&crate::spawn_fence::Lease)->Result<String,RpcError>{
         creation.check(name,&facts.backend_ref,&facts.incarnation)?;
         let terminal=facts.kind=="terminal";
@@ -759,8 +791,18 @@ impl Core {
         self.upsert_resources(name,vec![facts],false).map(|mut ids|ids.remove(0))
     }
 
-    /// Admit a complete observed batch before its one identity-map replace. Publication follows adoption.
+    /// Standalone synchronous entry point. Running cores use the ordered identity lane.
     pub fn upsert_resources(&mut self,name:&str,list:Vec<ResourceFacts>,authoritative:bool)->Result<Vec<String>,RpcError>{
+        let mut map = self.identities.clone();
+        let work = self.prepare_upsert(&map, name, list, authoritative)?;
+        let result = if authoritative { map.sync_provider(name, &work.identities) } else { map.identify_many(&work.identities) };
+        self.identities = map;
+        let result = self.finish_upsert(work, result, true);
+        if result.is_ok() { self.recover_pending_identities(); }
+        result
+    }
+
+    fn prepare_upsert(&mut self,map:&IdentityMap,name:&str,list:Vec<ResourceFacts>,authoritative:bool)->Result<PreparedUpsert,RpcError>{
         let mut references=std::collections::HashSet::new();
         if list.iter().any(|f|!f.valid() || !references.insert(f.backend_ref.clone())) {
             self.on_adapter_event(name,AdapterEvent::Connected(false,Some("provider supplied invalid/duplicate inventory facts".into())));
@@ -769,14 +811,14 @@ impl Core {
         let p=self.providers.get(name).ok_or_else(||provider::rejected("not_found","unknown provider"))?;
         if !p.health.borrow().connected{return Err(provider::rejected("unavailable","provider disconnected"));}
         let instance=p.health.borrow().instance.clone();let provider_generation=p.generation;let agent_host=p.metadata["host"].as_str().map(String::from);
-        for facts in &list{if self.identities.lookup(&provider::identity(name,&instance,facts)).is_none(){self.creations.observe(name,&facts.backend_ref,Some(&facts.incarnation));}}
+        for facts in &list{if map.lookup(&provider::identity(name,&instance,facts)).is_none(){self.creations.observe(name,&facts.backend_ref,Some(&facts.incarnation));}}
         let identities=list.iter().map(|f|provider::identity(name,&instance,f)).collect::<Vec<_>>();
         let seen=identities.iter().cloned().collect::<std::collections::HashSet<_>>();
         // Independent observations fence replacements/missing refs even if durability subsequently fails.
         let mut fenced=Vec::new();
-        let candidates=if authoritative {self.identities.provider_ids(name)} else {references.iter().filter_map(|reference|self.identities.reference_id(name,reference).map(String::from)).collect()};
+        let candidates=if authoritative {map.provider_ids(name)} else {references.iter().filter_map(|reference|map.reference_id(name,reference).map(String::from)).collect()};
         for id in candidates {
-            let Some(identity)=self.identities.active_identity(&id) else{continue};
+            let Some(identity)=map.active_identity(&id) else{continue};
             if !seen.contains(identity) {
                 // Independent disappearance/replacement is evidence BEFORE fallible IO,
                 // including cached/unavailable rows that a later same-A recovery can revive.
@@ -799,7 +841,7 @@ impl Core {
         for (facts,identity) in list.into_iter().zip(&identities){
             let host=if facts.kind=="agent"{agent_host.clone()}else{None};
             let charge=crate::resource_admission::measure(name,&instance,host.as_deref(),&facts);let bytes=charge.retained_bytes();
-            let unchanged=self.identities.lookup(identity).and_then(|id|self.resources.get(id)).is_some_and(|r|r.facts.as_ref()==&facts&&r.available&&r.provider_generation==provider_generation);
+            let unchanged=map.lookup(identity).and_then(|id|self.resources.get(id)).is_some_and(|r|r.facts.as_ref()==&facts&&r.available&&r.provider_generation==provider_generation);
             if !unchanged {
                 if let Err(mut error)=staged.as_ref().unwrap_or(&self.admission).check(name,&facts.backend_ref,charge){
                     let data=error.data.as_mut().unwrap();data["outcome"]=json!("indeterminate");data["backend_outcome"]=json!("observed");data["provider"]=json!(name);data["instance"]=json!(instance);data["resource_facts"]=json!(facts);
@@ -812,19 +854,40 @@ impl Core {
         }
         let newly_synced=authoritative&&!self.providers[name].synced;
         if authoritative{self.providers.get_mut(name).unwrap().synced=true;}
-        let result=if authoritative{self.identities.sync_provider(name,&identities)}else{self.identities.identify_many(&identities)};
+        // Pending facts reserve capacity throughout the off-lock write, not only after a failure.
+        for (facts,_,bytes,changed) in &prepared {
+            if *changed {
+                self.admission.pending(name,&facts.backend_ref,*bytes);
+                self.pending_facts.entry(name.into()).or_default().insert(facts.backend_ref.clone(),(instance.clone(),facts.clone()));
+            }
+        }
+        Ok(PreparedUpsert { name:name.into(), instance, provider_generation, source:self.providers[name].source,
+            identities, prepared, newly_synced })
+    }
+
+    fn finish_upsert(&mut self,work:PreparedUpsert,result:Result<provider::IdentityBatch,RpcError>,persist_tokens:bool)->Result<Vec<String>,RpcError>{
+        let PreparedUpsert { name, instance, provider_generation, source, identities:_, prepared, newly_synced }=work;
+        let name=name.as_str();
         let update=match result{
             Ok(update)=>update,
             Err(mut error)=>{
-                if let Some(staged)=staged{self.admission=staged;}else{for(facts,_,bytes,changed)in &prepared{if *changed{self.admission.pending(name,&facts.backend_ref,*bytes);}}}
-                for(facts,_,_,changed)in &prepared{if *changed{self.pending_facts.entry(name.into()).or_default().insert(facts.backend_ref.clone(),(instance.clone(),facts.clone()));}}
                 let data=error.data.as_mut().unwrap();data["backend_outcome"]=json!("observed");data["resource_count"]=json!(prepared.len());if prepared.len()==1{data["resource_facts"]=json!(prepared[0].0);}
                 if newly_synced{self.provider_event(name);}return Err(self.identity_error(name,error));
             }
         };
-        self.retire_visible(update.replaced,"replaced");self.retire_visible(update.removed,"closed");
+        if persist_tokens {
+            self.retire_visible(update.replaced,"replaced");self.retire_visible(update.removed,"closed");
+        } else {
+            self.retire_visible_adopted(update.replaced,"replaced",None);self.retire_visible_adopted(update.removed,"closed",None);
+        }
+        if self.shutdown.is_stopped() || !self.providers.get(name).is_some_and(|p|p.source==source&&p.generation==provider_generation&&p.health.borrow().connected&&p.owner.as_ref().is_none_or(|owner|crate::ext::owner_valid(self,owner))) {
+            return Err(provider::indeterminate("provider changed while resource identities were persisted"));
+        }
         for ((facts,host,bytes,_),id) in prepared.into_iter().zip(&update.ids){
-            self.admission.remove_pending(name,&facts.backend_ref);if let Some(pending)=self.pending_facts.get_mut(name){pending.remove(&facts.backend_ref);}
+            if self.identities.lookup(&provider::identity(name,&instance,&facts))!=Some(id.as_str()) {continue;}
+            if let Some(pending)=self.pending_facts.get_mut(name){
+                if pending.get(&facts.backend_ref).is_some_and(|(i,f)|i==&instance&&f==&facts) {pending.remove(&facts.backend_ref);self.admission.remove_pending(name,&facts.backend_ref);}
+            }
             self.admission.resource(id,name,&facts.backend_ref,bytes);
             if self.resources.get(id).is_none_or(|r|r.facts.as_ref()!=&facts||!r.available||r.provider_generation!=provider_generation){
                 let life=self.resources.get(id).map(|r|r.life.clone()).unwrap_or_else(||watch::channel(true).0);let available=*life.borrow();if !available{life.send_replace(true);}
@@ -847,7 +910,7 @@ impl Core {
             let data=error.data.as_mut().unwrap();data["backend_outcome"]=json!("observed");data["resource_count"]=json!(update.ids.len());if update.ids.len()==1{data["resource"]=json!(update.ids[0]);data["resource_facts"]=json!(self.resources.get(&update.ids[0]).map(|r|&r.facts));}
             return Err(self.identity_error(name,error));
         }
-        self.identity_recovered(name);self.recover_pending_identities();Ok(update.ids)
+        self.identity_recovered(name);Ok(update.ids)
     }
 
     pub fn on_adapter_event(&mut self, name: &str, event: AdapterEvent) {
@@ -856,29 +919,10 @@ impl Core {
         match event {
             AdapterEvent::Consumed(ack) => { let _ = ack.send(()); }
             AdapterEvent::Registered(info) => {
-                let capabilities = &self.providers[name].handle.capabilities;
-                if crate::limits::json_depth(&info.software,crate::limits::JSON_DEPTH).is_err()
-                    || info.connection == 0 || info.instance.is_empty() || info.instance.len() > 256
-                    || crate::resource_admission::encoded_bytes(&json!({"name":name,"instance":info.instance,"software":info.software,"capabilities":capabilities})) > 128 * 1024
-                    || !matches!(info.role.as_str(), "backend" | "runtime")
-                    || !info.software["name"].is_string() || !info.software["version"].is_string()
-                    || !capabilities.as_object().is_some_and(|caps| caps.values().all(Value::is_object)) {
-                    self.on_adapter_event(name, AdapterEvent::Connected(false, Some("provider supplied invalid registration facts or capabilities".into())));
-                    return;
-                }
-                if let Err(error)=self.charge_provider_registration(name,&info){self.on_adapter_event(name,AdapterEvent::Connected(false,Some(error.message)));return;}
-                self.mark_unavailable(name);
-                // One core-wide lease counter preserves monotonic generations even after a name is reaped.
-                let generation=self.next_provider_source;self.next_provider_source+=1;
-                self.providers.get_mut(name).unwrap().generation=generation-1;
-                self.providers.get_mut(name).unwrap().register(info.clone());
-                let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ProviderConnect).id(crate::event_log::Id::Provider,name).outcome("connected");diagnostic.provider_generation=Some(self.providers[name].generation);
-                self.recorder.offer(diagnostic,"core","system");
-                if let Some(pending) = self.pending_facts.get_mut(name) { pending.retain(|_, (instance, _)| instance == &info.instance); }
-                self.refresh_pending_admission();
+                let registration=match self.prepare_identity_registration(name,&info){Ok(registration)=>registration,Err(error)=>{self.on_adapter_event(name,AdapterEvent::Connected(false,Some(error.message)));return;}};
                 match self.identities.retire_provider_except(name,&info.instance) {
-                    Ok((ids, error)) => { self.retire_visible(ids, "replaced"); if let Some(error) = error { self.identity_error(name, error); } }
-                    Err(error) => { self.identity_error(name, error); }
+                    Ok((ids, error)) => { self.finish_identity_registration(name,registration,true);self.retire_visible(ids, "replaced"); if let Some(error) = error { self.identity_error(name, error); } }
+                    Err(error) => { self.finish_identity_registration(name,registration,false);self.identity_error(name, error); }
                 }
                 self.provider_event(name);
             }
@@ -916,31 +960,78 @@ impl Core {
     }
 }
 
+/// Consume accepted native facts before a waiting registration's first dispatch,
+/// or before recording its independent reply. None is pre-native (clean rejection);
+/// Some retains the actual backend outcome. This core FIFO acknowledgement never
+/// issues a native command/query/replay. Wire providers keep their protocol ordering.
+pub(crate) async fn native_observations_consumed(core:&Shared,operation:&Route,backend_outcome:Option<&str>)->Result<(),RpcError>{
+    let failure=|kind:&str,message:&str|{let mut error=RpcError::new(kind,message);let data=error.data.as_mut().unwrap();data["outcome"]=json!(if backend_outcome.is_some(){"indeterminate"}else{"rejected"});if let Some(outcome)=backend_outcome{data["backend_outcome"]=json!(outcome);}error};
+    let barrier={
+        let c=core.lock().unwrap();
+        if !operation.valid(){return Err(failure("unavailable","provider changed before native observation consumption"));}
+        let provider=c.providers.get(&operation.handle.name).filter(|p|p.generation==operation.generation).ok_or_else(||failure("unavailable","native observation source changed"))?;
+        provider.native_observations.clone()
+    };
+    let Some(barrier)=barrier else{return Ok(())};
+    let(ack,received)=tokio::sync::oneshot::channel();
+    if backend_outcome.is_some(){
+        barrier.try_send(ack).map_err(|error|failure(if matches!(error,mpsc::error::TrySendError::Full(_)){"overloaded"}else{"unavailable"},"native observation consumption was not admitted; native work is not replayed"))?;
+    }else{
+        barrier.send(ack).await.map_err(|_|failure("unavailable","native observation source ended before dispatch"))?;
+    }
+    received.await.map_err(|_|failure("unavailable","native observation source closed before consumption"))?;
+    if !operation.valid(){return Err(failure("unavailable","provider changed during native observation consumption"));}
+    Ok(())
+}
+
 /// Start an adapter and pump its events into the core.
 pub fn add_adapter(core: &Shared, handle: AdapterHandle, events: mpsc::UnboundedReceiver<(String, AdapterEvent)>, default: bool) {
     let name = handle.name.clone();
+    let(observation_barrier,mut barriers)=mpsc::channel::<tokio::sync::oneshot::Sender<()>>(128);
     let source = {
         let mut c = core.lock().unwrap();
         match c.install_adapter(handle, default) {
-            Ok(source) => source,
+            Ok(source) => {let provider=c.providers.get_mut(&name).unwrap();provider.native_observations=Some(observation_barrier);provider.set_registration_pending(true);source},
             Err(error) => { eprintln!("vqro: native provider admission rejected: {error}"); c.emit("provider.rejected", json!({"name":name,"error":error})); return; }
         }
     };
     let core = core.clone();
     let mut events = events;
     tokio::spawn(async move {
-        while let Some((sender, event)) = events.recv().await {
-            crate::identity_timing::sync_scope(crate::commit_timing::Identity::default(),||{
-                let mut core = crate::identity_timing::lock(&core);
-                if sender == name && core.providers.get(&name).is_some_and(|p| p.source == source) { core.on_adapter_event(&name, event); }
-            });
-        }
-        crate::identity_timing::sync_scope(crate::commit_timing::Identity::default(),||{
-            let mut core = crate::identity_timing::lock(&core);
-            if core.providers.get(&name).is_some_and(|p| p.source == source) {
-                core.on_adapter_event(&name, AdapterEvent::Connected(false, Some("provider event connection closed".into())));
+        let mut pending_barrier:Option<tokio::sync::oneshot::Sender<()>>=None;
+        let mut barriers_open=true;
+        loop {
+            let record=if let Some(ack)=pending_barrier.take(){
+                // Recheck the native FIFO AFTER receiving the control request: an
+                // earlier record can arrive between select polls on different threads.
+                match events.try_recv(){
+                    Ok(record)=>{pending_barrier=Some(ack);Some(record)},
+                    Err(mpsc::error::TryRecvError::Empty)=>{let _=ack.send(());continue;},
+                    Err(mpsc::error::TryRecvError::Disconnected)=>break,
+                }
+            }else{
+                tokio::select!{biased;
+                    record=events.recv()=>record,
+                    ack=barriers.recv(),if barriers_open=>{match ack{Some(ack)=>pending_barrier=Some(ack),None=>barriers_open=false};continue;},
+                }
+            };
+            let Some((sender,event))=record else{break};
+            if sender==name {
+                let result=crate::identity_timing::scope(crate::commit_timing::Identity::default(),identity::adapter_event(&core,name.clone(),source,event)).await;
+                if let Err(error)=result {
+                    // Refused admission retained no facts. Fence this source rather than
+                    // silently leaving stale available rows or a pending initial registration.
+                    // A genuinely new registration can recover; persistence failures
+                    // already retain pending facts.
+                    if error.data.as_ref().is_some_and(|data|data["outcome"]=="rejected") {
+                        let mut c=core.lock().unwrap();
+                        if !c.shutdown.is_requested()&&c.providers.get(&name).is_some_and(|p|p.source==source&&(p.health.borrow().connected||p.registration_pending)){c.on_adapter_event(&name,AdapterEvent::Connected(false,Some(error.message)));}
+                    }
+                }
             }
-        });
+        }
+        let mut c=core.lock().unwrap();
+        if c.providers.get(&name).is_some_and(|p|p.source==source){c.on_adapter_event(&name,AdapterEvent::Connected(false,Some("provider event connection closed".into())));}
     });
 }
 

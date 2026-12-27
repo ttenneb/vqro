@@ -14,8 +14,9 @@ async fn env() -> Env {
     Env { _dir: dir, socket, core }
 }
 async fn peer(e: &Env) -> (Peer, IncomingReceiver) { let (p, rx, _) = client::connect(&e.socket, "wire-test").await.unwrap(); (p, rx) }
-async fn until(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(5), async { while !condition() { tokio::time::sleep(Duration::from_millis(5)).await; } }).await.unwrap();
+async fn until(condition: impl FnMut() -> bool) { until_for("condition",condition).await; }
+async fn until_for(stage:&str,mut condition:impl FnMut()->bool){
+    tokio::time::timeout(Duration::from_secs(5),async{while !condition(){tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap_or_else(|_|panic!("timed out waiting for {stage}"));
 }
 fn registration(name: &str) -> Value {
     json!({"name":name,"instance":"fixture-instance","role":"backend","software":{"name":"fixture","version":"1"},"provider_version":"1",
@@ -447,7 +448,7 @@ async fn a_kill_whose_gone_overtakes_its_reply_is_observed_and_stays_gone() {
     let (viewer, _output) = peer(&e).await;
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_provider.py");
     viewer.call("workspace.apply", json!({"ops":[{"op":"set","key":"extension/wire-fixture","value":{"argv":["python3",fixture,"--name","sdk-fake","--socket",e.socket,"--instance","sdk-instance"]}}]})).await.unwrap();
-    until(|| e.core.lock().unwrap().providers.get("sdk-fake").is_some_and(|p| p.synced)).await;
+    until_for("SDK provider startup",|| e.core.lock().unwrap().providers.get("sdk-fake").is_some_and(|p| p.synced)).await;
     for _ in 0..3 {
         let spawn = viewer.call("resource.spawn", json!({"provider":"sdk-fake","argv":["--gone-on-kill"]})).await.unwrap();
         let id = spawn["resource"]["id"].as_str().unwrap().to_string();
@@ -455,12 +456,12 @@ async fn a_kill_whose_gone_overtakes_its_reply_is_observed_and_stays_gone() {
         let killed = viewer.call("resource.kill", json!({"resource":id})).await.unwrap();
         assert_eq!(killed["outcome"], "observed", "{killed}");
         // The gone report stands, whichever lands first: the kill's facts don't bring the terminal back.
-        until(|| e.core.lock().unwrap().resources.values().all(|r| !(r.available && r.facts.backend_ref == reference))).await;
+        until_for("native gone adoption",|| e.core.lock().unwrap().resources.values().all(|r| !(r.available && r.facts.backend_ref == reference))).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(e.core.lock().unwrap().resources.values().all(|r| !(r.available && r.facts.backend_ref == reference)), "revived");
     }
     viewer.call("workspace.apply", json!({"ops":[{"op":"delete","key":"extension/wire-fixture"}]})).await.unwrap();
-    until(|| e.core.lock().unwrap().providers["sdk-fake"].health.borrow().connected == false).await;
+    until_for("SDK extension disconnect",|| e.core.lock().unwrap().providers["sdk-fake"].health.borrow().connected == false).await;
 }
 
 #[tokio::test(flavor="multi_thread", worker_threads=2)]

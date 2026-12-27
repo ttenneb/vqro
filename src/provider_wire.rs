@@ -135,7 +135,7 @@ pub struct Connection {
     id: u64,
     peer: Peer,
     hello: AtomicBool,
-    provider: Mutex<Option<Arc<WireProvider>>>,
+    provider: Arc<Mutex<Option<Arc<WireProvider>>>>,
 }
 
 pub struct WireProvider {
@@ -160,6 +160,7 @@ pub struct WireProvider {
     inventory: Mutex<Inventory>,
     stopped: watch::Sender<bool>,
     health: watch::Receiver<crate::provider::Health>,
+    activation:Mutex<Option<oneshot::Sender<()>>>,
 }
 
 #[cfg(test)]
@@ -167,7 +168,7 @@ pub struct WireProvider {
 mod lifecycle_tests;
 
 impl Connection {
-    pub fn new(id: u64, peer: Peer) -> Self { Self { id, peer, hello: AtomicBool::new(false), provider: Mutex::new(None) } }
+    pub fn new(id: u64, peer: Peer) -> Self { Self { id, peer, hello: AtomicBool::new(false), provider: Arc::new(Mutex::new(None)) } }
     pub fn is_provider(&self) -> bool { self.provider.lock().unwrap().is_some() }
     pub fn hello(&self) -> Result<(), RpcError> {
         if self.is_provider() { return Err(RpcError::new("conflict", "provider connection already registered")); }
@@ -200,18 +201,21 @@ impl Connection {
         let host = claim.as_ref().map(|claim| claim.host.clone());
         self.peer.set_max_record_bytes(MAX_RECORD_BYTES)?;
         let (commands, inbox) = mpsc::unbounded_channel();
-        let mut c = crate::identity_timing::lock(core);
+        let (connection,peer,provider_slot)=(self.id,self.peer.clone(),self.provider.clone());
+        let weak_core=Arc::downgrade(core);
+        crate::identity_commit::submit(core,MAX_REGISTRATION_BYTES,move|c,map,tokens| {
         // Revalidate both stop and recovery admission after a pending host-token wait.
         if c.shutdown.is_requested() { return Err(provider::rejected("unavailable","core stopping; provider registration not admitted")); }
+        if peer.is_closed(){return Err(provider::rejected("unavailable","provider connection ended before registration"));}
         if owner.as_ref().is_some_and(|owner| !crate::ext::owner_valid(&c,owner)) { return Err(crate::provider::rejected("forbidden","supervised extension lifetime ended before registration")); }
         if c.safe_mode && owner.as_ref().is_none_or(|owner| !c.safe_mode_allow.contains(&owner.name)) {
             let mut error = crate::provider::rejected("forbidden", "safe mode requires an explicitly allowed extension owner");
             error.data.as_mut().unwrap()["reason"] = json!("safe_mode");
             return Err(error);
         }
-        if self.is_provider() { return Err(RpcError::new("conflict", "one registration per connection")); }
+        if provider_slot.lock().unwrap().is_some() { return Err(RpcError::new("conflict", "one registration per connection")); }
         if let Some(claim) = &claim {
-            if !c.bridge_tokens.valid_claim(r.token.as_deref().unwrap(), claim, &r.name, &r.instance) { return Err(RpcError::new("forbidden", "runtime resume identity mismatch or token used")); }
+            if !tokens.valid_claim(r.token.as_deref().unwrap(), claim, &r.name, &r.instance) { return Err(RpcError::new("forbidden", "runtime resume identity mismatch or token used")); }
         }
         let resuming = claim.as_ref().is_some_and(|claim| claim.resuming);
         if c.providers.get(&r.name).is_some_and(|p| p.health.borrow().connected)
@@ -222,11 +226,11 @@ impl Connection {
         // Tiny legacy/test windows cannot grant even one floor-charged frame.
         let credit_minimum = if window >= 64 { r.limits.stream_credit_min_bytes } else { 1 };
         let metadata=json!({"provider_version":r.provider_version,"limits":{"max_streams":r.limits.max_streams.min(512),"max_item_streams":r.limits.max_item_streams.min(MAX_ITEM_STREAMS),"stream_window_bytes":window,"stream_credit_min_bytes":credit_minimum,"max_record_bytes":MAX_RECORD_BYTES},"host":host,"owner_extension":owner.as_ref().map(|o|&o.name)});
-        let info=ProviderInfo{connection:self.id,instance:r.instance.clone(),role:r.role.clone(),software:json!(r.software)};
+        let info=ProviderInfo{connection,instance:r.instance.clone(),role:r.role.clone(),software:json!(r.software)};
         let charge=provider::registration_charge(&r.name,&json!(r.capabilities),Some(&info),&metadata);c.admit_provider_registration(&r.name,charge)?;
         let resume_token = if let Some(claim) = &claim {
             if !c.has_resource_identity(&claim.host) { return Err(RpcError::new("forbidden", "runtime host removed")); }
-            Some(c.bridge_tokens.rotate(r.token.as_deref().unwrap(), claim, &r.name, &r.instance)?)
+            Some(tokens.rotate(r.token.as_deref().unwrap(), claim, &r.name, &r.instance)?)
         } else { None };
         let handle = AdapterHandle { name: r.name.clone(), capabilities: json!(r.capabilities), session: None, context: None, cmds: commands };
         // The default backend is the one whose extension entry says so (`extension/<name>`
@@ -236,34 +240,73 @@ impl Connection {
         let source = c.install_provider(handle, preferred, backend)?;
         c.providers.get_mut(&r.name).unwrap().metadata=metadata;
         c.providers.get_mut(&r.name).unwrap().owner=owner.clone();
-        c.on_adapter_event(&r.name,adapter::AdapterEvent::Registered(info));
+        let registered=c.stage_adapter_event(map,tokens,r.name.clone(),adapter::AdapterEvent::Registered(info))?;
         let generation=c.providers[&r.name].generation;
         c.providers.get_mut(&r.name).unwrap().host_context_token=host_context.clone();
         if let Some(owner) = owner { c.provider_extensions.insert(owner.name); }
-        // Registered already published this exact state (including compatibility alias).
-        let health = c.providers[&r.name].health.subscribe();
-        let (stopped, _) = watch::channel(false);
-        let provider = Arc::new(WireProvider { name: r.name, generation, source, connection: self.id,
-            peer: self.peer.clone(), core: Arc::downgrade(core), window, credit_minimum, error_budget: Arc::new(Semaphore::new(MAX_RECORD_BYTES)), streams: Mutex::new(HashMap::new()),
-            stream_slots: Arc::new(Semaphore::new(r.limits.max_streams.min(512))),
-            item_slots: Arc::new(Semaphore::new(r.limits.max_item_streams.min(MAX_ITEM_STREAMS))),
-            opens: Arc::new(Semaphore::new(MAX_OPENS)), control: Arc::new(Semaphore::new(CONTROL_BYTES)),
-            inflight: Arc::new(Semaphore::new(MAX_INFLIGHT)), next_stream: AtomicU64::new(1),
-            inventory: Mutex::new(Inventory { started: false, syncing: false, seen: BTreeMap::new(), current: BTreeMap::new(), effects: BTreeSet::new(), recent_effects:VecDeque::new(),creations:Default::default() }), stopped, health });
-        *self.provider.lock().unwrap() = Some(provider.clone());
-        tokio::spawn(provider.clone().run(inbox));
-        let mut result = json!({"provider": provider.name, "generation": generation, "limits": {"stream_window_bytes": window, "stream_credit_min_bytes": credit_minimum, "max_record_bytes": MAX_RECORD_BYTES,
+        let mut result = json!({"provider": r.name, "generation": generation, "limits": {"stream_window_bytes": window, "stream_credit_min_bytes": credit_minimum, "max_record_bytes": MAX_RECORD_BYTES,
             "max_streams": r.limits.max_streams.min(512), "max_item_streams": r.limits.max_item_streams.min(MAX_ITEM_STREAMS)}});
         if let Some(token) = resume_token { result["resume_token"] = json!(token); }
         if let Some(host)=host {result["host"]=json!(host);}
         if let Some(token)=host_context {result["host_context"]=json!(token);}
-        Ok(result)
+        Ok(Box::new(move|c,outcome|{
+            // EOF can arrive while the registration replacement is off-thread.
+            // Fence it before connected publication wakes waiting effects.
+            if peer.is_closed()&&c.providers.get(&r.name).is_some_and(|p|p.source==source){
+                c.on_adapter_event(&r.name,adapter::AdapterEvent::Connected(false,Some("connection closed during registration".into())));
+            }
+            registered(c,outcome)?;
+            let result_status=outcome.identity_result().and(outcome.tokens.clone());
+            if let Err(mut error)=result_status{
+                if error.kind()=="durability_unconfirmed"&&!result["resume_token"].is_null(){error.data.as_mut().unwrap()["resume_token"]=result["resume_token"].clone();}
+                if c.providers.get(&r.name).is_some_and(|p|p.source==source){c.on_adapter_event(&r.name,adapter::AdapterEvent::Connected(false,Some("registration persistence unconfirmed".into())));}
+                return Err(error);
+            }
+            if !c.providers.get(&r.name).is_some_and(|p|p.source==source&&p.generation==generation&&p.health.borrow().connected&&p.owner.as_ref().is_none_or(|o|crate::ext::owner_valid(c,o))){return Err(RpcError::new("stale_generation","provider changed during registration persistence"));}
+            // Subscribe after adopted connected health, not before: an unseen
+            // preparation->adoption transition must not look like retirement.
+            let health=c.providers[&r.name].health.subscribe();
+            let(stopped,_)=watch::channel(false);
+            let(activate,activated)=oneshot::channel();
+            c.providers.get_mut(&r.name).unwrap().set_registration_pending(true);
+            let provider=Arc::new(WireProvider{name:r.name,generation,source,connection,peer,core:weak_core,window,credit_minimum,
+                error_budget:Arc::new(Semaphore::new(MAX_RECORD_BYTES)),streams:Mutex::new(HashMap::new()),
+                stream_slots:Arc::new(Semaphore::new(r.limits.max_streams.min(512))),item_slots:Arc::new(Semaphore::new(r.limits.max_item_streams.min(MAX_ITEM_STREAMS))),
+                opens:Arc::new(Semaphore::new(MAX_OPENS)),control:Arc::new(Semaphore::new(CONTROL_BYTES)),inflight:Arc::new(Semaphore::new(MAX_INFLIGHT)),next_stream:AtomicU64::new(1),
+                inventory:Mutex::new(Inventory{started:false,syncing:false,seen:BTreeMap::new(),current:BTreeMap::new(),effects:BTreeSet::new(),recent_effects:VecDeque::new(),creations:Default::default()}),stopped,health,activation:Mutex::new(Some(activate))});
+            *provider_slot.lock().unwrap()=Some(provider.clone());
+            tokio::spawn(provider.run(inbox,activated));
+            Ok(result)
+        }))
+        }).await
     }
-    pub fn sync(&self, core: &Shared, p: Value) -> RpcResult {
+    /// The SDK activates its generation from this reply. Never enable commands
+    /// merely because persistence completed on another thread.
+    pub(crate) async fn reply_registered(&self,core:&Shared,id:Value,result:RpcResult)->bool{
+        let successful=result.is_ok();
+        let success_envelope=match &result{Ok(value)=>crate::limits::json_depth(&json!({"jsonrpc":"2.0","id":&id,"result":value}),crate::limits::MESSAGE_DEPTH).is_ok(),Err(_)=>false};
+        let flushed=self.peer.respond_flushed(id,result).await.is_ok();
+        if !flushed||(successful&&!success_envelope){self.peer.close();self.disconnect(core);return false;}
+        if !successful{
+            let pending=self.provider.lock().unwrap().as_ref().is_some_and(|provider|provider.activation.lock().unwrap().is_some());
+            if pending{self.peer.close();self.disconnect(core);}return false;
+        }
+        let provider=self.provider.lock().unwrap().clone();
+        let Some(provider)=provider else{self.peer.close();return false;};
+        let active={let mut c=core.lock().unwrap();
+            if c.shutdown.is_requested()||self.peer.is_closed()||!provider.current_locked(&c){false}else{
+                let active=provider.activation.lock().unwrap().take().is_some_and(|activate|activate.send(()).is_ok());
+                if active{c.providers.get_mut(&provider.name).unwrap().set_registration_pending(false);}active
+            }
+        };
+        if !active{self.peer.close();provider.disconnect(core);}active
+    }
+
+    pub async fn sync(&self, core: &Shared, p: Value) -> RpcResult {
         let provider = self.validate(core, &p)?;
-        provider.sync(core, p)
+        crate::identity_commit::wait(provider.sync(core, p)?).await
     }
-    pub fn notification(&self, core: &Shared, method: &str, p: Value) -> Result<(), RpcError> {
+    pub async fn notification(&self, core: &Shared, method: &str, p: Value) -> Result<(), RpcError> {
         crate::limits::json_depth(&p,crate::limits::MESSAGE_DEPTH)?;
         let provider = if method == "resource.gone" {
             // Peer EOF can disable execution routes before connection() drains
@@ -275,7 +318,12 @@ impl Connection {
             }
             provider
         } else { self.validate(core, &p)? };
-        provider.notification(core, method, p)
+        if let Some(receipt)=provider.notification(core, method, p)? {
+            if let Err(error)=crate::identity_commit::wait(receipt).await {
+                if !matches!(error.kind(),"io"|"durability_unconfirmed"){return Err(error);}
+            }
+        }
+        Ok(())
     }
     pub fn disconnect(&self, core: &Shared) {
         let provider = self.provider.lock().unwrap().take();
@@ -308,18 +356,17 @@ impl WireProvider {
         Self::record_locked(&mut inventory,facts);
         Ok(())
     }
-    fn publish_locked(&self,core:&Shared,inventory:&mut Inventory,facts:ResourceFacts) -> Result<(),RpcError> {
-        // Inventory admission and publication are one critical section: concurrent effect
-        // observations cannot consume the last local slot between checking and recording.
-        let mut c=crate::identity_timing::lock(core);
-        if !self.current_locked(&c) { return Err(RpcError::new("stale_generation","provider changed before facts publication")); }
-        if let Err(error)=c.upsert_resource(&self.name,facts.clone()) {
-            if !matches!(error.kind(),"io"|"durability_unconfirmed") { return Err(error); }
-        }
+    fn publish_locked(self:&Arc<Self>,core:&Shared,inventory:&mut Inventory,facts:ResourceFacts) -> Result<crate::identity_commit::Receipt,RpcError> {
+        let provider=self.clone();let observed=facts.clone();
+        let receipt=crate::identity_commit::enqueue(core,encoded_bytes(&facts),move|c,map,tokens|{
+            if !provider.current_locked(c){return Err(RpcError::new("stale_generation","provider changed before facts publication"));}
+            c.stage_upsert(map,tokens,provider.name.clone(),vec![observed],false)
+        })?;
         Self::record_locked(inventory,facts);
-        Ok(())
+        Ok(receipt)
     }
-    fn sync(&self, core: &Shared, p: Value) -> RpcResult {
+    fn sync(self:&Arc<Self>, core: &Shared, p: Value) -> Result<crate::identity_commit::Receipt,RpcError> {
+        if !self.current(core){return Err(RpcError::new("stale_generation","provider changed before sync publication"));}
         let final_chunk = p["final"].as_bool().ok_or_else(|| invalid("sync requires final boolean"))?;
         let records = p["resources"].as_array().ok_or_else(|| invalid("sync requires resources array"))?;
         let facts: Vec<_> = records.iter().cloned().map(parse_facts).collect::<Result<_, _>>()?;
@@ -335,29 +382,29 @@ impl WireProvider {
             let removed=inventory.current.iter().filter(|(reference,facts)|!seen.contains(&(*reference,&facts.incarnation))).map(|(reference,_)|reference.clone()).collect::<Vec<_>>();
             for reference in removed{inventory.creations.observe("",&reference,None);}
         }
-        {
-            let mut c=crate::identity_timing::lock(core);
-            if !self.current_locked(&c){return Err(RpcError::new("stale_generation","provider changed before sync publication"));}
-            if let Err(error)=c.upsert_resources(&self.name,records,final_chunk){if !matches!(error.kind(),"io"|"durability_unconfirmed"){return Err(error);}}
-        }
+        let provider=self.clone();
+        let receipt=crate::identity_commit::enqueue(core,encoded_bytes(&records),move|c,map,tokens|{
+            if !provider.current_locked(c){return Err(RpcError::new("stale_generation","provider changed before sync publication"));}
+            let finish=c.stage_upsert(map,tokens,provider.name.clone(),records,final_chunk)?;
+            Ok(Box::new(move|c,outcome|{finish(c,outcome)?;Ok(json!({}))}))
+        })?;
         for facts in facts {Self::record_locked(&mut inventory,facts);}
-        if let Some(error)=core.lock().unwrap().provider_persistence_error(&self.name) { return Err(error); }
         if final_chunk {
             let removed=inventory.current.keys().filter(|reference|!inventory.seen.contains_key(*reference)).cloned().collect::<Vec<_>>();
             for reference in removed{inventory.creations.observe("",&reference,None);}
             inventory.current=std::mem::take(&mut inventory.seen);
             inventory.syncing=false;
         }
-        Ok(json!({}))
+        Ok(receipt)
     }
-    fn notification(&self, core: &Shared, method: &str, p: Value) -> Result<(), RpcError> {
+    fn notification(self:&Arc<Self>, core: &Shared, method: &str, p: Value) -> Result<Option<crate::identity_commit::Receipt>, RpcError> {
         match method {
             "resource.upsert" => {
                 let facts=parse_facts(p.get("facts").cloned().ok_or_else(||invalid("upsert requires facts"))?)?;
                 let mut inventory=self.inventory.lock().unwrap();
                 if !inventory.started { return Err(invalid("first sync must start before upsert")); }
                 Self::check_capacity(&inventory,std::slice::from_ref(&facts))?;
-                self.publish_locked(core,&mut inventory,facts)?;
+                return self.publish_locked(core,&mut inventory,facts).map(Some);
             }
             "resource.gone" => {
                 let reference = p["ref"].as_str().ok_or_else(|| invalid("gone requires ref"))?.to_string();
@@ -369,16 +416,16 @@ impl WireProvider {
                     if inventory.current.get(&reference).is_some_and(|f| f.incarnation == incarnation) { inventory.current.remove(&reference); }
                     if inventory.seen.get(&reference).is_some_and(|f| f.incarnation == incarnation) { inventory.seen.remove(&reference); }
                 }
-                let mut c = crate::identity_timing::lock(core);
-                if !c.providers.get(&self.name).is_some_and(|p| p.source == self.source && p.generation == self.generation && p.owner.as_ref().is_none_or(|o|crate::ext::owner_valid(&c,o))) {
-                    return Err(RpcError::new("stale_generation", "provider changed before retirement publication"));
-                }
-                c.on_adapter_event(&self.name, adapter::AdapterEvent::Removed { reference, incarnation, reason });
+                let provider=self.clone();
+                return crate::identity_commit::enqueue(core,256,move|c,map,tokens|{
+                    if !c.providers.get(&provider.name).is_some_and(|p|p.source==provider.source&&p.generation==provider.generation&&p.owner.as_ref().is_none_or(|o|crate::ext::owner_valid(c,o))){return Err(RpcError::new("stale_generation","provider changed before retirement publication"));}
+                    c.stage_adapter_event(map,tokens,provider.name.clone(),adapter::AdapterEvent::Removed{reference,incarnation,reason})
+                }).map(Some);
             }
             "stream.data" | "stream.closed" | "stream.gap" | "stream.error" => self.stream_message(method, p)?,
             _ => return Err(RpcError::method_not_found(method)),
         }
-        Ok(())
+        Ok(None)
     }
     fn stream_message(&self, method: &str, p: Value) -> Result<(), RpcError> {
         let id = p["stream"].as_u64().ok_or_else(|| invalid("stream id must be u64"))?;
@@ -450,6 +497,7 @@ impl WireProvider {
         ended
     }
     fn disconnect(&self, core: &Shared) {
+        drop(self.activation.lock().unwrap().take());
         self.stopped.send_replace(true);
         self.stream_slots.close();
         self.item_slots.close();
@@ -462,9 +510,16 @@ impl WireProvider {
             c.on_adapter_event(&self.name, adapter::AdapterEvent::Connected(false, Some("provider connection closed".into())));
         }
     }
-    async fn run(self: Arc<Self>, mut commands: mpsc::UnboundedReceiver<AdapterCmd>) {
+    async fn run(self: Arc<Self>, mut commands: mpsc::UnboundedReceiver<AdapterCmd>, activated:oneshot::Receiver<()>) {
         let mut stopped = self.stopped.subscribe();
         let mut health = self.health.clone();
+        let ready=tokio::select!{biased;
+            _=stopped.changed()=>false,
+            _=health.changed()=>{self.peer.close();false},
+            _=self.peer.closed()=>false,
+            result=activated=>result.is_ok(),
+        };
+        if !ready{if let Some(core)=self.core.upgrade(){self.disconnect(&core);}return;}
         loop {
             let cmd = tokio::select! { biased; _ = stopped.changed() => break, _ = health.changed() => { self.peer.close(); break; }, _ = self.peer.closed() => break, cmd = commands.recv() => match cmd { Some(cmd) => cmd, None => break } };
             let (context, cmd) = match cmd {
@@ -667,7 +722,8 @@ mod qa2_tests {
         let (r,w)=tokio::io::split(b); let (remote,incoming)=Peer::spawn(r,w);
         let connection=Connection::new(1,local);
         connection.hello().unwrap();
-        connection.register(&core,json!({"name":"qa2","role":"backend","instance":"i","software":{"name":"fixture","version":"1"},"provider_version":"0","capabilities":{"terminal.output":{"raw":true}},"limits":{"stream_credit_min_bytes":minimum}}),None).await.unwrap();
+        let registered=connection.register(&core,json!({"name":"qa2","role":"backend","instance":"i","software":{"name":"fixture","version":"1"},"provider_version":"0","capabilities":{"terminal.output":{"raw":true}},"limits":{"stream_credit_min_bytes":minimum}}),None).await.unwrap();
+        assert!(connection.reply_registered(&core,json!("fixture-registration"),Ok(registered)).await);
         let provider=connection.provider.lock().unwrap().clone().unwrap();
         (core,provider,remote,incoming)
     }
@@ -889,11 +945,11 @@ mod qa2_tests {
         let root=tempfile::tempdir().unwrap();let(core,provider,remote,_incoming)=fixture_at(Some(root.path().into())).await;
         let lease=provider.inventory.lock().unwrap().creations.capture("").unwrap();
         let row=json!({"ref":"pane","incarnation":"A","kind":"terminal","state":"live"});
-        provider.sync(&core,json!({"generation":provider.generation,"resources":[row],"final":true})).unwrap();
+        crate::identity_commit::wait(provider.sync(&core,json!({"generation":provider.generation,"resources":[row],"final":true})).unwrap()).await.unwrap();
         core.lock().unwrap().set_identity_writer(Arc::new(|_,_|Err(std::io::Error::other("pre-rename disappearance fault").into())));
-        assert!(provider.sync(&core,json!({"generation":provider.generation,"resources":[],"final":true})).is_err());
+        assert!(crate::identity_commit::wait(provider.sync(&core,json!({"generation":provider.generation,"resources":[],"final":true})).unwrap()).await.is_err());
         core.lock().unwrap().set_identity_writer(Arc::new(crate::store::write_atomic));
-        provider.sync(&core,json!({"generation":provider.generation,"resources":[row],"final":true})).unwrap();
+        crate::identity_commit::wait(provider.sync(&core,json!({"generation":provider.generation,"resources":[row],"final":true})).unwrap()).await.unwrap();
         assert!(provider.record(parse_facts(row).unwrap(),Some(&lease)).is_err(),"known disappearance survives A recovery and late A ACK");remote.close();
     }
     #[tokio::test]

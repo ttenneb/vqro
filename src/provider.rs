@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,27 +50,59 @@ pub struct Provider {
     // Private, opt-in registration credential. Never part of metadata/list/history or persistence.
     pub(crate) host_context_token:Option<String>,
     pub health: watch::Sender<Health>,
+    /// A known registration awaits persistence or wire-reply activation, not reconnect policy.
+    pub(crate) registration_pending:bool,
+    pub(crate) registration_progress:watch::Sender<()>,
+    /// Native metadata consumption only; wire providers keep their existing protocol ordering.
+    pub(crate) native_observations:Option<tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl Provider {
     pub fn new(handle: AdapterHandle, source: u64, generation: u64) -> Self {
         let (health, _) = watch::channel(Health { connected: false, generation, instance: String::new() });
-        Self { registration_bytes:0,handle, info: None, source, generation, since: crate::store::now_ms(), error: None, synced: false, metadata: json!({}), owner:None, host_context_token:None, health }
+        Self { registration_bytes:0,handle, info: None, source, generation, since: crate::store::now_ms(), error: None, synced: false, metadata: json!({}), owner:None, host_context_token:None, health, registration_pending:false, registration_progress:watch::channel(()).0, native_observations:None }
     }
 
     pub fn register(&mut self, info: ProviderInfo) {
+        let witness=self.prepare_registration(info);
+        self.publish_registration(&witness);
+    }
+
+    pub(crate) fn set_registration_pending(&mut self,pending:bool){
+        self.registration_pending=pending;self.registration_progress.send_replace(());
+    }
+
+    pub(crate) fn prepare_registration(&mut self, info:ProviderInfo)->watch::Receiver<Health>{
         self.host_context_token=None;
         self.generation += 1;
         self.since = crate::store::now_ms();
         self.error = None;
         self.synced = false;
-        self.health.send_replace(Health { connected: true, generation: self.generation, instance: info.instance.clone() });
+        self.set_registration_pending(true);
+        self.health.send_replace(Health { connected: false, generation: self.generation, instance: info.instance.clone() });
         self.handle.session = Some(info.connection);
         self.info = Some(info);
+        self.health.subscribe()
+    }
+
+    pub(crate) fn publish_registration(&mut self,witness:&watch::Receiver<Health>)->bool{
+        if witness.has_changed().unwrap_or(true)||self.info.is_none(){return false;}
+        let instance=self.info.as_ref().unwrap().instance.clone();
+        if witness.borrow().generation!=self.generation{return false;}
+        self.set_registration_pending(false);
+        self.health.send_replace(Health{connected:true,generation:self.generation,instance});
+        true
+    }
+
+    pub(crate) fn fail_registration(&mut self,witness:&watch::Receiver<Health>){
+        if witness.has_changed().unwrap_or(true)||witness.borrow().generation!=self.generation{return;}
+        self.set_registration_pending(false);
+        let health=self.health.borrow().clone();self.health.send_replace(health);
     }
 
     pub fn disconnect(&mut self, error: Option<String>) {
         self.host_context_token=None;
+        self.set_registration_pending(false);
         let mut health = self.health.borrow().clone();
         health.connected = false;
         self.health.send_replace(health);
@@ -210,6 +243,9 @@ pub struct IdentityRecord {
 
 #[derive(Clone, Serialize)]
 struct Persisted {
+    #[cfg(test)]
+    #[serde(skip)]
+    allocation: MapAllocation,
     next: u64,
     ids: BTreeMap<String, IdentityRecord>,
     reservations:Reservations,
@@ -323,14 +359,43 @@ fn reservation_high_water(raw:&serde_json::value::RawValue,next:&mut u64){
     if serde::de::DeserializeSeed::deserialize(Scan(next),&mut parser).is_err()||parser.end().is_err(){*next=u64::MAX;}
 }
 
+// Count actual Persisted generations, not Arc handles, per map family. This is
+// test-only: it neither changes the durable file nor instruments the allocator.
+#[cfg(test)]
+struct MapAllocation { probe:MapAllocationProbe }
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct MapAllocationProbe(Arc<MapAllocationCounts>);
+#[cfg(test)]
+struct MapAllocationCounts { live:std::sync::atomic::AtomicUsize,peak:std::sync::atomic::AtomicUsize,clones:std::sync::atomic::AtomicUsize }
+#[cfg(test)]
+impl Default for MapAllocation {
+    fn default()->Self{use std::sync::atomic::AtomicUsize;Self{probe:MapAllocationProbe(Arc::new(MapAllocationCounts{live:AtomicUsize::new(1),peak:AtomicUsize::new(1),clones:AtomicUsize::new(0)}))}}
+}
+#[cfg(test)]
+impl Clone for MapAllocation {
+    fn clone(&self)->Self{use std::sync::atomic::Ordering::Relaxed;let live=self.probe.0.live.fetch_add(1,Relaxed)+1;self.probe.0.peak.fetch_max(live,Relaxed);self.probe.0.clones.fetch_add(1,Relaxed);Self{probe:self.probe.clone()}}
+}
+#[cfg(test)]
+impl Drop for MapAllocation {fn drop(&mut self){self.probe.0.live.fetch_sub(1,std::sync::atomic::Ordering::Relaxed);}}
+#[cfg(test)]
+impl MapAllocationProbe {
+    pub(crate) fn counts(&self)->(usize,usize,usize){use std::sync::atomic::Ordering::Relaxed;(self.0.live.load(Relaxed),self.0.peak.load(Relaxed),self.0.clones.load(Relaxed))}
+    pub(crate) fn reset(&self){use std::sync::atomic::Ordering::Relaxed;self.0.peak.store(self.0.live.load(Relaxed),Relaxed);self.0.clones.store(0,Relaxed);}
+}
+
+#[derive(Clone)]
 pub struct IdentityMap {
-    state: Persisted,
+    state: Arc<Persisted>,
     path: Option<PathBuf>,
     needs_sync: bool,
     writer: crate::store::DurableWriter,
-    by_identity: std::collections::HashMap<Identity,String>,
-    by_reference: std::collections::HashMap<(String,String),String>,
-    by_provider:std::collections::HashMap<String,std::collections::BTreeSet<String>>,
+    // Candidate copies never perform I/O. Only the ordered identity writer flushes them.
+    staged: bool,
+    dirty: bool,
+    by_identity: Arc<std::collections::HashMap<Identity,String>>,
+    by_reference: Arc<std::collections::HashMap<(String,String),String>>,
+    by_provider:Arc<std::collections::HashMap<String,std::collections::BTreeSet<String>>>,
     #[cfg(test)] writes:usize,
 }
 
@@ -352,7 +417,7 @@ impl IdentityMap {
         fn empty_cache()->Box<serde_json::value::RawValue>{serde_json::value::RawValue::from_string("[]".into()).unwrap()}
         #[derive(Deserialize)]
         struct File { next: u64, ids: BTreeMap<String, Record>,#[serde(default="empty_cache")] reservations:Box<serde_json::value::RawValue>,#[serde(default)] reservation_recovered:bool }
-        let mut state = Persisted { next: 1, ids: BTreeMap::new(),reservations:Reservations::default(),reservation_recovered:false };
+        let mut state = Persisted { #[cfg(test)] allocation:MapAllocation::default(), next: 1, ids: BTreeMap::new(),reservations:Reservations::default(),reservation_recovered:false };
         if let Some(path) = &path {
             match std::fs::read(path) {
                 Ok(bytes) => {
@@ -382,18 +447,43 @@ impl IdentityMap {
         // Confirm loaded identities (and any legacy migration) before returning durable ids,
         // including a restart following an earlier unconfirmed directory sync.
         let needs_sync = path.is_some();
-        let mut map=Self { state, path, needs_sync, writer:std::sync::Arc::new(crate::store::write_atomic), by_identity:Default::default(),by_reference:Default::default(), by_provider:Default::default(), #[cfg(test)] writes:0 };
+        let mut map=Self { state:Arc::new(state), path, needs_sync, writer:std::sync::Arc::new(crate::store::write_atomic), staged:false, dirty:false, by_identity:Default::default(),by_reference:Default::default(), by_provider:Default::default(), #[cfg(test)] writes:0 };
         for (id,record) in &map.state.ids {
-            map.by_provider.entry(record.identity.provider.clone()).or_default().insert(id.clone());
-            if map.by_identity.insert(record.identity.clone(),id.clone()).is_some() || map.by_reference.insert((record.identity.provider.clone(),record.identity.reference.clone()),id.clone()).is_some() {anyhow::bail!("duplicate active resource identity/reference");}
+            Arc::make_mut(&mut map.by_provider).entry(record.identity.provider.clone()).or_default().insert(id.clone());
+            if Arc::make_mut(&mut map.by_identity).insert(record.identity.clone(),id.clone()).is_some() || Arc::make_mut(&mut map.by_reference).insert((record.identity.provider.clone(),record.identity.reference.clone()),id.clone()).is_some() {anyhow::bail!("duplicate active resource identity/reference");}
         }
-        if map.state.reservations.identities.keys().any(|identity|map.by_identity.contains_key(identity.as_ref())) {map.state.reservations=Reservations::default();map.state.reservation_recovered=true;}
+        if map.state.reservations.identities.keys().any(|identity|map.by_identity.contains_key(identity.as_ref())) {let state=Arc::make_mut(&mut map.state);state.reservations=Reservations::default();state.reservation_recovered=true;}
         Ok(map)
     }
 
-    fn commit(&mut self, candidate: Persisted) -> Result<Option<RpcError>, RpcError> {
+    #[cfg(test)]
+    pub(crate) fn allocation_probe(&self)->MapAllocationProbe{self.state.allocation.probe.clone()}
+
+    pub(crate) fn staged_copy(&self) -> Self {
+        let mut candidate = self.clone();
+        candidate.staged = true;
+        candidate.dirty = false;
+        candidate
+    }
+
+    /// Called only off the core lock. A clean failure leaves the adopted map untouched;
+    /// a renamed candidate must still be adopted, with its unconfirmed result reported.
+    pub(crate) fn persist_staged(&mut self) -> Result<Option<RpcError>, RpcError> {
+        self.staged = false;
+        if !self.dirty { return Ok(None); }
+        // The candidate already owns its indexes. Only encode/write it here; rebuilding
+        // all maps again on a blocking-pool thread retained large allocator arenas at scale.
+        let state=self.state.clone();
+        let result = self.persist(&state);
+        if let Ok(uncertain)=&result { self.dirty=false;self.needs_sync=uncertain.is_some(); }
+        result
+    }
+
+    pub(crate) fn require_sync(&mut self) { self.needs_sync = true; }
+
+    fn persist(&mut self,candidate:&Persisted)->Result<Option<RpcError>,RpcError>{
         let mut uncertain = None;
-        if let Some(path) = &self.path {
+        if let Some(path) = self.path.as_ref() {
             #[cfg(test)] {self.writes+=1;}
             let bytes = serde_json::to_vec(&candidate).map_err(|e| RpcError::new("io", e.to_string()))?;
             if let Err(error) = crate::identity_timing::write(||(self.writer)(path, &bytes)) {
@@ -404,10 +494,18 @@ impl IdentityMap {
                 uncertain = Some(RpcError::new("durability_unconfirmed", format!("resource identities adopted after rename; directory sync failed: {error}")));
             }
         }
-        self.by_identity=candidate.ids.iter().map(|(id,r)|(r.identity.clone(),id.clone())).collect();
-        self.by_reference=candidate.ids.iter().map(|(id,r)|((r.identity.provider.clone(),r.identity.reference.clone()),id.clone())).collect();
-        self.by_provider.clear();for (id,record) in &candidate.ids{self.by_provider.entry(record.identity.provider.clone()).or_default().insert(id.clone());}
-        self.state = candidate;
+        Ok(uncertain)
+    }
+
+    fn commit(&mut self, candidate: Persisted) -> Result<Option<RpcError>, RpcError> {
+        let uncertain=if self.staged{None}else{self.persist(&candidate)?};
+        self.by_identity=Arc::new(candidate.ids.iter().map(|(id,r)|(r.identity.clone(),id.clone())).collect());
+        self.by_reference=Arc::new(candidate.ids.iter().map(|(id,r)|((r.identity.provider.clone(),r.identity.reference.clone()),id.clone())).collect());
+        let mut by_provider=std::collections::HashMap::<String,std::collections::BTreeSet<String>>::new();
+        for (id,record) in &candidate.ids{by_provider.entry(record.identity.provider.clone()).or_default().insert(id.clone());}
+        self.by_provider=Arc::new(by_provider);
+        self.state = Arc::new(candidate);
+        self.dirty |= self.staged;
         self.needs_sync = uncertain.is_some();
         Ok(uncertain)
     }
@@ -434,7 +532,7 @@ impl IdentityMap {
         self.state.ids.get(id).is_some_and(|record|&record.identity==identity&&record.observation.as_ref().is_some_and(|binding|binding.context_id==context_id&&binding.terminal_incarnation==terminal_incarnation))
     }
     pub(crate) fn bind_observation(&mut self,id:&str,identity:&Identity,binding:crate::observation::Binding)->Result<(),RpcError>{
-        let mut candidate=self.state.clone();
+        let mut candidate=(*self.state).clone();
         let record=candidate.ids.get_mut(id).filter(|record|&record.identity==identity).ok_or_else(||RpcError::new("forbidden","spawn identity retired before observation binding"))?;
         record.observation=Some(binding);
         if let Some(error)=self.commit(candidate)?{return Err(error)}
@@ -447,7 +545,7 @@ impl IdentityMap {
     /// One candidate, one durable replace, then adoption. No candidate id escapes a failed write.
     pub fn batch(&mut self,identities:&[Identity],remove:impl FnMut(&Identity)->bool)->Result<IdentityBatch,RpcError>{self.batch_inner(identities,remove,false)}
     fn batch_inner(&mut self,identities:&[Identity],mut remove:impl FnMut(&Identity)->bool,reserve_removed:bool)->Result<IdentityBatch,RpcError>{
-        let mut candidate=self.state.clone();let mut exact=self.by_identity.clone();let mut references=self.by_reference.clone();
+        let mut candidate=(*self.state).clone();let mut exact=(*self.by_identity).clone();let mut references=(*self.by_reference).clone();
         let mut result=IdentityBatch{ids:Vec::with_capacity(identities.len()),replaced:Vec::new(),removed:Vec::new(),uncertain:None};
         let mut changed=false;
         for identity in identities {
@@ -489,7 +587,23 @@ impl IdentityMap {
     }
     pub fn reservation_stats(&self)->serde_json::Value {serde_json::json!({"count":self.state.reservations.identities.len(),"bytes":self.state.reservations.bytes,"max_entries":IDENTITY_RESERVATIONS,"max_entry_bytes":RESERVATION_BYTES,"persistent":self.path.is_some(),"durability_confirmed":self.path.is_some()&&!self.needs_sync,"fresh_allocation":self.state.next<u64::MAX,"recovery_notice":if self.state.reservation_recovered {Some("invalid identity reservation cache discarded; resource high-water preserved")}else{None}})}
     #[cfg(test)] pub(crate) fn writes(&self)->usize{self.writes}
-    #[cfg(test)] pub(crate) fn set_writer(&mut self,writer:crate::store::DurableWriter){self.writer=writer;}
+    pub(crate) fn set_writer(&mut self,writer:crate::store::DurableWriter){self.writer=writer;}
+}
+
+#[cfg(test)]
+#[test]
+fn staged_identity_snapshots_share_immutable_maps_and_writes_keep_their_indexes(){
+    let identity=|reference:&str|Identity{provider:"fixture".into(),instance:"instance".into(),reference:reference.into(),incarnation:"birth".into()};
+    let mut original=IdentityMap::open(None).unwrap();original.identify(identity("old")).unwrap();
+    let mut staged=original.staged_copy();let checkpoint=staged.clone();
+    assert!(Arc::ptr_eq(&staged.state,&original.state));
+    assert!(Arc::ptr_eq(&staged.by_identity,&checkpoint.by_identity));
+    assert!(Arc::ptr_eq(&staged.by_reference,&checkpoint.by_reference));
+    assert!(Arc::ptr_eq(&staged.by_provider,&checkpoint.by_provider));
+    staged.identify(identity("new")).unwrap();assert!(original.lookup(&identity("new")).is_none());assert!(checkpoint.lookup(&identity("new")).is_none());
+    let indexes=staged.by_identity.clone();let state=staged.state.clone();staged.persist_staged().unwrap();
+    assert!(Arc::ptr_eq(&staged.by_identity,&indexes),"writer must not rebuild indexes on another allocator arena");
+    assert!(Arc::ptr_eq(&staged.state,&state));
 }
 
 pub fn identity(provider: &str, instance: &str, facts: &ResourceFacts) -> Identity {

@@ -33,6 +33,9 @@ mod event_log_server_tests;
 #[path="operational_read_tests.rs"]
 mod operational_read_tests;
 #[cfg(test)]
+#[path="native_registration_order_tests.rs"]
+mod native_registration_order_tests;
+#[cfg(test)]
 #[path="extension_names_lifecycle_review_tests.rs"]
 mod extension_names_lifecycle_review_tests;
 #[cfg(test)]
@@ -358,7 +361,10 @@ pub async fn serve(core: Shared, mut listener: Listener) -> anyhow::Result<()> {
     // A listener failure also enters the same stop state as an explicit shutdown request.
     shutdown.request();
     // Keep the endpoint bound until cleanup finishes, so a replacement cannot race our unlink.
-    let commits=crate::commit::shutdown(&core,std::time::Duration::from_secs(3)).await;
+    let (commits,())=tokio::join!(
+        crate::commit::shutdown(&core,std::time::Duration::from_secs(3)),
+        crate::identity_commit::shutdown(&core,std::time::Duration::from_secs(3)),
+    );
     if !commits.completed { eprintln!("vqro: workspace shutdown deadline: {} queued commits rejected without effects; {} active outcomes indeterminate; do not replay",commits.rejected,commits.active); }
     // A worker receipt is not yet a transport reply. Mutation handlers retain these permits
     // through reply flushing, including replies issued on provider/extension connections.
@@ -424,8 +430,16 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
             // Provider lifecycle and fact messages stay ordered on their connection. Native
             // replies are read independently by Peer, so a pending host-token wait cannot block it.
             Incoming::Request { id, method, params } if matches!(method.as_str(), "hello" | "provider.register" | "provider.sync") => {
-                let result = dispatch_identified(&core, &conn, &method, params,&id).await;
-                DispatchReply::respond(&conn.peer,id,result);
+                // The dispatcher frame is tens of KiB. Keep that temporary RPC state
+                // off the long-lived connection task (one per provider), while still
+                // awaiting inline so lifecycle order and writer receipts are unchanged.
+                let result = Box::pin(dispatch_identified(&core, &conn, &method, params,&id)).await;
+                if method=="provider.register"{
+                    let result=match result{Ok(DispatchReply::Json(value))=>Ok(value),Err(error)=>Err(error),Ok(DispatchReply::Snapshot(_))=>{conn.peer.close();conn.wire.disconnect(&core);break;}};
+                    // Keep transport flushing outside the core lock and its
+                    // temporary state outside the long-lived connection frame.
+                    Box::pin(conn.wire.reply_registered(&core,id,result)).await;
+                }else{DispatchReply::respond(&conn.peer,id,result);}
             }
             Incoming::Notification { method, params } if method=="logs.emit" => {
                 let caller=conn.caller();let live={let c=core.lock().unwrap();caller.check(&c).is_ok()};
@@ -433,11 +447,11 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
                 conn.diagnostics.emit(&params,&conn.actual_author,&conn.actor(),category,live);
             }
             Incoming::Notification { method, params } if conn.wire.is_provider() || matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") => {
-                let result = crate::identity_timing::sync_scope(crate::commit_timing::Identity::rpc(conn.id,&Value::Null),||if matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") {
+                let result = crate::identity_timing::scope(crate::commit_timing::Identity::rpc(conn.id,&Value::Null),async {if matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") {
                     // Notification validation includes the EOF-safe retirement
                     // path; do not reject an accepted tail before it can drain.
-                    conn.wire.notification(&core, &method, params)
-                } else { conn.wire.validate(&core, &params).map(|_| ()) });
+                    conn.wire.notification(&core, &method, params).await
+                } else { conn.wire.validate(&core, &params).map(|_| ()) }}).await;
                 if result.is_err() { conn.peer.close(); }
             }
             // Stream input is handled in order, inline: keystrokes must not be reordered.
@@ -686,7 +700,7 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
             if let Some(client)=core.lock().unwrap().clients.get_mut(&conn.id){client["actor"]=json!(conn.actor());}
             Ok(reply)
         },
-        "provider.sync" => conn.wire.sync(core, p),
+        "provider.sync" => conn.wire.sync(core, p).await,
         "hello" => {
             let h: Hello = params(p)?;
             for list in [&h.features,&h.profiles].into_iter().flatten() {
@@ -806,29 +820,36 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
         }
         "resource.kill" => {
             let id = p.get("resource").and_then(|r| r.as_str()).ok_or_else(|| RpcError::invalid("needs `resource`"))?;
-            let (mut route, reference) = {
-                let c = core.lock().unwrap();
-                (c.resource_route(id, "terminal.kill")?, c.resource(id)?.facts.backend_ref.clone())
-            };
+            let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
+            let(mut route,deadline)=effect_route(core,&caller,None,Some(id),"terminal.kill",deadline).await?;
+            let reference=route.target.as_ref().unwrap().0.clone();
             // Ending the resource is this effect's purpose (as for resource.forget): a `resource.gone` that overtakes
             // the reply, or lands just after it, must not turn a successful kill into an indeterminate outcome.
             // Provider generation fencing still applies. The provider's gone report is the newer fact, so the kill's
             // own facts don't bring back a resource it already reported gone.
             let life = route.resource.take();
             let (handle, operation, c) = (route.handle.clone(), route.clone(), core.clone());
-            let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
             let (effect, mut result) = effect(core, caller.clone(), context.attribution, route, "resource.kill", json!({"resource":id,"op":"terminal.kill"}), deadline, |value: &crate::adapter::EffectResult| value.outcome, move |context| async move {
                 let mut result = handle.for_effect(context).kill(reference).await.map_err(|e| e.rpc())?;
-                let mut c=crate::identity_timing::lock(&c);
                 if !operation.valid() { return Err(provider::indeterminate("provider changed before kill result was recorded")); }
+                if result.facts.is_some(){crate::core::native_observations_consumed(&c,&operation,Some(result.outcome)).await?;}
                 let gone = life.as_ref().is_some_and(|l| !*l.borrow());
-                if let Some(facts) = result.facts.take().filter(|_| !gone) { c.upsert_resource(&operation.handle.name, facts)?; }
+                if let Some(facts) = result.facts.take().filter(|_| !gone) {
+                    crate::identity_commit::submit_observed(&c,crate::limits::encoded_bytes(&facts),move|c,map,tokens|{
+                        if !operation.valid(){return Err(provider::indeterminate("provider changed before kill result was recorded"));}
+                        // Gone may have overtaken this receipt while it waited behind another
+                        // identity write. Killing deliberately drops the route's resource guard,
+                        // so recheck the independent life witness at actual writer preparation.
+                        if life.as_ref().is_some_and(|life|!*life.borrow()){return Ok(Box::new(|_,_|Ok(json!({}))));}
+                        c.stage_upsert(map,tokens,operation.handle.name.clone(),vec![facts],false)
+                    }).await?;
+                }
                 Ok(result)
             }).await?;
             Ok(json!({"outcome": result.outcome, "effect": effect, "backend": result.data.take()}))
         }
         "resource.forget" => forget(core, &caller, p,context.attribution).await,
-        "resource.forget_cached" => forget_cached(core, &caller, p,context.attribution),
+        "resource.forget_cached" => forget_cached(core, &caller, p,context.attribution).await,
         "resource.attach" => attach(core, conn, params(p)?,context.attribution).await,
         "resource.invoke" => invoke_resource(core, &caller, p,context.attribution).await,
         "command.register" => {
@@ -1085,9 +1106,49 @@ where F: std::future::Future<Output = Result<T, RpcError>> + Send + 'static {
     })
 }
 
+/// Only a known pending registration is waitable. Do not turn disconnected or
+/// absent providers into a retry policy. Selection and generation stay pinned.
+async fn effect_route(core:&Shared,author:&Caller,requested:Option<&str>,resource:Option<&str>,capability:&str,deadline:std::time::Duration)->Result<(Route,std::time::Duration),RpcError>{
+    let expires=std::time::Instant::now()+deadline;
+    let(name,source,generation,mut registration)={
+        let c=core.lock().unwrap();author.check(&c)?;
+        let name=match resource{Some(id)=>c.resource(id)?.adapter.clone(),None=>c.provider_name(requested)?.to_owned()};
+        let p=c.providers.get(&name).ok_or_else(||provider::rejected("unavailable",format!("configured backend {name} is not connected; open recovery choices")))?;
+        if !p.registration_pending{
+            return Ok((match resource{Some(id)=>c.resource_route(id,capability)?,None=>p.route(capability)?},deadline));
+        }
+        (name,p.source,p.info.as_ref().map(|_|p.generation),p.registration_progress.subscribe())
+    };
+    loop{
+        let route={
+            let c=core.lock().unwrap();author.check(&c)?;
+            let p=c.providers.get(&name).filter(|p|p.source==source&&generation.is_none_or(|generation|p.generation==generation))
+                .ok_or_else(||provider::rejected("unavailable","provider changed while registration was pending; not dispatched"))?;
+            if p.owner.as_ref().is_some_and(|owner|!crate::ext::owner_valid(&c,owner)){
+                return Err(provider::rejected("unavailable","provider owner retired during registration; not dispatched"));
+            }
+            if p.registration_pending{None}else{Some(match resource{Some(id)=>c.resource_route(id,capability)?,None=>p.route(capability)?})}
+        };
+        if let Some(route)=route{
+            // The native FIFO may already contain a disconnect accepted during
+            // the write. Consume it before the first dispatch, within this budget.
+            tokio::time::timeout_at(expires.into(),crate::core::native_observations_consumed(core,&route,None)).await
+                .map_err(|_|provider::rejected("timeout","deadline elapsed waiting for provider registration facts; not dispatched"))??;
+            let remaining=expires.checked_duration_since(std::time::Instant::now()).filter(|d|!d.is_zero())
+                .ok_or_else(||provider::rejected("timeout","deadline elapsed waiting for provider registration; not dispatched"))?;
+            return Ok((route,remaining));
+        }
+        match tokio::time::timeout_at(expires.into(),registration.changed()).await{
+            Ok(Ok(()))=>{},
+            Ok(Err(_))=>return Err(provider::rejected("unavailable","provider ended during registration; not dispatched")),
+            Err(_)=>return Err(provider::rejected("timeout","deadline elapsed waiting for provider registration; not dispatched")),
+        }
+    }
+}
+
 async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution) -> RpcResult {
     let deadline = provider::deadline(s.deadline_ms)?;
-    let route = core.lock().unwrap().provider_route(s.provider.as_deref(), "terminal.spawn")?;
+    let(route,deadline)=effect_route(core,author,s.provider.as_deref(),None,"terminal.spawn",deadline).await?;
     let argv = s.argv.unwrap_or_default();
     if s.env.keys().any(|key|key.eq_ignore_ascii_case("VQRO_OBSERVATION_CONTEXT")){return Err(provider::rejected("invalid","VQRO_OBSERVATION_CONTEXT is reserved for explicit observation spawn"));}
     if s.observation&&route.handle.capabilities["terminal.spawn"]["env"]==false {
@@ -1135,15 +1196,14 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
         let facts = operation.handle.for_effect(context).spawn(SpawnRequest { argv, cwd: s.cwd, name: s.name, env, cols: s.cols, rows: s.rows, placement: s.placement, keep: s.keep }).await.map_err(|e| {
             let mut error=e.rpc();if let Some(observation)=&observation{crate::observation::redact_error(&mut error,&observation.token);}error
         })?;
-        let id = {
-            let mut c = crate::identity_timing::lock(&c);
-            if !operation.valid() { return Err(provider::indeterminate("provider changed before spawn result was recorded")); }
-            let id=c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge,&creation)?;
-            if let Some(observation)=&mut observation{observation.bind_locked(&mut c,&id).map_err(|mut error|{
-                if let Some(data)=&mut error.data{data["resource"]=json!(id);data["backend_outcome"]=json!("observed");data["observation"]=json!(c.resources[&id].observation);}error
-            })?;}
-            id
-        };
+        crate::core::native_observations_consumed(&c,&operation,Some("observed")).await?;
+        let binding=observation.as_ref().map(|observation|observation.binding());
+        let recorded=crate::identity_commit::submit_observed(&c,crate::limits::encoded_bytes(&facts),move|c,map,tokens|{
+            if !operation.valid(){return Err(provider::indeterminate("provider changed before spawn result was recorded"));}
+            c.stage_spawn(map,tokens,operation.handle.name.clone(),facts,launcher_principal,s.bridge,creation,binding)
+        }).await;
+        if let Some(observation)=&mut observation{observation.finish_binding(&c);}
+        let id=recorded?.as_str().ok_or_else(||provider::indeterminate("spawn writer returned no identity"))?.to_owned();
         if let Some(reservation) = reservation { reservation.bind(&id)?; }
         Ok(id)
     }).await?;
@@ -1157,27 +1217,34 @@ async fn invoke_resource(core: &Shared, author: &Caller, p: Value, attribution:A
     if op == "resource.forget" { return Err(provider::rejected("invalid", "use resource.forget (it checks the resource finished and retires its id)")); }
     let args = p.get("args").cloned().unwrap_or_else(|| json!({}));
     if !args.is_object() { return Err(RpcError::invalid("args must be an object")); }
-    let route = core.lock().unwrap().resource_route(id, &op)?;
+    let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
+    let(route,deadline)=effect_route(core,author,None,Some(id),&op,deadline).await?;
     if route.handle.capabilities[&op]["effect"] == false {
         return Err(provider::rejected("unsupported", format!("provider declares {op} unavailable through effects")));
     }
     let (reference, incarnation) = route.target.clone().unwrap();
     let (handle, operation, c) = (route.handle.clone(), route.clone(), core.clone());
-    let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
     let (effect, result) = effect(core, author.into(), attribution, route, "resource.invoke", json!({"resource":id,"op":op}), deadline, |value: &crate::adapter::EffectResult| value.outcome, move |context| async move {
         let mut result = handle.for_effect(context).invoke(op, reference, incarnation, args).await.map_err(|e| e.rpc())?;
-        let mut c=crate::identity_timing::lock(&c);
         if !operation.valid() { return Err(provider::indeterminate("provider changed before effect result was recorded")); }
-        if let Some(facts) = result.facts.take() { c.upsert_resource(&operation.handle.name, facts)?; }
+        if let Some(facts) = result.facts.take() {
+            crate::core::native_observations_consumed(&c,&operation,Some(result.outcome)).await?;
+            crate::identity_commit::submit_observed(&c,crate::limits::encoded_bytes(&facts),move|c,map,tokens|{
+                if !operation.valid(){return Err(provider::indeterminate("provider changed before effect result was recorded"));}
+                c.stage_upsert(map,tokens,operation.handle.name.clone(),vec![facts],false)
+            }).await?;
+        }
         Ok(result)
     }).await?;
     Ok(json!({"outcome": result.outcome, "effect": effect, "data": result.data}))
 }
 
 /// Ask the owning backend to release a finished resource, then retire its id (never reused).
-fn forget_cached(core:&Shared,author:&Caller,p:Value,attribution:Attribution)->RpcResult {
-    let id=p["resource"].as_str().ok_or_else(||RpcError::invalid("needs `resource`"))?;
-    let mut c=crate::identity_timing::lock(core);author.check(&c)?;let effect=c.effect_id();let result=c.forget_cached_resource(id);
+async fn forget_cached(core:&Shared,author:&Caller,p:Value,attribution:Attribution)->RpcResult {
+    let id=p["resource"].as_str().ok_or_else(||RpcError::invalid("needs `resource`"))?.to_owned();
+    let caller=author.clone();let resource=id.clone();
+    let result=crate::identity_commit::submit(core,256,move|c,map,tokens|{caller.check(c)?;c.stage_forget_cached(map,tokens,resource)}).await;
+    let mut c=crate::identity_timing::lock(core);let effect=c.effect_id();
     let outcome=if result.is_ok(){"observed"}else{result.as_ref().err().and_then(|e|e.data.as_ref()).and_then(|d|d["outcome"].as_str()).unwrap_or("indeterminate")};
     let mut audit=json!({"effect":effect,"provider":null,"generation":null,"method":"resource.forget_cached","resource":id,"op":"resource.forget_cached","author":author,"actor":attribution.actor,"principal":attribution.principal,"initiator":attribution.initiator,"label":attribution.label,"scope":"cached_facts","outcome":outcome,"error":result.as_ref().err()});
     attribution.causality.annotate(&mut audit);
@@ -1192,13 +1259,11 @@ fn forget_cached(core:&Shared,author:&Caller,p:Value,attribution:Attribution)->R
 async fn forget(core: &Shared, author: &Caller, p: Value, attribution:Attribution) -> RpcResult {
     let id = p["resource"].as_str().ok_or_else(|| RpcError::invalid("needs `resource`"))?;
     let deadline = provider::deadline(p.get("deadline_ms").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid("deadline_ms must be an unsigned integer"))).transpose()?)?;
-    let mut route = {
-        let c = core.lock().unwrap();
-        if c.resource(id)?.facts.state != "finished" {
-            return Err(provider::rejected("invalid", format!("resource {id} is live; end it with resource.kill first")));
-        }
-        c.resource_route(id, "resource.forget")?
-    };
+    {
+        let c=core.lock().unwrap();
+        if c.resource(id)?.facts.state!="finished"{return Err(provider::rejected("invalid",format!("resource {id} is live; end it with resource.kill first")));}
+    }
+    let(mut route,deadline)=effect_route(core,author,None,Some(id),"resource.forget",deadline).await?;
     // Retirement is this effect's purpose: a `resource.gone` that overtakes the reply must not
     // turn success into an indeterminate outcome. Provider generation fencing still applies.
     route.resource = None;
@@ -1206,10 +1271,13 @@ async fn forget(core: &Shared, author: &Caller, p: Value, attribution:Attributio
     let (handle, operation, c) = (route.handle.clone(), route.clone(), core.clone());
     let (effect, result) = effect(core, author.into(), attribution, route, "resource.forget", json!({"resource":id,"op":"resource.forget"}), deadline, |value: &crate::adapter::EffectResult| value.outcome, move |context| async move {
         let result = handle.for_effect(context).invoke("resource.forget".into(), reference.clone(), incarnation.clone(), json!({})).await.map_err(|e| e.rpc())?;
-        let mut c=crate::identity_timing::lock(&c);
         if !operation.valid() { return Err(provider::indeterminate("provider changed before forget result was recorded")); }
         if result.outcome == "observed" {
-            c.on_adapter_event(&operation.handle.name, crate::adapter::AdapterEvent::Removed { reference, incarnation, reason:json!({"reason":"forgotten"}) });
+            crate::core::native_observations_consumed(&c,&operation,Some(result.outcome)).await?;
+            crate::identity_commit::submit_observed(&c,256,move|c,map,tokens|{
+                if !operation.valid(){return Err(provider::indeterminate("provider changed before forget result was recorded"));}
+                c.stage_adapter_event(map,tokens,operation.handle.name.clone(),crate::adapter::AdapterEvent::Removed{reference,incarnation,reason:json!({"reason":"forgotten"})})
+            }).await?;
         }
         Ok(result)
     }).await?;
@@ -1300,13 +1368,11 @@ async fn attach(core: &Shared, conn: &Arc<Conn>, a: Attach, attribution:Attribut
         if !ok { return Err(provider::rejected("invalid", "items must be {after?: {epoch, seq}}")); }
     }
     let capability = if a.items.is_some() { "items.stream" } else { "terminal.output" };
-    let (route, reference) = {
-        let c = core.lock().unwrap();
-        (c.resource_route(&a.resource, capability)?, c.resource(&a.resource)?.facts.backend_ref.clone())
-    };
+    let(route,deadline)=effect_route(core,&conn.caller(),None,Some(&a.resource),capability,provider::deadline(a.deadline_ms)?).await?;
+    let reference=route.target.as_ref().unwrap().0.clone();
     let handle = route.handle.clone();
     let items = a.items.clone();
-    let (effect, mut stream) = effect(core, conn.caller(), attribution, route.clone(), "resource.attach", json!({"resource":a.resource,"op":capability}), provider::deadline(a.deadline_ms)?, |_| "accepted", move |context| async move {
+    let (effect, mut stream) = effect(core, conn.caller(), attribution, route.clone(), "resource.attach", json!({"resource":a.resource,"op":capability}), deadline, |_| "accepted", move |context| async move {
         match items {
             Some(items) => handle.for_effect(context).attach_items(reference, items).await.map_err(|e| e.rpc()),
             None => handle.for_effect(context).attach(reference, cols, rows, a.history.unwrap_or(0)).await.map_err(|e| e.rpc()),

@@ -2,6 +2,10 @@
 //! Run with explicit VQRO_STATE_DIR/VQRO_SOCKET and an empty private extensions directory.
 //! Counts requested live Rust allocation bytes (not allocator overhead or native allocations).
 //! On Linux/glibc, also reports mallinfo2; creating STATE_DIR/probe-trim requests malloc_trim.
+//! For the private provider_scale diagnostic, set VQRO_PROVIDER_SCALE_EXE to this probe,
+//! VQRO_PROVIDER_SCALE_PROFILE=1 and VQRO_PROVIDER_SCALE_TELEMETRY to a private output file.
+//! Its --provider-fixture mode requires an empty explicit extension directory; normal scale
+//! assertions remain unchanged, while profiling alone adds a quiescent sampling interval.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -74,7 +78,16 @@ async fn main() -> anyhow::Result<()> {
         calibrate(state, socket)?;
         return Ok(());
     }
-    let core = vqro::server::start(socket, state.clone(), true, vqro::server::Backend::Fake, None)?;
+    // Opt-in provider-scale mode uses the SAME private core mechanism, with no
+    // built-in backend and an explicitly empty extension directory. The controlled
+    // test clients supply observations; no real backend or live endpoint is used.
+    let provider_fixture=std::env::args().any(|arg|arg=="--provider-fixture");
+    if provider_fixture {
+        let extensions=std::path::PathBuf::from(std::env::var("VQRO_EXTENSIONS_DIR")?);
+        anyhow::ensure!(std::fs::read_dir(extensions)?.next().is_none(),"provider probe requires an empty private extensions directory");
+    }
+    let backend=if provider_fixture{vqro::server::Backend::Extensions}else{vqro::server::Backend::Fake};
+    let core = vqro::server::start(socket, state.clone(), !provider_fixture, backend, None)?;
     let lifetime = core.lock().unwrap().shutdown.clone();
     let start = Instant::now();
     loop {
@@ -82,14 +95,14 @@ async fn main() -> anyhow::Result<()> {
             _ = lifetime.stopped() => break,
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
-        let (live_encoded, views, broadcast_records, subscribers, seq) = {
+        let (live_encoded, views, broadcast_records, subscribers, seq,resources,providers) = {
             let c = core.lock().unwrap();
-            (c.live_bytes, c.live.len(), c.events.len(), c.events.receiver_count(), c.seq)
+            (c.live_bytes, c.live.len(), c.events.len(), c.events.receiver_count(), c.seq,c.resources.len(),c.providers.len())
         };
         #[cfg_attr(not(target_os="linux"), allow(unused_mut))]
         let mut row = json!({"seconds":start.elapsed().as_secs_f64(), "requested_live":LIVE.load(Relaxed),
             "requested_peak":PEAK.load(Relaxed), "blocks":BLOCKS.load(Relaxed), "live_encoded":live_encoded,
-            "views":views,"broadcast_records":broadcast_records,"subscribers":subscribers,"seq":seq});
+            "views":views,"broadcast_records":broadcast_records,"subscribers":subscribers,"seq":seq,"resources":resources,"providers":providers});
         #[cfg(target_os="linux")]
         if let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps_rollup") {
             for line in smaps.lines().skip(1) {

@@ -2,7 +2,7 @@
 use std::{cell::Cell, ops::{Deref,DerefMut}, sync::{MutexGuard,atomic::{AtomicU64,Ordering}}, time::{Duration,Instant}};
 use crate::{commit_timing::{Context,Identity,IoTimes,Sink},core::{Core,Shared}};
 
-#[derive(Clone,Copy,Default)]
+#[derive(Clone,Copy,Default,Debug)]
 pub(crate) struct Times {
     pub persist:Duration,
     pub io:IoTimes,
@@ -10,17 +10,26 @@ pub(crate) struct Times {
     pub lock_wait:Duration,
     pub writes:u32,
 }
+impl Times {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.persist += other.persist; self.io.temp_sync += other.io.temp_sync;
+        self.io.rename += other.io.rename; self.io.dir_sync += other.io.dir_sync;
+        self.lock_hold += other.lock_hold; self.lock_wait += other.lock_wait;
+        self.writes = self.writes.saturating_add(other.writes);
+    }
+}
 tokio::task_local! {static CURRENT:Cell<Times>;}
+pub(crate) fn capture<T>(work: impl FnOnce() -> T) -> (T, Times) {
+    CURRENT.sync_scope(Cell::new(Times::default()), || { let result = work(); (result, CURRENT.with(Cell::get)) })
+}
+pub(crate) fn record(times: Times) {
+    let _ = CURRENT.try_with(|current| { let mut total = current.get(); total.add(times); current.set(total); });
+}
 
 /// The existing detached sink is initialized before any observed core lock.
 pub(crate) async fn scope<T>(identity:Identity,work:impl std::future::Future<Output=T>)->T {
     let context=Context::submit(identity);let sink=Sink::global();let started=Instant::now();
     let(result,times)=CURRENT.scope(Cell::new(Times::default()),async {let result=work.await;(result,CURRENT.with(Cell::get))}).await;
-    report(&sink,context,started.elapsed(),times);result
-}
-pub(crate) fn sync_scope<T>(identity:Identity,work:impl FnOnce()->T)->T {
-    let context=Context::submit(identity);let sink=Sink::global();let started=Instant::now();
-    let(result,times)=CURRENT.sync_scope(Cell::new(Times::default()),||{let result=work();(result,CURRENT.with(Cell::get))});
     report(&sink,context,started.elapsed(),times);result
 }
 fn report(sink:&Sink,context:Context,total:Duration,times:Times) {

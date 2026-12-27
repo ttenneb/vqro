@@ -1,9 +1,23 @@
 //! Public provider reads must never consume the construction slots reserved for ordinary recovery.
 use super::*;
 
-fn connection(id:u64,peer:Peer,wire:crate::provider_wire::Connection)->Arc<Conn> {
+pub(super) fn connection(id:u64,peer:Peer,wire:crate::provider_wire::Connection)->Arc<Conn> {
  Arc::new(Conn {id,peer,author:Mutex::new(format!("client:{id}")),actual_author:format!("client:test:{id}"),principal:Mutex::new(None),extension:Mutex::new(None),supervised:Mutex::new(None),host_context:Mutex::new(None),name_projection:AtomicU8::new(0),observation_mode:AtomicU8::new(0),observation:Mutex::new(None),streams:Mutex::new(HashMap::new()),next_stream:AtomicU64::new(1),subscribed:Mutex::new(false),requests:Arc::new(tokio::sync::Semaphore::new(crate::rpc::MAX_PENDING_CALLS)),control_requests:Arc::new(tokio::sync::Semaphore::new(crate::commit::CONTROL_REQUESTS)),mutations:Arc::new(tokio::sync::Semaphore::new(MUTATION_SLOTS)),wire,diagnostics:crate::event_log::Ingress::new(crate::event_log::Recorder::open(None,"0123456789abcdef0123456789abcdef",false))})
 }
+#[tokio::test]
+async fn idle_connection_task_does_not_retain_the_large_ordered_dispatch_frame(){
+ let core=Arc::new(Mutex::new(Core::new(crate::store::Store::in_memory(),None,"unused".into(),false).unwrap()));
+ let(socket,_remote)=tokio::io::duplex(4096);let(reader,writer)=tokio::io::split(socket);let(peer,incoming)=Peer::spawn(reader,writer);
+ let conn=connection(18,peer.clone(),crate::provider_wire::Connection::new(18,peer.clone()));
+ let work=super::connection(core,conn,incoming);let bytes=std::mem::size_of_val(&work);
+ eprintln!("long-lived connection task frame bytes={bytes}");
+ // d66 was 50,448 bytes on 64-bit Linux. Inline durable-await dispatch grew
+ // to 89,912 bytes per idle connection: about 23.7 MB at 600 providers.
+ // This is a local frame guard, not a relaxed RSS or protocol limit.
+ assert!(bytes<64*1024,"ordered dispatch must be boxed, not retained by every idle connection: {bytes} bytes");
+ drop(work);peer.close();
+}
+
 #[tokio::test]
 async fn provider_operational_list_and_snapshot_preserve_ordinary_recovery_pool() {
  let root=tempfile::tempdir().unwrap();let store=crate::store::Store::open_locked(root.path().join("workspace.json")).unwrap();

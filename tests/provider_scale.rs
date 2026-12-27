@@ -8,7 +8,12 @@ impl Drop for Private{fn drop(&mut self){let _=self.child.kill();let _=self.chil
 impl Private{
  async fn start()->Self{
   let root=tempfile::Builder::new().prefix("prgs").tempdir_in("/tmp").unwrap();let socket=root.path().join("s");let ext=root.path().join("ext");std::fs::create_dir(&ext).unwrap();
-  let child=Command::new(env!("CARGO_BIN_EXE_vqro")).arg("serve").env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_STATE_DIR",root.path().join("st")).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",ext).env("VQRO_HERDR","[\"/bin/false\"]").env("XDG_RUNTIME_DIR",root.path()).env("HC_SOCKET",root.path().join("never-live-hc")).env("HC_SESSION","registry-test").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+  // Optional allocator probe is a PRIVATE diagnostic, not a different gate budget.
+  // A counted probe supplies --provider-fixture; an ordinary override still uses serve.
+  let profile=std::env::var_os("VQRO_PROVIDER_SCALE_PROFILE").is_some();
+  let executable=std::env::var_os("VQRO_PROVIDER_SCALE_EXE").unwrap_or_else(||env!("CARGO_BIN_EXE_vqro").into());
+  let output=match std::env::var_os("VQRO_PROVIDER_SCALE_TELEMETRY"){Some(path)=>Stdio::from(std::fs::File::create(path).unwrap()),None=>Stdio::null()};
+  let child=Command::new(executable).arg(if profile{"--provider-fixture"}else{"serve"}).env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_STATE_DIR",root.path().join("st")).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",ext).env("VQRO_HERDR","[\"/bin/false\"]").env("XDG_RUNTIME_DIR",root.path()).env("HC_SOCKET",root.path().join("never-live-hc")).env("HC_SESSION","registry-test").stdout(output).stderr(Stdio::null()).spawn().unwrap();
   let p=Self{child,root,socket};let end=Instant::now()+Duration::from_secs(5);while !p.socket.exists(){assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(5)).await;}p
  }
  fn rss(&self)->u64{std::fs::read_to_string(format!("/proc/{}/status",self.child.id())).unwrap().lines().find_map(|l|l.strip_prefix("VmRSS:").map(|v|v.split_whitespace().next().unwrap().parse::<u64>().unwrap()*1024)).unwrap()}
@@ -29,9 +34,16 @@ async fn six_hundred_runtime_providers_and_two_thousand_completed_lifetimes(){
  let p=Private::start().await;let(viewer,_rx,_)=client::connect(&p.socket,"registry-viewer").await.unwrap();let(host,mut requests,_)=client::connect(&p.socket,"fake-host").await.unwrap();
  let reg=host.call("provider.register",json!({"name":"hosts","role":"backend","instance":"host-instance","provider_version":"1","software":{"name":"fixture","version":"1"},"capabilities":{"terminal.spawn":{"env":true}}})).await.unwrap();let generation=reg["generation"].clone();
  host.call("provider.sync",json!({"generation":generation,"resources":[],"final":true})).await.unwrap();
+ let profiling=std::env::var_os("VQRO_PROVIDER_SCALE_PROFILE").is_some();
+ if profiling{tokio::time::sleep(Duration::from_secs(3)).await;}
  let baseline=p.rss();let mut providers=Vec::new();let mut times=Vec::new();let setup=Instant::now();
  for i in 0..600{let token=host_spawn(&viewer,&host,&mut requests,i).await;let start=Instant::now();let(provider,inbox)=runtime(&p.socket,i,token).await;times.push(start.elapsed().as_secs_f64()*1000.0);provider.full_sync(vec![facts("agent","agent")]).await.unwrap();providers.push((provider,inbox));}
+ // The opt-in probe samples every 2s; pause only profiling mode at exactly 600
+ // providers so it can separate requested-live bytes from allocator-retained free
+ // space. Normal provider_scale timing, workload and all assertions are unchanged.
+ if profiling{tokio::time::sleep(Duration::from_secs(3)).await;}
  let setup_ms=setup.elapsed().as_secs_f64()*1000.0;let active_rss=p.rss();let start=Instant::now();let snapshot=viewer.call("workspace.snapshot",Value::Null).await.unwrap();let snapshot_ms=start.elapsed().as_secs_f64()*1000.0;let snapshot_bytes=serde_json::to_vec(&snapshot).unwrap().len();
+ if profiling{eprintln!("PROFILE_RSS baseline={} active={} growth={}",baseline,active_rss,active_rss.saturating_sub(baseline));}
  assert_eq!(snapshot["providers"].as_object().unwrap().len(),601);assert_eq!(snapshot["resources"].as_array().unwrap().len(),1200);assert!(snapshot_bytes<8*1024*1024);assert!(snapshot_ms<500.0,"snapshot took {snapshot_ms}ms");assert!(active_rss<baseline+128*1024*1024,"600-provider RSS too large: {baseline} -> {active_rss}");
  let cleanup=Instant::now();for(provider,_)in &providers{provider.full_sync(Vec::new()).await.unwrap();provider.close();}drop(providers);let retire_agents_ms=cleanup.elapsed().as_secs_f64()*1000.0;
  let retire_hosts=Instant::now();host.call("provider.sync",json!({"generation":generation,"resources":[],"final":true})).await.unwrap();

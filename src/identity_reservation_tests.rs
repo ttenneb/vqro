@@ -15,7 +15,7 @@ fn oldest_hint_evicts_at_the_count_bound_and_order_survives_restart() {
  let mut map=IdentityMap::open(None).unwrap();let mut ids=Vec::new();
  for n in 0..IDENTITY_RESERVATIONS+4 {let i=identity(n);ids.push(map.identify(i.clone()).unwrap().id);map.forget_cached(&i).unwrap();}
  assert_eq!(map.state.reservations.identities.len(),IDENTITY_RESERVATIONS);assert_eq!(map.state.reservations.oldest.len(),IDENTITY_RESERVATIONS);assert!(map.state.reservations.bytes<=IDENTITY_RESERVATIONS*RESERVATION_BYTES);
- let root=tempfile::tempdir().unwrap();let path=root.path().join("resources.json");map.path=Some(path.clone());map.commit(map.state.clone()).unwrap();drop(map);
+ let root=tempfile::tempdir().unwrap();let path=root.path().join("resources.json");map.path=Some(path.clone());map.commit((*map.state).clone()).unwrap();drop(map);
  let mut map=IdentityMap::open(Some(path)).unwrap();assert_eq!(map.state.reservations.oldest.values().next().unwrap().as_ref(),&identity(4));
  assert_ne!(map.identify(identity(0)).unwrap().id,ids[0]);assert_eq!(map.identify(identity(IDENTITY_RESERVATIONS+3)).unwrap().id,*ids.last().unwrap());
 }
