@@ -179,7 +179,7 @@ class RequestedFinishFences(unittest.TestCase):
         self.assertFalse(self.engine._rpc_admitted(record))
         self.assertFalse(self.case.effects())
 
-    def test_all_twelve_previous_permit_revocations_use_shared_close(self):
+    def test_all_permit_revocations_use_shared_close(self):
         path = Path(__file__).resolve().parents[1]/'extensions/coordination_engine.py'
         tree = ast.parse(path.read_text())
         mutations,close_sites = [],[]
@@ -192,11 +192,11 @@ class RequestedFinishFences(unittest.TestCase):
                     mutations.append(method.name)
                 if text=='self._close_admission': close_sites.append(method.name)
         self.assertEqual(set(mutations),{'_close_admission'})
-        self.assertEqual(len(close_sites),12)
-        for name in ('fence','_remember_refusal','scope','claim_one','_finish_attempt','_external','control','handover','lifecycle_sweep'):
+        self.assertEqual(len(close_sites),13)
+        for name in ('fence','_remember_refusal','scope','claim_one','_finish_attempt','_external','control','handover','lifecycle_sweep','observe_resource_end'):
             self.assertIn(name,close_sites)
-        # Execute the exact call expressions at all twelve old revocation
-        # sites with an affected parent; static route coverage is not a claim
+        # Execute the exact call expressions at all current revocation sites,
+        # including positive end observation; static route coverage is not a claim
         # that every injected I/O failure handler was run end-to-end.
         calls = [node for node in ast.walk(tree) if isinstance(node,ast.Call) and ast.unparse(node.func)=='self._close_admission']
         for index,node in enumerate(calls):
