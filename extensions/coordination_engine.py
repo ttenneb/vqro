@@ -591,8 +591,7 @@ class Coordinator:
         resource = policy.resources.get(agent, {})
         native = (resource.get("data") or {}).get("agent") or {}
         lifecycle = native.get("lifecycle", "unknown")
-        identity = {key: resource.get(key) for key in ("provider", "instance", "incarnation")}
-        identity["ref"] = resource.get("backend_ref", resource.get("ref"))
+        identity = self._resource_identity(resource)
         row = {"agent": agent, "identity": identity,
                "handles": sorted(handle for handle, bound in policy.names.items() if bound["agent"] == agent),
                "last_seen_ms": self.clock() if resource and resource.get("available") is not False else None,
@@ -2109,7 +2108,10 @@ class Coordinator:
             resource, native = self._facts(source["agent"])
             stone = self._agent_get(work, source["agent"], {})
             replaced = resource is not None and resource.get("incarnation", "") != source["incarnation"]
-            if not replaced and native.get("lifecycle") != "ended" and stone.get("lifecycle") not in ("retired", "ended"):
+            retained_end = (stone.get('lifecycle') in ('retired', 'ended')
+                            and isinstance(source['incarnation'], str) and bool(source['incarnation'])
+                            and (stone.get('identity') or {}).get('incarnation') == source['incarnation'])
+            if not replaced and native.get("lifecycle") != "ended" and not retained_end:
                 raise CoordinationError("conflict", "predecessor must be ended, retired or demonstrably replaced")
             successor, _ = self._facts(destination["agent"])
             if not successor or successor.get("incarnation", "") != destination["incarnation"]:
@@ -2181,6 +2183,54 @@ class Coordinator:
             work.commit(control=True)
         return result
 
+    @staticmethod
+    def _resource_identity(resource):
+        identity = {key: resource.get(key) for key in ('provider', 'instance', 'incarnation')}
+        identity['ref'] = resource.get('backend_ref', resource.get('ref'))
+        return identity
+
+    @staticmethod
+    def end_observation(resource):
+        """Keep only bounded, positive native end evidence, never removal/absence."""
+        if not isinstance(resource, dict) or resource.get('kind') != 'agent':
+            return None
+        data = resource.get('data')
+        native = data.get('agent') if isinstance(data, dict) else None
+        if not isinstance(native, dict) or type(native.get('v')) is not int or native['v'] != 0 or native.get('lifecycle') != 'ended':
+            return None
+        if not all(isinstance(resource.get(key), str) and resource[key] for key in ('id', 'incarnation')):
+            return None
+        fact = {key: copy.deepcopy(resource.get(key)) for key in ('id', 'kind', 'provider', 'instance', 'incarnation')}
+        fact['backend_ref'] = copy.deepcopy(resource.get('backend_ref', resource.get('ref')))
+        fact['data'] = {'agent': {'v': 0, 'lifecycle': 'ended'}}
+        return fact if encoded(fact) <= IDENTITY_SUMMARY_BYTES else None
+
+    def observe_resource_end(self, resource):
+        """Persist an exact retained predecessor at the event cut, before it goes away."""
+        fact = self.end_observation(resource)
+        if fact is None:
+            return False
+        agent = fact['id']
+        identity = self._resource_identity(fact)
+        with self.lock:
+            if not self.current:
+                return False
+            work = Working(self)
+            stone = self._agent_get(work, agent)
+            if not stone or stone.get('identity') != identity:
+                return False
+            current = self.resources().get(agent)
+            if current is not None:
+                if current.get('kind') != 'agent' or self._resource_identity(current) != identity:
+                    return False  # A delayed old event cannot end the current replacement.
+            self._close_admission([agent])
+            if stone.get('lifecycle') == 'ended' and stone.get('last_evidence') == 'native_ended':
+                return True
+            stone.update(lifecycle='ended', last_evidence='native_ended')
+            self._agent_put(work, agent, stone)
+            work.commit(control=True)
+            return True
+
     def lifecycle_sweep(self, *, forget=None, grace_ms=60000):
         """Observe native evidence; silence creates unavailable, never ended."""
         if hasattr(self, 'launch_notices'):
@@ -2198,7 +2248,11 @@ class Coordinator:
                     handles.setdefault(row["value"].get("agent"), []).append(key[len("doc/agents/names/"):])
             for agent, old in list(self.tombstones().items()):
                 resource = resources.get(agent)
+                if resource and self._resource_identity(resource) != old.get('identity'):
+                    resource = None  # Another incarnation's facts cannot describe this tombstone.
                 native = ((resource or {}).get("data") or {}).get("agent") or {}
+                if native.get('lifecycle') == 'ended' and self.end_observation(resource) is None:
+                    resource, native = None, {}  # Unknown end schema is not positive evidence.
                 stone = copy.deepcopy(old)
                 if native.get("lifecycle") == "ended" or stone.get("lifecycle") == "ended":
                     stone.update(lifecycle="ended", last_evidence="native_ended")

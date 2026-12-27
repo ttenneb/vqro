@@ -105,6 +105,8 @@ class CoordinationService:
         self._notice_boot_lock = threading.RLock()
         self._notice_boot_removed = {}
         self._notice_boot_overflow = False
+        self._end_boot_events = {}
+        self._end_boot_error = None
         self._bootstrap_started = False
         self._bootstrap_thread = None
         self._public_registered = False
@@ -203,6 +205,12 @@ class CoordinationService:
             engine.launch_notices.inventory = self.notice_inventory
             engine.notice_fence_capacity = self.identity_cache()['capacity']
             with self._notice_boot_lock:
+                if self._end_boot_error:
+                    raise CoordinationError('overloaded', self._end_boot_error)
+                for fact in self._end_boot_events.values():
+                    if not engine.observe_resource_end(fact):
+                        self.ext.log('Native end evidence not retained: no matching exact identity', fact['id'])
+                self._end_boot_events.clear()
                 if self._notice_boot_overflow:
                     engine.launch_notices.cleanup_degraded = (
                         'notice clean-up incomplete after restart: too many removals before load; '
@@ -352,7 +360,38 @@ class CoordinationService:
         self.dispatch_dirty = True
         self.event.set()
 
+    def _capture_native_end(self, resource):
+        data = resource.get('data')
+        native = data.get('agent') if isinstance(data, dict) else None
+        if not isinstance(native, dict) or native.get('lifecycle') != 'ended':
+            return
+        fact = Coordinator.end_observation(resource)
+        with self._notice_boot_lock:
+            if fact is None:
+                message = 'Native end evidence unavailable: invalid or oversized exact identity; handover stays held'
+                self.ext.log(message, resource.get('id'))
+                if self.engine is None:
+                    self._end_boot_error = message
+                return
+            if self.engine is not None:
+                try:
+                    if not self.engine.observe_resource_end(fact):
+                        self.ext.log('Native end evidence not retained: no matching exact identity', fact['id'])
+                except Exception as error:
+                    self.ext.log('Native end evidence write unconfirmed; no handover success inferred', fact['id'], str(error))
+                    raise
+                return
+            key = (fact['id'], fact['incarnation'])
+            previous = self._end_boot_events.get(key)
+            if (previous is not None and previous != fact) or (previous is None and len(self._end_boot_events) >= 512):
+                self._end_boot_error = 'Native end evidence unavailable before load: conflicting identity or capture bound; handover stays held'
+                self.ext.log(self._end_boot_error)
+                return
+            self._end_boot_events[key] = fact
+
     def on_event(self, event_type, data):
+        if event_type == 'resource' and isinstance(data, dict):
+            self._capture_native_end(data)
         gate_returned = (event_type == 'command' and isinstance(data, dict)
                          and data.get('name') == 'agents.restart.admission' and data.get('available') is True)
         agents_reconnected = (event_type == 'extension' and isinstance(data, dict)

@@ -15,6 +15,7 @@
       "tests/test_coordination_store.py",
       "tests/test_coordination_receipts.py",
       "tests/test_coordination_engine.py",
+      "tests/test_coordination_end_events.py",
       "tests/test_coordination_service.py",
       "tests/test_coordination_launch_notices.py",
       "tests/test_coordination_requests.py"
