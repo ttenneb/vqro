@@ -877,10 +877,14 @@ remain usable. Reads are bounded independently of entries: at most 24 MiB + 4 Ki
 with the existing per-record/history/depth limits. Unsafe preimages retain their explicit disabled-undo boundary.
 A recovered/unsafe log is preserved byte-for-byte; the next save uses a distinct generation. When coalesced
 view-state changes evict an unsaved prefix, only the known retained suffix moves to a new generation, never a
-fabricated gap. Physical compaction is periodic (twice the retained byte or count horizon), after workspace
-publication, not a complete-history rewrite at every eviction. Either complete compaction image reaches the
-committed watermark. A maintenance failure is reported separately and never retroactively rejects/replays a
-committed workspace change. Appending history can add a file sync: split storage reduces encoded bytes, not
+fabricated gap. Normally physical compaction is periodic (twice the retained byte or count horizon), after
+workspace publication, not a complete-history rewrite at every eviction. Failed post-commit maintenance cannot
+retroactively reject/replay that committed change. Before an append would exceed either hard recovery bound,
+the writer first atomically compacts only its existing committed retained prefix, never the provisional candidate
+or tail. A failed capacity compaction cleanly rejects this save with the old workspace watermark, even after a
+sidecar rename; a later explicit save can retry when storage recovers. Candidate retention must not prematurely
+evict committed undo if main publication fails. Every append is size/count checked BEFORE physical writing;
+either complete compaction image reaches the same old committed watermark. Appending history can add a file sync: split storage reduces encoded bytes, not
 necessarily isolated-transaction sync count or latency; durable grouping shares that cost.
 
 A descriptor-absent file uses only its embedded legacy history, never a discovered orphan. Reading alone does

@@ -1,5 +1,20 @@
 # Build plan
 
+## Workspace save path, protected F2 P2: hard-capacity compaction (2026-12-28, light fix-forward)
+
+Original b061803e completed full Rust 2,425 passing/52 existing ignores, zero warnings, actual older-binary
+rollback and exact quick 9/9 with no skips. Fresh protected review found one P2: failed maintenance could wedge
+all later explicit saves at hard log capacity and leave an over-limit provisional suffix that loses undo on restart.
+The sealed original offer is blocked. The fix-forward checks capacity before writing and atomically compacts
+only the old committed retained prefix before an otherwise over-limit append. It reads the existing owned prefix,
+not candidate retention (which can already evict an old undo). Capacity failures keep the old watermark and reject
+cleanly, including after a sidecar rename; a later explicit action retries after storage recovers. Existing post-commit
+maintenance stays best-effort; raw/orphan rules, history/admission bounds and exact transaction outcomes stay.
+
+Three deterministic private controls cover record/byte failure sequences through hard capacity, no oversized
+append, restart undo, explicit same-process recovery, failed main publication retaining all old undo, and an
+uncertain compaction rename. New-tip targeted/full/real-old/exact-quick and protected re-check remain pending.
+
 ## Workspace save path, F2(c): one physical owner (2026-12-28, light candidate)
 
 The existing persistence lane now owns workspace/operational physical writes through one worker: one waiting

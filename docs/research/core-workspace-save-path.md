@@ -119,5 +119,27 @@ pending A/B plus durable D, clean versus unconfirmed coverage, operational owner
 coverage, and fixed-size timing transport. A public held-writer/invalid-CAS control exercises pure validation
 without storage admission. All new readiness uses channels/condition variables or the fixture's existing bounded
 public state rendezvous, never sleeps. Existing deferred responsiveness, shutdown, poison and late-fence controls
-remain unchanged. Light all-targets checking passes; c runtime qualification and the final exact quick/protected
-review remain pending. No offer before that evidence.
+remain unchanged. Original tip b061803e passed final targeted/focused controls, full Rust 2,425 passing/52 existing
+ignores with zero warnings, real older-binary rollback and exact quick 9/9 with no skips. Protected review then
+returned one P2; the original sealed offer is blocked, not installation clearance.
+
+## Protected P2: capacity recovery after failed maintenance (light fix-forward candidate)
+
+Post-commit maintenance can fail through the hard log limit. Previously prepare physically appended and then
+refused an over-limit provisional suffix, while the only compaction path required a successful new main commit.
+That wedged future explicit saves and could exceed the bounded recovery read, losing otherwise valid undo on
+restart. Prepare now checks projected count/bytes before any append. At hard capacity it first reuses atomic
+publication to compact its exact known committed disk prefix; post-commit maintenance remains best-effort.
+
+It must read that bounded prefix, not filter the candidate history: adding a provisional transaction can already
+have evicted an old committed undo from the candidate's 500/8MiB horizon. A failed main publication must still
+recover ALL old retained undo. Prefix reading ignores only the writer's known provisional tail, rejects unsafe or
+changed committed data without rewriting its evidence, and never scans/adopts an orphan. Capacity-compaction
+rename errors update physical offsets but remain clean workspace failures; the old watermark never advances.
+No cache, automatic retry loop, retention expansion, API or operational/identity-writer change was added.
+
+Three deterministic private controls cover actual maintenance failure from the record and byte soft thresholds
+through hard capacity, clean capacity refusals without append, explicit recovery without restart, failed main
+publication after prefix compaction without losing the oldest retained undo, bounded files/restart undo, and
+post-rename capacity failure followed by a fresh save. Runtime qualification at the new fix pin remains pending;
+all prior fault, raw/orphan-preservation and exact transaction-outcome controls remain unchanged.

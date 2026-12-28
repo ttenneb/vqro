@@ -85,12 +85,15 @@ pub(super) fn load(path:&Path)->anyhow::Result<Loaded> {
 }
 
 fn read_committed(path:&Path,descriptor:&Descriptor,next_txn:u64)->Result<(History,Log,bool),String> {
+    read_committed_limit(path,descriptor,next_txn,MAX_LOG_BYTES+1)
+}
+fn read_committed_limit(path:&Path,descriptor:&Descriptor,next_txn:u64,limit:u64)->Result<(History,Log,bool),String> {
     if descriptor.version!=1 || !valid_generation(&descriptor.generation) ||
         descriptor.committed_through!=next_txn.max(1)-1 || descriptor.committed_through==0 {
         return Err("invalid generation/version/watermark".into());
     }
     let mut bytes=Vec::new();
-    File::open(location(path,&descriptor.generation)).and_then(|file|file.take(MAX_LOG_BYTES+1).read_to_end(&mut bytes))
+    File::open(location(path,&descriptor.generation)).and_then(|file|file.take(limit.min(MAX_LOG_BYTES+1)).read_to_end(&mut bytes))
         .map_err(|error|error.to_string())?;
     if bytes.len() as u64>MAX_LOG_BYTES {return Err("undo log exceeds bounded recovery read".into());}
     let mut lines=bytes.split_inclusive(|byte|*byte==b'\n');
@@ -145,12 +148,13 @@ impl Log {
         drop(options.open(location(workspace,&generation))?);
         Ok(Self {generation,through:0,offset:0,records:0})
     }
-    fn prepare(&self,workspace:&Path,history:&History,through:u64,
+    fn prepare(&mut self,workspace:&Path,history:&History,through:u64,
         publish:&impl Fn(&Path,&[u8])->Result<(),AtomicWriteError>,sync:&impl Fn(&File)->std::io::Result<()>)
         ->Result<Prepared,AtomicWriteError> {
         let path=location(workspace,&self.generation);
         let (offset,records)=if self.offset==0 {
             let (bytes,records)=encode(&self.generation,history.txns.iter())?;
+            Self::check_horizon(bytes.len() as u64,records)?;
             // A sidecar's own rename is NEVER the workspace commit point.
             publish(&path,&bytes).map_err(|error|AtomicWriteError::from(invalid(format!("history publication failed: {error}"))))?;
             (bytes.len() as u64,records)
@@ -159,15 +163,45 @@ impl Log {
             for txn in history.txns.iter().filter(|txn|txn.id>self.through) {
                 serde_json::to_writer(&mut bytes,txn).map_err(invalid)?;bytes.push(b'\n');records+=1;
             }
+            if Self::check_horizon(self.offset.saturating_add(bytes.len() as u64),self.records.saturating_add(records)).is_err() {
+                self.compact_committed(workspace,publish)?;
+            }
+            let offset=self.offset.saturating_add(bytes.len() as u64);let records=self.records.saturating_add(records);
+            // Refuse BEFORE any append, including a provisional suffix. Recovery must
+            // never lose committed undo because a failed save exceeded its read bound.
+            Self::check_horizon(offset,records)?;
             let mut file=OpenOptions::new().write(true).open(&path)?;
             if file.metadata()?.len()<self.offset {return Err(invalid("committed history file shortened; original retained").into());}
             // Only an owned, not-yet-committed suffix is discarded before provisional id reuse.
             file.set_len(self.offset)?;file.seek(SeekFrom::Start(self.offset))?;file.write_all(&bytes)?;
             crate::commit_timing::io(crate::commit_timing::IoStage::TempSync,||sync(&file))?;
-            (self.offset+bytes.len() as u64,self.records+records)
+            (offset,records)
         };
-        if offset>MAX_LOG_BYTES || records>MAX_LOG_RECORDS {return Err(invalid("history append exceeds bounded log horizon").into());}
         Ok(Prepared {descriptor:Descriptor {version:1,generation:self.generation.clone(),committed_through:through},offset,records})
+    }
+    fn check_horizon(offset:u64,records:usize)->Result<(),AtomicWriteError> {
+        if offset>MAX_LOG_BYTES || records>MAX_LOG_RECORDS {return Err(invalid("history append exceeds bounded log horizon").into());}
+        Ok(())
+    }
+    fn compact_committed(&mut self,workspace:&Path,publish:&impl Fn(&Path,&[u8])->Result<(),AtomicWriteError>)
+        ->Result<(),AtomicWriteError> {
+        let descriptor=Descriptor {version:1,generation:self.generation.clone(),committed_through:self.through};
+        // Candidate retention may already have evicted an old committed undo. Read
+        // exactly our owned committed prefix, never the candidate or provisional tail.
+        let (retained,scanned,preserve)=read_committed_limit(workspace,&descriptor,self.through.saturating_add(1),self.offset)
+            .map_err(invalid)?;
+        if preserve || scanned.offset!=self.offset || scanned.records!=self.records {
+            return Err(invalid("committed history changed; original retained").into());
+        }
+        let (bytes,records)=encode(&self.generation,retained.txns.iter())?;
+        Self::check_horizon(bytes.len() as u64,records)?;
+        let result=publish(&location(workspace,&self.generation),&bytes);
+        if result.is_ok() || result.as_ref().is_err_and(|error|error.renamed) {
+            self.offset=bytes.len() as u64;self.records=records;
+        }
+        // A compacted committed prefix still has the OLD workspace watermark, even
+        // when its rename happened. Its failure cannot adopt the provisional txn.
+        result.map_err(|error|invalid(format!("history capacity compaction failed: {error}")).into())
     }
     fn compact(&mut self,workspace:&Path,history:&History,publish:&impl Fn(&Path,&[u8])->Result<(),AtomicWriteError>) {
         if self.offset<COMPACT_BYTES && self.records<COMPACT_RECORDS {return;}
