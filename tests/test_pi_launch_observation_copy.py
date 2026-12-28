@@ -103,6 +103,46 @@ class LaunchObservationCopy(unittest.TestCase):
                 self.assertEqual(answer['state'], 'differs')
                 self.assertEqual(notices, [('Pi started with ' + text, 'warn')])
 
+    def test_multiline_display_name_is_one_line(self):
+        answer, notices = self.observe({'model': 'model-a'}, model='model-b', name='Pilot\nworker')
+        self.assertEqual(notices, [('Pilot worker started with model-b, not model-a', 'warn')])
+
+    def test_multiline_model_provider_and_thinking_are_one_line(self):
+        cases = (({'model': 'model-a'}, {'model': 'model-b\nextra diagnostic'},
+                  'Pi started with model-b extra diagnostic, not model-a'),
+                 ({'model': 'anthropic/sonnet'}, {'model': 'sonnet', 'provider': 'openai\r\nendpoint'},
+                  'Pi started with openai endpoint/sonnet, not anthropic/sonnet'),
+                 ({'thinking': 'high'}, {'thinking': 'low\t\rextra'},
+                  'Pi started with low extra thinking, not high thinking'))
+        for requested, facts, text in cases:
+            with self.subTest(facts=facts):
+                answer, notices = self.observe(requested, **facts)
+                self.assertEqual(answer['state'], 'differs')
+                self.assertEqual(notices, [(text, 'warn')])
+
+    def test_all_control_and_whitespace_segments_collapse_without_changing_raw_facts(self):
+        controls = ''.join(chr(point) for point in (*range(32), *range(127, 160))) + '\u2028\u2029\u00a0'
+        model, thinking = 'model-b' + controls + 'tail', 'low' + controls + 'tail'
+        answer, notices = self.observe({'model': 'model-a', 'thinking': 'high'},
+                                      model=model, thinking=thinking, name='Pilot' + controls + 'worker')
+        self.assertEqual(answer['observed'], {'model': model, 'thinking': thinking})
+        text, style = notices[0]
+        self.assertEqual(text, 'Pilot worker started with model-b tail and low tail thinking, not model-a and high thinking')
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertFalse(any(ord(char) < 32 or 127 <= ord(char) < 160 for char in text))
+        self.assertEqual(style, 'warn')
+
+    def test_notice_values_are_bounded_while_structured_evidence_is_not_clipped(self):
+        model, thinking, provider, name = ('é' * 10000, 'T' * 10000, 'P' * 10000, 'N' * 10000)
+        answer, notices = self.observe({'model': 'anthropic/sonnet', 'thinking': 'high'},
+                                      model=model, thinking=thinking, provider=provider, name=name)
+        self.assertEqual(answer['observed'], {'model': model, 'provider': provider, 'thinking': thinking})
+        text, style = notices[0]
+        self.assertLessEqual(len(text.encode('utf-8')), 1400)
+        self.assertIn('...', text)
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertEqual(style, 'warn')
+
     def test_actual_agent_display_name_is_used_when_reported(self):
         answer, notices = self.observe({'model': 'model-a'}, model='model-b', name='Pilot')
         self.assertEqual(notices, [('Pilot started with model-b, not model-a', 'warn')])

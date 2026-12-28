@@ -93,6 +93,13 @@ def pi_launch_argv(argv, requested, *, provider_override=None):
     return result
 
 
+def _launch_notice_value(value, maximum=256):
+    """Bound one display segment; raw launch observations remain unchanged."""
+    text = ''.join(' ' if ord(char) < 32 or 127 <= ord(char) < 160 else char for char in str(value))
+    wire = plain(' '.join(text.split())).encode('utf-8', errors='replace')
+    return wire.decode('utf-8') if len(wire) <= maximum else wire[:maximum - 3].decode('utf-8', errors='ignore') + '...'
+
+
 def pi_launch_observation(ext, resource, requested, *, terminal=False):
     """Last runtime-reported session facts, not a claim that passing flags applied them."""
     observed, session, native = {}, {}, {}
@@ -105,7 +112,7 @@ def pi_launch_observation(ext, resource, requested, *, terminal=False):
         else:
             rows = ext.vqro.call('resource.list', {'id': resource}).get('resources', []) if resource else []
             row = next((row for row in rows if row.get('id') == resource and row.get('available') is True), {})
-            display_name = plain(str(row.get('name') or 'Pi')) or 'Pi'
+            display_name = _launch_notice_value(row.get('name') or 'Pi') or 'Pi'
             native = mapping(mapping(row.get('data')).get('agent'))
             session = native.get('session')
         session = mapping(session)
@@ -139,8 +146,8 @@ def pi_launch_observation(ext, resource, requested, *, terminal=False):
                     actual = observed['provider'] + '/' + actual
             else:
                 actual, requested_value = thinking(actual), thinking(requested_value)
-            reported.append(actual)
-            wanted.append(requested_value)
+            reported.append(_launch_notice_value(actual))
+            wanted.append(_launch_notice_value(requested_value))
         ext.notify(display_name + ' started with ' + ' and '.join(reported) + ', not ' + ' and '.join(wanted), 'warn')
     return result
 
