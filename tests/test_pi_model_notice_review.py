@@ -35,11 +35,18 @@ class ReviewRegressions(unittest.TestCase):
         core,app = combined.ModelNotices().launched()
         app.initialize_request_route = mock.Mock(return_value={'confirmed':True})
         original = core.notify
+        add_agent = core.add_agent
+        def observed_mismatch():
+            add_agent()
+            core.resources['r2']['name'] = 'Pi'
+            core.resources['r2']['data']['agent'] = {'epoch':'e1','session':{
+                'id':'s1','model':{'id':'actual-model','native':{'provider':'p'}}}}
         def fail(text,style=None):
-            if text.startswith('Pi launch settings:'):
+            if text.startswith('Pi started with '):
                 raise VqroError('late configuration display failure','conflict')
             return original(text,style)
-        with mock.patch.object(core,'notify',side_effect=fail):
+        with mock.patch.object(core,'notify',side_effect=fail), \
+             mock.patch.object(core,'add_agent',side_effect=observed_mismatch):
             answer = app.new({'model':'p/m','account':'normal','notify_parent':True})
         self.assertFalse(answer['ready'])
         self.assertEqual(answer['state'],'partial')

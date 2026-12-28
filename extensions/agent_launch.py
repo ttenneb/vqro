@@ -8,6 +8,7 @@ import re
 import uuid
 
 from vqro_ext import VqroError
+from vqro_display import plain
 from vqro_placement import prepare as prepare_placement, failed as placement_failed
 
 
@@ -95,6 +96,7 @@ def pi_launch_argv(argv, requested, *, provider_override=None):
 def pi_launch_observation(ext, resource, requested, *, terminal=False):
     """Last runtime-reported session facts, not a claim that passing flags applied them."""
     observed, session, native = {}, {}, {}
+    display_name = 'Pi'
     mapping = lambda value: value if isinstance(value, dict) else {}
     try:
         if terminal:
@@ -103,6 +105,7 @@ def pi_launch_observation(ext, resource, requested, *, terminal=False):
         else:
             rows = ext.vqro.call('resource.list', {'id': resource}).get('resources', []) if resource else []
             row = next((row for row in rows if row.get('id') == resource and row.get('available') is True), {})
+            display_name = plain(str(row.get('name') or 'Pi')) or 'Pi'
             native = mapping(mapping(row.get('data')).get('agent'))
             session = native.get('session')
         session = mapping(session)
@@ -115,19 +118,30 @@ def pi_launch_observation(ext, resource, requested, *, terminal=False):
         pass  # A read failure never changes argv, configures a runtime or replays launch.
     comparison = {}
     for key, value in requested.items():
-        actual = observed.get(key)
+        actual = observed.get(key) or None
         if key == 'model' and '/' in value:
             actual = observed['provider'] + '/' + actual if observed.get('provider') and actual else None
         comparison[key] = 'unknown' if actual is None else 'matches' if actual == value else 'differs'
-    count = sum(key in observed for key in requested)
-    state = 'observed' if count == len(requested) else 'partial' if count else 'unconfirmed'
+    different = [key for key in ('model', 'thinking') if comparison.get(key) == 'differs']
+    count = sum(value != 'unknown' for value in comparison.values())
+    state = 'differs' if different else 'observed' if count == len(requested) else 'partial' if count else 'unconfirmed'
     result = {'requested': copy.deepcopy(requested), 'observed': observed, 'comparison': comparison,
               'state': state, 'source': 'terminal-session' if terminal else 'runtime-session'}
     if isinstance(session.get('id'), str): result['session'] = session['id']
     if isinstance(native.get('epoch'), str): result['epoch'] = native['epoch']
-    if state != 'observed' or any(value != 'matches' for value in comparison.values()):
-        ext.notify('Pi launch settings: ' + state + '; requested values are not proof of application. '
-                   'Inspect configuration.observed before sending a prompt; no automatic configure or launch retry.', 'warn')
+    if different:
+        reported, wanted = [], []
+        thinking = lambda value: 'thinking off' if value == 'off' else value + ' thinking'
+        for key in different:
+            actual, requested_value = observed[key], requested[key]
+            if key == 'model':
+                if '/' in requested_value:
+                    actual = observed['provider'] + '/' + actual
+            else:
+                actual, requested_value = thinking(actual), thinking(requested_value)
+            reported.append(actual)
+            wanted.append(requested_value)
+        ext.notify(display_name + ' started with ' + ' and '.join(reported) + ', not ' + ' and '.join(wanted), 'warn')
     return result
 
 

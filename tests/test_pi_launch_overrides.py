@@ -51,7 +51,7 @@ class PiOverrideTests(unittest.TestCase):
         self.assertEqual(result['requested'], {'model':'sonnet','thinking':'high'})
         self.assertEqual(result['observed'], {'model':'resolved-id','provider':'anthropic','thinking':'medium'})
         self.assertEqual(result['comparison'], {'model':'differs','thinking':'differs'})
-        self.assertEqual(result['state'], 'observed')
+        self.assertEqual(result['state'], 'differs')
         self.assertEqual(result['session'], 's1')
         self.assertEqual(core.calls, [('resource.list', {'id':'r2'})])
 
@@ -65,6 +65,7 @@ class PiOverrideTests(unittest.TestCase):
             result = pi_launch_observation(core, 'r2', {'model':'sonnet'})
         self.assertEqual(result['state'], 'unconfirmed')
         self.assertEqual(call.call_count, 1)
+        self.assertEqual(core.notices, [])
 
     def test_partial_observation_and_qualified_model_match_are_evidenced(self):
         core = FakeCore()
