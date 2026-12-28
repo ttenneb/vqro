@@ -6,7 +6,7 @@ from unittest import mock
 
 import test_agent_pane as pane
 from agent_display import Publisher, VALUE_BYTES, charge
-from agent_send_queue import SendQueue
+from agent_send_queue import SendQueue, RETENTION_NOTE
 from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, STACK_AXES
 from agents import Agents
 from vqro_ext import VqroError
@@ -84,8 +84,9 @@ class QueueUI(unittest.TestCase):
             self.assertFalse(section['expanded'])
             self.assertTrue(section['children'])
         self.assertFalse(any('ledger limit' in row.get('text', '') for row in content['items']))
+        self.assertFalse(any(RETENTION_NOTE in row.get('text', '') for row in content['items']))
         technical = next(row for row in delivery['children'] if row.get('text') == 'Technical details')
-        self.assertTrue(any('ledger limit' in row.get('text', '') for row in technical['children']))
+        self.assertTrue(any(row.get('text') == RETENTION_NOTE for row in technical['children']))
 
     def test_delivery_section_preserves_summaries_and_exact_technical_for_every_state(self):
         from agent_wording import delivery_words
