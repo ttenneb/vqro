@@ -57,8 +57,19 @@ pub(crate) enum IoStage {
 }
 thread_local! { static IO: Cell<Option<IoTimes>> = const { Cell::new(None) }; }
 
-/// Only the dispatched blocking writer collects these values. Restore previous
-/// state even on panic, so a reused blocking thread cannot leak another commit's times.
+/// Merge fixed-size spans returned by the physical I/O owner into its waiting caller's
+/// existing diagnostic scope. A caller without a capture scope has nothing to record.
+pub(crate) fn merge_io(times:IoTimes) {
+    if let Some(mut current)=IO.get() {
+        current.temp_sync=current.temp_sync.saturating_add(times.temp_sync);
+        current.rename=current.rename.saturating_add(times.rename);
+        current.dir_sync=current.dir_sync.saturating_add(times.dir_sync);
+        IO.set(Some(current));
+    }
+}
+
+/// Only the dispatched physical writer collects these values. Restore previous
+/// state even on panic, so a reused worker cannot leak another commit's times.
 pub(crate) fn capture_io<T>(work: impl FnOnce() -> T) -> (T, IoTimes) {
     struct Restore(Option<IoTimes>);
     impl Drop for Restore {

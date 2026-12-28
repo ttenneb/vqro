@@ -891,6 +891,23 @@ An older reader loads entries and ignores the descriptor; its next save drops th
 then migrates the legacy file into another distinct generation. Neither the older writer nor that later migration
 may delete, truncate, overwrite or merge the orphan log without its lost committed watermark.
 
+Workspace replacements, deferred snapshots and operational saves share one physical I/O owner. Existing
+committer admission/attribution and operational file formats are unchanged; identity/token and recorder writers
+remain separate. Pure candidate validation runs outside this owner and the core mutex. The owner retains at
+most one waiting durable job plus the newest pending deferred snapshot, not another unbounded admission lane.
+It selects durable work before pending deferred work. At most **one already-executing persistence job**, including
+its ordered history/main/maintenance barriers, can remain ahead: an active filesystem call/job is not preempted.
+After actual main publication (including an uncertain final barrier), covered pending workspace snapshots are
+dropped before receipts resume; they never write later over that newer state. A clean failed durable save does
+not cover an earlier adopted deferred snapshot, so that uncovered snapshot remains eligible to flush. Operational
+writes do not claim workspace coverage. Deferred adoption/publication remains independent of active storage.
+Job-held state leases, I/O guards and superseded snapshots are released before a final flush receipt; a dispatched
+late write still retains its original fence through completion. A physical-writer panic poisons ownership and
+preserves the existing indeterminate/fail-closed/no-replay path. Filesystem diagnostic spans are measured on the
+physical owner and returned to the waiting caller's fixed-size scope; queue wait is not fabricated fsync time.
+Raw-backup preflight refusals have the same singleton/grouped `kind`, `outcome: "rejected"` and message: queue
+timing does not choose a different rejection shape.
+
 Workspace snapshots capture immutable entry/resource/provider/live references and their epoch/sequence fence
 under the core mutex, then construct and preflight JSON on a blocking worker outside it. Two construction slots
 are reserved for ordinary recovery clients and two for the smaller provider envelopes; a provider snapshot storm

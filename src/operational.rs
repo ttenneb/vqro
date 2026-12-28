@@ -61,11 +61,11 @@ struct Persisted {
 pub(crate) struct Domain {
     pub name:String,pub owner:String,pub revision:u64,pub entries:Arc<Entries>,pub last:Option<Arc<Transaction>>,
     pub max_bytes:usize,pub max_records:usize,encoded:Arc<EncodedEntries>,capacity_request:Option<Value>,
-    path:PathBuf,writer:DurableWriter,lifetime:Option<Arc<std::fs::File>>,pub registered:bool,charged:usize,
+    path:PathBuf,writer:DurableWriter,io:Arc<crate::store::Persistence>,lifetime:Option<Arc<std::fs::File>>,pub registered:bool,charged:usize,
 }
 impl Domain {
     pub fn new(name:String,owner:String,max_bytes:usize,path:PathBuf,writer:DurableWriter,lifetime:Option<Arc<std::fs::File>>)->Self {
-        Self {name,owner,revision:0,entries:Arc::new(BTreeMap::new()),last:None,max_bytes,max_records:record_limit(max_bytes),encoded:Arc::new(BTreeMap::new()),capacity_request:None,path,writer,lifetime,registered:false,charged:2+METADATA_BYTES}
+        Self {name,owner,revision:0,entries:Arc::new(BTreeMap::new()),last:None,max_bytes,max_records:record_limit(max_bytes),encoded:Arc::new(BTreeMap::new()),capacity_request:None,path,writer,io:crate::store::Persistence::new(0),lifetime,registered:false,charged:2+METADATA_BYTES}
     }
     fn document(&self)->Persisted {Persisted {format:1,domain:self.name.clone(),owner:self.owner.clone(),max_bytes:self.max_bytes,revision:self.revision,entries:self.entries.clone(),last:self.last.clone()}}
     pub fn load(path:PathBuf,writer:DurableWriter,lifetime:Option<Arc<std::fs::File>>)->anyhow::Result<Self> {
@@ -80,7 +80,7 @@ impl Domain {
         let charged=crate::limits::encoded_bytes(p.entries.as_ref()).saturating_add(METADATA_BYTES);
         anyhow::ensure!(charged<=p.max_bytes&&p.entries.len()<=record_limit(p.max_bytes),"operational file exceeds its declared allocation; original retained");
         let mut encoded=BTreeMap::new();for(key,entry)in p.entries.iter(){encoded.insert(key.clone(),Arc::new(serde_json::value::to_raw_value(entry)?));}
-        Ok(Self {name:p.domain,owner:p.owner,revision:p.revision,max_bytes:p.max_bytes,max_records:record_limit(p.max_bytes),encoded:Arc::new(encoded),capacity_request:None,entries:p.entries,last:p.last,path,writer,lifetime,registered:true,charged})
+        Ok(Self {name:p.domain,owner:p.owner,revision:p.revision,max_bytes:p.max_bytes,max_records:record_limit(p.max_bytes),encoded:Arc::new(encoded),capacity_request:None,entries:p.entries,last:p.last,path,writer,io:crate::store::Persistence::new(0),lifetime,registered:true,charged})
     }
     pub fn release_state(&mut self) {self.lifetime=None;}
     pub fn set_writer(&mut self,writer:DurableWriter) {self.writer=writer;}
@@ -141,7 +141,9 @@ impl Domain {
         let bytes=serde_json::to_vec(&document).map_err(|e|rejected("io",e.to_string()))?;
         // Fixed audit reservation ensures deletion/recovery does not unexpectedly need new space.
         if bytes.len()>self.max_bytes {return Err(rejected("quota","operational file exceeds its complete allocation"));}
-        let error=match (self.writer)(&self.path,&bytes) {
+        let writer=self.writer.clone();let path=self.path.clone();let lifetime=self.lifetime.clone();
+        let written=self.io.external(move ||{let _fence=lifetime;writer(&path,&bytes)})?;
+        let error=match written {
             Ok(())=>None,
             Err(error) if !error.renamed=>return Err(rejected("io",format!("operational write not applied: {error}"))),
             Err(error)=>{let mut e=RpcError::new("durability_unconfirmed",format!("operational transaction {} adopted after rename; {error}; do not replay",transaction.id));e.data.as_mut().unwrap()["txn"]=json!(transaction.id);e.data.as_mut().unwrap()["domain"]=json!(self.name);Some(e)},
@@ -153,12 +155,12 @@ impl Domain {
 
 pub(crate) struct Registry {
     pub domains:BTreeMap<String,Domain>,failures:BTreeMap<String,String>,owners:BTreeMap<String,String>,
-    dir:Option<PathBuf>,closed:Option<String>,writer:DurableWriter,lifetime:Option<std::sync::Weak<std::fs::File>>,
+    dir:Option<PathBuf>,closed:Option<String>,writer:DurableWriter,io:Arc<crate::store::Persistence>,lifetime:Option<std::sync::Weak<std::fs::File>>,
 }
 impl Registry {
     pub fn open(state:Option<&Path>,parent:&crate::store::Store)->Self {
         let (writer,lease)=parent.durable_context();let lifetime=lease.as_ref().map(Arc::downgrade);
-        let mut result=Self {domains:BTreeMap::new(),failures:BTreeMap::new(),owners:BTreeMap::new(),dir:state.map(|s|s.join("operational")),closed:None,writer,lifetime};
+        let mut result=Self {domains:BTreeMap::new(),failures:BTreeMap::new(),owners:BTreeMap::new(),dir:state.map(|s|s.join("operational")),closed:None,writer,io:parent.io_owner(),lifetime};
         let Some(dir)=result.dir.as_ref() else{return result;};
         let files=match std::fs::read_dir(dir) {Ok(files)=>files,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return result,Err(e)=>{result.closed=Some(format!("operational registry unreadable: {e}"));return result;}};
         for (n,file) in files.enumerate() {
@@ -168,7 +170,8 @@ impl Registry {
             if result.domains.len()+result.failures.len()>=DOMAINS {result.closed=Some("operational domain capacity exceeded on disk; no implicit eviction".into());break;}
             let name=path.file_stem().unwrap().to_string_lossy().into_owned();
             match Domain::load(path,result.writer.clone(),None) {
-                Ok(domain)=>{
+                Ok(mut domain)=>{
+                    domain.io=result.io.clone();
                     if result.domains.values().map(|domain|domain.max_bytes).sum::<usize>().saturating_add(domain.max_bytes)>AGGREGATE_BYTES {result.closed=Some("operational aggregate capacity exceeds32MiB on disk; read-only recovery required".into());result.failures.insert(name,"declared capacity exceeds aggregate; original retained".into());break;}
                     if result.owners.insert(domain.owner.clone(),name.clone()).is_some() {result.closed=Some("multiple operational domains for one owner; recovery required".into());}
                     result.domains.insert(name,domain);
@@ -203,7 +206,8 @@ impl Registry {
         let bytes=bytes.unwrap_or(BYTES);if !valid_budget(bytes) {return Err(rejected("invalid","operational bytes must be128KiB..16MiB"));}
         if self.domains.values().map(|domain|domain.max_bytes).sum::<usize>().saturating_add(bytes)>AGGREGATE_BYTES {return Err(rejected("quota","operational declared capacity exceeds32MiB aggregate"));}
         let dir=self.dir.as_ref().ok_or_else(||rejected("unavailable","persistent operational state unavailable"))?;
-        Ok(Domain::new(name.to_owned(),owner.to_owned(),bytes,dir.join(format!("{name}.json")),self.writer.clone(),lifetime))
+        let mut domain=Domain::new(name.to_owned(),owner.to_owned(),bytes,dir.join(format!("{name}.json")),self.writer.clone(),lifetime);
+        domain.io=self.io.clone();Ok(domain)
     }
     pub fn adopt(&mut self,mut domain:Domain)->Option<Domain> {domain.release_state();domain.capacity_request=None;self.owners.insert(domain.owner.clone(),domain.name.clone());self.domains.insert(domain.name.clone(),domain)}
     pub fn summaries(&self)->Value {

@@ -84,6 +84,20 @@ async fn deferred_returns_and_publishes_while_fsync_blocks_but_durable_waits() {
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn invalid_cas_rejects_while_background_writer_is_held() {
+    let f=Fixture::new().await;f.apply("doc/validation",1,"deferred").await;
+    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();
+    // core-protocol.md:764-787 and c's owner contract: pure candidate validation is
+    // not a physical write. This is an ordering proof, not a machine-speed threshold.
+    let error=tokio::time::timeout(DEADLINE,f.peer.call("workspace.apply",json!({"ops":[
+        {"op":"set","key":"doc/validation","value":2,"expect":0}
+    ]}))).await.expect("invalid CAS waited for held background IO").unwrap_err();
+    assert_eq!(error.kind(),"conflict");assert!(!*f.gate.released.lock().unwrap());
+    assert_eq!(f.peer.call("workspace.get",json!({"key":"doc/validation"})).await.unwrap()["value"],1);
+    f.gate.release();f.stop().await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn default_durable_receipt_waits_at_the_injected_file_sync_barrier() {
     let f=Fixture::new().await;let peer=f.peer.clone();
     let durable=tokio::spawn(async move {

@@ -1,14 +1,23 @@
-//! One workspace writer, shared by committed copies. Deferred snapshots are immutable and
-//! bounded to one in flight plus the newest pending snapshot. No flush timer or retry loop.
+//! One physical persistence owner, shared by workspace copies and operational domains.
+//! Deferred state retains only the newest pending snapshot; durable jobs run ahead of it.
 use std::sync::{Arc,Condvar,Mutex,atomic::{AtomicBool,Ordering}};
 use super::{Store,Entries,History,Recovery,DurableWriter,Persisted};
 use crate::rpc::RpcError;
+#[path="persistence/owner.rs"]
+mod owner;
+#[cfg(test)]
+#[path="persistence/owner_tests.rs"]
+mod ownership_tests;
 
 pub(super) struct WriterState {pub published:u64,pub confirmed:u64,pub history:Option<super::history_log::Log>}
+type Finish=Box<dyn FnOnce()+Send>;
+type Report=Arc<dyn Fn(RpcError)+Send+Sync>;
+struct Job {work:Box<dyn FnOnce(&mut WriterState)->Finish+Send>,on_panic:Option<Report>}
+struct Deferred {snapshot:Snapshot,on_error:Report}
 #[derive(Default)]
-struct Pending {snapshot:Option<Snapshot>,running:bool}
-pub(super) struct Persistence {
-    pub writer:Mutex<WriterState>,
+struct Pending {durable:Option<Job>,snapshot:Option<Deferred>,running:bool}
+pub(crate) struct Persistence {
+    pub(super) writer:Mutex<WriterState>,
     pending:Mutex<Pending>,
     idle:Condvar,
     poisoned:AtomicBool,
@@ -25,15 +34,14 @@ struct Snapshot {
     _lifetime:Option<Arc<std::fs::File>>,recovery:Option<Arc<Recovery>>,
 }
 impl Snapshot {
-    fn persist(&self,lane:&Persistence)->Result<(),RpcError> {
-        lane.healthy()?;
-        let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
+    fn persist(self,lane:&Arc<Persistence>)->Result<(),RpcError> {
+        lane.execute(move |order|{let result=self.persist_on_owner(order);drop(self);result})?
+    }
+    fn persist_on_owner(&self,order:&mut WriterState)->Result<(),RpcError> {
         let sequence=self.next_txn-1;
-        // A durable commit can win the gate before this queued background snapshot. Never
-        // replace it with an older snapshot, even if that newer write's final sync failed.
         if sequence<order.published || sequence<=order.confirmed {return Ok(());}
         let state=Persisted {rev:self.rev,next_txn:self.next_txn,entries:self.entries.as_ref().clone(),history:self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted())};
-        match super::history_log::write_workspace(&self.path,&state,&mut order,&self.writer,self.recovery.as_ref()) {
+        match super::history_log::write_workspace(&self.path,&state,order,&self.writer,self.recovery.as_ref()) {
             Ok(())=>{order.published=sequence;order.confirmed=sequence;Ok(())},
             Err(error)=>{
                 if error.renamed {order.published=sequence;}
@@ -46,53 +54,25 @@ impl Store {
     fn snapshot_to_flush(&self)->Option<Snapshot> {
         Some(Snapshot {rev:self.rev,next_txn:self.next_txn,entries:self.entries.clone(),history:self.history.clone(),path:self.path.clone()?,writer:self.writer.clone(),_lifetime:self.lifetime.clone(),recovery:self.recovery.clone()})
     }
-    /// Called only after adoption/publication. The callback reports asynchronous failures;
-    /// it cannot change an already acknowledged transaction's outcome.
+    /// Adoption/ACK stay independent of an active physical write. No flush timer or retry.
     pub(crate) fn defer_flush(&self,on_error:impl Fn(RpcError)+Send+Sync+'static) {
         let Some(snapshot)=self.snapshot_to_flush() else{return;};
-        let lane=self.persistence.clone();
-        {
-            let mut pending=lane.pending.lock().unwrap();pending.snapshot=Some(snapshot);
-            if pending.running {return;}
-            pending.running=true;
+        let lane=self.persistence.clone();let on_error:Report=Arc::new(on_error);
+        if let Err(error)=lane.healthy() {on_error(error);return;}
+        let mut pending=lane.pending.lock().unwrap();
+        if let Err(error)=lane.healthy() {drop(pending);on_error(error);return;}
+        let retired=pending.snapshot.replace(Deferred {snapshot,on_error:on_error.clone()});
+        if let Err(error)=lane.start(&mut pending) {
+            let failed=pending.snapshot.take();let durable=pending.durable.take();lane.idle.notify_all();
+            drop(pending);drop(retired);drop(failed);drop(durable);
+            on_error(RpcError::new("io",format!("could not start deferred workspace writer: {error}")));return;
         }
-        let worker_lane=lane.clone();
-        let on_error=Arc::new(on_error);let report=on_error.clone();
-        let spawned=std::thread::Builder::new().name("vqro-workspace-flush".into()).spawn(move || {
-            loop {
-                let snapshot={
-                    let mut pending=worker_lane.pending.lock().unwrap();
-                    match pending.snapshot.take() {
-                        Some(snapshot)=>snapshot,
-                        None=>{pending.running=false;worker_lane.idle.notify_all();return;},
-                    }
-                };
-                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||snapshot.persist(&worker_lane)));
-                match result {
-                    Ok(Ok(()))=>{},
-                    Ok(Err(error))=>report(error), // No retry: only a newer pending mutation can follow.
-                    Err(_)=>{
-                        worker_lane.poisoned.store(true,Ordering::Release);
-                        report(RpcError::new("indeterminate","workspace background writer panicked; restart required; do not replay"));
-                        let mut pending=worker_lane.pending.lock().unwrap();pending.snapshot=None;pending.running=false;worker_lane.idle.notify_all();return;
-                    },
-                }
-            }
-        });
-        if let Err(error)=spawned {
-            // Admission already succeeded. Preserve current memory; shutdown may explicitly
-            // flush it. Thread creation failure is reported just like an IO failure.
-            {let mut pending=lane.pending.lock().unwrap();pending.snapshot=None;pending.running=false;lane.idle.notify_all();}
-            on_error(RpcError::new("io",format!("could not start deferred workspace writer: {error}")));
-        }
+        drop(pending);drop(retired);
     }
-    /// Shutdown's explicit final barrier. This runs off the core lock; the snapshot and any
-    /// background write retain the state fence even if the shutdown deadline expires.
+    /// The final barrier uses the same priority/ownership path. Covered pending snapshots
+    /// and job-held state leases are released before its receipt, even after core shutdown.
     pub(crate) fn flush_deferred(&self)->Result<(),RpcError> {
         let Some(snapshot)=self.snapshot_to_flush() else{return Ok(());};
-        let mut pending=self.persistence.pending.lock().unwrap();
-        while pending.running {pending=self.persistence.idle.wait(pending).unwrap();}
-        drop(pending);
         snapshot.persist(&self.persistence)
     }
 }

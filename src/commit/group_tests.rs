@@ -99,6 +99,41 @@ async fn receive(receipt:Receipt)->RpcResult {
 fn hook(core:&Shared) {core.lock().unwrap().safe_mode=true;}
 
 #[tokio::test]
+async fn grouped_raw_backup_refusal_matches_singleton_error_kind_data_and_message() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");
+    let original=json!({"rev":1,"next_txn":2,"entries":{"doc/value":{"version":1,"value":0}},"history":[]});
+    std::fs::write(&path,original.to_string()).unwrap();
+    let mut store=crate::store::Store::open(path.clone()).unwrap();
+    store.set_writer(Arc::new(|_,_|panic!("writer reached before required raw backup")));
+    // The raw source disappeared but its parent remains: File::open has the SAME
+    // deterministic OS error for singleton and group, without random temp-name context.
+    std::fs::remove_file(&path).unwrap();
+    let singleton=store.apply("fixture",None,vec![Op::Set {key:"doc/singleton".into(),value:json!(1),expect:Some(0)}]).unwrap_err();
+    let core=Arc::new(Mutex::new(Core::new(store,None,root.path().join("s"),false).unwrap()));
+    let receiver={let c=core.lock().unwrap();let receiver=c.committer.start.lock().unwrap().take().unwrap();receiver};
+    let mut receipts=Vec::new();
+    for key in ["doc/group/a","doc/group/b"] {
+        receipts.push(core.lock().unwrap().committer.enqueue_context(&core,512,Box::new(move |_,_|Ok(Plan {
+            owner:None,after_adopt:None,action:Action::Apply {durability:Durability::Durable,author:"fixture".into(),
+                attribution:Default::default(),on_behalf_of:None,note:None,
+                ops:vec![Op::Set {key:key.into(),value:json!(1),expect:Some(0)}]},
+        })),false,false,Instant::now(),Context::default(),false,true).unwrap());
+    }
+    let _worker={let c=core.lock().unwrap();tokio::spawn(run(Arc::downgrade(&core),receiver,
+        c.committer.control_receiver.clone(),c.committer.cancel_queued.clone(),c.committer.diagnostics.clone()))};
+    // D10 + core-protocol.md:776-782: grouping only shares a barrier, not rejection
+    // semantics. Both members must receive exactly the singleton preflight error.
+    assert_eq!(singleton.kind(),"io");assert_eq!(singleton.data.as_ref().unwrap()["outcome"],"rejected");
+    for receipt in receipts {
+        let grouped=receive(receipt).await.unwrap_err();
+        assert_eq!(grouped.code,singleton.code);assert_eq!(grouped.kind(),singleton.kind());
+        assert_eq!(grouped.data,singleton.data);assert_eq!(grouped.message,singleton.message);
+    }
+    let c=core.lock().unwrap();assert!(c.store.get("doc/group/a").is_none());
+    assert!(c.store.get("doc/group/b").is_none());assert!(c.store.history(10).is_empty());assert!(!path.exists());
+}
+
+#[tokio::test]
 async fn grouped_cancelled_receipt_keeps_barrier_charges_adoption_and_hook() {
     let mut f=Fixture::new(true);
     let mut a=f.apply("doc/group/a",None,None,Durability::Durable);

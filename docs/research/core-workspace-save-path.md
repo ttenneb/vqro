@@ -82,19 +82,42 @@ torn uncommitted tails, periodic compaction and undo. Private history tests cove
 post-commit maintenance faults, bounded recovery, unsafe raw preimage preservation and coalesced-history gaps.
 The flight-recorder smoke classifies the sidecar as authoritative state while retaining diagnostic redaction and
 private-permission assertions. First all-targets checking caught a public fixture incorrectly accessing a private
-field; it now uses the existing public server/writer/RPC seams without a new API or visibility change. Runtime
-RED/GREEN, full Rust and actual rollback remain pending an explicit run grant.
+field; it now uses the existing public server/writer/RPC seams without a new API or visibility change. The corrected (b) pin passed store unit28/28, focused integration59/59 (three existing ignores), full
+Rust2,418 passing/52 existing ignores with zero warnings, and the actual saved older-binary rollback. Its
+clock was valid. The first heavy attempt had stopped at the unchanged raw-backup rejection regression;
+restoring its exact preflight data fixed that candidate without weakening the test.
 
 The real pre-F2 installed executable has been copied and hash-checked privately for the actual old-core
 load/save/new-core migration control. Its execution and final results belong in the eventual offer, not a source
 claim. Approved rollback wording: “rolling back keeps everything except undo history: an older core starts with
 an empty undo list”. Both the older writer and a later new-core migration must leave the orphan byte-for-byte
 untouched. A new generation uses a distinct filename; never delete/truncate/overwrite the orphan or merge its
-records into undo without the lost committed watermark. The actual binary control must establish that preservation.
+records into undo without the lost committed watermark. The real control established empty old initial undo, entries intact,
+old descriptor drop, only old-written undo retained on roll-forward, a distinct generation, exact raw backup and
+byte-identical orphan history. It did not exercise a live install or provide a final release receipt.
 
-## (c) Pending implementation
+## (c) Common physical ownership (light candidate, runtime qualification pending)
 
-One physical I/O owner with at most one already-in-flight nonpreemptible write remains unimplemented. Durable
-work must supersede covered pending deferred snapshots, not an active syscall, and preserve deferred responsiveness,
-operational formats, poison/no-retry behavior and late state-lock fencing. Final quick and protected review remain
-required on the combined tip before any offer.
+The existing Persistence/Pending lane now owns physical workspace and operational writes through one worker,
+with one bounded waiting durable slot and the newest pending deferred snapshot. Candidate validation remains
+on the existing blocking committer path, not under a caller-held I/O mutex. An owned candidate crosses to the
+physical worker without deep-cloning its entries/history. The worker chooses waiting durable work before deferred
+snapshots and discards only snapshots covered by the actual published main watermark, including uncertain
+replacement. A clean failure retains uncovered adopted deferred state; operational writes never claim workspace
+coverage. The one active job (including its ordered history/main/maintenance barriers) cannot be preempted.
+No timer, retry loop, new user admission pool, identity-writer merge or operational format change is introduced.
+
+Job-held state fences and superseded snapshots are dropped before a completion receipt; final shutdown flushing
+uses the same owner. An owned physical panic poisons the lane and resumes failure at the blocking caller, retaining
+the committer's existing fail-closed result/admission behavior. Deferred panic callbacks stay asynchronous. I/O
+spans are captured on the physical thread and merged into the existing caller diagnostic scope, not relabelled
+queue wait. There is only a crate-private cross-domain owner handle, no new public primitive or test-only bypass.
+
+The grouped raw-backup error shape now uses the exact singleton preflight function. A parked-ready two-member
+control checks identical code/kind/data/message, with no adopted state. Five owner controls cover held W plus
+pending A/B plus durable D, clean versus unconfirmed coverage, operational ownership without false workspace
+coverage, and fixed-size timing transport. A public held-writer/invalid-CAS control exercises pure validation
+without storage admission. All new readiness uses channels/condition variables or the fixture's existing bounded
+public state rendezvous, never sleeps. Existing deferred responsiveness, shutdown, poison and late-fence controls
+remain unchanged. Light all-targets checking passes; c runtime qualification and the final exact quick/protected
+review remain pending. No offer before that evidence.

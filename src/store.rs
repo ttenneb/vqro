@@ -39,7 +39,7 @@ use crate::rpc::RpcError;
 mod persistence;
 mod history_log;
 mod stack;
-use persistence::Persistence;
+pub(crate) use persistence::Persistence;
 
 /// Only apply opts into deferred persistence; undo and all existing callers stay durable.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
@@ -237,6 +237,19 @@ impl Recovery {
     fn persisted(&self)->RecoveryInfo {RecoveryInfo {note:self.info.note.clone(),backup:self.backup.get().cloned().or_else(||self.info.backup.clone())}}
 }
 
+fn raw_backup_preflight(path:&Path,recovery:Option<&std::sync::Arc<Recovery>>)->Result<(),RpcError> {
+    if let Some(recovery)=recovery {
+        if recovery.preserve_source && recovery.backup.get().is_none() {
+            let backup=backup_quarantine(path).map_err(|error| {
+                let mut error=RpcError::new("io",format!("quarantine backup failed; original workspace retained, write not applied: {error}"));
+                error.data.as_mut().unwrap()["outcome"]=json!("rejected");error
+            })?;
+            let _=recovery.backup.set(backup);
+        }
+    }
+    Ok(())
+}
+
 // Back up raw source bytes, not a sanitized re-encoding. Failure never replaces the original.
 #[cfg(unix)]
 fn backup_quarantine(path:&Path)->std::io::Result<PathBuf> {
@@ -373,6 +386,7 @@ impl Store {
 
     pub(crate) fn release_state(&mut self) { self.lifetime=None; }
     pub(crate) fn durable_context(&self)->(DurableWriter,Option<std::sync::Arc<std::fs::File>>) {(self.writer.clone(),self.lifetime.clone())}
+    pub(crate) fn io_owner(&self)->std::sync::Arc<Persistence> {self.persistence.clone()}
 
     pub(crate) fn set_writer(&mut self, writer: DurableWriter) { self.writer = writer; }
 
@@ -396,17 +410,18 @@ impl Store {
         self.path=base.path.clone();self.writer=base.writer.clone();self.persistence=base.persistence.clone();
         self.lifetime=base.lifetime.clone();
         self.persistence.healthy()?;
-        let lane=self.persistence.clone();
-        let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
-        let sequence=self.next_txn.saturating_sub(1);
-        if let Some(path)=&self.path {
-            let state=Persisted{rev:self.rev,next_txn:self.next_txn,entries:self.entries.as_ref().clone(),history:self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted())};
-            if let Err(error)=history_log::write_workspace(path,&state,&mut order,&self.writer,self.recovery.as_ref()){
-                if error.renamed{order.published=sequence;return Err(RpcError::new("durability_unconfirmed",format!("workspace group adopted after replacement, durability unconfirmed: {error}; do not replay")));}
+        let Some(path)=self.path.clone() else{return Ok(());};
+        let state=Persisted{rev:self.rev,next_txn:self.next_txn,entries:self.entries.as_ref().clone(),history:self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted())};
+        let writer=self.writer.clone();let recovery=self.recovery.clone();let lifetime=self.lifetime.clone();
+        self.persistence.execute(move |order| {
+            let _fence=lifetime;let sequence=state.next_txn.saturating_sub(1);
+            raw_backup_preflight(&path,recovery.as_ref())?;
+            if let Err(error)=history_log::write_workspace(&path,&state,order,&writer,recovery.as_ref()) {
+                if error.renamed {order.published=sequence;return Err(RpcError::new("durability_unconfirmed",format!("workspace group adopted after replacement, durability unconfirmed: {error}; do not replay")));}
                 return Err(RpcError::new("io",format!("workspace group not persisted: {error}")));
             }
-        }
-        order.published=sequence;order.confirmed=sequence;Ok(())
+            order.published=sequence;order.confirmed=sequence;Ok(())
+        })?
     }
 
     pub(crate) fn transaction(&self, id:u64) -> Option<&Txn> { self.history.txns.iter().find(|t| t.id == id).map(|txn|txn.as_ref()) }
@@ -465,21 +480,29 @@ impl Store {
 
     fn apply_inner(&mut self, author: &str, on_behalf_of: Option<&str>, attribution:crate::principal::Attribution, note: Option<String>, reverts: Option<u64>, ops: Vec<Op>) -> Result<std::sync::Arc<Txn>, RpcError> {
         self.persistence.healthy()?;
-        let lane=self.persistence.clone();
-        let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
-        let sequence=self.next_txn;
-        let writer = self.writer.clone();let recovery=self.recovery.clone();
-        self.apply_with_writer(author, on_behalf_of, note, reverts, ops, &attribution, true, |path, state| {
-            let result=history_log::write_workspace(path,state,&mut order,&writer,recovery.as_ref());
-            if result.is_ok() || result.as_ref().is_err_and(|error|error.renamed) {order.published=sequence;}
-            if result.is_ok() {order.confirmed=sequence;}
-            result
+        let lane=self.persistence.clone();let writer=self.writer.clone();
+        let recovery=self.recovery.clone();let lifetime=self.lifetime.clone();
+        self.apply_with_writer(author,on_behalf_of,note,reverts,ops,&attribution,true,move |path,candidate| {
+            let path=path.to_owned();
+            lane.execute(move |order| {
+                let _fence=lifetime;let sequence=candidate.next_txn.saturating_sub(1);
+                let result=raw_backup_preflight(&path,recovery.as_ref()).and_then(|()| {
+                    history_log::write_workspace(&path,&candidate,order,&writer,recovery.as_ref()).map_err(|error| {
+                        if !error.renamed {return RpcError::new("io",format!("could not persist workspace: {error}"));}
+                        let mut error=RpcError::new("durability_unconfirmed",format!("workspace transaction {sequence} adopted after rename, but durability is unconfirmed: {error}; do not replay"));
+                        error.data.as_mut().unwrap()["txn"]=sequence.into();error
+                    })
+                });
+                if result.is_ok() || result.as_ref().is_err_and(|error|error.kind()=="durability_unconfirmed") {order.published=sequence;}
+                if result.is_ok() {order.confirmed=sequence;}
+                (candidate,result)
+            })
         })
     }
 
     fn apply_with_writer(
         &mut self, author: &str, on_behalf_of: Option<&str>, note: Option<String>, reverts: Option<u64>, ops: Vec<Op>, attribution:&crate::principal::Attribution, persist:bool,
-        write: impl FnOnce(&Path, &Persisted) -> Result<(), AtomicWriteError>,
+        write: impl FnOnce(&Path,Persisted)->Result<(Persisted,Result<(),RpcError>),RpcError>,
     ) -> Result<std::sync::Arc<Txn>, RpcError> {
         validate_note(note.as_deref())?;
         if ops.is_empty() {
@@ -543,28 +566,14 @@ impl Store {
             .filter(|change| change.before.as_ref().map(|entry|entry.version) != change.after_version)
             .collect();
         let txn = retained_txn(Txn { id: self.next_txn, author: author.to_string(), attribution:attribution.clone().recorded(), on_behalf_of:on_behalf_of.map(String::from), at_ms: now_ms(), note, reverts, changes, undoable:true, encoded_bytes:0, revert_bytes:0,depth_quarantined:false },false)?;
-        // Preserve the singleton's existing preflight rejection data. The shared writer's
-        // backup guard observes this same OnceLock, so it never repeats an actual backup.
-        if let (true,Some(recovery),Some(path))=(persist,&self.recovery,&self.path) {
-            if recovery.preserve_source && recovery.backup.get().is_none() {
-                let backup=backup_quarantine(path).map_err(|error| {
-                    let mut error=RpcError::new("io",format!("quarantine backup failed; original workspace retained, write not applied: {error}"));
-                    error.data.as_mut().unwrap()["outcome"]=json!("rejected");error
-                })?;
-                let _=recovery.backup.set(backup);
-            }
-        }
         let mut candidate = Persisted { rev, next_txn: self.next_txn + 1, entries: next, history: self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted()) };
         candidate.history.push(txn.clone());
         let mut uncertain = None;
         if let (true,Some(path)) = (persist,&self.path) {
-            if let Err(e) = write(path, &candidate) {
-                if !e.renamed {
-                    return Err(RpcError::new("io", format!("could not persist workspace: {e}")));
-                }
-                let mut err = RpcError::new("durability_unconfirmed", format!("workspace transaction {} adopted after rename, but durability is unconfirmed: {e}; do not replay", txn.id));
-                err.data.as_mut().unwrap()["txn"] = txn.id.into();
-                uncertain = Some(err);
+            let (returned,result)=write(path,candidate)?;candidate=returned;
+            if let Err(error)=result {
+                if error.kind()!="durability_unconfirmed" {return Err(error);}
+                uncertain=Some(error);
             }
         }
         self.rev = candidate.rev;

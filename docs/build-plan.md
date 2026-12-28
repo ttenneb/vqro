@@ -1,6 +1,22 @@
 # Build plan
 
-## Workspace save path, F2(b): separate undo log (2026-12-28, light candidate)
+## Workspace save path, F2(c): one physical owner (2026-12-28, light candidate)
+
+The existing persistence lane now owns workspace/operational physical writes through one worker: one waiting
+durable slot precedes the newest pending deferred snapshot. Pure candidate validation stays outside that owner
+and the core mutex. Actual publication, including unconfirmed replacement, supersedes covered pending snapshots;
+a clean failure keeps uncovered deferred state. Operational files keep their existing formats and do not cover
+workspace state. Only the one active persistence job can remain ahead; no active filesystem operation is preempted.
+Late state leases/obsolete snapshots end before completion receipts. Physical panics retain fail-closed/no-replay
+behavior, and measured filesystem spans return to existing diagnostics. Identity/token and recorder lanes stay
+separate; there is no new wire API or user admission budget.
+
+A shared raw-backup preflight fixes singleton/grouped rejection parity without weakening the old regression.
+Deterministic parity, owner-ordering/coverage/operational-sharing/timing and held-writer validation controls are
+added; existing responsiveness/shutdown/poison/fence tests remain. All-targets sources compile without warnings.
+Runtime qualification, one exact final quick and fresh protected review are pending before an offer.
+
+## Workspace save path, F2(b): separate undo log (2026-12-28, Rust-green)
 
 Workspace replacements keep `history: []` beside a generation/committed-through descriptor. One store-local
 serialization path appends/syncs retained history before the main atomic replacement, the sole adoption point.
@@ -10,10 +26,12 @@ reuses or rewrites an orphan generation. Compaction is periodic and post-commit;
 already committed transaction. In-memory history remains500/8MiB. An isolated append can add a sync; this reduces
 encoded bytes, not a promised per-save fsync latency. The deferred thread remains separate until F2(c).
 
-Public format/recovery/rollback and private history fault controls are drafted. A public fixture visibility error
-was corrected through existing server/writer/RPC primitives, without exposing Core internals. Light all-targets
-checking passes; actual RED/GREEN, full Rust and the saved real older-binary control remain pending a run grant.
-Final quick and protected review are still required before an offer.
+Public format/recovery/rollback and private history fault controls are in place. A public fixture visibility error
+was corrected through existing server/writer/RPC primitives, without exposing Core internals. The first heavy run
+stopped at a raw-backup error-shape regression; the unchanged test passed after restoring its exact rejected data.
+Corrected b passed store28, focused59, full Rust2,418 (52 existing ignored), zero warnings and valid clocks. The
+saved REAL older-binary rollback passed with entries intact, empty old initial undo, distinct roll-forward generation,
+exact raw backup and byte-identical orphan. Final quick and protected review remain required before an offer.
 
 ## Workspace save path, F2(a): durable groups (2026-12-28, Rust-green)
 
