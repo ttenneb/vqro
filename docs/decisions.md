@@ -777,7 +777,7 @@ buttons could not work; Herdr resumed a team pane on an old forked-from session.
 replay, visible and controllable, team keeps working, idempotent, honest reports) are the acceptance tests, proven by a
 simulated-reboot test with the human's Stack layout on a real Pi.
 
-## D33. The core owns its lifetime (2026-12-27, DRAFT for protected review)
+## D33. The core owns its lifetime (2026-12-27, CONFIRMED by the human)
 **Decision (draft).**
 - **The core runs detached from its launcher.** Closing or restarting the calling client, terminal or containing service
   must not be an implicit request to end the core. This is a platform-neutral core-start boundary (D12), not a new
