@@ -67,7 +67,7 @@ Mock-only controls cover literal arguments, log selection, inherited environment
 reports, visible limited-launch warning, uncertain-submission no-replay, and strict PID/birth observations. Rust launch
 argument controls and the real client-exec/no-zombie regression remain required.
 
-Native tests must use only private state/home/bin/extensions/backend endpoints and owned caller units. For installer and
+Native tests must use only private state, home, bin, extensions and backend endpoints and owned caller units. For installer and
 client auto-start, assert the native core cgroup is **outside** the caller unit, stop that caller with `systemctl --user
 stop`, and observe the same core PID/birth/epoch and successful status. Also exercise caller tree/group termination,
 normal `vqro stop` with native exit proof, competing state ownership, existing log routing, a backend-lifetime sentinel,
