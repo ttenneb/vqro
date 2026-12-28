@@ -24,20 +24,80 @@ async fn until(mut condition: impl FnMut() -> bool) {
         while !condition() { tokio::time::sleep(Duration::from_millis(5)).await; }
     }).await.unwrap();
 }
-async fn register(core: &Shared, name: &str, instance: &str, resources: Vec<ResourceFacts>) -> (mpsc::UnboundedSender<(String, AdapterEvent)>, mpsc::UnboundedReceiver<AdapterCmd>) {
+fn begin_registration(core: &Shared, name: &str, instance: &str, resources: Vec<ResourceFacts>) -> (mpsc::UnboundedSender<(String, AdapterEvent)>, mpsc::UnboundedReceiver<AdapterCmd>) {
     let (events, receiver) = mpsc::unbounded_channel();
     let (commands, inbox) = mpsc::unbounded_channel();
     add_adapter(core, AdapterHandle { name: name.into(), session: None, context: None, capabilities: json!({"terminal.spawn": {}, "terminal.kill": {}, "terminal.output": {"raw": true}}), cmds: commands }, receiver, false);
     events.send((name.into(), AdapterEvent::Registered(info(instance)))).unwrap();
     events.send((name.into(), AdapterEvent::Snapshot(resources))).unwrap();
-    until(|| core.lock().unwrap().providers[name].synced).await;
     (events, inbox)
+}
+fn registration_ready(core: &Shared, name: &str, references: &[String]) -> bool {
+    let core = core.lock().unwrap();
+    core.providers.get(name).is_some_and(|provider| provider.synced && references.iter().all(|reference|
+        core.resources.values().any(|resource| resource.adapter == name && resource.available &&
+            resource.provider_generation == provider.generation && resource.facts.backend_ref == *reference)))
+}
+async fn register(core: &Shared, name: &str, instance: &str, resources: Vec<ResourceFacts>) -> (mpsc::UnboundedSender<(String, AdapterEvent)>, mpsc::UnboundedReceiver<AdapterCmd>) {
+    let references = resources.iter().map(|facts| facts.backend_ref.clone()).collect::<Vec<_>>();
+    let result = begin_registration(core, name, instance, resources);
+    // Snapshot validation marks synced before off-lock identity persistence/adoption.
+    until(|| registration_ready(core, name, &references)).await;
+    result
 }
 async fn native(commands: &mut mpsc::UnboundedReceiver<AdapterCmd>) -> Option<AdapterCmd> {
     vqro::adapter::command_for(commands.recv().await?, 1)
 }
 fn id(core: &Shared, provider: &str, reference: &str) -> String {
     core.lock().unwrap().resources.values().find(|r| r.adapter == provider && r.facts.backend_ref == reference).unwrap().id.clone()
+}
+
+#[tokio::test]
+async fn registration_waits_for_snapshot_resources_while_identity_writer_is_held() {
+    struct Release(std::sync::mpsc::Sender<()>);
+    impl Drop for Release { fn drop(&mut self) { let _ = self.0.send(()); } }
+    let dir = tempfile::tempdir().unwrap();
+    let state = core(dir.path());
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let entered = Mutex::new(Some(entered));
+    let (release, held) = std::sync::mpsc::channel();
+    let held = Mutex::new(held);
+    let release = Release(release);
+    let marker = b"held-first";
+    state.lock().unwrap().configure_identity_writer(Arc::new(move |path, bytes| {
+        // Registration itself has no resource ids; park only the snapshot write.
+        if bytes.windows(marker.len()).any(|window| window == marker) {
+            if let Some(entered) = entered.lock().unwrap().take() {
+                let _ = entered.send(());
+                held.lock().unwrap().recv().unwrap();
+            }
+        }
+        vqro::store::write_atomic(path, bytes)
+    })).unwrap();
+    let references = vec!["held-first".to_string(), "held-second".to_string()];
+    let (events, _commands) = begin_registration(&state, "fixture", "A",
+        vec![facts(&references[0], "birth1"), facts(&references[1], "birth2")]);
+    tokio::time::timeout(Duration::from_secs(2), waiting).await.unwrap().unwrap();
+    let synced_without_resources = {
+        let core = state.lock().unwrap();
+        core.providers["fixture"].synced && core.resources.is_empty()
+    };
+    let prematurely_ready = registration_ready(&state, "fixture", &references);
+    drop(release);
+    // Drain the real write/adoption BEFORE any RED assertion, so expected test
+    // failure neither poisons the core nor strands a parked writer.
+    until(|| {
+        let core = state.lock().unwrap();
+        references.iter().all(|reference| core.resources.values().any(|resource|
+            resource.adapter == "fixture" && resource.facts.backend_ref == *reference))
+    }).await;
+    let ready_after_adoption = registration_ready(&state, "fixture", &references);
+    until(|| state.lock().unwrap().identity_pending_commits() == 0).await;
+    drop(events);
+    drop(state);
+    assert!(synced_without_resources, "fixture must expose the pre-adoption synced interval");
+    assert!(ready_after_adoption);
+    assert!(!prematurely_ready, "registration readiness escaped before snapshot resource adoption");
 }
 
 #[tokio::test]
