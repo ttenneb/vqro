@@ -78,6 +78,17 @@ pub fn authenticate(core:&crate::core::Core, name:&str, token:&str)->Option<Owne
     core.exts.get(name).filter(|r|r.running && crate::bridge_tokens::token_matches(&r.token,token)).map(|r|Owner{name:name.into(),generation:r.generation,live:r.live.clone()})
 }
 pub fn owner_valid(core:&crate::core::Core, owner:&Owner)->bool { owner.is_live() && core.exts.get(&owner.name).is_some_and(|r|r.running && r.generation==owner.generation) }
+
+/// Deterministic unit-test lifetime, without launching an extension child. The caller first
+/// reconciles a disabled declaration; ordinary check_owner/stop_all still own its fencing.
+#[cfg(test)]
+pub(crate) fn activate_test_owner(core:&Shared,name:&str)->Owner {
+    let mut c=core.lock().unwrap();
+    let runtime=c.exts.get_mut(name).expect("reconcile the disabled fixture declaration first");
+    assert!(!runtime.running && runtime.stop.is_none());
+    runtime.running=true;runtime.live.store(true,Ordering::Release);
+    Owner{name:name.into(),generation:runtime.generation,live:runtime.live.clone()}
+}
 pub(crate) fn check_owner(core:&crate::core::Core, owner:Option<&Owner>)->Result<(),crate::rpc::RpcError> {
     if owner.is_some_and(|o|!owner_valid(core,o)) { return Err(crate::provider::rejected("stale_generation","supervised extension lifetime ended; not dispatched")); }
     Ok(())

@@ -1,5 +1,22 @@
 # Build plan
 
+## Workspace save path, F2(a): durable groups (2026-12-28, light candidate)
+
+Ready durable workspace requests now stage FIFO against one private candidate and share its final replacement.
+Validation failures keep their own rejection and do not allocate an adopted id. Namespace/authority/default-undo
+preparation sees that candidate, not the pre-group public store. Per-member captured values and namespace routing
+preserve entries-event/receipt identity after one adoption. Runtime hooks, deferred/operational work and control
+headroom remain boundaries; queue/byte/fairness limits and cancellation-independent ownership are unchanged.
+Physical I/O timings remain measured at the writer; `group` labels the shared barrier in slow-commit diagnostics.
+History format and the separate deferred writer are intentionally unchanged until F2(b)/(c).
+
+Five public private-fixture controls cover N-ready→one replacement, validation/IDs/intermediate events, exact
+clean/renamed outcomes, candidate default undo and hook/FIFO boundaries. They also run unchanged against the
+pre-F2 base for RED evidence; corrected RED-v3 is accepted. Six group-only unit controls add held-barrier
+cancellation/retirement/shutdown, retained admission, late state fencing, control fairness and deferred/operational
+boundaries, with notifications rather than sleeps. A duplicate queue helper was removed; all-targets checking
+passes without warnings. Candidate targeted GREEN and full Rust remain pending their granted run.
+
 ## Durable host launch stamps and running-image identity (2026-12-27, light candidate)
 
 F4 adds an optional exact terminal launch principal to IdentityRecord and binds it in F1's ordered candidate

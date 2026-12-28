@@ -377,6 +377,41 @@ impl Store {
         Self { rev:self.rev, next_txn:self.next_txn, entries:self.entries.clone(), history:self.history.clone(), path:self.path.clone(), writer:self.writer.clone(), persistence:self.persistence.clone(), lifetime:self.lifetime.clone(),recovery:self.recovery.clone() }
     }
 
+    /// Private workspace candidate. Durable validation is unchanged, but this copy has no
+    /// publication path and cannot contend with or write over a committed/deferred image.
+    pub(crate) fn staged_copy(&self)->Self {
+        let mut candidate=self.committed_copy();
+        candidate.path=None;
+        candidate.persistence=Persistence::new(self.next_txn.saturating_sub(1));
+        candidate
+    }
+
+    /// Publish one fully validated group using the original store's IO context. Only the
+    /// workspace replacement is adoption; all accepted members share this result.
+    pub(crate) fn persist_staged(&mut self,base:&Store)->Result<(),RpcError>{
+        self.path=base.path.clone();self.writer=base.writer.clone();self.persistence=base.persistence.clone();
+        self.lifetime=base.lifetime.clone();
+        self.persistence.healthy()?;
+        let lane=self.persistence.clone();
+        let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
+        let sequence=self.next_txn.saturating_sub(1);
+        if let Some(path)=&self.path {
+            if let Some(recovery)=&self.recovery {
+                if recovery.preserve_source && recovery.backup.get().is_none(){
+                    let backup=backup_quarantine(path).map_err(|error|RpcError::new("io",format!("quarantine backup failed; original workspace retained: {error}")))?;
+                    let _=recovery.backup.set(backup);
+                }
+            }
+            let state=Persisted{rev:self.rev,next_txn:self.next_txn,entries:self.entries.as_ref().clone(),history:self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted())};
+            let bytes=serde_json::to_vec(&state).map_err(|error|RpcError::new("io",format!("could not serialize workspace: {error}")))?;
+            if let Err(error)=(self.writer)(path,&bytes){
+                if error.renamed{order.published=sequence;return Err(RpcError::new("durability_unconfirmed",format!("workspace group adopted after replacement, durability unconfirmed: {error}; do not replay")));}
+                return Err(RpcError::new("io",format!("workspace group not persisted: {error}")));
+            }
+        }
+        order.published=sequence;order.confirmed=sequence;Ok(())
+    }
+
     pub(crate) fn transaction(&self, id:u64) -> Option<&Txn> { self.history.txns.iter().find(|t| t.id == id).map(|txn|txn.as_ref()) }
     pub(crate) fn revert_bytes(&self,id:u64)->Option<usize> {self.transaction(id).map(|txn|txn.revert_bytes)}
     pub fn history_bytes(&self)->usize {self.history.bytes}

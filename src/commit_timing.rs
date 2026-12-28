@@ -105,6 +105,8 @@ pub(crate) struct Times {
     pub adopt: Duration,
     pub hook: Duration,
     pub receipt: Duration,
+    /// Members sharing one physical workspace barrier (zero for the singleton path).
+    pub group: u32,
     pub active: Option<Stage>,
 }
 impl Times {
@@ -159,9 +161,9 @@ impl Record {
                 self.context.submitted_unix_ms,self.context.identity.connection.map(|id|id.to_string()).unwrap_or_else(||"none".into()),self.context.identity.request);
             debug_assert!(line.len()+1<=MAX_LINE_BYTES);return line;
         }
-        let line=format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} active={} slow={} suppressed={} ts_unix_ms={} conn={} req={}",
+        let line=format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} group={} active={} slow={} suppressed={} ts_unix_ms={} conn={} req={}",
             ms(total), ms(times.queue), ms(times.persist), ms(times.io.temp_sync), ms(times.io.rename),
-            ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)),
+            ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)),times.group,
             times.active.map_or("none",Stage::name), times.slowest(total), self.suppressed,
             self.context.submitted_unix_ms,self.context.identity.connection.map(|id|id.to_string()).unwrap_or_else(||"none".into()),self.context.identity.request);
         debug_assert!(line.len()+1<=MAX_LINE_BYTES);
@@ -214,6 +216,9 @@ impl Reporter {
     #[cfg(test)]
     fn record(&mut self, now: Instant, total: Duration, times: Times) -> bool {
         self.record_context(now,total,times,Context::default())
+    }
+    pub(crate) fn completed(&mut self,started:Instant,context:Context,times:Times){
+        let now=Instant::now();self.record_context(now,now.saturating_duration_since(started),times,context);
     }
     fn record_context(&mut self, now: Instant, total: Duration, times: Times, context:Context) -> bool {
         if total <= THRESHOLD { return false; }
@@ -394,12 +399,12 @@ mod tests {
     #[test]
     fn formatter_is_bounded_fixed_fields_and_labels_fsync() {
         let huge = Duration::from_millis(u32::MAX as u64);
-        let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge, active:Some(Stage::Receipt),
+        let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge, group:u32::MAX, active:Some(Stage::Receipt),
                             io: IoTimes { temp_sync: huge, rename: huge, dir_sync: huge } };
         let line = Record {total:Duration::MAX,times,suppressed:u64::MAX,context:Context {submitted_unix_ms:u64::MAX,identity:Identity {connection:Some(u64::MAX),request:RequestId::Float(-f64::MIN_POSITIVE)}},snapshot:None,identity:None}.line();
         assert!(line.len() + 1 <= MAX_LINE_BYTES, "{} bytes: {line}", line.len() + 1);
         assert!(!line.contains('\n'));
-        assert_eq!(line.split_whitespace().count(), 18);
+        assert_eq!(line.split_whitespace().count(), 19);
         let times = Times { persist: Duration::from_secs(2), io: IoTimes { temp_sync: Duration::from_millis(1900), ..IoTimes::default() }, ..Times::default() };
         assert_eq!(times.slowest(Duration::from_secs(2)), "temp_sync");
     }

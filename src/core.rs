@@ -462,8 +462,28 @@ impl Core {
             .iter()
             .map(|c| json!({"key": c.key, "version": c.after_version, "value": self.store.get(&c.key).map(|entry|entry.value.clone())}))
             .collect();
+        self.emit_txn_changes(txn,changes);
+    }
+    fn emit_txn_changes(&mut self,txn:&Txn,changes:Vec<Value>){
         let mut audit=json!({"txn": txn.id, "author": txn.author, "actor":txn.attribution.actor,"principal":txn.attribution.principal,"initiator":txn.attribution.initiator,"label":txn.attribution.label, "on_behalf_of": txn.on_behalf_of, "undoable":txn.undoable, "note": txn.note, "reverts": txn.reverts, "changes": changes});
         txn.attribution.causality.annotate(&mut audit);self.emit("entries",audit);
+    }
+    pub(crate) fn finish_group_member(&mut self,txn:Arc<Txn>,changes:Vec<Value>,names:Arc<crate::extension_names::Index>,uncertain:Option<&RpcError>,canonical:bool)->crate::rpc::RpcResult{
+        self.extension_names=names;
+        self.record_txn(&txn,if uncertain.is_some(){"durability_unconfirmed"}else{"observed"});
+        self.emit_txn_changes(&txn,changes);
+        if let Some(error)=uncertain {
+            let mut error=RpcError::new("durability_unconfirmed",format!("workspace transaction {} adopted in group, durability unconfirmed: {}; do not replay",txn.id,error.message));
+            error.data.as_mut().unwrap()["txn"]=json!(txn.id);return Err(error);
+        }
+        let mut reply=Self::txn_summary(&txn);self.extension_names.changes(&mut reply,canonical);reply["durability"]=json!(crate::store::Durability::Durable);Ok(reply)
+    }
+    pub(crate) fn refresh_workspace_after_group(&mut self){
+        let before=(self.safe_mode_allow.len(),self.provider_extensions.len());
+        let store=&self.store;
+        self.safe_mode_allow.retain(|name|store.get(&format!("extension/{name}")).is_some());
+        self.provider_extensions.retain(|name|store.get(&format!("extension/{name}")).is_some());
+        if before!=(self.safe_mode_allow.len(),self.provider_extensions.len()) {self.emit("safe_mode",json!({"on":self.safe_mode,"allow":self.safe_mode_allow,"provider_extensions":self.provider_extensions}));}
     }
 
     /// Publish every adopted transaction, including a replacement whose final directory sync

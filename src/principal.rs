@@ -138,16 +138,22 @@ pub fn represent(store:&Store,mut attribution:Attribution,target:Option<&str>)->
     attribution.principal=Some(target.into());Ok(attribution)
 }
 pub(crate) fn resolve(core:&crate::core::Core,connection:u64,base:Attribution,invocation:Option<String>,target:Option<String>)->Result<crate::invocation::Context,RpcError> {
+    resolve_in(core,&core.store,connection,base,invocation,target)
+}
+fn resolve_in(core:&crate::core::Core,store:&Store,connection:u64,base:Attribution,invocation:Option<String>,target:Option<String>)->Result<crate::invocation::Context,RpcError>{
     let mut context=crate::invocation::authorize(&core.invocations,connection,invocation.clone())?;
     let base=if let Some(principal)=context.principal.as_deref(){base.forwarded(principal,context.initiator.as_deref())}else{base};
-    context.attribution=represent(&core.store,base,target.as_deref())?;
+    context.attribution=represent(store,base,target.as_deref())?;
     context.attribution.authority=Some(Authority{connection,invocation,target});
     Ok(context)
 }
 pub(crate) fn revalidate(core:&crate::core::Core,attribution:&Attribution)->Result<Attribution,RpcError> {
+    revalidate_in(core,&core.store,attribution)
+}
+pub(crate) fn revalidate_in(core:&crate::core::Core,store:&Store,attribution:&Attribution)->Result<Attribution,RpcError> {
     let Some(authority)=&attribution.authority else{return Ok(attribution.clone())};
     let base=Attribution{actor:attribution.actor.clone(),principal:attribution.actor.clone(),initiator:None,label:attribution.label.clone(),causality:attribution.causality.clone(),authority:None};
-    Ok(resolve(core,authority.connection,base,authority.invocation.clone(),authority.target.clone())?.attribution)
+    Ok(resolve_in(core,store,authority.connection,base,authority.invocation.clone(),authority.target.clone())?.attribution)
 }
 pub fn protected(key:&str)->bool {key==OWNER_KEY || key.starts_with(DELEGATIONS)}
 /// Caller owns the serialized prepare boundary: authorization sees preceding adopted commits.

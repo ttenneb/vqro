@@ -6,6 +6,7 @@ use base64::Engine;
 use vqro::{client, core::Shared, rpc::{Incoming, Peer}, server::{self, Backend}, store};
 use serde_json::{json, Value};
 #[path="support/managed.rs"] mod managed;
+#[path="support/group_commit_cases.rs"] mod grouped;
 
 struct Gate {
     entered: tokio::sync::Notify,

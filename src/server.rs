@@ -785,12 +785,13 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
             if a.history==Some(false) {return Err(provider::rejected("forbidden","history:false is not a raw workspace bypass; use the owning protected operational domain"));}
             let bytes=crate::limits::encoded_bytes(&(&a.ops,&a.preconditions.iter().map(|p|(&p.key,p.expect)).collect::<Vec<_>>()));
             if a.preconditions.len()>1024 {return Err(RpcError::invalid("at most 1024 transaction preconditions"));}
-            apply_prepared_with_durability(core,&caller,None,a.note,bytes,context.attribution,a.durability,move |c| {
+            apply_prepared_with_durability(core,&caller,None,a.note,bytes,context.attribution,a.durability,move |_c,store| {
+                let names=crate::extension_names::Index::read(store.entries()).unwrap_or_default();
                 let mut seen=BTreeMap::new();
                 for check in a.preconditions {
-                    let key=c.extension_names.key(&check.key);
+                    let key=names.key(&check.key);
                     if key.len()>512 || seen.insert(key.clone(),check.expect).is_some_and(|old|old!=check.expect) {return Err(RpcError::invalid("invalid/conflicting preconditions"));}
-                    let current=c.store.get(&key).map(|e|e.version).unwrap_or(0);
+                    let current=store.get(&key).map(|e|e.version).unwrap_or(0);
                     if current!=check.expect {return Err(RpcError::new("conflict",format!("{key} is at version {current}, expected {}",check.expect)));}
                 }
                 Ok(a.ops)
@@ -1426,7 +1427,10 @@ async fn actual_system_authors_are_never_default_undo_targets() {
 fn undo_target(core:&Core,txn:Option<u64>,principal:Option<&str>)->Option<u64> {
     // Actual system authors are core-generated, never a connection label/identity. Even an explicitly
     // system-named workspace owner must not make bootstrap a default-u target; explicit revert stays raw.
-    txn.or_else(||principal.and_then(|principal|core.store.latest_txn_matching(|txn|!txn.author.starts_with("system:") && txn.attribution.effective()==Some(principal))))
+    undo_target_in(&core.store,txn,principal)
+}
+fn undo_target_in(store:&crate::store::Store,txn:Option<u64>,principal:Option<&str>)->Option<u64>{
+    txn.or_else(||principal.and_then(|principal|store.latest_txn_matching(|txn|!txn.author.starts_with("system:") && txn.attribution.effective()==Some(principal))))
 }
 async fn revert(core: &Shared, author: &Caller, on_behalf_of: Option<Arc<str>>, txn: Option<u64>, attribution:Attribution) -> RpcResult {
     let owner=author.lifetime();
@@ -1438,15 +1442,14 @@ async fn revert(core: &Shared, author: &Caller, on_behalf_of: Option<Arc<str>>, 
     // commit may change default undo; the worker re-resolves and re-accounts before dispatch.
     let known_bytes={let core=core.lock().unwrap();undo_target(&core,txn,attribution.effective()).and_then(|id|core.store.revert_bytes(id)).unwrap_or(0)};
     let bytes = known_bytes.saturating_add(crate::limits::encoded_bytes(&(&author, &attribution, on_behalf_of.as_deref()))).saturating_add(128);
-    crate::commit::submit_projected(core, bytes, diagnostic, canonical, move |c| {
+    crate::commit::submit_projected(core, bytes, diagnostic, canonical, move |c,store| {
         principal::check_lifetime(c,owner.as_ref())?;
-        // Preserve the presser's scope, including command work started on their behalf.
-        // Select only after preceding queued commits have been adopted.
-        let attribution=principal::revalidate(c,&attribution)?;
-        let id = undo_target(c,txn,attribution.effective())
+        // The group candidate includes preceding accepted transactions, never public state.
+        let attribution=principal::revalidate_in(c,store,&attribution)?;
+        let id = undo_target_in(store,txn,attribution.effective())
             .ok_or_else(|| RpcError::new("not_found", "no transactions to revert"))?;
-        principal::validate_revert(&c.store,&attribution,id)?;
-        let touched_ext = c.store.transaction(id).is_some_and(|t| t.changes.iter().any(|ch| ch.key.starts_with("extension/")||ch.key==crate::extension_names::KEY));
+        principal::validate_revert(store,&attribution,id)?;
+        let touched_ext = store.transaction(id).is_some_and(|t| t.changes.iter().any(|ch| ch.key.starts_with("extension/")||ch.key==crate::extension_names::KEY));
         Ok(crate::commit::Plan { owner, action:crate::commit::Action::Revert { author, attribution, on_behalf_of, txn:id }, after_adopt:if touched_ext { Some(ext::reconcile) } else { None } })
     }).await
 }
@@ -1562,14 +1565,14 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
 
 async fn apply_prepared(
     core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, bytes:usize, attribution:Attribution,
-    ops:impl FnOnce(&Core)->Result<Vec<Op>,RpcError> + Send + 'static,
+    ops:impl FnOnce(&Core,&crate::store::Store)->Result<Vec<Op>,RpcError> + Send + 'static,
 ) -> RpcResult {
     apply_prepared_with_durability(core,author,on_behalf_of,note,bytes,attribution,crate::store::Durability::Durable,ops).await
 }
 
 async fn apply_prepared_with_durability(
     core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, bytes:usize, attribution:Attribution, durability:crate::store::Durability,
-    ops:impl FnOnce(&Core)->Result<Vec<Op>,RpcError> + Send + 'static,
+    ops:impl FnOnce(&Core,&crate::store::Store)->Result<Vec<Op>,RpcError> + Send + 'static,
 ) -> RpcResult {
     crate::store::validate_note(note.as_deref())?;
     let bytes = bytes.saturating_add(crate::limits::encoded_bytes(&(author, &attribution, on_behalf_of.as_deref(), &note)));
@@ -1577,11 +1580,12 @@ async fn apply_prepared_with_durability(
     let diagnostic=author.diagnostic;
     let canonical=author.canonical;
     let author = author.to_string();
-    crate::commit::submit_projected(core, bytes, diagnostic, canonical, move |c| {
+    crate::commit::submit_with_durability(core, bytes, diagnostic, canonical, durability, move |c,store| {
         principal::check_lifetime(c,owner.as_ref())?;
-        let attribution=principal::revalidate(c,&attribution)?;
-        let ops = c.extension_names.normalize(ops(c)?)?;
-        principal::validate_writes(&c.store,&attribution,&ops)?;
+        let attribution=principal::revalidate_in(c,store,&attribution)?;
+        let names=crate::extension_names::Index::read(store.entries()).unwrap_or_default();
+        let ops = names.normalize(ops(c,store)?)?;
+        principal::validate_writes(store,&attribution,&ops)?;
         let touched_ext = ops.iter().any(|o| op_key(o).starts_with("extension/")||op_key(o)==crate::extension_names::KEY);
         Ok(crate::commit::Plan { owner, action:crate::commit::Action::Apply { durability, author, attribution, on_behalf_of, note, ops }, after_adopt:if touched_ext { Some(ext::reconcile) } else { None } })
     }).await
@@ -1594,13 +1598,13 @@ async fn bootstrap_owner(core:&Shared,caller:&Caller,p:Value,attribution:Attribu
     let(system_author,system_context)=principal::system_attribution()?;
     let requester=caller.to_string();let owner=caller.lifetime();
     let bytes=crate::limits::encoded_bytes(&(&request.principal,&attribution,&requester)).saturating_add(512);
-    crate::commit::submit(core,bytes,caller.diagnostic,move |c| {
+    crate::commit::submit(core,bytes,caller.diagnostic,move |c,store| {
         principal::check_lifetime(c,owner.as_ref())?;
-        if principal::owner(&c.store).is_ok(){return Err(RpcError::new("conflict","workspace owner already exists; bootstrap refused"));}
-        let context=principal::revalidate(c,&attribution)?;
+        if principal::owner(store).is_ok(){return Err(RpcError::new("conflict","workspace owner already exists; bootstrap refused"));}
+        let context=principal::revalidate_in(c,store,&attribution)?;
         let mut system_context=system_context;
         system_context.initiator=context.effective().map(String::from);system_context.causality=context.causality;
-        let version=c.store.get(principal::OWNER_KEY).map(|entry|entry.version).unwrap_or(0);
+        let version=store.get(principal::OWNER_KEY).map(|entry|entry.version).unwrap_or(0);
         let ops=vec![Op::Set{key:principal::OWNER_KEY.into(),value:json!(request.principal),expect:Some(version)}];
         Ok(crate::commit::Plan{owner,action:crate::commit::Action::Apply{durability:crate::store::Durability::Durable,author:system_author,attribution:system_context,on_behalf_of:None,note:Some(format!("explicit workspace owner bootstrap requested by {requester}")),ops},after_adopt:None})
     }).await
@@ -1687,9 +1691,10 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             let target=Arc::new(Mutex::new(None));
             let actual_target=target.clone();
             #[cfg(test)] extension_names_lifecycle_review_tests::toggle_cut(core);
-            let mut reply=apply_prepared(core, author, None, Some(name.into()), crate::limits::encoded_bytes(&ext_name).saturating_add(128), context.attribution.clone(), move |c| {
-                let key = c.extension_names.key(&format!("extension/{ext_name}"));
-                let mut value = c.store.get(&key).map(|e| e.value.clone()).ok_or_else(|| RpcError::new("not_found", format!("no extension {ext_name}")))?;
+            let mut reply=apply_prepared(core, author, None, Some(name.into()), crate::limits::encoded_bytes(&ext_name).saturating_add(128), context.attribution.clone(), move |_c,store| {
+                let names=crate::extension_names::Index::read(store.entries()).unwrap_or_default();
+                let key = names.key(&format!("extension/{ext_name}"));
+                let mut value = store.get(&key).map(|e| e.value.clone()).ok_or_else(|| RpcError::new("not_found", format!("no extension {ext_name}")))?;
                 value["enabled"] = json!(enabled);
                 *actual_target.lock().unwrap()=Some(key["extension/".len()..].to_string());
                 Ok(vec![Op::Set { key, value, expect:None }])
@@ -1763,7 +1768,7 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
 
 /// One tab per live terminal. The recovery path when a layout is broken or confusing.
 async fn layout_reset(core: &Shared, author: &Caller, on_behalf_of:Option<Arc<str>>, attribution:Attribution) -> RpcResult {
-    apply_prepared(core, author, on_behalf_of, Some("vqro.layout.reset".into()), 128, attribution, |c| {
+    apply_prepared(core, author, on_behalf_of, Some("vqro.layout.reset".into()), 128, attribution, |c,_store| {
         let mut ops = Vec::new();
         let mut tabs = Vec::new();
         for r in c.resources.values().filter(|r| r.facts.kind == "terminal" && r.facts.state == "live") {

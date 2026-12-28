@@ -11,7 +11,11 @@ pub(crate) const CONTROL_REQUESTS:usize=16;
 const CONTROL_BYTES:usize=1024*1024;
 const OPERATIONAL_REQUESTS:usize=80;
 const OPERATIONAL_BYTES:usize=4*1024*1024;
+#[cfg(test)]
 type Prepare = Box<dyn FnOnce(&Core) -> Result<Plan, RpcError> + Send>;
+type CandidatePrepare = Box<dyn FnOnce(&Core,&crate::store::Store) -> Result<Plan,RpcError> + Send>;
+#[path="commit/group.rs"]
+mod group;
 
 pub(crate) enum Action {
     Apply { durability:Durability, author:String, attribution:crate::principal::Attribution, on_behalf_of:Option<Arc<str>>, note:Option<String>, ops:Vec<Op> },
@@ -25,7 +29,7 @@ pub(crate) struct Plan {
     /// cannot suppress necessary runtime reconciliation after a durable state change.
     pub after_adopt: Option<fn(&Shared)>,
 }
-struct Request { canonical:bool, prepare:Prepare, receipt:oneshot::Sender<RpcResult>, _slot:Completion,op_charge:Option<queue::Charge>, started:Instant, context:Context }
+struct Request { canonical:bool, groupable:bool, prepare:CandidatePrepare, receipt:oneshot::Sender<RpcResult>, _slot:Completion,op_charge:Option<queue::Charge>, started:Instant, context:Context }
 struct Completion { slot:Option<OwnedSemaphorePermit>, _op_slot:Option<OwnedSemaphorePermit>, progress:watch::Sender<()> }
 impl Drop for Completion {
     fn drop(&mut self) { drop(self.slot.take()); self.progress.send_replace(()); }
@@ -90,9 +94,9 @@ impl Committer {
     }
     #[cfg(test)]
     fn enqueue_since(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
-        self.enqueue_context(core,bytes,prepare,control,operational,started,Context::submit(Identity::default()),false)
+        self.enqueue_context(core,bytes,Box::new(move|c,_store|prepare(c)),control,operational,started,Context::submit(Identity::default()),false,false)
     }
-    fn enqueue_context(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant,context:Context,canonical:bool) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
+    fn enqueue_context(&self, core:&Shared, bytes:usize, prepare:CandidatePrepare,control:bool,operational:bool,started:Instant,context:Context,canonical:bool,groupable:bool) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
         let slot=(if control {self.control_slots.clone()}else{self.slots.clone()}).try_acquire_owned().map_err(|e| match e {
             tokio::sync::TryAcquireError::Closed=>rejected("unavailable","commits are stopping; not admitted"),
             tokio::sync::TryAcquireError::NoPermits=>rejected("overloaded","commit lane request limit; not admitted"),
@@ -109,7 +113,7 @@ impl Committer {
             tokio::spawn(run(Arc::downgrade(core),receiver,self.control_receiver.clone(),self.cancel_queued.clone(),self.diagnostics.clone()));
         }
         let sender=if control {&self.control_sender}else{&self.sender};
-        sender.try_send(Request { canonical,prepare,receipt,op_charge,started,context,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
+        sender.try_send(Request { canonical,groupable,prepare,receipt,op_charge,started,context,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
             .map_err(|e| rejected(if e == queue::QueueError::Closed { "unavailable" } else { "overloaded" }, format!("workspace commit was not admitted: {e}")))?;
         Ok(received)
     }
@@ -124,23 +128,26 @@ fn indeterminate(message:impl Into<String>) -> RpcError {
     err.data.as_mut().unwrap()["outcome"] = "indeterminate".into();
     err
 }
-pub(crate) async fn submit(core:&Shared, bytes:usize, identity:Identity, prepare:impl FnOnce(&Core)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
+pub(crate) async fn submit(core:&Shared, bytes:usize, identity:Identity, prepare:impl FnOnce(&Core,&crate::store::Store)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
     submit_projected(core,bytes,identity,false,prepare).await
 }
-pub(crate) async fn submit_projected(core:&Shared, bytes:usize, identity:Identity, canonical:bool, prepare:impl FnOnce(&Core)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
+pub(crate) async fn submit_projected(core:&Shared, bytes:usize, identity:Identity, canonical:bool, prepare:impl FnOnce(&Core,&crate::store::Store)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
+    submit_with_durability(core,bytes,identity,canonical,Durability::Durable,prepare).await
+}
+pub(crate) async fn submit_with_durability(core:&Shared, bytes:usize, identity:Identity, canonical:bool, durability:Durability, prepare:impl FnOnce(&Core,&crate::store::Store)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
     let started=Instant::now();
     let context=Context::submit(identity);
     let received={
         let c=core.lock().unwrap();
         if c.shutdown.is_requested() { return Err(rejected("unavailable","core is shutting down; commit not admitted")); }
-        c.committer.enqueue_context(core,bytes,Box::new(prepare),false,false,started,context,canonical)?
+        c.committer.enqueue_context(core,bytes,Box::new(prepare),false,false,started,context,canonical,durability==Durability::Durable)?
     };
     received.await.map_err(|_| indeterminate("workspace committer stopped after admission; inspect state before retrying"))?
 }
 pub(crate) async fn submit_operational(core:&Shared,bytes:usize,control:bool,identity:Identity,prepare:impl FnOnce(&Core)->Result<Plan,RpcError>+Send+'static)->RpcResult {
     let started=Instant::now();
     let context=Context::submit(identity);
-    let received={let c=core.lock().unwrap();if c.shutdown.is_requested(){return Err(rejected("unavailable","core stopping; operational commit not admitted"));}c.committer.enqueue_context(core,bytes,Box::new(prepare),control,true,started,context,false)?};
+    let received={let c=core.lock().unwrap();if c.shutdown.is_requested(){return Err(rejected("unavailable","core stopping; operational commit not admitted"));}c.committer.enqueue_context(core,bytes,Box::new(move|c,_store|prepare(c)),control,true,started,context,false,false)?};
     received.await.map_err(|_|indeterminate("operational committer stopped after admission; inspect, never replay"))?
 }
 /// Stop admission before waiting. At expiry, queued work is definitely not attempted;
@@ -182,8 +189,12 @@ enum Written {
 async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cancel:Arc<AtomicBool>,sink:crate::commit_timing::Sink) {
     let(mut normal_open,mut control_open,mut control_burst)=(true,true,0usize);
     let mut diagnostics=crate::commit_timing::Reporter::new(sink);
+    let mut pending=std::collections::VecDeque::new();
     loop {
-        let(item,control)=if control_burst>=4 {
+        let(item,control)=if let Some(item)=pending.pop_front(){
+            let control=if control_burst<4 {control_queue.lock().await.try_recv().ok()}else{None};
+            if let Some(control)=control{pending.push_front(item);(Some(control),true)}else{(Some(item),false)}
+        }else if control_burst>=4 {
             tokio::select! {biased;
                 item=async {queue.lock().await.recv().await},if normal_open=>(item,false),
                 item=async {control_queue.lock().await.recv().await},if control_open=>(item,true),
@@ -198,15 +209,32 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         };
         let Some(item)=item else {if control {control_open=false;}else{normal_open=false;}continue;};
         if control {control_burst=control_burst.saturating_add(1);}else{control_burst=0;}
+        let mut items=vec![item];
+        if !control && items[0].value.groupable {
+            while items.len()<REQUESTS && control_queue.lock().await.is_empty(){
+                let next=if let Some(item)=pending.pop_front(){Some(item)}else{queue.lock().await.try_recv().ok()};
+                let Some(next)=next else{break};
+                if !next.value.groupable{pending.push_front(next);break;}
+                items.push(next);
+            }
+        }
+        if items.len()>1 {
+            match group::run(&core,items,&cancel,&mut diagnostics).await{
+                Ok(rest)=>{for item in rest.into_iter().rev(){pending.push_front(item);}},
+                Err(())=>{for receiver in [&queue,&control_queue]{let mut receiver=receiver.lock().await;receiver.close();while receiver.try_recv().is_ok(){}}break;},
+            }
+            continue;
+        }
+        let item=items.pop().unwrap();
         // Keep both the byte charge and request slot through writing, adoption and hooks.
-        let queue::Item {value:Request {canonical,prepare,receipt,_slot,op_charge,started,context},charge}=item;
+        let queue::Item {value:Request {canonical,groupable:_,prepare,receipt,_slot,op_charge,started,context},charge}=item;
         let mut attempt=Attempt {receipt:Some(receipt),completion:Some(_slot),charge:Some(charge),op_charge,
             trace:crate::commit_timing::Trace::new(started,context,&mut diagnostics)};
         if cancel.load(Ordering::Acquire) { attempt.complete(Err(rejected("unavailable","shutdown before commit started; no effect"))); continue; }
         let Some(core) = core.upgrade() else { attempt.complete(Err(rejected("unavailable", "core stopped before commit"))); continue; };
         let prepared = {
             let c = core.lock().unwrap();
-            prepare(&c).map(|plan| {let store=if matches!(&plan.action,Action::Operational{..}) {None}else{Some(c.store.committed_copy())};(store,plan)})
+            prepare(&c,&c.store).map(|plan| {let store=if matches!(&plan.action,Action::Operational{..}) {None}else{Some(c.store.committed_copy())};(store,plan)})
         };
         let (mut store, plan) = match prepared {
             Ok(work) => work,
@@ -315,6 +343,10 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
 }
 
 #[cfg(test)]
+#[path="commit/group_tests.rs"]
+mod group_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn core() -> Shared {
@@ -348,8 +380,8 @@ mod tests {
             durability:Durability::Durable,author:"private-author".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,
             note:Some("private-note".into()),ops:vec![Op::Set {key:"doc/private-key".into(),value:serde_json::json!("private-value"),expect:None}],
         }}));
-        let receipt=core.lock().unwrap().committer.enqueue_context(&core,256,prepare,false,false,
-            Instant::now()-std::time::Duration::from_secs(2),context,false).unwrap();
+        let receipt=core.lock().unwrap().committer.enqueue_context(&core,256,Box::new(move|c,_store|prepare(c)),false,false,
+            Instant::now()-std::time::Duration::from_secs(2),context,false,false).unwrap();
         assert!(receipt.await.unwrap().is_ok());
         let line=tokio::time::timeout(std::time::Duration::from_secs(2),line).await.unwrap().unwrap();
         assert!(line.contains("conn=42 req=314"),"{line}");
@@ -450,7 +482,7 @@ mod tests {
             crate::store::write_atomic(path,bytes)
         }));
         let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
-        let result=submit(&core,256,Identity::default(),move |_| Ok(Plan {
+        let result=submit(&core,256,Identity::default(),move |_,_| Ok(Plan {
             owner:None, after_adopt:None,
             action:Action::Apply {durability:Durability::Durable,author:"fixture".into(),attribution:crate::principal::Attribution::default(),
                 on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/timing".into(),value:serde_json::json!(1),expect:None}]},
@@ -595,7 +627,7 @@ mod tests {
             crate::store::write_atomic(path,bytes)
         }}));
         let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
-        submit(&core,256,Identity::default(),|_|Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
+        submit(&core,256,Identity::default(),|_,_|Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
             durability:Durability::Deferred,author:"fixture".into(),attribution:Default::default(),on_behalf_of:None,note:None,
             ops:vec![Op::Set {key:"doc/flush".into(),value:serde_json::json!(1),expect:None}],
         }})).await.unwrap();

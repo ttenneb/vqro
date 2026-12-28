@@ -182,7 +182,7 @@ system transaction, not an owner-u target. Owner changes require the connection 
 delegation creates, replacements and deletes require that actor to be the owner or each old/new row's `from`,
 including explicit reverts. Effective/delegated identities and callback proofs cannot mint, extend or transfer
 standing authority. Checks run
-at serialized commit prepare after preceding adopted commits; mixed writes reject atomically. Raw recovery on
+at serialized commit prepare against preceding accepted candidate changes (or adopted state outside a group); mixed writes reject atomically. Raw recovery on
 other keys is unaffected. `workspace.owner.bootstrap {principal}` is explicit raw recovery only while the owner
 row is missing/invalid: the serialized commit guard and CAS allow one initializer, never replacement of a valid
 owner. It creates an audited system transaction (logical initiator when known, actual requester in the note),
@@ -773,9 +773,19 @@ values or dispatching a writer. If growth cannot be reserved immediately, it ret
 and no effect. Candidate copying/validation/encoding and durable filesystem work run off the core lock on a
 blocking worker; snapshots, events and terminal I/O can continue while a write waits on storage.
 
-CAS and default undo selection use the state after preceding queued commits have been adopted, not a snapshot
-captured when the request arrived. Adoption and entries-event publication are ordered before the next commit
-starts. Pending candidates are not visible in snapshot/history. A cancelled receipt, client timeout or disconnect
+Ready durable workspace requests may share one physical replacement, without a batching timer or a larger
+admission budget. Each member prepares FIFO against the preceding accepted candidate; a validation/CAS failure
+rejects only that member, without consuming a transaction id. Runtime reconciliation ends a group; deferred
+workspace requests, operational work and ready control work are boundaries, not group members. Each member
+retains its own history record, transaction id, actual per-transaction entries event and receipt. A clean
+pre-replacement failure rejects every accepted member; a post-replacement sync failure adopts every accepted
+member and returns `durability_unconfirmed` with that member's exact `data.txn`. No member is retried.
+
+CAS, authority checks and default undo selection use preceding accepted candidate changes, not an arrival-time
+snapshot or the still-public pre-group store. The final candidate becomes public only after replacement;
+member events publish in FIFO order with their intermediate changed values, never values reread from the final
+store. Publication and any runtime hook finish before the next group starts. Pending candidates are not visible
+in snapshot/history. A cancelled receipt, client timeout or disconnect
 does not cancel admitted work or its extension reconciliation: inspect state/history, never replay automatically.
 An unexpected writer-task failure returns `indeterminate` and stops further commits until restart; it is not a
 clean persistence failure or a promise that replacement did not happen. Unadmitted requests remain rejected.
