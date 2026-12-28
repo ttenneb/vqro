@@ -76,14 +76,24 @@ test("panels", async () => {
   }
 });
 
-test("real agent source has ordinary You messages and no retired history axis", async () => {
+test("real unattributed agent source has quiet user captions and no retired history axis", async () => {
   const panel = await fixture("agent-adaptive.json");
   expect(panel.presentation).toBeUndefined();
   expect(panel.view_modes.values).toEqual({thinking: "hide", tools: "summary", system: "show"});
   const rows = m.rows(panel, 0, "", {}, m.BASE_FEATURES);
-  expect(rows.find(row => row.id === "m:question")?.item.text).toBe("You");
+  expect(rows.find(row => row.id === "m:question")?.item.text).toBe("");
   const enhanced = m.rows(panel, 0, "", {}, [...m.BASE_FEATURES, "message", "card", "fold"]);
-  expect(enhanced.find(row => row.id === "m:question")?.item.title).toBe("You");
+  expect(enhanced.find(row => row.id === "m:question")?.item.title).toBe("");
+  for (const features of [m.BASE_FEATURES, [...m.BASE_FEATURES, "message", "card", "fold"]]) {
+    const rendered = m.rows(panel, 0, "", {}, features);
+    expect(rendered.find(row => row.id === "m:question")?.item.style).toBe("you");
+    const details = rendered.find(row => row.id === "sender:question");
+    expect(details?.item.text).toBe("Sender details");
+    expect(details?.expanded).toBe(false);
+    expect(rendered.some(row => row.item.text?.startsWith("Sender not recorded"))).toBe(false);
+    const opened = m.rows(panel, 0, "", {"sender:question": true}, features);
+    expect(opened.some(row => row.item.text?.startsWith("Sender not recorded"))).toBe(true);
+  }
   expect(JSON.stringify(panel)).not.toContain("retained history");
   expect(rows.filter(row => row.id === "conversation-gap")).toHaveLength(0);
 });

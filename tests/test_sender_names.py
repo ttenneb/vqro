@@ -15,7 +15,7 @@ class SenderNames(unittest.TestCase):
         value = {'role': 'user', 'origin': {'principal': 'p:peer', 'kind': 'unknown'}}
         self.assertEqual(names.sender(value)[:2], ('Message from Review partner [r2]', 'other_agent'))
         resources['r2']['principal'] = 'p:different'
-        self.assertEqual(agent_transcript.Names(resources, 'r1').sender(value)[0], 'Message from unknown sender')
+        self.assertEqual(agent_transcript.Names(resources, 'r1').sender(value)[0], '')
 
     def test_duplicate_and_lookalike_names_keep_stable_bound_discriminators(self):
         resources = {'r2': {'id': 'r2', 'kind': 'agent', 'name': 'Claude Code', 'principal': 'p:a'},
@@ -34,7 +34,7 @@ class SenderNames(unittest.TestCase):
         value = {'role': 'user', 'origin': {'principal': 'p:pi', 'kind': 'unknown'}}
         self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from Pi [r205]')
         resource['data']['agent']['caps']['agent'].clear()
-        self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from unknown sender')
+        self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], '')
 
     def test_claims_missing_names_and_ambiguous_bindings_never_name_sender(self):
         resources = {'r2': {'kind': 'agent', 'name': 'Claimed name', 'principal': 'p:other'}}
@@ -44,18 +44,16 @@ class SenderNames(unittest.TestCase):
                        'r4': {'kind': 'agent', 'name': 'B', 'data': {'agent': {'principal': 'p:peer'}}}}):
             with self.subTest(extra=extra):
                 names = agent_transcript.Names({**resources, **extra}, 'r1')
-                self.assertEqual(names.sender({'role': 'user', 'origin': origin})[0], 'Message from unknown sender')
+                self.assertEqual(names.sender({'role': 'user', 'origin': origin})[0], '')
         origin['sender'] = {'principal': 'p:other', 'name': 'Claimed name'}
-        self.assertEqual(agent_transcript.Names(resources, 'r1').sender({'role': 'user', 'origin': origin})[0],
-                         'Message from unknown sender')
+        self.assertEqual(agent_transcript.Names(resources, 'r1').sender({'role': 'user', 'origin': origin})[0], '')
 
     def test_explicitly_unavailable_or_stale_binding_cannot_supply_a_known_name(self):
         for flags in ({'available': False}, {'stale': True}):
             resource = {'id': 'r2', 'kind': 'agent', 'name': 'Cached peer', 'principal': 'p:peer', **flags}
             names = agent_transcript.Names({'r2': resource}, 'r1')
-            self.assertEqual(names.sender({'role': 'user', 'origin': {'principal': 'p:peer'}})[0],
-                             'Message from unknown sender')
-            self.assertEqual(names.sender_name('principal:p:peer'), 'Unknown sender')
+            self.assertEqual(names.sender({'role': 'user', 'origin': {'principal': 'p:peer'}})[0], '')
+            self.assertEqual(names.sender_name('principal:p:peer'), 'From this pane')
 
     def test_pinned_sender_text_vectors_match_native_spelling_and_safe_details(self):
         vectors = json.loads((Path(__file__).parent / 'fixtures/sender_text.json').read_text())
@@ -94,6 +92,8 @@ class SenderNames(unittest.TestCase):
         detail = next(row for row in rendered if row.get('id') == 'sender:m1')
         self.assertEqual(detail['text'], 'Sender details')
         self.assertFalse(detail['expanded'])
+        self.assertEqual(rendered[0]['text'], '')
+        self.assertTrue(any(row.get('text', '').startswith('Sender not recorded') for row in detail['children']))
         self.assertIn('p:peer', str(detail['children']))
         self.assertIn('extension:agents', str(detail['children']))
         self.assertIn('unknown', str(detail['children']))

@@ -15,14 +15,23 @@ fn ordinary_agent_adaptive_publication_is_an_admitted_panel() {
 }
 
 #[test]
-fn restored_native_user_is_an_ordinary_you_message_in_the_rust_model() {
+fn restored_unattributed_native_user_has_a_quiet_caption_in_the_rust_model() {
     let value: Value = serde_json::from_str(include_str!("fixtures/client/agent-adaptive.json")).unwrap();
     let mut enhanced = panel::BASE_FEATURES.to_vec();
     enhanced.extend(["message", "card", "fold"]);
     for features in [panel::BASE_FEATURES, enhanced.as_slice()] {
         let rows = panel::rows_for(&value, &Default::default(), features);
         let message = rows.iter().find(|row| row.id == "m:question").unwrap();
-        assert_eq!(message.item["text"], "You");
+        assert_eq!(message.item["text"], "");
+        assert_eq!(message.item["style"], "you", "native user styling is not sender identity");
+        let details = rows.iter().find(|row| row.id == "sender:question").unwrap();
+        assert_eq!(details.item["text"], "Sender details");
+        assert_eq!(details.item["expanded"], false);
+        assert!(!rows.iter().any(|row| row.item["text"].as_str().unwrap_or("").starts_with("Sender not recorded")));
+        let mut opened = panel::State::default();
+        opened.open.insert("sender:question".into(), true);
+        let opened_rows = panel::rows_for(&value, &opened, features);
+        assert!(opened_rows.iter().any(|row| row.item["text"].as_str().unwrap_or("").starts_with("Sender not recorded")));
         assert!(!rows.iter().any(|row| row.id == "conversation-gap"));
     }
     assert!(!value.to_string().contains("retained history"));

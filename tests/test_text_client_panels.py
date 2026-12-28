@@ -78,7 +78,7 @@ class TextPanels(unittest.TestCase):
                     self.assertIn(headline, output)
                 self.assertEqual(len(c.listed), len(case['lifted']) + len(case['inline']))
 
-    def test_real_agent_source_has_you_without_a_history_setting_or_notice(self):
+    def test_real_unattributed_source_has_quiet_caption_without_a_history_setting_or_notice(self):
         import json
         with open(os.path.join(ROOT, 'tests/fixtures/client/agent-adaptive.json'), encoding='utf-8') as stream:
             panel = json.load(stream)
@@ -86,7 +86,15 @@ class TextPanels(unittest.TestCase):
         self.assertEqual(panel['view_modes']['values'], {'tools': 'summary', 'thinking': 'hide', 'system': 'show'})
         c = client(panel)
         output = '\n'.join(c.view_lines('p'))
-        self.assertIn('You', output)
+        self.assertNotIn('You', output)
+        question = next(row for row in c.listed if row['id'] == 'm:question')
+        self.assertEqual(question['item']['text'], '')
+        self.assertEqual(question['item']['style'], 'you')
+        self.assertIn('Please inspect', output, 'original body stays visible')
+        self.assertIn('Sender details', output)
+        number, details = next((i, row) for i, row in enumerate(c.listed, 1) if row['id'] == 'sender:question')
+        self.assertFalse(details['expanded'])
+        self.assertIn('Sender not recorded', '\n'.join(c.handle(f'expand {number}')))
         self.assertNotIn('retained history', output)
         self.assertNotIn('Earlier messages not shown', output)
         self.assertNotIn('History label', output)
