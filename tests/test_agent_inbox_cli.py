@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from agent_inbox import HELP, body_text
+from agent_context import HELP, body_text
 
 
 class InboxTextCLI(unittest.TestCase):

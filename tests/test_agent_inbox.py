@@ -1,4 +1,10 @@
 """Read-only recipient inbox through the registered public command; fixture I/O only."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from agent_fixture import FakeCore
@@ -187,6 +193,33 @@ class AgentInbox(unittest.TestCase):
         self.core.invoke = read
         with self.assertRaises(VqroError):
             self.inbox({'action': 'read', 'n': 1})
+        self.assert_no_native_effect()
+
+    def test_registered_command_is_declared_in_extension_capabilities(self):
+        repo = Path(__file__).resolve().parents[1]
+        manifest = json.loads((repo / 'extensions/manifests/agents.json').read_text())
+        self.assertIn('command/agents.inbox', manifest['provides'])
+
+    def test_installed_selection_contains_inbox_without_a_new_payload_path(self):
+        from extension_layout import install_extensions
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix='inbox-installed-') as directory:
+            destination = Path(directory) / 'ext'
+            install_extensions(repo / 'extensions', destination, defaults=False,
+                               include=('*.py', 'manifests/*.json'))
+            self.assertEqual((destination / 'agent_context.py').read_bytes(),
+                             (repo / 'extensions/agent_context.py').read_bytes())
+            self.assertFalse((destination / 'agent_inbox.py').exists())
+            manifest = json.loads((destination / 'manifests/agents.json').read_text())
+            self.assertIn('command/agents.inbox', manifest['provides'])
+            check = ('import inspect,sys;sys.path.insert(0,sys.argv[1]);'
+                     'from agent_context import Inbox,recipient;'
+                     'assert callable(Inbox.run) and callable(Inbox.project);'
+                     'assert list(inspect.signature(recipient).parameters)==["ext","args"]')
+            result = subprocess.run([sys.executable, '-I', '-c', check, str(destination)],
+                                    env={'HOME': directory, 'PATH': os.environ['PATH'], 'PYTHONDONTWRITEBYTECODE': '1'},
+                                    cwd=directory, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_no_native_effect()
 
     def test_read_only_does_not_clear_when_take_is_unqualified(self):

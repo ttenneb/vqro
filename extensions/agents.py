@@ -770,7 +770,7 @@ class Agents:
         self.ext, self.lock = ext, threading.RLock()
         self.send_timing = vqro_send_timing.Reporter.extension(ext)
         self.send_queue = SendQueue(ext.live, ext.entries, resources=lambda: self.ext.resources)
-        from agent_inbox import HELP as INBOX_HELP, Inbox
+        from agent_context import HELP as INBOX_HELP, Inbox
         self.inbox = Inbox(self)
         ext.command('agents.inbox', 'Read your incoming messages. ' + INBOX_HELP,
                     description='Read-only list/read by n or locator; only the workspace owner may select agent. Native take is not yet safe.',
