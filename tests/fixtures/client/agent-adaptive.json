@@ -178,6 +178,7 @@
               "command": "agents.tool_output",
               "args": {
                 "resource": "r2",
+                "selected_resource": "r2",
                 "tool": "tool",
                 "epoch": "e1"
               }
@@ -204,6 +205,7 @@
               "command": "agents.tool_output",
               "args": {
                 "resource": "r2",
+                "selected_resource": "r2",
                 "tool": "tool",
                 "epoch": "e1"
               }

@@ -1735,6 +1735,13 @@ class Agents:
         with c.lock:
             if c.view.epoch != epoch:
                 return missing
+            current_epoch = agent_facts(r).get('epoch')
+            if not isinstance(current_epoch, str) or not current_epoch:
+                return {'title': 'Tool output', 'items': [{'type': 'text', 'style': 'dim',
+                    'text': 'Current session is unavailable. Nothing was run.'}]}
+            if current_epoch != epoch:
+                return {'title': 'Tool output', 'items': [{'type': 'text', 'style': 'dim',
+                    'text': 'This output is from an earlier session. Nothing was run.'}]}
             value = c.view.entities.get(('tool', tool), (None, None))[1]
             if not isinstance(value, dict):
                 return missing
@@ -1743,7 +1750,14 @@ class Agents:
     def tool_output(self, args):
         """Read only the exact clicked stream epoch/tool; never invoke the tool or native agent."""
         self.ext.fresh()
-        r = self.agent(args, inspect=True)
+        expected = args.get('resource')
+        if not isinstance(expected, str) or not expected:
+            raise VqroError('tool output needs its exact resource selection', 'invalid')
+        # Resolve the CURRENT pane binding without the explicit-row bypass, then
+        # compare it with the recorded selection instead of retargeting the tool.
+        r = self.agent(dict(args, selected_resource=None), inspect=True)
+        if r['id'] != expected:
+            raise VqroError('this pane now shows another agent; reopen its tool output', 'conflict')
         tool, epoch = args.get('tool'), args.get('epoch')
         if (not isinstance(tool, str) or not tool or len(tool) > 512 or
                 not isinstance(epoch, str) or not epoch or len(epoch) > 512):

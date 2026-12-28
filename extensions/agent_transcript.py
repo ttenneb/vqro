@@ -931,6 +931,8 @@ def tool_failure_reason(name, value, output):
 def tool_payload(value):
     """One bounded passive terminal row; all transcript data stays outside executable root fields."""
     name = plain(str(value.get('title') or 'tool'))
+    caption_source = ANSI.sub('', str(value.get('title') or 'tool'))
+    caption_name = ' '.join(''.join(char if char.isprintable() else ' ' for char in caption_source).split()) or 'tool'
     main = full_main_argument(name, value.get('input'))
     command, command_cut = bounded_tool_text(main or '', ARGS_BYTES)
     output, cut = bounded_tool_text(text_of(value), TOOL_COPY_BYTES)
@@ -944,7 +946,7 @@ def tool_payload(value):
         terminal['cut_bytes'] = cut
     if command_cut:
         terminal['command_cut_bytes'] = command_cut
-    title = [clip(name, 80)]
+    title = [clip(caption_name, 80)]
     native = value.get('native')
     structured = native.get('structuredContent') if isinstance(native, dict) else None
     code = structured.get('exit_code') if isinstance(structured, dict) else None
@@ -962,7 +964,7 @@ def tool_payload(value):
     # A root row command means activation, even on clients that do not know
     # type=terminal. Unknown clients must see only this short passive caption.
     return {'title': ' · '.join(title), 'items': [{'id': 'captured-output', 'type': 'terminal',
-            'text': clip(name, 80) + ' transcript', 'transcript': terminal}]}
+            'text': clip(caption_name + ' transcript', 80), 'transcript': terminal}]}
 
 
 def tool_row(eid, value, cwd=None, inline_output=True, record_details=True, resource=None, epoch=None):
@@ -1029,7 +1031,7 @@ def tool_row(eid, value, cwd=None, inline_output=True, record_details=True, reso
             actions.insert(0, {"text": "open", "command": "links.open", "args": system})
             menu.insert(0, {"label": "Open in default app", "command": "links.open", "args": system})
     if resource and isinstance(epoch, str):
-        view_args = {'resource': resource, 'tool': eid, 'epoch': epoch}
+        view_args = {'resource': resource, 'selected_resource': resource, 'tool': eid, 'epoch': epoch}
         actions.append({'text': 'view', 'command': 'agents.tool_output', 'args': view_args})
         menu.append({'label': 'View output', 'command': 'agents.tool_output', 'args': view_args})
     return {"id": "t:" + eid, **({"menu": menu} if menu else {}), **({"actions": actions} if actions else {}), "text": f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}" + (f"   {main}" if main else ""),

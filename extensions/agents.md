@@ -32,7 +32,8 @@
 - Tool details start with the full main argument, dim and wrapped; the short **Target** preview is unchanged.
   **Copy command** copies that exact bounded main argument separately from the existing **Copy output/input**.
   **[view] / View output** opens a read-only command/output popup, also from the Tool Use table's row menu.
-  Selection binds the resource, stream epoch and tool id; a stale epoch or evicted tool shows unavailable,
+  Selection binds the exact resource, its current reported epoch, retained stream epoch and tool id.
+  A rebound pane refuses instead of retargeting; an earlier/unknown session or evicted tool shows no output,
   never a rerun. Only shell tools receive a shell prompt; paths and queries stay raw arguments. Exit and
   duration appear only when reported, not inferred from failure text or local clocks. Command and output
   each retain at most 8 KiB, with exact locally omitted UTF-8 byte counts; a native record's reported total

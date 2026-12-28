@@ -70,12 +70,14 @@ class ToolPayload(unittest.TestCase):
         base = pane.AgentPane()
         base.setUp()
         self.addCleanup(base.doCleanups)
+        base.core.resources['r2']['data']['agent'] = {'epoch': 'e1'}
         value = dict(self.value(), position=1)
         base.feed(pane.snapshot({('tool', 'tool-fixture'): value}))
         row = transcript.tool_row('tool-fixture', value, resource='r2', epoch='e1')
         view = next(item for item in row['actions'] if item.get('text') == 'view')
         self.assertEqual(view['command'], 'agents.tool_output')
-        self.assertEqual(view['args'], {'resource': 'r2', 'tool': 'tool-fixture', 'epoch': 'e1'})
+        self.assertEqual(view['args'], {'resource': 'r2', 'selected_resource': 'r2',
+                                        'tool': 'tool-fixture', 'epoch': 'e1'})
         effects = len([method for method, _ in base.core.calls if method == 'resource.invoke'])
         reply = base.core.handlers[view['command']](view['args'])
         shown = base.core.live[reply['client']['popup']['view']]['items'][0]['transcript']
@@ -117,6 +119,73 @@ class ToolPayload(unittest.TestCase):
         row = transcript.tool_row('tool-fixture', value)
         self.assertFalse(any(item.get('label') == 'Copy command' for item in row.get('menu', [])))
         self.assertIn('more', row['children'][0]['text'])
+
+
+class PopupIdentity(unittest.TestCase):
+    def setUp(self):
+        import test_agent_pane as pane
+        self.pane = pane
+        self.base = pane.AgentPane()
+        self.base.setUp()
+        self.addCleanup(self.base.doCleanups)
+        self.app, self.core = self.base.agents, self.base.core
+        self.core.resources['r2']['data']['agent'] = {'epoch': 'e1'}
+        self.value = {'title': 'bash', 'input': {'command': 'ORIGINAL_COMMAND'},
+                      'content': [{'type': 'text', 'text': 'ORIGINAL_OUTPUT'}]}
+        self.base.feed(pane.snapshot({('tool', 'same-tool'): self.value}))
+        row = transcript.tool_row('same-tool', self.value, resource='r2', epoch='e1')
+        self.args = next(item['args'] for item in row['actions'] if item.get('text') == 'view')
+
+    def test_reported_current_epoch_hides_retained_old_session(self):
+        self.core.resources['r2']['data']['agent']['epoch'] = 'e2'
+        self.assertEqual(self.app.conversations['r2'].view.epoch, 'e1')
+        answer = self.app.tool_output(self.args)
+        shown = self.core.live[answer['client']['popup']['view']]
+        self.assertNotIn('ORIGINAL_COMMAND', str(shown))
+        self.assertNotIn('ORIGINAL_OUTPUT', str(shown))
+        self.assertIn('earlier session', str(shown))
+        self.core.resources['r2']['data']['agent'] = {}
+        unknown = self.app.tool_output(self.args)
+        unavailable = self.core.live[unknown['client']['popup']['view']]
+        self.assertNotIn('ORIGINAL_OUTPUT', str(unavailable))
+        self.assertNotIn('ORIGINAL_COMMAND', str(unavailable))
+        self.assertIn('unavailable', str(unavailable))
+
+    def test_rebound_pane_refuses_instead_of_disclosing_either_resource(self):
+        import copy
+        from vqro_ext import VqroError
+        other = copy.deepcopy(self.core.resources['r2'])
+        other['id'] = 'r3'
+        self.core.resources['r3'] = other
+        self.app.sync_conversations()
+        self.app.flush_conversations()
+        value = {'title': 'bash', 'input': {'command': 'OTHER_COMMAND'},
+                 'content': [{'type': 'text', 'text': 'OTHER_OUTPUT'}]}
+        conversation = self.app.conversations['r3']
+        self.core.sinks[conversation.stream].data(self.pane.snapshot({('tool', 'same-tool'): value}))
+        binding = {'kind': 'panel', 'owner': 'agents', 'agent_binding': True, 'resource': 'r2'}
+        self.core.apply([{'op': 'set', 'key': 'view/rebound-pane', 'value': binding}], 'fixture binding')
+        args = dict(self.args, context={'view': 'rebound-pane'})
+        good = self.app.tool_output(args)
+        self.assertIn('ORIGINAL_OUTPUT', str(self.core.live[good['client']['popup']['view']]))
+        self.core.apply([{'op': 'set', 'key': 'view/rebound-pane', 'value': dict(binding, resource='r3')}],
+                        'fixture rebind')
+        before = sum(method == 'resource.invoke' for method, _ in self.core.calls)
+        with self.assertRaises(VqroError):
+            self.app.tool_output(args)
+        self.assertEqual(before, sum(method == 'resource.invoke' for method, _ in self.core.calls))
+        self.assertEqual(self.args['selected_resource'], 'r2')
+
+    def test_caption_and_title_are_single_line_control_safe_and_bounded(self):
+        for separator in ('\n', '\t', '\r\n', '\x85', '\u2028', '\u2029'):
+            with self.subTest(separator=repr(separator)):
+                panel = transcript.tool_payload(dict(self.value, title='bash' + separator + 'metadata'))
+                caption = panel['items'][0]['text']
+                self.assertEqual(caption, 'bash metadata transcript')
+                self.assertEqual(len(caption.splitlines()), 1)
+                self.assertEqual(len(panel['title'].splitlines()), 1)
+        panel = transcript.tool_payload(dict(self.value, title='long title ' * 1000))
+        self.assertLessEqual(len(panel['items'][0]['text']), 80)
 
 
 if __name__ == '__main__':
