@@ -4123,21 +4123,33 @@ impl App {
         }
         let toggle=hits.toggles.iter().any(|(r,_)|r.contains(pos));
         if let Some((_, row, chip)) = hits.chips.iter().find(|(r, _, _)| r.contains(pos)).copied() {
+            let composer_row = {
+                let value = self.panel_value_for(key, view);
+                let root = self.pstate.get(key).cloned().unwrap_or_default();
+                let kind = |value: &Value, st: &panel::State| panel::rows(value, st).get(row).map(|r| panel::kind(&r.item) == "composer");
+                if in_detail { panel::selected_detail(&value, &root).and_then(|(_, v)| kind(&v, root.detail.as_deref().unwrap_or(&panel::State::default()))) }
+                else { kind(&value, &root) }
+            }.unwrap_or(false);
             let root = self.pstate.entry(key.to_string()).or_default();root.detail_focus=in_detail;
             let st=if in_detail{root.detail.get_or_insert_with(Box::default).as_mut()}else{root};
             st.sel = row;
             st.chip = chip;
+            // relay-158: the clicked chip is on screen, so skip the keyboard's reveal-before-Enter guard and keep the
+            // reader where they are afterwards (a pager chip pages; the conversation never jumps). A composer's own
+            // controls keep their behaviour (sending follows the end).
+            let was_scrolling = std::mem::replace(&mut st.manual_scroll, false);
             // A composer's control (or Send) acts as that control, never as a key for the draft being typed: a click
             // on [steer] while typing must choose steer, not send the draft. Typing goes on after a choice.
             let typing = st.editing.take();
             if button == MouseButton::Left {
                 self.panel_key(key, view, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx);
             }
+            let root = self.pstate.entry(key.to_string()).or_default();
+            let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
             if let Some(id) = typing {
-                let root = self.pstate.entry(key.to_string()).or_default();
-                let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
                 if st.editing.is_none() { st.editing = Some(id); st.chip = 0; }
             }
+            if !composer_row && was_scrolling { st.manual_scroll = true; }
             return true;
         }
         if let Some((_, i)) = hits.expanders.iter().find(|(r, _)| r.contains(pos)) {
@@ -4171,7 +4183,12 @@ impl App {
         // the view jumping back to the end or the keys leaving the draft: the view stays where it is (as if
         // scrolled) and typing goes on; a key typed into the draft follows the end again.
         let typing = st.editing.clone().filter(|_| rows.get(i).is_some_and(|r| panel::kind(&r.item) != "composer"));
-        st.sel = i;st.manual_scroll = typing.is_some();
+        // relay-158: a click on an on-screen row keeps a scrolled-up reader where they are (only the input row
+        // returns to the end, relay-151).
+        let composer_row = rows.get(i).is_some_and(|r| panel::kind(&r.item) == "composer");
+        let was_scrolling = st.manual_scroll && !composer_row;
+        // A right click only opens the row's menu: nothing to reveal, the reader stays put.
+        st.sel = i;st.manual_scroll = typing.is_some() || (was_scrolling && button == MouseButton::Right);
         st.current_hidden = false;
         st.current_navigation = false;
         if button == MouseButton::Right {
@@ -4213,6 +4230,11 @@ impl App {
             }
             _ => {
                 self.panel_key(key, view, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx);
+                if was_scrolling {
+                    let root = self.pstate.entry(key.to_string()).or_default();
+                    let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
+                    st.manual_scroll = true;
+                }
                 true
             }
         }
@@ -8330,6 +8352,73 @@ mod tests {
             assert_eq!(app.pstate["p"].composers["c"].editor.string(), "draft", "the draft is not sent");
             assert!(!app.message.starts_with("running agents.send"), "{}", app.message);
             assert_eq!(after.iter().any(|l| l.contains("✓ bash ls")), expanded, "only caret clicks toggle: {after:#?}");
+        }
+    }
+
+    /// relay-158: clicking a control inside the conversation (a pager chip, a row with a command) while scrolled up
+    /// runs that control and never moves the conversation, typing or not; new output arriving afterwards (a busy
+    /// agent) does not pull the reader to the end either.
+    #[tokio::test]
+    async fn clicking_controls_in_a_scrolled_up_conversation_never_moves_it_at_80_and_40() {
+        for width in [80u16, 40] {
+            for typing in [false, true] {
+                for target in ["chip", "row", "menu"] {
+                    let (mut app, _) = app();
+                    let items = |n: usize| -> Vec<Value> {
+                        let mut items: Vec<Value> = (0..n).map(|i| json!({"type":"text","id":format!("m{i:02}"),"text":format!("message {i:02}"),"focusable":true})).collect();
+                        items.insert(20, json!({"id":"pager:t","type":"chips","text":"3-11 of 11 tools","chips":[
+                            {"text":"‹ Prev","short":"‹","command":"x.table_page","args":{"direction":"prev"}},
+                            {"text":"· 3-11 of 11 ·","style":"dim"},{"text":"Next ›","style":"dim"}]}));
+                        items.insert(22, json!({"id":"act","text":"Open the table","command":"x.open","menu":[{"label":"Copy output","command":"x.copy"}]}));
+                        items.push(json!({"type":"composer","id":"c","text":"Message","pin":"bottom","command":"agents.send"}));
+                        items
+                    };
+                    app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","follow":true,"items":items(60)}}}}));
+                    app.leaves = vec!["p".into()];
+                    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 16)).unwrap();
+                    let mut draw = |app: &mut App| -> Vec<String> {
+                        let mut out = Vec::new();
+                        terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, width, 16), true, &Palette::default(), &Icons::new(None, false));
+                            let b = f.buffer_mut(); out = (0..16).map(|y| (0..width).map(|x| b[(x, y)].symbol().to_string()).collect::<String>()).collect(); }).unwrap();
+                        out
+                    };
+                    let first = |screen: &[String]| screen.iter().find_map(|l| l.find("message ").map(|x| l[x..x + 10].to_string()));
+                    draw(&mut app);
+                    if typing { app.pstate.get_mut("p").unwrap().editing = Some("c".into()); draw(&mut app); }
+                    let needle = if target == "chip" { "Prev" } else { "Open the table" };
+                    let screen = (0..60).find_map(|_| {
+                        app.panel_scroll("p", "p", Position { x: 3, y: 4 }, true, json!({}));
+                        let screen = draw(&mut app);
+                        screen.iter().position(|l| l.contains(needle)).is_some_and(|y| (2..8).contains(&y)).then_some(screen)
+                    }).expect("the control is in view after scrolling up");
+                    let case = format!("{target} typing={typing} width={width}");
+                    assert!(app.pstate["p"].manual_scroll, "{case}: scrolled up");
+                    let top = app.pstate["p"].top;
+                    let pos = if target == "chip" {
+                        let rect = app.hit.panels["p"].chips.iter().find(|(_, _, chip)| *chip == 0).expect("pager chip hit").0;
+                        Position::new(rect.x, rect.y)
+                    } else {
+                        let y = screen.iter().position(|l| l.contains(needle)).unwrap() as u16;
+                        Position::new(screen[y as usize].find(needle).unwrap() as u16 + 2, y)
+                    };
+                    let button = if target == "menu" { MouseButton::Right } else { MouseButton::Left };
+                    app.panel_click("p", "p", pos, button, json!({}));
+                    if target == "menu" { assert!(app.overlay.is_some(), "{case}: the row menu opened"); app.overlay = None; }
+                    else {
+                        let command = if target == "chip" { "x.table_page" } else { "x.open" };
+                        assert_eq!(app.message, format!("running {command}…"), "{case}: the control ran");
+                    }
+                    let after = draw(&mut app);
+                    assert!(app.pstate["p"].manual_scroll, "{case}: still scrolled up");
+                    assert_eq!(app.pstate["p"].top, top, "{case}: the conversation did not move");
+                    assert_eq!(first(&after), first(&screen), "{case}: same first message");
+                    assert_eq!(app.pstate["p"].editing.as_deref(), typing.then_some("c"), "{case}: typing state kept");
+                    // A busy agent keeps publishing output: the reader stays where they are.
+                    app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"p","content":{"kind":"panel","follow":true,"items":items(64)}}}));
+                    let streamed = draw(&mut app);
+                    assert_eq!(first(&streamed), first(&screen), "{case}: new output does not pull the reader to the end\n{streamed:#?}");
+                }
+            }
         }
     }
 
