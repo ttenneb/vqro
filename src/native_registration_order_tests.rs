@@ -133,6 +133,93 @@ fn facts() -> ResourceFacts {
 }
 
 #[tokio::test]
+async fn terminal_launch_env_principal_survives_core_rehydration() {
+    let mut native = Native::new().await;
+    native.gate.release();
+    let (socket, _remote) = tokio::io::duplex(4096);
+    let (reader, writer) = tokio::io::split(socket);
+    let (peer, incoming) = Peer::spawn(reader, writer);
+    let conn = super::operational_read_tests::connection(
+        91,
+        peer.clone(),
+        crate::provider_wire::Connection::new(91, peer.clone()),
+    );
+    let principal = "p:1234567890abcdef1234567890abcdef";
+    let mut spawn = Box::pin(dispatch(
+        &native.core,
+        &conn,
+        "resource.spawn",
+        json!({"argv":["fixture"],"env":{"VQRO_PRINCIPAL":principal}}),
+    ));
+    let command=tokio::time::timeout(Duration::from_secs(2),async{
+        tokio::select!{command=native.commands.recv()=>command.unwrap(),result=&mut spawn=>panic!("spawn completed without native command: {result:?}")}
+    }).await.unwrap();
+    let Some(AdapterCmd::Spawn(request, reply)) = crate::adapter::command_for(command, 1) else {
+        panic!("expected spawn")
+    };
+    assert_eq!(request.env["VQRO_PRINCIPAL"], principal);
+    reply.send(Ok(facts())).unwrap();
+    let DispatchReply::Json(result) = spawn.await.unwrap() else {
+        panic!("expected JSON spawn reply")
+    };
+    let id = result["resource"]["id"].as_str().unwrap();
+    assert_eq!(
+        native.core.lock().unwrap().resources[id]
+            .principal
+            .as_deref(),
+        Some(principal)
+    );
+    crate::identity_commit::shutdown(&native.core, Duration::from_secs(1)).await;
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(native._root.path().join("resources.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["ids"][id]["principal"], principal,
+        "launch reply follows principal persistence"
+    );
+    let mut restarted = Core::new(
+        crate::store::Store::in_memory(),
+        Some(native._root.path().into()),
+        native._root.path().join("new"),
+        false,
+    )
+    .unwrap();
+    let (commands, _received) = mpsc::unbounded_channel();
+    restarted
+        .install_adapter(
+            AdapterHandle {
+                name: "native".into(),
+                session: None,
+                context: None,
+                capabilities: json!({}),
+                cmds: commands,
+            },
+            true,
+        )
+        .unwrap();
+    restarted.on_adapter_event(
+        "native",
+        AdapterEvent::Registered(crate::provider::ProviderInfo {
+            connection: 1,
+            instance: "instance".into(),
+            role: "backend".into(),
+            software: json!({"name":"fixture","version":"1"}),
+        }),
+    );
+    assert_eq!(restarted.upsert_resource("native", facts()).unwrap(), id);
+    assert_eq!(restarted.resources[id].to_json()["principal"], principal);
+    let mut changed = facts();
+    changed.incarnation = "replacement".into();
+    let new_id = restarted.upsert_resource("native", changed).unwrap();
+    assert!(
+        restarted.resources[&new_id].principal.is_none(),
+        "a new incarnation never inherits an old principal"
+    );
+    peer.close();
+    drop(incoming);
+}
+
+#[tokio::test]
 async fn refused_initial_registration_clears_pending_wakes_waiters_and_can_recover() {
     let mut native = Native::unregistered();
     let noop = || {

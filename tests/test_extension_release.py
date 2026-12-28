@@ -1,6 +1,9 @@
 """Extension release eligibility and private lifecycle controls (no user's endpoint)."""
 import json
 import os
+import socket
+import threading
+import time
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +17,252 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import extension_release as release
 import full_install
+
+
+def record_transport(stream):
+    """Keep complete-record identity/error mocks; real socketpair controls cover fragmentation."""
+    write = stream.write
+    def write_some(data):
+        write(bytes(data))
+        return len(data)
+    def readinto(buffer):
+        data = stream.readline()
+        if len(data) > len(buffer):
+            raise AssertionError('complete-record fixture exceeds a raw I/O chunk')
+        buffer[:len(data)] = data
+        return len(data)
+    stream.write, stream.readinto = write_some, readinto
+    return stream
+
+
+class AbsoluteMetadataTransportTests(unittest.TestCase):
+    def fixture(self, mode):
+        left, right = socket.socketpair()
+        left.settimeout(2)
+        peer = release.Peer.__new__(release.Peer)
+        peer.socket, peer.stream, peer.sequence = left, left.makefile('rwb', buffering=0), 0
+        peer.hello, peer.hello_params = {'epoch': 'fixture'}, {'client': 'private-fixture'}
+        stop = threading.Event()
+        def respond():
+            incoming = right.makefile('rb')
+            try:
+                incoming.readline()
+                right.sendall(release.encoded({'id': 1, 'result': {'epoch': 'fixture', 'build': {'sha256': 'a' * 64}}}) + b'\n')
+                incoming.readline()
+                final = release.encoded({'id': 2, 'result': {'epoch': 'fixture', 'build': {'sha256': 'a' * 64}}}) + b'\n'
+                if mode in ('late', 'timely'):
+                    for offset in range(0, len(final), 8):
+                        if stop.wait(0.03 if mode == 'late' else 0.001): return
+                        right.sendall(final[offset:offset + 8])
+                elif mode == 'partial':
+                    for fragment in (b'{', b'"id":', b'2,', b'"result":'):
+                        if stop.wait(0.08): return
+                        right.sendall(fragment)
+                    stop.wait(1)
+                else:
+                    right.sendall(final)
+            except OSError:
+                pass  # The bounded consumer may close halfway through its private reply.
+            finally:
+                incoming.close()
+                right.close()
+        thread = threading.Thread(target=respond)
+        thread.start()
+        def close():
+            stop.set()
+            peer.close()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+        self.addCleanup(close)
+        return peer, {'epoch': 'fixture'}, {'binaries': {'vqro': 'a' * 64}}
+
+    def test_timely_fragmented_matching_metadata_qualifies(self):
+        peer, snapshot, baseline = self.fixture('timely')
+        with patch.object(release, 'BUILD_WAIT_SECONDS', 0.3):
+            ready, image = release.wait_qualified_build(peer, snapshot, baseline)
+        self.assertEqual(image, 'a' * 64)
+        self.assertEqual(ready['build']['sha256'], image)
+
+    def test_partial_metadata_write_cannot_outlive_its_deadline(self):
+        left, right = socket.socketpair()
+        self.addCleanup(right.close)
+        left.settimeout(2)
+        left.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        peer = release.Peer.__new__(release.Peer)
+        peer.socket, peer.stream, peer.sequence = left, left.makefile('rwb', buffering=0), 0
+        self.addCleanup(peer.close)
+        started = time.monotonic()
+        with self.assertRaisesRegex(release.Refused, 'unknown|deadline|budget'):
+            peer.call_until('hello', {'synthetic_padding': 'x' * (1024 * 1024)}, started + 0.2)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_fragmented_late_final_matching_metadata_never_qualifies(self):
+        peer, snapshot, baseline = self.fixture('late')
+        started = time.monotonic()
+        with patch.object(release, 'BUILD_WAIT_SECONDS', 0.3):
+            with self.assertRaisesRegex(release.Refused, 'unknown|deadline|budget'):
+                release.wait_qualified_build(peer, snapshot, baseline)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_progressing_then_stalled_partial_line_stays_inside_one_budget(self):
+        peer, snapshot, baseline = self.fixture('partial')
+        started = time.monotonic()
+        with patch.object(release, 'BUILD_WAIT_SECONDS', 0.3):
+            with self.assertRaises(release.Refused):
+                release.wait_qualified_build(peer, snapshot, baseline)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_completed_matching_metadata_that_decodes_late_is_refused(self):
+        peer, snapshot, baseline = self.fixture('complete')
+        decode = release.json.loads
+        def slow_decode(data):
+            result = decode(data)
+            if result.get('id') == 2:
+                time.sleep(0.35)
+            return result
+        with patch.object(release, 'BUILD_WAIT_SECONDS', 0.3), patch.object(release.json, 'loads', side_effect=slow_decode):
+            with self.assertRaisesRegex(release.Refused, 'unknown|deadline|budget'):
+                release.wait_qualified_build(peer, snapshot, baseline)
+
+
+class BuildQualificationTests(unittest.TestCase):
+    def fixture(self, hello=None):
+        from types import SimpleNamespace
+        image = 'a' * 64
+        return (SimpleNamespace(hello=hello if hello is not None else {'build': {'sha256': image}}),
+                {'epoch': 'new-epoch', 'build': {'sha256': image}},
+                {'core_epoch': 'old-epoch', 'binaries': {'vqro': image}})
+
+    def test_same_qualified_image_survives_a_new_epoch(self):
+        peer, snapshot, baseline = self.fixture()
+        self.assertNotEqual(snapshot['epoch'], baseline['core_epoch'])
+        self.assertEqual(release.qualified_build(peer, snapshot, baseline), 'a' * 64)
+
+    def test_pending_build_waits_for_known_metadata_without_guessing_a_match(self):
+        peer, snapshot, baseline = self.fixture()
+        peer.hello.pop('build')
+        snapshot.pop('build')
+        calls = []
+        def refresh(deadline):
+            calls.append(deadline)
+            peer.hello['build'] = {'sha256': 'a' * 64}
+            return dict(snapshot, build={'sha256': 'a' * 64})
+        peer.refresh_build = refresh
+        with patch.object(release.time, 'sleep'):
+            ready, image = release.wait_qualified_build(peer, snapshot, baseline)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(image, 'a' * 64)
+        self.assertIn('build', ready)
+        self.assertNotIn('build', snapshot, 'the absent original was never treated as a match')
+
+    def test_pending_build_uses_one_budget_and_refuses_unknown(self):
+        peer, snapshot, baseline = self.fixture()
+        peer.hello.pop('build')
+        snapshot.pop('build')
+        now = [0.0]
+        calls = []
+        def refresh(deadline):
+            calls.append(deadline)
+            now[0] = release.BUILD_WAIT_SECONDS + 1
+            return snapshot
+        peer.refresh_build = refresh
+        with patch.object(release.time, 'monotonic', side_effect=lambda: now[0]), patch.object(release.time, 'sleep'):
+            with self.assertRaisesRegex(release.Refused, 'still unknown.*no release dispatched'):
+                release.wait_qualified_build(peer, snapshot, baseline)
+        self.assertEqual(calls, [release.BUILD_WAIT_SECONDS])
+
+    def test_final_known_metadata_returned_after_budget_is_not_accepted(self):
+        peer, snapshot, baseline = self.fixture()
+        peer.hello.pop('build')
+        snapshot.pop('build')
+        now = [0.0]
+        def late_refresh(deadline):
+            now[0] = deadline + 1
+            peer.hello['build'] = {'sha256': 'a' * 64}
+            return dict(snapshot, build={'sha256': 'a' * 64})
+        peer.refresh_build = late_refresh
+        with patch.object(release.time, 'monotonic', side_effect=lambda: now[0]), patch.object(release.time, 'sleep'):
+            with self.assertRaisesRegex(release.Refused, 'unknown|deadline|budget'):
+                release.wait_qualified_build(peer, snapshot, baseline)
+
+    def test_build_refresh_preserves_original_identity_and_one_deadline(self):
+        peer = release.Peer.__new__(release.Peer)
+        peer.hello = {'epoch': 'same'}
+        peer.hello_params = {'client': 'extension-release', 'host_context': 'synthetic-fixture-only'}
+        calls = []
+        def call(method, params, deadline):
+            calls.append((method, params, deadline))
+            return {'epoch': 'same', 'build': {'sha256': 'a' * 64}}
+        peer.call_until = call
+        peer.refresh_build(7.0)
+        self.assertEqual(calls, [('hello', peer.hello_params, 7.0), ('workspace.snapshot', {}, 7.0)])
+
+    def test_metadata_reply_notifications_cannot_extend_the_absolute_budget(self):
+        from types import SimpleNamespace
+        peer = release.Peer.__new__(release.Peer)
+        peer.sequence = 0
+        timeouts, now = [], [0.0]
+        peer.socket = SimpleNamespace(gettimeout=lambda: 10, settimeout=timeouts.append, setblocking=lambda _: None)
+        class Stream:
+            reads = 0
+            def write(self, _): pass
+            def readline(self):
+                self.reads += 1
+                now[0] += 1
+                return b'{"jsonrpc":"2.0","method":"note"}\n'
+        peer.stream = record_transport(Stream())
+        with patch.object(release.time, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(release.select, 'select', side_effect=lambda r, w, x, t: (r, w, [])):
+            with self.assertRaisesRegex(release.Refused, 'still unknown'):
+                peer.call_until('workspace.snapshot', {}, 2.0)
+        self.assertEqual(peer.stream.reads, 2)
+        self.assertEqual(timeouts, [10])
+        self.assertIsNone(peer._metadata_deadline)
+
+    def test_release_refuses_unknown_image_or_changed_workspace_baseline_before_staging(self):
+        for reason in ('hash', 'missing', 'workspace'):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                peer, snapshot, baseline = self.fixture()
+                snapshot['entries'] = {release.INSTALL_KEY: {'version': 1, 'value': dict(baseline)}}
+                if reason == 'hash':
+                    snapshot['build']['sha256'] = 'b' * 64
+                elif reason == 'missing':
+                    peer.hello.pop('build')
+                else:
+                    snapshot['entries'][release.INSTALL_KEY]['value']['commit'] = 'unqualified'
+                class Context:
+                    hello = peer.hello
+                    def __enter__(self): return self
+                    def __exit__(self, *_): pass
+                    def refresh_build(self, deadline):
+                        raise release.Refused('core build identity is still unknown; no release dispatched')
+                    def call(self, method, params=None):
+                        if method != 'workspace.snapshot':
+                            raise AssertionError('no mutation or native work before qualification')
+                        return snapshot
+                with patch.object(release, 'Peer', return_value=Context()), \
+                     patch.object(release, 'clean_commit', return_value='new'), \
+                     patch.object(release, 'read_baseline', return_value=baseline), \
+                     patch.object(release, 'package') as staged:
+                    with self.assertRaises(release.Refused):
+                        release.release(root, root / 'extensions', root / 'bin', root / 'socket')
+                    staged.assert_not_called()
+                    self.assertFalse((root / 'extension-releases').exists())
+
+    def test_unknown_mismatched_and_inconsistent_images_refuse(self):
+        for field in ('hello', 'snapshot', 'baseline'):
+            for build in (None, {}, {'sha256': 'b' * 64}, {'sha256': 'A' * 64}, {'sha256': 'short'}):
+                with self.subTest(field=field, build=build):
+                    peer, snapshot, baseline = self.fixture()
+                    if field == 'hello':
+                        peer.hello['build'] = build
+                    elif field == 'snapshot':
+                        snapshot['build'] = build
+                    else:
+                        baseline['binaries'] = {'vqro': build.get('sha256')} if isinstance(build, dict) else None
+                    with self.assertRaises(release.Refused):
+                        release.qualified_build(peer, snapshot, baseline)
 
 
 class QualificationTests(unittest.TestCase):
@@ -281,7 +530,7 @@ class ReviewRegressions(unittest.TestCase):
                 pass
         stream = Stream()
         with patch.object(release.socket, 'socket') as socket:
-            socket.return_value.makefile.return_value = stream
+            socket.return_value.makefile.return_value = record_transport(stream)
             with release.Peer('/private-fixture.sock', identity={'kind': 'owner'}):
                 pass
         self.assertEqual(stream.writes[0]['params'].get('identity'), {'kind': 'owner'})
@@ -296,7 +545,7 @@ class ReviewRegressions(unittest.TestCase):
                 return b'{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"data":{"kind":"conflict"},"message":"changed"}}\n'
         peer = object.__new__(release.Peer)
         peer.sequence = 0
-        peer.stream = Stream()
+        peer.stream = record_transport(Stream())
         with self.assertRaises(release.Rejected) as caught:
             peer.call('workspace.apply', {'ops': []})
         self.assertEqual(caught.exception.code, 'conflict')
@@ -336,13 +585,13 @@ class SecondReviewRegressions(unittest.TestCase):
             root = Path(temporary)
             installed = root / 'extensions'
             installed.mkdir()
-            baseline = {'core_epoch': 'epoch', 'commit': 'old', 'declarations': {
+            baseline = {'core_epoch': 'old-epoch', 'binaries': {'vqro': 'a' * 64}, 'commit': 'old', 'declarations': {
                 'one': {'argv': ['python3', '/baseline/one.py']}}}
-            snapshot = {'epoch': 'epoch', 'entries': {release.INSTALL_KEY: {'version': 1, 'value': baseline},
+            snapshot = {'epoch': 'epoch', 'build': {'sha256': 'a' * 64}, 'entries': {release.INSTALL_KEY: {'version': 1, 'value': baseline},
                 'extension/one': {'version': 2, 'value': baseline['declarations']['one']}},
                 'extensions': {'one': {'generation': 1, 'running': True, 'status': 'running'}}}
             class FakePeer:
-                hello = {'principal': 'owner', 'you': 'owner-client'}
+                hello = {'principal': 'owner', 'you': 'owner-client', 'build': {'sha256': 'a' * 64}}
                 applied = False
                 def __enter__(self):
                     return self
@@ -352,6 +601,8 @@ class SecondReviewRegressions(unittest.TestCase):
                     if method == 'client.list':
                         return {'clients': []}
                     if method == 'workspace.apply':
+                        assert next(op for op in params['ops'] if op['key'] == 'extension/one')['expect'] == 2
+                        assert next(op for op in params['ops'] if op['key'] == release.KEY)['expect'] == 0
                         self.applied = True
                         return {'txn': 9}
                     if self.applied:
@@ -383,7 +634,7 @@ class SecondReviewRegressions(unittest.TestCase):
             def readline(self, *_):
                 return b'{"id":1,"error":{"code":-32000,"data":{"kind":"too_large","outcome":"indeterminate"}}}\n'
         peer = object.__new__(release.Peer)
-        peer.sequence, peer.stream = 0, Stream()
+        peer.sequence, peer.stream = 0, record_transport(Stream())
         with self.assertRaises(release.Dispatched):
             peer.call('workspace.apply')
 
@@ -456,7 +707,7 @@ class SecondReviewRegressions(unittest.TestCase):
                 pass
         stream = Stream()
         with patch.dict(os.environ, {'VQRO_PRINCIPAL': 'configured-agent'}), patch.object(release.socket, 'socket') as socket:
-            socket.return_value.makefile.return_value = stream
+            socket.return_value.makefile.return_value = record_transport(stream)
             with release.Peer('/fixture.sock'):
                 pass
         self.assertEqual(stream.sent['params']['identity'], {'kind': 'principal', 'principal': 'configured-agent'})
@@ -515,7 +766,7 @@ class NarrowReviewControls(unittest.TestCase):
                     env['VQRO_PRINCIPAL'] = principal
                 stream = Stream(retired)
                 with patch.dict(os.environ, env, clear=True), patch.object(release.socket, 'socket') as socket:
-                    socket.return_value.makefile.return_value = stream
+                    socket.return_value.makefile.return_value = record_transport(stream)
                     if retired and principal is None:
                         with self.assertRaises(release.Rejected):
                             release.Peer('/synthetic-fixture.sock')

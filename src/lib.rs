@@ -40,6 +40,7 @@ pub mod rpc;
 pub mod server;
 pub mod shutdown;
 pub mod machine;
+mod build_identity;
 pub mod shared_files;
 #[cfg(unix)]
 pub mod session_observer;

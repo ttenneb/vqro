@@ -60,7 +60,7 @@ the core forwards `command.invoke` to the connection that registered the command
 
 | Method | Params | Result |
 |---|---|---|
-| `hello` | `client?` or `extension?` (name), `extension_token?` (supervised lifetime proof), `profiles?`, `features?` (rendering clients, D29; at most 256 names of 1-128 bytes each) | `server`, `version`, `protocol`, `you` (author id), `epoch`, `seq`, `safe_mode` |
+| `hello` | `client?` or `extension?` (name), `extension_token?` (supervised lifetime proof), `profiles?`, `features?` (rendering clients, D29; at most 256 names of 1-128 bytes each) | `server`, `version`, `protocol`, `you` (author id), `epoch`, `seq`, `build?:{sha256}`, `safe_mode` |
 | `core.shutdown` | | `outcome: "accepted"` |
 
 Hello may report `startup_notice: "caller_restart_unprotected"`: this launch lacks independent protection from
@@ -68,6 +68,22 @@ its caller's lifetime. `vqro status` displays a plain warning and next action. N
 **not** establish protection; clients ignore unknown values. This diagnostic never grants backend lifetime or
 authority, changes explicit shutdown, or requests automatic restart. Platform launch mechanisms and their limits
 are documented in [core caller detachment](../research/core-caller-detachment.md).
+
+Hello and `workspace.snapshot` report `build:{sha256:"<64 lowercase hex>"}`: an executable-image SHA-256,
+computed once by a background boot worker, never on the core startup/RPC critical path or under the core mutex,
+and never a source commit. **Provenance limit:** Linux opens the actual running-image handle; non-Linux opens
+the startup executable PATH, not an independent kernel image handle. Replacement before that open can hash a
+different image; holding the opened descriptor protects only against later pathname replacement. The portable
+field must not be treated as stronger kernel-image proof on those platforms. `build` can be briefly
+ABSENT just after startup; read/worker failure leaves it absent and the core operational. Absent means UNKNOWN,
+never a matching digest or authority. Older cores without the field are unknown too. Extension-only release
+waits at most five seconds for known hello/snapshot build metadata on its same non-reconnecting connection,
+then refuses with a plain unknown-image reason before staging or dispatch. Only metadata reads repeat; the
+wait never resends a mutation or resets its absolute budget. Release qualification compares
+this image identity with the qualified installed baseline and retains workspace compare-and-swap; a different
+core epoch alone does not invalidate an identical qualified image. Epoch scopes event cursors and effect IDs
+only, never authority. Restart during an already-running release still stops that operation; no mutation replay
+or automatic recovery is implied by a matching image.
 
 Hello and `workspace.snapshot` also report the core's own informational
 `machine:{id:null|digest,os_family:"posix"|"windows"|"unknown",name?}`. The id is an
@@ -187,6 +203,15 @@ Pi child environment sanitizer; supervisor tokens and other internal configurati
 startup strips supervision identity as well as credentials, so terminals created outside vqro do not inherit an
 extension's principal. Generic spawned shells still inherit the spawner's effective principal by design; a
 hand-started agent shares that scope unless its launcher explicitly injects another principal.
+
+For a terminal spawned through the core, the validated exact `VQRO_PRINCIPAL` launch assignment is persisted
+with its exact resource identity before successful spawn publication/reply. Existing assignments are not
+rewritten. Rehydration after core restart restores it unchanged in the existing resource `principal` field
+(`resource.list`, snapshots and events). Agent resources do not gain a principal; consumers use agent `host`
+then the host TERMINAL's principal. Old records without the optional field, and terminals never stamped by
+the core, remain `null` (unknown), never inferred from the environment, native facts or nearby incarnations.
+A principal is an assignment observation, not authority: coordination still owns permission decisions. Initial
+resource publication and the distinct principal-only launch stamp event retain their existing ordering.
 
 A supervised connection is bound to its exact extension lifetime, not merely `ext:<name>`. Disable, restart,
 replacement, removal or child exit immediately fences its RPC mutations, provider publications/routes and command

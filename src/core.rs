@@ -28,7 +28,7 @@ pub struct Resource {
     pub provider_generation: u64,
     pub available: bool,
     pub host: Option<String>,
-    /// Core-recorded launch assignment, never provider/child facts. Unknown across rehydration.
+    /// Exact core-recorded launch assignment; absent legacy records remain unknown.
     pub principal: Option<String>,
     /// Core-observed opt-in runtime-host launch, not a claim inferred from argv/status.
     pub bridge: bool,
@@ -199,6 +199,7 @@ pub struct Core {
     /// Independent metadata-only recorder; never the workspace event/history retention budget.
     pub recorder: crate::event_log::Recorder,
     pub machine: crate::machine::Machine,
+    pub(crate) build:Arc<crate::build_identity::Pending>,
     pub events: broadcast::Sender<(u64, crate::extension_names::BroadcastEvent)>,
     pub commands: BTreeMap<String, CommandInfo>,
     pub(crate) command_metadata_bytes: BTreeMap<String,usize>,
@@ -232,7 +233,9 @@ pub struct Core {
 
 struct PreparedUpsert {
     name:String, instance:String, provider_generation:u64, source:u64,
-    identities:Vec<provider::Identity>, prepared:Vec<(ResourceFacts,Option<String>,usize,bool)>, newly_synced:bool,
+    // Principal restore is captured at PREPARATION, not from the final coalesced map: a later
+    // spawn in that same batch must still publish its distinct initial-null then stamp event.
+    identities:Vec<provider::Identity>, prepared:Vec<(ResourceFacts,Option<String>,usize,bool,Option<String>)>, newly_synced:bool,
 }
 
 #[path="core_identity.rs"]
@@ -254,6 +257,9 @@ impl Core {
         Some(command)
     }
     pub fn new(store: Store, state_dir: Option<PathBuf>, socket: PathBuf, safe_mode: bool) -> anyhow::Result<Core> {
+        Self::with_build(store,state_dir,socket,safe_mode,crate::build_identity::start())
+    }
+    pub(crate) fn with_build(store:Store,state_dir:Option<PathBuf>,socket:PathBuf,safe_mode:bool,build:Arc<crate::build_identity::Pending>)->anyhow::Result<Core>{
         let identities = IdentityMap::open(state_dir.as_ref().map(|d| d.join("resources.json")))?;
         let mut boot = [0u8; 16];
         getrandom::fill(&mut boot).map_err(|e| anyhow::anyhow!("event epoch: {e}"))?;
@@ -296,6 +302,7 @@ impl Core {
             epoch,
             recorder,
             machine: crate::machine::detect(),
+            build,
             events,
             commands, command_metadata_bytes: BTreeMap::new(),
             invocations: Default::default(),
@@ -421,7 +428,7 @@ impl Core {
     pub fn snapshot(&self) -> Value {self.capture_snapshot().into_value()}
 
     pub fn capture_snapshot(&self)->CapturedSnapshot {
-        CapturedSnapshot {
+        let mut snapshot=CapturedSnapshot {
             names:self.extension_names.clone(),
             header:json!({"epoch":self.epoch,"seq":self.seq,"machine":self.machine,"operational":self.operational.summaries(),"identity_reservations":self.identities.reservation_stats(),"recovery_notice":self.store.recovery_notice(),
                 "extension_names_error":crate::extension_names::Index::read(self.store.entries()).err().map(|e|e.message),
@@ -432,7 +439,9 @@ impl Core {
             providers:self.providers.keys().map(|n|(n.clone(),self.adapter_state.get(n).cloned().unwrap_or_else(||Arc::new(self.provider_json(n))))).collect(),
             adapters:self.adapter_state.clone(),
             live:self.live.iter().map(|(k,(v,_,_,_))|(k.clone(),v.clone())).collect(),
-        }
+        };
+        if let Some(build)=self.build.known(){snapshot.header["build"]=json!(build);}
+        snapshot
     }
 
     /// Record a committed transaction as an event.
@@ -850,12 +859,13 @@ impl Core {
                 // Reserve all facts that would need retaining on an IO failure, not just the last one.
                 if let Some(staged)=&mut staged{staged.pending(name,&facts.backend_ref,bytes);}
             }
-            prepared.push((facts,host,bytes,!unchanged));
+            let principal=if facts.kind=="terminal"{map.lookup(identity).and_then(|id|map.recorded_principal(id,identity)).map(String::from)}else{None};
+            prepared.push((facts,host,bytes,!unchanged,principal));
         }
         let newly_synced=authoritative&&!self.providers[name].synced;
         if authoritative{self.providers.get_mut(name).unwrap().synced=true;}
         // Pending facts reserve capacity throughout the off-lock write, not only after a failure.
-        for (facts,_,bytes,changed) in &prepared {
+        for (facts,_,bytes,changed,_) in &prepared {
             if *changed {
                 self.admission.pending(name,&facts.backend_ref,*bytes);
                 self.pending_facts.entry(name.into()).or_default().insert(facts.backend_ref.clone(),(instance.clone(),facts.clone()));
@@ -883,7 +893,7 @@ impl Core {
         if self.shutdown.is_stopped() || !self.providers.get(name).is_some_and(|p|p.source==source&&p.generation==provider_generation&&p.health.borrow().connected&&p.owner.as_ref().is_none_or(|owner|crate::ext::owner_valid(self,owner))) {
             return Err(provider::indeterminate("provider changed while resource identities were persisted"));
         }
-        for ((facts,host,bytes,_),id) in prepared.into_iter().zip(&update.ids){
+        for ((facts,host,bytes,_,recorded_principal),id) in prepared.into_iter().zip(&update.ids){
             if self.identities.lookup(&provider::identity(name,&instance,&facts))!=Some(id.as_str()) {continue;}
             if let Some(pending)=self.pending_facts.get_mut(name){
                 if pending.get(&facts.backend_ref).is_some_and(|(i,f)|i==&instance&&f==&facts) {pending.remove(&facts.backend_ref);self.admission.remove_pending(name,&facts.backend_ref);}
@@ -891,7 +901,7 @@ impl Core {
             self.admission.resource(id,name,&facts.backend_ref,bytes);
             if self.resources.get(id).is_none_or(|r|r.facts.as_ref()!=&facts||!r.available||r.provider_generation!=provider_generation){
                 let life=self.resources.get(id).map(|r|r.life.clone()).unwrap_or_else(||watch::channel(true).0);let available=*life.borrow();if !available{life.send_replace(true);}
-                let principal=self.resources.get(id).and_then(|resource|resource.principal.clone());
+                let principal=self.resources.get(id).and_then(|resource|resource.principal.clone()).or(recorded_principal);
                 let bridge=self.resources.get(id).is_some_and(|resource|resource.bridge) || self.bridge_tokens.has_host(id);
                 let observation=if self.identities.has_observation(id){"bound"}else if facts.kind!="terminal"||self.providers[name].handle.capabilities["terminal.spawn"]["env"]==false{"unsupported"}else{"unknown"};
                 if facts.kind=="agent" {

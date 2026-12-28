@@ -757,6 +757,7 @@ async fn dispatch_observed(core: &Shared, conn: &Arc<Conn>, method: &str, mut p:
                 "extension_names":if projection==2{"canonical"}else{"legacy"},
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "startup_notice":crate::client::core_startup_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
             });
+            if let Some(build)=c.build.known(){reply["build"]=json!(build);}
             if let Some(claim)=observation{reply["observation"]=claim.metadata(&c);}
             Ok(reply)
         }

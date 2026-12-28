@@ -366,6 +366,20 @@ impl Core {
         if let Some(binding) = binding {
             map.bind_observation(&id, &identity, binding)?;
         }
+        // Persist the launch assignment with this SAME prepared identity before replacement.
+        // Keep publication in the finish closure: initial-null then the distinct stamp event.
+        let principal = if terminal {
+            let known = self
+                .resources
+                .get(&id)
+                .and_then(|resource| resource.principal.clone());
+            match known.or(principal) {
+                Some(principal) => Some(map.bind_principal(&id, &identity, principal)?),
+                None => map.recorded_principal(&id, &identity).map(String::from),
+            }
+        } else {
+            None
+        };
         // The dispatch witness was checked above. Our own replacement preparation can
         // retire an older life at this reference; it is not intervening native evidence.
         // While still holding the same core guard, hand off to a fresh window tracking

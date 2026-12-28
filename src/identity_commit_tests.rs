@@ -98,7 +98,10 @@ async fn blocked_writer_burst_keeps_only_committed_candidate_and_transient_check
         queued.push(upsert(&core, &format!("queued-{i}")));
     }
     let (live, peak, clones) = probe.counts();
-    eprintln!("identity generations while_blocked queued={} live={live} peak={peak} full_state_clones={clones}",REQUESTS-1);
+    eprintln!(
+        "identity generations while_blocked queued={} live={live} peak={peak} full_state_clones={clones}",
+        REQUESTS - 1
+    );
     assert_eq!(
         live, 2,
         "queued closures must not retain their own complete map generations"
@@ -218,6 +221,144 @@ async fn coalesces_in_order_and_cancelled_receipts_cannot_drop_adoption() {
     assert_eq!(core.lock().unwrap().resources.len(), 4);
     let mut restarted = IdentityMap::open(Some(root.path().join("resources.json"))).unwrap();
     assert_eq!(restarted.identify(identity("d")).unwrap().id, "r5");
+}
+
+#[test]
+fn legacy_identity_without_principal_stays_unknown_and_serializes_without_a_guess() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("resources.json");
+    let identity = identity("a");
+    std::fs::write(
+        &path,
+        json!({"next":2,"ids":{"r1":{"identity":identity,"retired":false}}}).to_string(),
+    )
+    .unwrap();
+    let mut map = IdentityMap::open(Some(path.clone())).unwrap();
+    assert_eq!(map.recorded_principal("r1", &identity), None);
+    map.identify(identity.clone()).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(saved["ids"]["r1"].get("principal").is_none());
+    assert_eq!(
+        map.bind_principal("r1", &identity, "p:first".into())
+            .unwrap(),
+        "p:first"
+    );
+    assert_eq!(
+        map.bind_principal("r1", &identity, "p:other".into())
+            .unwrap(),
+        "p:first",
+        "existing assignments are immutable"
+    );
+    let mut other = identity.clone();
+    other.incarnation = "other".into();
+    assert!(map.bind_principal("r1", &other, "p:wrong".into()).is_err());
+}
+
+#[tokio::test]
+async fn principal_identity_write_failures_preserve_replacement_adoption_boundary() {
+    for renamed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let core = core(root.path());
+        let creation = {
+            let mut c = core.lock().unwrap();
+            c.upsert_resource("fixture", facts("a")).unwrap();
+            c.configure_identity_writer(Arc::new(move |path, bytes| {
+                if renamed {
+                    crate::store::write_atomic(path, bytes)?;
+                }
+                let mut error: crate::store::AtomicWriteError =
+                    std::io::Error::other("principal durability fault").into();
+                error.renamed = renamed;
+                Err(error)
+            }))
+            .unwrap();
+            c.creations.capture("fixture").unwrap()
+        };
+        let error = submit(&core, 256, move |c, map, tokens| {
+            c.stage_spawn(
+                map,
+                tokens,
+                "fixture".into(),
+                facts("a"),
+                Some("p:launch".into()),
+                false,
+                creation,
+                None,
+            )
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            if renamed {
+                "durability_unconfirmed"
+            } else {
+                "io"
+            }
+        );
+        let expected = renamed.then_some("p:launch");
+        assert_eq!(
+            core.lock()
+                .unwrap()
+                .identities
+                .recorded_principal("r1", &identity("a")),
+            expected
+        );
+        assert!(
+            core.lock().unwrap().resources["r1"].principal.is_none(),
+            "an unconfirmed spawn does not publish a success stamp"
+        );
+        shutdown(&core, Duration::from_secs(1)).await;
+        let recovered = IdentityMap::open(Some(root.path().join("resources.json"))).unwrap();
+        assert_eq!(
+            recovered.recorded_principal("r1", &identity("a")),
+            expected,
+            "a renamed assignment survives restart; a clean failure does not"
+        );
+    }
+}
+
+#[tokio::test]
+async fn coalesced_earlier_metadata_cannot_publish_a_later_spawn_stamp_early() {
+    let root = tempfile::tempdir().unwrap();
+    let core = core(root.path());
+    let from = core.lock().unwrap().seq;
+    submit(&core, 512, |c, map, tokens| {
+        let observed = c.stage_upsert(map, tokens, "fixture".into(), vec![facts("a")], false)?;
+        let creation = c.creations.capture("fixture")?;
+        let spawned = c.stage_spawn(
+            map,
+            tokens,
+            "fixture".into(),
+            facts("a"),
+            Some("p:launch".into()),
+            false,
+            creation,
+            None,
+        )?;
+        Ok(Box::new(move |c, outcome| {
+            observed(c, outcome)?;
+            spawned(c, outcome)
+        }))
+    })
+    .await
+    .unwrap();
+    let rows = core
+        .lock()
+        .unwrap()
+        .events_since(from)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event["type"] == "resource")
+        .map(|event| event["data"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0]["principal"].is_null());
+    assert_eq!(rows[1]["principal"], "p:launch");
+    let mut stamped = rows[0].clone();
+    stamped["principal"] = json!("p:launch");
+    assert_eq!(rows[1], stamped);
+    shutdown(&core, Duration::from_secs(1)).await;
 }
 
 #[tokio::test]

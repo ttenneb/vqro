@@ -5,6 +5,23 @@ pub(super) fn connection(id:u64,peer:Peer,wire:crate::provider_wire::Connection)
  Arc::new(Conn {id,peer,author:Mutex::new(format!("client:{id}")),actual_author:format!("client:test:{id}"),principal:Mutex::new(None),extension:Mutex::new(None),supervised:Mutex::new(None),host_context:Mutex::new(None),name_projection:AtomicU8::new(0),observation_mode:AtomicU8::new(0),observation:Mutex::new(None),streams:Mutex::new(HashMap::new()),next_stream:AtomicU64::new(1),subscribed:Mutex::new(false),requests:Arc::new(tokio::sync::Semaphore::new(crate::rpc::MAX_PENDING_CALLS)),control_requests:Arc::new(tokio::sync::Semaphore::new(crate::commit::CONTROL_REQUESTS)),mutations:Arc::new(tokio::sync::Semaphore::new(MUTATION_SLOTS)),wire,diagnostics:crate::event_log::Ingress::new(crate::event_log::Recorder::open(None,"0123456789abcdef0123456789abcdef",false))})
 }
 #[tokio::test]
+async fn held_image_hash_keeps_hello_and_snapshot_responsive_with_unknown_build(){
+ let(entered,started)=std::sync::mpsc::channel();let(release,gate)=std::sync::mpsc::channel();
+ let pending=crate::build_identity::Pending::spawn(move||{entered.send(()).unwrap();gate.recv().unwrap();Ok("b".repeat(64))});
+ started.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+ let c=Core::with_build(crate::store::Store::in_memory(),None,"unused".into(),false,pending.clone()).unwrap();let core=Arc::new(Mutex::new(c));
+ let(socket,_remote)=tokio::io::duplex(4096);let(reader,writer)=tokio::io::split(socket);let(peer,incoming)=Peer::spawn(reader,writer);
+ let conn=connection(19,peer.clone(),crate::provider_wire::Connection::new(19,peer.clone()));
+ for method in ["hello","workspace.snapshot"]{
+  let reply=tokio::time::timeout(std::time::Duration::from_millis(250),dispatch(&core,&conn,method,json!({}))).await.unwrap().unwrap();
+  let DispatchReply::Json(reply)=reply else{panic!("expected JSON")};assert!(reply.get("build").is_none());
+ }
+ release.send(()).unwrap();tokio::time::timeout(std::time::Duration::from_secs(1),async{while pending.known().is_none(){tokio::task::yield_now().await;}}).await.unwrap();
+ for method in ["hello","workspace.snapshot"]{let DispatchReply::Json(reply)=dispatch(&core,&conn,method,json!({})).await.unwrap()else{panic!("expected JSON")};assert_eq!(reply["build"]["sha256"],"b".repeat(64));}
+ peer.close();drop(incoming);
+}
+
+#[tokio::test]
 async fn idle_connection_task_does_not_retain_the_large_ordered_dispatch_frame(){
  let core=Arc::new(Mutex::new(Core::new(crate::store::Store::in_memory(),None,"unused".into(),false).unwrap()));
  let(socket,_remote)=tokio::io::duplex(4096);let(reader,writer)=tokio::io::split(socket);let(peer,incoming)=Peer::spawn(reader,writer);

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import select
 from pathlib import Path
 import shutil
 import socket
@@ -34,6 +35,8 @@ BINS = ('vqro-herdr', 'vqro-tmux', 'vqro-rex', 'vqro-bridge-pi',
         'vqro-bridge-codex', 'vqro-bridge-claude', 'vqro-claude-hook',
         'vqro-session-report', 'vqro')
 FIELDS = ('argv', 'cwd', 'manifest')
+BUILD_WAIT_SECONDS = 5.0
+MAX_RECORD_BYTES = 16 * 1024 * 1024
 
 
 class Refused(ValueError):
@@ -151,7 +154,8 @@ class Peer:
         self.socket.settimeout(10)
         try:
             self.socket.connect(str(endpoint))
-            self.stream = self.socket.makefile('rwb')
+            self.stream = self.socket.makefile('rwb', buffering=0)
+            self._record_bytes = bytearray()
             self.sequence = 0
             self.identity = identity if identity is not None else configured_identity()
             hello = {'client': 'extension-release'}
@@ -164,6 +168,7 @@ class Peer:
                 if token:
                     hello['host_context'] = token
                     self.host_context_selected = True
+            self.hello_params = hello
             self.hello = self.call('hello', hello)
         except BaseException:
             if hasattr(self, 'stream'):
@@ -171,15 +176,91 @@ class Peer:
             self.socket.close()
             raise
 
-    def call(self, method, params=None):
-        self.sequence += 1
-        self.stream.write(encoded({'jsonrpc': '2.0', 'id': self.sequence,
-                                   'method': method, 'params': params or {}}) + b'\n')
-        self.stream.flush()
+    def _remaining_metadata_budget(self):
+        deadline = getattr(self, '_metadata_deadline', None)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, 'core build identity is still unknown after the bounded wait; no release dispatched')
+            return remaining
+        return None
+
+    def _wait_metadata(self, writing=False):
         while True:
-            line = self.stream.readline(16 * 1024 * 1024 + 1)
-            require(line and len(line) <= 16 * 1024 * 1024, 'core disconnected or oversized reply; inspect state, never replay')
+            remaining = self._remaining_metadata_budget()
+            if remaining is None:
+                return
+            try:
+                readable, writable, failed = select.select(
+                    [] if writing else [self.socket], [self.socket] if writing else [],
+                    [self.socket], remaining)
+            except InterruptedError:
+                continue  # Retry readiness, never reset the original absolute deadline.
+            self._remaining_metadata_budget()
+            require(not failed and (writable if writing else readable),
+                    'core build identity deadline expired; no release dispatched')
+            return
+
+    def _write_record(self, data):
+        view = memoryview(data)
+        while view:
+            self._wait_metadata(writing=True)
+            count = self.stream.write(view)
+            self._remaining_metadata_budget()
+            if count is None:
+                continue  # Nonblocking write raced readiness; select again with the SAME budget.
+            require(count > 0, 'core disconnected while writing; inspect state, never replay')
+            view = view[count:]
+
+    def _read_record(self):
+        pending = getattr(self, '_record_bytes', None)
+        if pending is None:
+            pending = self._record_bytes = bytearray()
+        chunk = bytearray(64 * 1024)
+        while True:
+            self._remaining_metadata_budget()
+            end = pending.find(b'\n')
+            if end >= 0:
+                require(end + 1 <= MAX_RECORD_BYTES, 'oversized core reply; inspect state, never replay')
+                line = bytes(pending[:end + 1])
+                del pending[:end + 1]
+                self._remaining_metadata_budget()
+                return line
+            require(len(pending) <= MAX_RECORD_BYTES, 'oversized core reply; inspect state, never replay')
+            self._wait_metadata()
+            count = self.stream.readinto(chunk)  # Unbuffered SocketIO: at most ONE recv, no hidden line loop.
+            self._remaining_metadata_budget()
+            if count is None:
+                continue
+            require(count > 0, 'core disconnected; inspect state, never replay')
+            pending.extend(chunk[:count])
+
+    def call_until(self, method, params, deadline):
+        timeout = self.socket.gettimeout()
+        self._metadata_deadline = deadline
+        self.socket.setblocking(False)
+        try:
+            return self.call(method, params)
+        finally:
+            self._metadata_deadline = None
+            self.socket.settimeout(timeout)
+
+    def refresh_build(self, deadline):
+        hello = self.call_until('hello', self.hello_params, deadline)
+        require(hello['epoch'] == self.hello['epoch'], 'core epoch changed during build discovery; no release dispatched')
+        self.hello = hello
+        if hello.get('build') is None:
+            return None  # Poll only small hello metadata while pending, not full inventories.
+        return self.call_until('workspace.snapshot', {}, deadline)
+
+    def call(self, method, params=None):
+        self._remaining_metadata_budget()
+        self.sequence += 1
+        self._write_record(encoded({'jsonrpc': '2.0', 'id': self.sequence,
+                                    'method': method, 'params': params or {}}) + b'\n')
+        while True:
+            line = self._read_record()
             reply = json.loads(line)
+            self._remaining_metadata_budget()
             if reply.get('id') != self.sequence:
                 continue
             if 'error' in reply:
@@ -190,6 +271,7 @@ class Peer:
                                          'too_large', 'stale_generation', 'overloaded'}:
                     raise Rejected(error)
                 raise Dispatched(f'{method}: outcome not proven unadopted: {error}')
+            self._remaining_metadata_budget()
             return reply['result']
 
     def close(self):
@@ -537,12 +619,61 @@ def private_load(binary, staged, affected):
                         child.wait(timeout=5)
 
 
+def qualified_build(peer, snapshot, baseline):
+    """A new epoch is not a new image; qualify image bytes plus workspace CAS, not uptime."""
+    binaries = baseline.get('binaries')
+    expected = binaries.get('vqro') if isinstance(binaries, dict) else None
+    require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
+            'qualified baseline has no canonical core image hash; qualify a full install')
+    for label, row in (('hello', peer.hello), ('snapshot', snapshot)):
+        build = row.get('build') if isinstance(row, dict) else None
+        observed = build.get('sha256') if isinstance(build, dict) else None
+        require(observed == expected,
+                f'{label} core image differs from the qualified baseline or is unknown; qualify a full install')
+    return expected
+
+
+def wait_qualified_build(peer, snapshot, baseline):
+    """Only preflight metadata reads may repeat, inside one absolute five-second budget."""
+    binaries = baseline.get('binaries')
+    expected = binaries.get('vqro') if isinstance(binaries, dict) else None
+    require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
+            'qualified baseline has no canonical core image hash; qualify a full install')
+    deadline = time.monotonic() + BUILD_WAIT_SECONDS
+    while True:
+        require(time.monotonic() < deadline,
+                'core build identity is still unknown after the bounded wait; no release dispatched')
+        known = []
+        for label, row in (('hello', peer.hello), ('snapshot', snapshot)):
+            build = row.get('build')
+            if build is None:
+                known.append(False)
+            else:
+                require(isinstance(build, dict) and build.get('sha256') == expected,
+                        f'{label} core image differs from the qualified baseline; qualify a full install')
+                known.append(True)
+        if all(known):
+            image = qualified_build(peer, snapshot, baseline)
+            require(time.monotonic() < deadline,
+                    'core build identity deadline expired before qualification; no release dispatched')
+            return snapshot, image
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, 'core build identity is still unknown after the bounded wait; no release dispatched')
+        time.sleep(min(0.05, remaining))
+        try:
+            refreshed = peer.refresh_build(deadline)
+            if refreshed is not None:
+                snapshot = refreshed
+        except (TimeoutError, OSError) as error:
+            raise Refused('core build identity is still unknown within the bounded wait; no release dispatched') from error
+
+
 def release(root, installed, bin_dir, endpoint):
     commit = clean_commit(root)
     baseline = read_baseline(installed, bin_dir)
     with Peer(endpoint) as peer:
         before = peer.call('workspace.snapshot')
-        require(before['epoch'] == baseline['core_epoch'], 'core restarted since full qualification; qualify a new full install')
+        before, image = wait_qualified_build(peer, before, baseline)
         require(entry(before, INSTALL_KEY)['value'] == baseline,
                 'running workspace baseline differs from installed receipt (Undo or incomplete full install); qualify a full install first')
         state = release_state(before, baseline)
@@ -579,6 +710,7 @@ def release(root, installed, bin_dir, endpoint):
             require(clean_commit(root) == commit, 'checkout changed during staging')
             require(read_baseline(installed, bin_dir) == baseline, 'baseline changed during staging')
             after_stage = peer.call('workspace.snapshot')
+            qualified_build(peer, after_stage, baseline)
             require(after_stage['epoch'] == before['epoch'], 'core epoch changed during staging')
             for name in affected:
                 key = 'extension/' + name
@@ -602,8 +734,9 @@ def release(root, installed, bin_dir, endpoint):
                 dispatched = False  # ONLY this request's definite non-adoption permits disposal.
                 raise
             after = peer.call('workspace.snapshot')
+            qualified_build(peer, after, baseline)
             require(after['epoch'] == before['epoch'], 'core epoch changed after switch; inspect state')
-            report = {'commit_from': state['commit'], 'commit_to': commit,
+            report = {'commit_from': state['commit'], 'commit_to': commit, 'core_image_sha256': image,
                       'core_epoch_before': before['epoch'], 'core_epoch_after': after['epoch'],
                       'core_epoch_unchanged': True, 'transaction': result, 'closure': str(staged),
                       'backups': [baseline['base_closure'], *state['closures']], 'extensions': {}}

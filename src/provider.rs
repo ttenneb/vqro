@@ -237,6 +237,9 @@ pub struct Identity {
 pub struct IdentityRecord {
     pub identity: Identity,
     pub retired: bool,
+    /// Exact core-recorded terminal launch assignment, never inferred from provider facts.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) principal:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) observation:Option<crate::observation::Binding>,
 }
@@ -431,7 +434,7 @@ impl IdentityMap {
                             // Old two-part identities cannot prove which backend instance they
                             // named. Preserve their ids as tombstones, never silently rebind them.
                             Record::Legacy((provider, reference)) => IdentityRecord {
-                                identity: Identity { provider, reference, instance: String::new(), incarnation: String::new() }, retired: true, observation:None,
+                                identity: Identity { provider, reference, instance: String::new(), incarnation: String::new() }, retired: true, principal:None, observation:None,
                             },
                         };
                         let number: u64 = id.strip_prefix('r').ok_or_else(|| anyhow::anyhow!("invalid resource id {id}"))?.parse()?;
@@ -538,6 +541,17 @@ impl IdentityMap {
         if let Some(error)=self.commit(candidate)?{return Err(error)}
         Ok(())
     }
+    pub(crate) fn recorded_principal(&self,id:&str,identity:&Identity)->Option<&str>{
+        self.state.ids.get(id).filter(|record|&record.identity==identity).and_then(|record|record.principal.as_deref())
+    }
+    pub(crate) fn bind_principal(&mut self,id:&str,identity:&Identity,principal:String)->Result<String,RpcError>{
+        let mut candidate=(*self.state).clone();
+        let record=candidate.ids.get_mut(id).filter(|record|&record.identity==identity).ok_or_else(||RpcError::new("forbidden","spawn identity retired before principal binding"))?;
+        if let Some(known)=&record.principal{return Ok(known.clone());}
+        record.principal=Some(principal.clone());
+        if let Some(error)=self.commit(candidate)?{return Err(error)}
+        Ok(principal)
+    }
     pub(crate) fn active_identity(&self,id:&str)->Option<&Identity>{self.state.ids.get(id).map(|record|&record.identity)}
     pub fn active(&self, id: &str) -> bool { self.state.ids.contains_key(id) }
     pub fn lookup(&self,identity:&Identity)->Option<&str>{self.by_identity.get(identity).map(String::as_str)}
@@ -559,7 +573,7 @@ impl IdentityMap {
                 id.to_owned()
             }else{let id=format!("r{}",candidate.next);candidate.next=candidate.next.checked_add(1).ok_or_else(||RpcError::new("io","resource ids exhausted"))?;id};
             candidate.reservations.remove(identity);
-            candidate.ids.insert(id.clone(),IdentityRecord{identity:identity.clone(),retired:false,observation:None});exact.insert(identity.clone(),id.clone());references.insert(reference,id.clone());result.ids.push(id);changed=true;
+            candidate.ids.insert(id.clone(),IdentityRecord{identity:identity.clone(),retired:false,principal:None,observation:None});exact.insert(identity.clone(),id.clone());references.insert(reference,id.clone());result.ids.push(id);changed=true;
         }
         let reservations=&mut candidate.reservations;
         candidate.ids.retain(|id,record|{if remove(&record.identity){if reserve_removed {reservations.remember(record.identity.clone(),id.clone());}result.removed.push(id.clone());changed=true;false}else{true}});

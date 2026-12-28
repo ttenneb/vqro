@@ -1,5 +1,24 @@
 # Build plan
 
+## Durable host launch stamps and running-image identity (2026-12-27, light candidate)
+
+F4 adds an optional exact terminal launch principal to IdentityRecord and binds it in F1's ordered candidate
+before replacement. Rehydration restores that record only to its exact terminal identity; old/unstamped rows
+remain unknown and agent principals remain absent. The fresh spawn's initial-null, principal-only stamp and
+bridge publications remain distinct. New control sources cover actual VQRO_PRINCIPAL dispatch, restart,
+incarnation replacement, legacy absence and clean/post-rename durability boundaries.
+
+The running image SHA-256 is captured once on a background boot worker, outside the core startup/RPC critical
+path and mutex. Hello and snapshots omit build until known; absent/failed image identity is unknown, not a
+match. Extension releases use one bounded five-second same-connection metadata wait before comparing the
+known digest with the qualified binary baseline; workspace CAS and in-operation restart/no-replay guards
+remain. Epoch is cursor/effect scope, not authority. The first synchronous-hash candidate exposed a startup
+regression: all15 commit_off_lock fixtures exceeded their existing2s startup wait. A bounded debug/release
+measurement isolated the new cost (about1.96s cold debug constructor versus0.24ms cached;1.64ms release on
+the diagnostic images). The worker fix leaves every existing fixture timeout/latency budget unchanged and adds
+held-hash responsive/absent-to-known and release absolute-budget controls. Targeted/full/quick qualification
+and protected review are required on the corrected pin before offer.
+
 ## Off-lock resource identity and runtime credential writer (2026-12-27, candidate)
 
 Resource ids, cached identity reservations, observation bindings and runtime credential rotations/revocations

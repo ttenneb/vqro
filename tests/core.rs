@@ -45,6 +45,25 @@ async fn fake_ready(core:&vqro::core::Shared){
     until(||core.lock().unwrap().providers.get("fake").is_some_and(|provider|provider.synced&&provider.health.borrow().connected)).await;
 }
 
+#[tokio::test]
+async fn hello_and_snapshot_report_the_same_running_image_sha256(){
+    use sha2::{Digest,Sha256};
+    let e=env();let core=start(e.socket.clone(),e.state.clone(),false,Backend::Fake,None).unwrap();
+    let(peer,incoming,_hello)=client::connect(&e.socket,"build-fixture").await.unwrap();
+    let(hello,snapshot)=tokio::time::timeout(Duration::from_secs(10),async{loop{
+        let hello=peer.call("hello",json!({"client":"build-fixture"})).await.unwrap();
+        let snapshot=peer.call("workspace.snapshot",json!({})).await.unwrap();
+        if hello.get("build").is_some() && snapshot.get("build").is_some(){break(hello,snapshot);}
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }}).await.unwrap();
+    assert_eq!(hello["build"],snapshot["build"]);
+    let digest=hello["build"]["sha256"].as_str().unwrap();
+    let bytes=std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let expected:String=Sha256::digest(&bytes).iter().map(|byte|format!("{byte:02x}")).collect();
+    assert_eq!(digest,expected,"running test image, not an installed vqro pathname or commit id");
+    peer.close();drop(incoming);vqro::server::shutdown(&core).await;
+}
+
 async fn ext_status(p: &Peer, name: &str) -> String {
     let l = p.call("extension.list", Value::Null).await.unwrap();
     l["extensions"][name]["status"].as_str().unwrap_or("").to_string()
