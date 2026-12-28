@@ -29,6 +29,16 @@
   queue list/clear, not per-message move/replace. Its row offers no convert, resend or clear action; it says the
   message waits in the agent for after current work. Explicit delivery choices never fall back to another mode.
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
+- Tool details start with the full main argument, dim and wrapped; the short **Target** preview is unchanged.
+  **Copy command** copies that exact bounded main argument separately from the existing **Copy output/input**.
+  **[view] / View output** opens a read-only command/output popup, also from the Tool Use table's row menu.
+  Selection binds the resource, stream epoch and tool id; a stale epoch or evicted tool shows unavailable,
+  never a rerun. Only shell tools receive a shell prompt; paths and queries stay raw arguments. Exit and
+  duration appear only when reported, not inferred from failure text or local clocks. Command and output
+  each retain at most 8 KiB, with exact locally omitted UTF-8 byte counts; a native record's reported total
+  size is disclosed separately and never guessed to be an output cut count. A cut command is not offered
+  as a full copy. Terminal-row copy belongs to the client; older clients keep the plain-text popup fallback
+  and the tool row's explicit Copy command menu. Ordinary tool-row expansion, file links and output copy remain.
 - **Queue** is one section for runtime-reported items and locally held/unsettled entries: one plain line per item,
   sender · time (when known) · state · preview, with details collapsed and no table header. When native observation
   is unavailable, the count says **local only**; ordinary unknown observations without local context stay quiet.

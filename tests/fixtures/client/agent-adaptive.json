@@ -167,6 +167,22 @@
               "command": "client.copy"
             },
             {
+              "label": "Copy command",
+              "command": "client.copy",
+              "args": {
+                "text": "inspect"
+              }
+            },
+            {
+              "label": "View output",
+              "command": "agents.tool_output",
+              "args": {
+                "resource": "r2",
+                "tool": "tool",
+                "epoch": "e1"
+              }
+            },
+            {
               "label": "Step 1",
               "text": "Step 1",
               "command": "agents.thinking",
@@ -182,6 +198,15 @@
             {
               "text": "copy",
               "command": "client.copy"
+            },
+            {
+              "text": "view",
+              "command": "agents.tool_output",
+              "args": {
+                "resource": "r2",
+                "tool": "tool",
+                "epoch": "e1"
+              }
             },
             {
               "text": "Step 1",
@@ -216,6 +241,12 @@
           "style": "plain",
           "copy": "Retained tool output\nsecond output line",
           "children": [
+            {
+              "type": "text",
+              "wrap": true,
+              "style": "dim",
+              "text": "inspect"
+            },
             {
               "type": "text",
               "wrap": true,

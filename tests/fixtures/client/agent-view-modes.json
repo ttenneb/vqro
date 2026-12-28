@@ -170,6 +170,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-0"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -196,6 +212,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -206,7 +231,7 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\noutput 0",
+            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
@@ -223,6 +248,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-1"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -249,6 +290,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -259,7 +309,7 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\noutput 1",
+            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
@@ -623,6 +673,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-0"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -649,6 +715,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -659,7 +734,7 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\noutput 0",
+            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
@@ -676,6 +751,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-1"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -702,6 +793,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -712,7 +812,7 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\noutput 1",
+            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
@@ -934,6 +1034,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-0"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -960,6 +1076,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -970,7 +1095,7 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\noutput 0",
+            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
@@ -987,6 +1112,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-1"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -1013,6 +1154,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -1023,7 +1173,7 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\noutput 1",
+            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
@@ -1328,6 +1478,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-0"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -1343,6 +1509,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -1380,6 +1555,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-0"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output 0"
@@ -1404,6 +1585,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-1"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -1419,6 +1616,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -1453,6 +1659,12 @@
                 "style": "plain",
                 "copy": "output 1",
                 "children": [
+                  {
+                    "type": "text",
+                    "wrap": true,
+                    "style": "dim",
+                    "text": "file-1"
+                  },
                   {
                     "type": "text",
                     "wrap": true,
@@ -2010,6 +2222,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-0"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -2025,6 +2253,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -2062,6 +2299,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-0"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output 0"
@@ -2086,6 +2329,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-1"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -2101,6 +2360,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -2135,6 +2403,12 @@
                 "style": "plain",
                 "copy": "output 1",
                 "children": [
+                  {
+                    "type": "text",
+                    "wrap": true,
+                    "style": "dim",
+                    "text": "file-1"
+                  },
                   {
                     "type": "text",
                     "wrap": true,
@@ -2455,6 +2729,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-0"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -2470,6 +2760,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -2507,6 +2806,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-0"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output 0"
@@ -2531,6 +2836,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-1"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -2546,6 +2867,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -2580,6 +2910,12 @@
                 "style": "plain",
                 "copy": "output 1",
                 "children": [
+                  {
+                    "type": "text",
+                    "wrap": true,
+                    "style": "dim",
+                    "text": "file-1"
+                  },
                   {
                     "type": "text",
                     "wrap": true,
@@ -3749,6 +4085,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-0"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -3764,6 +4116,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -3801,6 +4162,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-0"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output 0"
@@ -3825,6 +4192,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-1"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -3840,6 +4223,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -3874,6 +4266,12 @@
                 "style": "plain",
                 "copy": "output 1",
                 "children": [
+                  {
+                    "type": "text",
+                    "wrap": true,
+                    "style": "dim",
+                    "text": "file-1"
+                  },
                   {
                     "type": "text",
                     "wrap": true,
@@ -4431,6 +4829,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-0"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -4446,6 +4860,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -4483,6 +4906,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-0"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output 0"
@@ -4507,6 +4936,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-1"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -4522,6 +4967,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -4556,6 +5010,12 @@
                 "style": "plain",
                 "copy": "output 1",
                 "children": [
+                  {
+                    "type": "text",
+                    "wrap": true,
+                    "style": "dim",
+                    "text": "file-1"
+                  },
                   {
                     "type": "text",
                     "wrap": true,
@@ -4876,6 +5336,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-0"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -4891,6 +5367,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "0",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -4928,6 +5413,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-0"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output 0"
@@ -4952,6 +5443,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-1"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -4967,6 +5474,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "1",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -5001,6 +5517,12 @@
                 "style": "plain",
                 "copy": "output 1",
                 "children": [
+                  {
+                    "type": "text",
+                    "wrap": true,
+                    "style": "dim",
+                    "text": "file-1"
+                  },
                   {
                     "type": "text",
                     "wrap": true,
@@ -5325,6 +5847,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-0"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -5351,6 +5889,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -5361,7 +5908,7 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\noutput 0",
+            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
@@ -5378,6 +5925,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-1"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -5404,6 +5967,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -5414,7 +5986,7 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\noutput 1",
+            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
@@ -5778,6 +6350,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-0"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -5804,6 +6392,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -5814,7 +6411,7 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\noutput 0",
+            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
@@ -5831,6 +6428,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-1"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -5857,6 +6470,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -5867,7 +6489,7 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\noutput 1",
+            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
@@ -6089,6 +6711,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-0"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -6115,6 +6753,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "0",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -6125,7 +6772,7 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\noutput 0",
+            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
@@ -6142,6 +6789,22 @@
                 "command": "client.copy"
               },
               {
+                "label": "Copy command",
+                "command": "client.copy",
+                "args": {
+                  "text": "file-1"
+                }
+              },
+              {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Step 1",
                 "text": "Step 1",
                 "command": "agents.thinking",
@@ -6168,6 +6831,15 @@
                 "command": "client.copy"
               },
               {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "1",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "text": "Step 1",
                 "command": "agents.thinking",
                 "args": {
@@ -6178,7 +6850,7 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\noutput 1",
+            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
@@ -7410,82 +8082,6 @@
                 "table_header": true
               },
               {
-                "id": "t:13",
-                "menu": [
-                  {
-                    "label": "Copy output",
-                    "command": "client.copy"
-                  },
-                  {
-                    "label": "Step 1",
-                    "text": "Step 1",
-                    "command": "agents.thinking",
-                    "args": {
-                      "resource": "r2",
-                      "selected_resource": "r2",
-                      "run": "thought",
-                      "row": "th:thought"
-                    }
-                  }
-                ],
-                "actions": [
-                  {
-                    "text": "copy",
-                    "command": "client.copy"
-                  },
-                  {
-                    "text": "Step 1",
-                    "command": "agents.thinking",
-                    "args": {
-                      "resource": "r2",
-                      "selected_resource": "r2",
-                      "run": "thought",
-                      "row": "th:thought"
-                    }
-                  }
-                ],
-                "text": "✓ read   file-13",
-                "columns": [
-                  "15",
-                  "read",
-                  "file-13",
-                  "✓ completed",
-                  "",
-                  "—",
-                  "4007 B"
-                ],
-                "column_styles": [
-                  "dim",
-                  null,
-                  "link",
-                  "ok",
-                  "dim",
-                  "dim",
-                  "dim"
-                ],
-                "style": "plain",
-                "copy": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                "children": [
-                  {
-                    "type": "text",
-                    "wrap": true,
-                    "focusable": true,
-                    "style": "muted",
-                    "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
-                  }
-                ],
-                "expanded": false,
-                "column_sort": [
-                  15,
-                  "read",
-                  "file-13",
-                  "completed",
-                  null,
-                  null,
-                  4007
-                ]
-              },
-              {
                 "id": "t:14",
                 "menu": [
                   {
@@ -7493,6 +8089,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-14"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "14",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7508,6 +8120,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "14",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -7545,6 +8166,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-14"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -7569,6 +8196,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-15"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "15",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7584,6 +8227,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "15",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -7621,6 +8273,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-15"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -7645,6 +8303,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-16"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "16",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7660,6 +8334,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "16",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -7697,6 +8380,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-16"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -7721,6 +8410,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-17"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "17",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7736,6 +8441,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "17",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -7773,6 +8487,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-17"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -7797,6 +8517,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-18"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "18",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7812,6 +8548,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "18",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -7849,6 +8594,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-18"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -7873,6 +8624,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-19"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "19",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7888,6 +8655,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "19",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -7925,6 +8701,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-19"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -7949,6 +8731,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-20"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "20",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -7964,6 +8762,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "20",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -8001,6 +8808,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-20"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -8025,6 +8838,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-21"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "21",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -8040,6 +8869,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "21",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -8077,6 +8915,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-21"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -8101,6 +8945,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-22"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "22",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -8116,6 +8976,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "22",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -8153,6 +9022,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-22"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -8177,6 +9052,22 @@
                     "command": "client.copy"
                   },
                   {
+                    "label": "Copy command",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "file-23"
+                    }
+                  },
+                  {
+                    "label": "View output",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "23",
+                      "epoch": "e1"
+                    }
+                  },
+                  {
                     "label": "Step 1",
                     "text": "Step 1",
                     "command": "agents.thinking",
@@ -8192,6 +9083,15 @@
                   {
                     "text": "copy",
                     "command": "client.copy"
+                  },
+                  {
+                    "text": "view",
+                    "command": "agents.tool_output",
+                    "args": {
+                      "resource": "r2",
+                      "tool": "23",
+                      "epoch": "e1"
+                    }
                   },
                   {
                     "text": "Step 1",
@@ -8229,6 +9129,12 @@
                   {
                     "type": "text",
                     "wrap": true,
+                    "style": "dim",
+                    "text": "file-23"
+                  },
+                  {
+                    "type": "text",
+                    "wrap": true,
                     "focusable": true,
                     "style": "muted",
                     "text": "output xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
@@ -8248,7 +9154,7 @@
               {
                 "id": "pager:g:0",
                 "type": "chips",
-                "text": "14–24 of 24 tools",
+                "text": "15–24 of 24 tools",
                 "chips": [
                   {
                     "text": "‹ Prev",
@@ -8261,8 +9167,8 @@
                     "short": "‹"
                   },
                   {
-                    "text": "· 14–24 of 24 tools ·",
-                    "short": "14–24/24",
+                    "text": "· 15–24 of 24 tools ·",
+                    "short": "15–24/24",
                     "style": "dim"
                   },
                   {
@@ -8500,6 +9406,15 @@
                 "command": "client.copy"
               },
               {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "running",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Tools of this turn as a table…",
                 "command": "agents.tools",
                 "args": {
@@ -8513,6 +9428,15 @@
               {
                 "text": "copy",
                 "command": "client.copy"
+              },
+              {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "running",
+                  "epoch": "e1"
+                }
               }
             ],
             "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
@@ -8859,6 +9783,15 @@
                 "command": "client.copy"
               },
               {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "running",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Tools of this turn as a table…",
                 "command": "agents.tools",
                 "args": {
@@ -8872,6 +9805,15 @@
               {
                 "text": "copy",
                 "command": "client.copy"
+              },
+              {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "running",
+                  "epoch": "e1"
+                }
               }
             ],
             "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
@@ -9343,6 +10285,15 @@
                 "command": "client.copy"
               },
               {
+                "label": "View output",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "running",
+                  "epoch": "e1"
+                }
+              },
+              {
                 "label": "Tools of this turn as a table…",
                 "command": "agents.tools",
                 "args": {
@@ -9356,6 +10307,15 @@
               {
                 "text": "copy",
                 "command": "client.copy"
+              },
+              {
+                "text": "view",
+                "command": "agents.tool_output",
+                "args": {
+                  "resource": "r2",
+                  "tool": "running",
+                  "epoch": "e1"
+                }
               }
             ],
             "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",

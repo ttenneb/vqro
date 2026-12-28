@@ -343,7 +343,8 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual((test["text"], test["style"], test["description"]), ("✗ bash   npm test", "plain", "failed"), "stdout is not a failure reason")
         self.assertEqual(agent_transcript.tool_row("f", {"title": "read", "status": "failed"})["description"], "failed")
         texts = [c["text"] for c in test["children"]]
-        self.assertEqual(texts[0], "timeout 10000", "other arguments as name value, never JSON")
+        self.assertEqual(texts[0], "npm test", "full main argument comes first")
+        self.assertEqual(texts[1], "timeout 10000", "other arguments as name value, never JSON")
         self.assertEqual(texts[-1], "… 18 more lines", "output cut at 12 lines")
         self.assertEqual(len(test["children"][-1]["children"]), 18)
 
@@ -388,7 +389,10 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual([m["args"]["link"] for m in opens],
                          [{"kind": "path", "text": "/w/src/a.rs"}, {"kind": "path", "text": "/w/b.rs", "line": 4},
                           {"kind": "path", "text": "/w/src/a.rs", "line": 40}])
-        self.assertEqual(read["menu"][-1], {"label": "Copy input", "command": "client.copy"})
+        self.assertEqual(next(item for item in read["menu"] if item.get('label') == 'Copy input'),
+                         {"label": "Copy input", "command": "client.copy"})
+        self.assertEqual(next(item for item in read["menu"] if item.get('label') == 'Copy command')['args'],
+                         {'text': 'src/a.rs'})
         self.assertEqual(agent_transcript.tool_row("e", {"title": "edit", "input": {"path": "/w/src/b.rs"}}, cwd="/w")["text"],
                          "? edit   src/b.rs", "inside the agent's folder: relative")
         self.assertEqual(agent_transcript.tool_row("b", {"title": "bash", "input": {"command": "/w/deploy.sh --prod"}}, cwd="/w")["text"],
@@ -397,7 +401,8 @@ class TranscriptRows(unittest.TestCase):
                                            {"text": "copy", "command": "client.copy"}], "visible [open] [copy]")
         bash = agent_transcript.tool_row("b", {"title": "bash", "input": {"command": "ls"}, "content": text("a\nb")})
         self.assertEqual(bash["actions"], [{"text": "copy", "command": "client.copy"}], "the client copies the row's copy field")
-        self.assertEqual(bash["menu"], [{"label": "Copy output", "command": "client.copy"}])
+        self.assertEqual(bash["menu"], [{"label": "Copy output", "command": "client.copy"},
+                                        {'label': 'Copy command', 'command': 'client.copy', 'args': {'text': 'ls'}}])
         self.assertEqual(opens[2]["label"], "Open a.rs:40 in editor")
         opened = lambda row: [m for m in row.get("menu", []) if m["command"] == "links.open"]
         self.assertEqual(opened(agent_transcript.tool_row("r", {"title": "read", "input": {"path": "src/a.rs"}})), [],

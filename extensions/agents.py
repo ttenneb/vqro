@@ -384,7 +384,7 @@ def view_axes(view):
 
 
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-session-", "view/agents-stop-", "view/agents-queue-dismiss-", "view/agents-send-edit-", "view/agents-send-", "view/agents-pane-",
-                  "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
+                  "view/agents-tool-output-", "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
 
 
 def host_of(resources, r):
@@ -907,6 +907,7 @@ class Agents:
         self.open_thinking, self.published_thinking = {}, {}
         self.thinking_scopes = {}
         self.open_tools, self.published_tools = {}, {}  # rid -> the run its open tools table shows; last published  # ⚙ popups shown (republished as the view or agent changes)
+        self.open_tool_output, self.published_tool_output = {}, {}  # derived popup selection, no copied tool ledger
         self.open_startup, self.published_startup = {}, {}  # rid -> open read-only categories; (rid, category) -> content
         self.table_pages = {}  # resource -> (stream epoch, shared derived in-pane table cursors)
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
@@ -951,6 +952,7 @@ class Agents:
                                 ("stop", self.stop, "Stop an agent: kill its bridge terminal and the runtime in it (asks first)"),
                                 ("pane", self.pane_menu, "The agent pane's ⚙ popup: view filters, settings, bridge terminal, stop"),
                                 ("tools", self.tools_table, "One turn's tools as a table (args: run = the turn's first tool id)"),
+                                ("tool_output", self.tool_output, "Read-only tool command/output popup (args: tool, epoch)"),
                                 ("thinking", self.thinking_table, "One turn's thinking as a table (args: run = its first thinking message id)"),
                                 ("thinking_detail", self.thinking_detail, "Open, collapse or page retained Thinking text; read-only"),
                                 ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
@@ -1702,7 +1704,8 @@ class Agents:
         with c.lock:
             _, runs, available = agent_transcript.table_context(agent_work.transcript_entities(c.view.entities), r["id"], cwd)
             run = runs.get(run_id, [])
-        return selected_panel(agent_transcript.tools_table(run, title, cwd, resource=r["id"], available=available))
+            epoch = c.view.epoch
+        return selected_panel(agent_transcript.tools_table(run, title, cwd, resource=r["id"], available=available, epoch=epoch))
 
     def tools_table(self, args):
         """agents.tools {resource, run}: open the turn's tools table (republished while open, like the ⚙ popup)."""
@@ -1722,6 +1725,36 @@ class Agents:
             self.published_tools[r["id"]] = content
         present = {item.get("id") for item in content.get("items", [])}
         return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row in present and row is not None else {})}}}
+
+    def tool_output_panel(self, r, tool, epoch):
+        c = self.conversations.get(r['id'])
+        missing = {'title': 'Tool output', 'items': [{'type': 'text', 'style': 'dim',
+            'text': 'This tool output is no longer in the retained conversation. Nothing was run.'}]}
+        if c is None:
+            return missing
+        with c.lock:
+            if c.view.epoch != epoch:
+                return missing
+            value = c.view.entities.get(('tool', tool), (None, None))[1]
+            if not isinstance(value, dict):
+                return missing
+            return agent_transcript.tool_payload(value)
+
+    def tool_output(self, args):
+        """Read only the exact clicked stream epoch/tool; never invoke the tool or native agent."""
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        tool, epoch = args.get('tool'), args.get('epoch')
+        if (not isinstance(tool, str) or not tool or len(tool) > 512 or
+                not isinstance(epoch, str) or not epoch or len(epoch) > 512):
+            raise VqroError('tool output needs a tool id and stream epoch', 'invalid')
+        target = 'agents-tool-output-' + r['id']
+        with self.lock:
+            self.open_tool_output[r['id']] = (tool, epoch)
+            content = self.tool_output_panel(r, tool, epoch)
+            self.publish(target, content)
+            self.published_tool_output[r['id']] = content
+        return {'client': {'popup': {'view': target, 'width': 120}}}
 
     def thinking_pager(self, r, conversation):
         saved = self.table_pages.get(r["id"])
@@ -2150,7 +2183,7 @@ class Agents:
             out = notes + agent_transcript.rows(agent_work.transcript_entities(c.view.entities), names, c.view.coverage, settings or self.view_of(r["id"]),
                                                 session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1],
                                                 presentation=presentation,
-                                                thinking_state=self.thinking_pager(r, c) if alias else saved[1]) + live
+                                                thinking_state=self.thinking_pager(r, c) if alias else saved[1], epoch=c.view.epoch) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
             testing = (self.ext.entries.get('extension/test-unit') or {}).get('value')
             if isinstance(testing, dict) and testing.get('enabled', True) is True:
@@ -4215,7 +4248,7 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"), ("session", "Session"),
-                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("queue-dismiss", "Clear local queue rows"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
+                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("queue-dismiss", "Clear local queue rows"), ("pane", "Agent pane"), ("tools", "Tools"), ("tool-output", "Tool output"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [
@@ -4368,6 +4401,12 @@ class Agents:
                 if self.published_tools.get(rid) != table:
                     self.publish("agents-tools-" + rid, table)
                     self.published_tools[rid] = table
+            if rid in self.open_tool_output:
+                tool, epoch = self.open_tool_output[rid]
+                output = self.tool_output_panel(resource, tool, epoch)
+                if self.published_tool_output.get(rid) != output:
+                    self.publish('agents-tool-output-' + rid, output)
+                    self.published_tool_output[rid] = output
             if rid in self.open_thinking:
                 try:
                     table = self.thinking_panel(resource, self.open_thinking[rid])
@@ -4418,6 +4457,11 @@ class Agents:
         self.open_pane.discard(rid)
         self.published_pane.pop(rid, None)
         self.open_tools.pop(rid, None)
+        if rid in self.open_tool_output:
+            self.publish('agents-tool-output-' + rid, {'title': 'Tool output', 'items': [
+                {'type': 'text', 'style': 'dim', 'text': 'Agent gone. Nothing was run.'}]})
+        self.open_tool_output.pop(rid, None)
+        self.published_tool_output.pop(rid, None)
         if rid in self.open_thinking:
             self.publish("agents-thinking-" + rid, {"items": [{"type": "text", "style": "dim", "text": "Agent gone."}]})
         self.open_thinking.pop(rid, None)

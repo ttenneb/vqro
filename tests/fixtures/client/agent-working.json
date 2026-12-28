@@ -77,6 +77,15 @@
           "command": "client.copy"
         },
         {
+          "label": "View output",
+          "command": "agents.tool_output",
+          "args": {
+            "resource": "r2",
+            "tool": "running",
+            "epoch": "e1"
+          }
+        },
+        {
           "label": "Tools of this turn as a table…",
           "command": "agents.tools",
           "args": {
@@ -90,6 +99,15 @@
         {
           "text": "copy",
           "command": "client.copy"
+        },
+        {
+          "text": "view",
+          "command": "agents.tool_output",
+          "args": {
+            "resource": "r2",
+            "tool": "running",
+            "epoch": "e1"
+          }
         }
       ],
       "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",

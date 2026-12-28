@@ -779,6 +779,22 @@ PRIMARY = {"bash": "command", "shell": "command", "read": "path", "edit": "path"
            "find": "pattern", "ls": "path"}
 
 
+def full_main_argument(name, args):
+    """The reported main input, not the Target column's first-line/relative preview."""
+    if not isinstance(args, dict):
+        return str(args) if args not in (None, "") else None
+    key = PRIMARY.get(str(name).lower())
+    if key not in args or not isinstance(args[key], str):
+        key = next((k for k, value in args.items() if isinstance(value, str) and value), None)
+    return args[key] if key is not None else None
+
+
+def bounded_tool_text(text, limit):
+    raw = text.encode()
+    kept = raw[:limit].decode('utf-8', errors='ignore')
+    return kept, len(raw) - len(kept.encode())
+
+
 def primary_argument(name, args):
     """The argument that says what a tool call did, as text: bash's command, read's path (with its range), else the first
     short string argument. Returns (text, the keys it used)."""
@@ -912,9 +928,49 @@ def tool_failure_reason(name, value, output):
     return clip(next((line.strip() for line in lines if line.strip()), "failed"), 120)
 
 
-def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
-    """One line per tool call (redesign): icon, name, its main argument; size and time on the right. Opening it shows
-    the other arguments as "name value" lines and the output, wrapped and cut."""
+def tool_payload(value):
+    """One bounded read-only terminal panel; provisional generic fields are isolated here."""
+    name = plain(str(value.get('title') or 'tool'))
+    main = full_main_argument(name, value.get('input'))
+    command, command_cut = bounded_tool_text(main or '', ARGS_BYTES)
+    output, cut = bounded_tool_text(text_of(value), TOOL_COPY_BYTES)
+    shell = bool(main) and name.lower() in ('bash', 'shell', 'powershell')
+    text = (('$ ' if shell else '') + plain(command) + '\n' if main else '') + plain(output)
+    if command_cut:
+        text += f'\n… {command_cut} more command bytes not shown'
+    if cut:
+        text += f'\n… {cut} more output bytes not shown'
+    terminal = {'type': 'terminal', 'output': output, 'text': text}
+    if main:
+        terminal['command'] = command
+    if shell:
+        terminal['shell'] = True
+    if cut:
+        terminal['cut_bytes'] = cut
+    if command_cut:
+        terminal['command_cut_bytes'] = command_cut
+    title = [clip(name, 80)]
+    native = value.get('native')
+    structured = native.get('structuredContent') if isinstance(native, dict) else None
+    code = structured.get('exit_code') if isinstance(structured, dict) else None
+    if type(code) is int:
+        terminal['exit'] = code
+        title.append(f'exit {code}')
+    elapsed = tool_elapsed_ms(value)
+    if elapsed is not None:
+        terminal['duration_ms'] = elapsed
+        title.append(f'{elapsed / 1000:.1f} s')
+    if (note := tool_record_output(value)):
+        # Preserve the existing witnessed native-record disclosure. Its total size
+        # is NOT a guessed complete-output size and never feeds cut_bytes.
+        terminal['text'] += '\n' + note
+        title.append(note)
+    return {'title': ' · '.join(title), 'items': [terminal]}
+
+
+def tool_row(eid, value, cwd=None, inline_output=True, record_details=True, resource=None, epoch=None):
+    """One line per tool call: icon, name, short Target; size and time on the right. Opening it shows
+    the bounded full main argument first, other "name value" arguments, then wrapped output."""
     status = value.get("status") if isinstance(value.get("status"), str) else "unknown"
     name = plain(str(value.get("title") or "tool"))
     args = value.get("input")
@@ -935,6 +991,12 @@ def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
             children.append({"type": "text", "wrap": True, "style": "dim", "text": clip(plain(f"{key} {shown}"), 1024)})
     # The extra arguments get at most ARGS_BYTES, so the output always has room (prim-opus-review P3).
     children = bounded_children(children, ARGS_BYTES, "arguments")
+    full_main = full_main_argument(name, args)
+    if full_main:
+        shown_main, main_cut = bounded_tool_text(plain(full_main), ARGS_BYTES)
+        if main_cut:
+            shown_main += f'\n… {main_cut} more command bytes not shown'
+        children.insert(0, {'type': 'text', 'wrap': True, 'style': 'dim', 'text': shown_main})
     places = []
     for loc in value.get("locations") if isinstance(value.get("locations"), list) else []:
         if isinstance(loc, dict) and isinstance(loc.get("path"), str):
@@ -960,6 +1022,8 @@ def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
               ([{"text": "copy", "command": "client.copy"}] if copy else [])
     if copy:
         menu.append({"label": "Copy " + ("output" if output else "input"), "command": "client.copy"})
+    if full_main and (command_copy := copyable(full_main, TOOL_COPY_BYTES)):
+        menu.append({'label': 'Copy command', 'command': 'client.copy', 'args': {'text': command_copy}})
     if name.lower() == "read":
         actions = [action for action in actions if action["text"] != "open"]
         paths = files_of(name, args, None, cwd)  # only native input, never paths guessed from result text
@@ -967,6 +1031,10 @@ def tool_row(eid, value, cwd=None, inline_output=True, record_details=True):
             system = {"link": {"kind": "path", "text": paths[0][0]}, "with": "system"}
             actions.insert(0, {"text": "open", "command": "links.open", "args": system})
             menu.insert(0, {"label": "Open in default app", "command": "links.open", "args": system})
+    if resource and isinstance(epoch, str):
+        view_args = {'resource': resource, 'tool': eid, 'epoch': epoch}
+        actions.append({'text': 'view', 'command': 'agents.tool_output', 'args': view_args})
+        menu.append({'label': 'View output', 'command': 'agents.tool_output', 'args': view_args})
     return {"id": "t:" + eid, **({"menu": menu} if menu else {}), **({"actions": actions} if actions else {}), "text": f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}" + (f"   {main}" if main else ""),
             # Aligned cells (feature columns, the panel's TOOL_COLUMNS); `text` is what other clients show.
             "columns": [f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}", main],
@@ -1134,12 +1202,12 @@ def inline_table(command, args):
     return {"suffix_position": "after_text", "actions": [{"text": "Table", "command": command, "args": args}]}
 
 
-def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=None):
+def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=None, epoch=None):
     """A run of tool calls only, collapsed: count, time, failures and shared turn step numbers."""
     tools = steps
     children = []
     for index, (eid, value) in enumerate(tools, 1):
-        row = tool_row(eid, value, cwd)
+        row = tool_row(eid, value, cwd, resource=resource, epoch=epoch)
         output = text_of(value)
         state_style, target_style = row["column_styles"]
         record_size = tool_record_size(value)
@@ -1403,12 +1471,12 @@ def tool_runs(entities):
     return runs
 
 
-def tools_table(run, title, cwd=None, resource=None, available=None):
+def tools_table(run, title, cwd=None, resource=None, available=None, epoch=None):
     """A turn's tools as a table popup (mockup Screen C): labelled columns, Show/Tool facets, sorts, search; each row is
     the tool line (opens in place, [open]/[copy]). Bounded to TABLE_BYTES, in order, then a count of the rest."""
     items, size = [], 0
     for i, (eid, value) in enumerate(run):
-        row = tool_row(eid, value, cwd)
+        row = tool_row(eid, value, cwd, resource=resource, epoch=epoch)
         status = value.get("status") if isinstance(value.get("status"), str) else "unknown"
         name = clip(plain(str(value.get("title") or "tool")), 40)
         output = text_of(value)
@@ -2154,7 +2222,7 @@ def activity_label(items, entities):
     return 'Working'
 
 
-def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None, presentation=False, thinking_state=None):
+def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None, presentation=False, thinking_state=None, epoch=None):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
     agent's reported folder (relative file paths in tool calls resolve against it). `turn_active` explicitly
@@ -2253,7 +2321,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         return framed(eid, value, body) if other else body
 
     def inline_tool(eid, value, shown, run):
-        row = tool_row(eid, value, cwd, inline_output=not presentation, record_details=False)
+        row = tool_row(eid, value, cwd, inline_output=not presentation, record_details=False,
+                       resource=names.agent, epoch=epoch)
         row["text"] = f"Step {shown['__step__']} · " + row["text"]
         link_actions(row, shown, names.agent, "tools", available)
         if presentation:
@@ -2348,7 +2417,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             if thoughts and view["thinking"] == "summary":
                 result.append(thinking_group(thoughts, names.agent, view, available, pager, "thinking:" + boundary))
             if tools and view["tools"] == "summary":
-                group = group_row(tools, cwd, names.agent, available, pager, "activity:" + boundary)
+                group = group_row(tools, cwd, names.agent, available, pager, "activity:" + boundary, epoch=epoch)
                 values = [value for _, value in tools]
                 group["text"], group["style"] = summary_text("Tool Use", values, view["summary"], len(values)), "dim"
                 failed = sum(value.get("status") == "failed" for value in values)
