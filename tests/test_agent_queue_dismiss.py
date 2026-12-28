@@ -79,7 +79,7 @@ class QueueDismiss(unittest.TestCase):
         self.agents.queue_dismiss(popup['items'][-1]['args'])
         self.assertTrue(row['command_cleared'])
         self.assertEqual(row['native_outcome'], 'accepted', 'clearing reporting cannot erase native evidence')
-        self.assertFalse(self.agents.send_queue.prunable(row), 'retain the unresolved operation for its late result')
+        self.assertTrue(self.agents.send_queue.prunable(row), 'audit P1: uncertain history may be evicted with a gap; Clear still does not cancel')
         self.assertNotIn('send:' + row['delivery'], [entry['id'] for entry in self.agents.send_queue.rows('r2', [])])
         self.command_control(native_success=True)
         self.assertEqual(row['stage'], 'handled')
@@ -93,7 +93,7 @@ class QueueDismiss(unittest.TestCase):
         self.command_control(phase='running')
         self.command_control(native_success=False, error={'message': 'private failure after start'})
         self.assertEqual(row['native_outcome'], 'accepted')
-        self.assertFalse(self.agents.send_queue.prunable(row))
+        self.assertTrue(self.agents.send_queue.prunable(row))  # reporting retention, not Clear permissions
         preview = self.dismiss(states=['failed'], preview=True)
         self.assertFalse(preview['confirmation_required'])
         result = self.agents.queue_dismiss(preview['apply_args'])
@@ -119,17 +119,18 @@ class QueueDismiss(unittest.TestCase):
         self.assertTrue(self.agents.send_queue.dismissible(failed_message))
         self.no_native_effect()
 
-    def test_cleared_pending_command_is_never_replayed_or_capacity_pruned(self):
+    def test_cleared_uncertain_command_can_leave_history_but_is_never_replayed(self):
         row = self.fixture.command_record()
         self.command_control(phase='running')
         self.command_control(outcome='unknown', reporting_deadline=True)
         preview = self.dismiss(preview=True)
         self.agents.queue_dismiss(preview['apply_args'])
+        # Audit P1: a cleared uncertain report must not veto future work.
         with mock.patch('agent_send_queue.MAX_ENTRIES', 1):
-            with self.assertRaises(VqroError):
-                self.agents.send_queue.admit(self.resource, 'must not evict unresolved correlation', 'start')
+            self.agents.send_queue.admit(self.resource, 'new submission', 'start')
         self.assertTrue(row['command_cleared'])
-        self.assertIn(row['delivery'], self.agents.send_queue.records)
+        self.assertNotIn(row['delivery'], self.agents.send_queue.records)
+        self.assertEqual(self.agents.send_queue.pruned['r2'], 1)
         self.assertEqual(self.dismiss(preview=True)['selection'], [])
         self.no_native_effect()
 
@@ -148,17 +149,16 @@ class QueueDismiss(unittest.TestCase):
         self.assertEqual(self.agents.send_queue.records, before)
         self.no_native_effect()
 
-    def test_failed_command_blocks_capacity_until_an_exact_clear(self):
+    def test_failed_command_is_evicted_with_gap_without_requiring_a_clear(self):
         row = self.fixture.command_record()
         self.command_control(native_success=False, error={'message': 'private native refusal'})
-        self.assertFalse(self.agents.send_queue.prunable(row))
+        self.assertTrue(self.agents.send_queue.prunable(row))
+        # Audit P1: failed reporting is disposable; user Clear remains separate.
         with mock.patch('agent_send_queue.MAX_ENTRIES', 1):
-            with self.assertRaises(VqroError):
-                self.agents.send_queue.admit(self.resource, 'next submission', 'start')
-            preview = self.dismiss(preview=True)
-            self.agents.queue_dismiss(preview['apply_args'])
             self.agents.send_queue.admit(self.resource, 'next submission', 'start')
         self.assertNotIn(row['delivery'], self.agents.send_queue.records)
+        self.assertFalse(row.get('command_cleared'))
+        self.assertEqual(self.agents.send_queue.pruned['r2'], 1)
         self.no_native_effect()
 
     def test_late_compacted_result_invalidates_an_unconfirmed_command_clear_preview(self):

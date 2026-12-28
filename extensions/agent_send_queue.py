@@ -24,10 +24,11 @@ COMMAND_PIN_NS = 600 * 1_000_000_000
 # never truncating a plain state word, never wider than it needs, so the message keeps the room.
 QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'min_width': 8, 'sortable': True},
                  {'width': 7, 'priority': 1, 'sortable': True}]
-RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript message (no expiry timer); '
-                  f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
-                  'Restart clears this live history; unresolved sends are never automatically resent.')
-# Reporting/history completion is not permission to prune or Clear: those use separate evidence checks.
+RETENTION_NOTE = (f'vqro keeps delivery status for the last {MAX_ENTRIES} messages per agent; older ones leave this list. '
+                  f'Nothing was resent. Active sends and waiting choices remain tracked; total reporting memory is bounded at '
+                  f'{MAX_BYTES // 1024} KiB across agents. Restart clears this live history.')
+# Live local work is protected; reporting/history eviction is NOT Clear or resend authority.
+LIVE = frozenset(('recorded', 'dispatched', 'running', 'choosing'))
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
 DISMISS_DEFAULT_STATES = ('failed', 'not_sent', 'unconfirmed')
 DISMISS_STATES = {'failed': frozenset(('rejected',)), 'not_sent': frozenset(('rejected', 'cancelled')),
@@ -64,11 +65,12 @@ def control_stage(value):
 
 
 class SendQueue:
-    def __init__(self, live, entries):
+    def __init__(self, live, entries, *, resources=None):
         self.records, self.pruned = {}, {}
-        self.transcript_candidates = {}  # <=32 deliveries, at most two ambiguity witnesses each
+        self.resources = resources  # current authoritative cache, never a saved copy of its dictionary
+        self.transcript_candidates = {}  # retained deliveries only, at most two ambiguity witnesses each
         self.history_gap = True
-        self.pruned_resources = set()  # drained by the admitting caller before publishing; <=MAX_ENTRIES
+        self.pruned_resources = set()  # drained by admitting caller; bounded by retained gap counters
 
     @staticmethod
     def touch(record):
@@ -108,15 +110,27 @@ class SendQueue:
             if self.records.get(replace['delivery']) is not replace:
                 raise VqroError('this entry changed; nothing sent', 'stale')
             record['row_id'] = replace.get('row_id', replace['delivery'])
-        while len(self.records) - (replace is not None) >= MAX_ENTRIES or self.admission_bytes(record, replace) > MAX_BYTES:
+        # Gone-agent history goes first, but NEVER discard a still-live row or
+        # choice merely because its resource disappeared from the inventory.
+        if self.resources is not None:
+            current = self.resources()
+            for key, old in list(self.records.items()):
+                if old is not replace and old['resource'] not in current and self.prunable(old):
+                    self.evict(key)
+        while sum(value['resource'] == resource['id'] and value is not replace
+                  for value in self.records.values()) >= MAX_ENTRIES:
+            old = next((key for key, value in self.records.items() if value is not replace
+                        and value['resource'] == resource['id'] and self.prunable(value)), None)
+            if old is None:
+                raise VqroError(f'Not sent: {MAX_ENTRIES} earlier messages to this agent are still in progress or waiting for your choice '
+                               '— next: wait or answer a waiting choice, then send it again', 'overloaded')
+            self.evict(old)
+        while self.admission_bytes(record, replace) > MAX_BYTES:
             old = next((key for key, value in self.records.items() if value is not replace and self.prunable(value)), None)
             if old is None:
-                raise VqroError('message queue is full; nothing queued or sent', 'overloaded')
-            rid = self.records.pop(old)['resource']
-            self.pruned_resources.add(rid)
-            self.pruned[rid] = min(2 ** 53, self.pruned.get(rid, 0) + 1)
-            while len(self.pruned) > MAX_ENTRIES or size(self.pruned) > MAX_PRUNED_BYTES:
-                del self.pruned[next(iter(self.pruned))]
+                raise VqroError('Not sent: too many messages are still in progress across your agents '
+                               '— next: wait for some to finish, then send it again', 'overloaded')
+            self.evict(old)
         # Explicit replacement retires the earlier lookup, never asserts it was cancelled or not delivered.
         if replace is not None:
             del self.records[replace['delivery']]
@@ -127,6 +141,31 @@ class SendQueue:
                 old['pin_retired'] = True
                 self.touch(old)
         return record
+
+    def evict(self, delivery):
+        """Count lost reporting only; never run/cancel/retry an operation."""
+        rid = self.records.pop(delivery)['resource']
+        self.transcript_candidates.pop(delivery, None)
+        self.pruned[rid] = min(2 ** 53, self.pruned.get(rid, 0) + 1)
+        self.pruned_resources.add(rid)
+        while size(self.pruned) > MAX_PRUNED_BYTES:
+            self.pruned_resources.discard(next(iter(self.pruned)))
+            del self.pruned[next(iter(self.pruned))]
+
+    def retire_resource(self, rid):
+        for key, record in list(self.records.items()):
+            if record['resource'] == rid and self.prunable(record):
+                self.evict(key)
+
+    def gap_row(self, rid):
+        count = self.pruned.get(rid, 0)
+        if not count:
+            return None
+        message = ('1 older message no longer tracked — it may have arrived' if count == 1 else
+                   f'{count} older messages no longer tracked — they may have arrived')
+        return {'id': 'send-gap', 'type': 'text', 'style': 'dim', 'text': message, 'wrap': True,
+                'description': f'vqro keeps delivery status for the last {MAX_ENTRIES} messages per agent; '
+                               'older ones leave this list. Nothing was resent.'}
 
     def get(self, rid, delivery):
         record = self.records.get(delivery)
@@ -165,10 +204,10 @@ class SendQueue:
 
     @staticmethod
     def prunable(record):
-        if record.get('command'):
-            return (SendQueue.command_ok(record) or record['stage'] in ('cancelled', 'supplied') or
-                    (record.get('command_cleared') and SendQueue.command_settled(record)))
-        return record['stage'] in SETTLED
+        # This is reporting retention, independent of user Clear permissions.
+        # ACKed-but-unmatched, uncertain and finished reports can leave history;
+        # local pre-dispatch, in-flight, running and unresolved-choice work cannot.
+        return record['stage'] not in LIVE
 
     def retire_due(self):
         now, resources = time.monotonic_ns(), set()
@@ -483,11 +522,12 @@ class SendQueue:
                    and not (section == 'pinned' and r['delivery'] in matched_deliveries)
                    and not (r.get('command_cleared') and not self.command_settled(r))]
         rows, reports = [], []
+        if section in ('all', 'settled'):
+            gap = self.gap_row(rid)
+            if gap:
+                rows.append(gap)
         if section == 'settled':
             records = [r for r in records if r['stage'] in SETTLED]
-            if self.pruned.get(rid):
-                rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
-                             'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
         elif section == 'feedback':
             # Completion is feedback/history, never another waiting item. Keep the
             # existing OK-report retirement policy, without a Queue wrapper or pin.

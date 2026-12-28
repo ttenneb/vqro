@@ -311,13 +311,15 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'rejected')
         self.assertTrue(self.agents.send_queue.rows('r2', [], section='settled'))
 
-    def test_relay126_failed_command_is_not_silently_pruned_to_admit_more(self):
-        self.command_record()
+    def test_relay126_failed_command_can_leave_bounded_history_with_counted_gap(self):
+        # Audit P1: reporting eviction is not Clear and grants no native retry.
+        record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
             native_success=False, error={'message': 'private genuine failure'})}))
         with mock.patch('agent_send_queue.MAX_ENTRIES', 1):
-            with self.assertRaises(VqroError):
-                self.agents.send_queue.admit(self.resource, 'next submission', 'start')
+            self.agents.send_queue.admit(self.resource, 'next submission', 'start')
+        self.assertNotIn(record['delivery'], self.agents.send_queue.records)
+        self.assertEqual(self.agents.send_queue.pruned['r2'], 1)
 
     def test_queue_state_column_leaves_the_message_room_at_forty_columns(self):
         # relay-105 follow-up (c): a fixed 16-cell State column starved the message preview at 40
@@ -824,7 +826,7 @@ class SendQueueTests(unittest.TestCase):
             'value': {'delivery': reply['delivery'], 'stage': 'inserted'}}))
         self.assertIn('Delivered', self.queue()[0]['text'])
         details = self.agents.gear_panel(self.resource)
-        self.assertIn('until matched', str(details))
+        self.assertIn('last 32 messages per agent', str(details))  # audit P1: ACKs cannot pin reporting forever
         self.assertIn('32', str(details))
         self.assertIn('256 KiB', str(details))
 

@@ -805,6 +805,18 @@ the requests the runtime stops waiting on. Interrupting an idle endpoint is a no
   expired ids never admit input. Explicit Retry or an Edit-popup submission replaces the visible queue row
   but always mints a fresh native delivery id; the previous retained attempt is retired, not claimed cancelled.
   An earlier attempt may still arrive. A stale replacement id never becomes a fresh send.
+  The extension's reporting ledger is bounded **per agent** (32 retained rows), with a shared 256 KiB safety
+  bound. Oldest finished or uncertain reports (including ACKed-but-unmatched sends) may be evicted, with a
+  per-agent counted gap: “N older messages no longer tracked — they may have arrived”. Eligible history of
+  gone agents leaves first. Eviction changes no native queue, attribution, Clear permission or delivery
+  authority, never replays/resends, and a retired delivery lookup remains unknown/indeterminate, not “not sent”.
+  Reporting history must never refuse new work. Local `recorded`, `dispatched`, `running` and unresolved
+  `choosing` rows are protected: only 32 protected live rows for the selected agent, or solely protected live
+  payloads exhausting the shared byte bound after every eligible report has left, may refuse a new admission.
+  Such refusal says that nothing was sent and identifies the live-work bound; the existing client-local
+  submitted-text recovery is unchanged. The gap is a hint inside an existing combined Queue, never an item,
+  Queue count, five-item fold member or a reason to create a Queue by itself; full retained-history details
+  also expose the count. No new ledger or persistence is introduced.
   This is not an adapter-wide exactly-once guarantee or new persistence.
   Post-send UI notification/publication failures are separate reporting failures, never grounds to report
   an acknowledged native send as “not sent” (see core protocol, Composer).

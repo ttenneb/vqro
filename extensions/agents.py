@@ -769,7 +769,7 @@ class Agents:
     def __init__(self, ext):
         self.ext, self.lock = ext, threading.RLock()
         self.send_timing = vqro_send_timing.Reporter.extension(ext)
-        self.send_queue = SendQueue(ext.live, ext.entries)
+        self.send_queue = SendQueue(ext.live, ext.entries, resources=lambda: self.ext.resources)
         self.queue_retire_at = self.queue_retire_timer = None
         # strict: a render failure raises instead of becoming that pane's error row (tests set it, so a masked render
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.
@@ -1839,9 +1839,14 @@ class Agents:
                 menus.extend(local.get('menu', []))
                 actions.extend(local.get('actions', []))
             children.extend(row for row in groups if row is not local and row.get('id') == 'send-reports')
-            # One plain line per queued item; details and actions remain collapsed/reachable.
-            hints = [row for row in children if row.get('id') in ('send-reports', 'send-native-queue')]
-            children = [row for row in children if row.get('id') not in ('send-reports', 'send-native-queue')]
+            # Reporting gaps are hints, never waiting items or part of the five
+            # item lines/fold. A gap alone must not create this Queue group.
+            gap = self.send_queue.gap_row(rid)
+            if gap:
+                children.append(gap)
+            hint_ids = ('send-reports', 'send-native-queue', 'send-gap')
+            hints = [row for row in children if row.get('id') in hint_ids]
+            children = [row for row in children if row.get('id') not in hint_ids]
             if len(children) > 5:
                 older, children = children[:-5], children[-5:]
                 # Keep the fold bounded: older local lines open the existing full-message view,
@@ -4228,6 +4233,8 @@ class Agents:
                     self.published_pane[rid] = gear
 
     def publish_gone(self, rid):
+        with self.lock:
+            self.send_queue.retire_resource(rid)  # history only; protected live rows remain
         self.table_pages.pop(rid, None)
         for key in list(self.table_pages):
             if isinstance(key, tuple) and key[0] == rid:
