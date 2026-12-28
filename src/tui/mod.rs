@@ -1920,7 +1920,8 @@ impl App {
         let was_scrolling=st.manual_scroll;st.manual_scroll=false;
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
         // A wheel-scrolled pane may have moved its selection out of view: reveal before activating.
-        if was_scrolling && matches!(k.code,KeyCode::Enter|KeyCode::Char(' ')){self.pstate.insert(key.into(),save(container,st));return true;}
+        // Not while typing: Enter/Space then belong to the draft (relay-153).
+        if was_scrolling && st.editing.is_none() && matches!(k.code,KeyCode::Enter|KeyCode::Char(' ')){self.pstate.insert(key.into(),save(container,st));return true;}
         let rows = panel::rows(&value, &st);
         // Composer (feature composer): while typing, keys edit its draft (the prefix was handled before).
         if let Some(id) = st.editing.clone() {
@@ -1954,6 +1955,9 @@ impl App {
                         _ => {}
                     }
                 }
+                // relay-153: editing the draft (typing, deleting, cursor moves, new lines, paste, leaving the editor)
+                // never moves the conversation: a scrolled-up reader stays where it was. Only sending follows the end.
+                if send.is_none() { st.manual_scroll = was_scrolling; }
                 self.pstate.insert(key.to_string(), save(container, st));
                 if let Some(args) = send { self.send_composer(key, &id, &item, args, ctx, composer_owner); }
                 return true;
@@ -8305,6 +8309,57 @@ mod tests {
             assert_eq!(app.pstate["p"].composers["c"].editor.string(), "draft", "the draft is not sent");
             assert!(!app.message.starts_with("running agents.send"), "{}", app.message);
             assert_eq!(after.iter().any(|l| l.contains("✓ bash ls")), expanded, "only caret clicks toggle: {after:#?}");
+        }
+    }
+
+    /// relay-153: typing, deleting, moving the caret, new lines and paste in the input never move a scrolled-up
+    /// conversation; at the end the last message stays visible. Only sending follows the end.
+    #[tokio::test]
+    async fn editing_the_input_never_moves_the_conversation_at_80_and_40() {
+        for width in [80u16, 40] {
+            for scrolled in [false, true] {
+                let (mut app, _) = app();
+                let mut items: Vec<Value> = (0..60).map(|i| json!({"type":"text","text":format!("message {i:02}"),"focusable":true})).collect();
+                items.push(json!({"type":"composer","id":"c","text":"Message","pin":"bottom","command":"agents.send","rows":3}));
+                app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","follow":true,"items":items}}}}));
+                app.leaves = vec!["p".into()];
+                let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 16)).unwrap();
+                let mut draw = |app: &mut App| -> Vec<String> {
+                    let mut out = Vec::new();
+                    terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, width, 16), true, &Palette::default(), &Icons::new(None, false));
+                        let b = f.buffer_mut(); out = (0..16).map(|y| (0..width).map(|x| b[(x, y)].symbol().to_string()).collect::<String>()).collect(); }).unwrap();
+                    out
+                };
+                let first = |screen: &[String]| screen.iter().find_map(|l| l.find("message ").map(|x| l[x..x + 10].to_string()));
+                draw(&mut app);
+                app.pstate.get_mut("p").unwrap().editing = Some("c".into());
+                draw(&mut app);
+                if scrolled { for _ in 0..6 { app.panel_scroll("p", "p", Position { x: 3, y: 4 }, true, json!({})); } }
+                let before = draw(&mut app);
+                let (top, manual) = (app.pstate["p"].top, app.pstate["p"].manual_scroll);
+                assert_eq!(manual, scrolled, "width{width}");
+                let keys = [KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE), KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+                    KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+                    KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+                    KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+                    KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)];
+                for k in keys {
+                    app.panel_key("p", "p", k, json!({}));
+                    let after = draw(&mut app);
+                    assert_eq!(app.pstate["p"].editing.as_deref(), Some("c"), "{k:?}: still typing");
+                    assert_eq!(app.pstate["p"].manual_scroll, scrolled, "{k:?} width{width}: scroll mode kept");
+                    if scrolled {
+                        assert_eq!(app.pstate["p"].top, top, "{k:?} width{width}: a scrolled-up reader stays put");
+                        assert_eq!(first(&after), first(&before), "{k:?} width{width}: same first message\n{after:#?}");
+                    } else {
+                        assert!(after.iter().any(|l| l.contains("message 59")), "{k:?} width{width}: the end stays visible\n{after:#?}");
+                    }
+                }
+                app.paste_text("pasted\nlines");
+                let after = draw(&mut app);
+                if scrolled { assert_eq!(first(&after), first(&before), "paste width{width}"); }
+                else { assert!(after.iter().any(|l| l.contains("message 59")), "paste width{width}"); }
+            }
         }
     }
 
