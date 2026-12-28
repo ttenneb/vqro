@@ -21,7 +21,9 @@ cancelled and replaced by a fresh owner request for personal idle confirmation; 
 A launcher callback finishing a restart does not implicitly move inbox messages or continue configuration.
 
 The confirmation and report are popups with one short status headline, one visible primary action at most, and
-**Details** collapsed by default. Current model/thinking choices are named before confirmation. Raw evidence,
+**Details** collapsed by default. General copy rule: minimal option/action labels; explanations behind an optional
+[hint chip or Details toggle](../spec/core-protocol.md#live-view-content-and-popups), with minimal words even in hints (about six).
+Required risk/confirmation subjects stay visible. Current model/thinking choices are named before confirmation. Raw evidence,
 per-agent controls and cancellation/recovery alternatives remain in Details; they are not appended below an
 agent's response. If the current account cannot be confirmed, the popup says so honestly with no primary action;
 Details explains that you can keep using the agent, or switch back to its launch account before trying Restart again.

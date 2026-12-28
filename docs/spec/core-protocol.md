@@ -1980,7 +1980,8 @@ other namespaces are never touched. Extensions that contribute over several call
 reconcile later with their full set (`exclusive=True`). Other runtimes should follow the same rule.
 
 - `menu/<id>`: `{where: "pane"|"tab"|"tabbar"|"status"|"stack"|"stack_child", label, icon?, command, args?, input?, prefill?, pick?: "resource", when?,
-  order?, icon_after?, group?}`. `icon` (see Icons) is drawn before the label; an empty label shows the icon alone;
+  order?, icon_after?, group?, hint?}`. Optional display-only `hint` uses the same disclosure as pick-one options
+  below; it never affects the command/args, grouping or order. `icon` (see Icons) is drawn before the label; an empty label shows the icon alone;
   `icon_after: true` draws it right after the label with no space, for compact inline buttons (`+◆`; clients
   without it draw the icon before). `input` makes the client prompt for text (passed as `args.text`); `pick` makes it offer a choice (`args.picked`);
   `when` is matched field by field against the invocation context. `group` (also on a row's `menu` items): a menu
@@ -2227,12 +2228,27 @@ popup behavior is unchanged.
   style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true, priority?: "status"}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
   menu?: [menu item], icon?: an icon (see Icons) before the text, in the icon column, icon_style?}`, plus `chips`
   rows (`{type: "chips", chips: [{text, icon?, checked?, style?, command, args?, input?, prefill?, options?}]}`, wrapping; a
-  chip with an icon and empty text is the icon alone) and `select` rows (`{type: "select", text, value, options: [{label, value}], command}`);
+  chip with an icon and empty text is the icon alone) and `select` rows (`{type: "select", text, value, options: [{label, value, hint?}], command}`);
   anything with `options` opens a pick-one menu and adds `value` to its args. The declaring item may carry
   optional `options_title` and `options_description` strings: Rust TUI and OpenTUI show these as non-selectable
   context above the choices (description dimmed), wrapping to available cells (an over-height context ends with
   `…`). Absent `options_title`, `text` is the heading; absent/empty context uses no extra lines. These fields are
-  independent of the row's own `description`. Older clients may ignore them. For example,
+  independent of the row's own `description`. Older clients may ignore them.
+  Each option may also have an optional string **`hint`**; this applies anywhere `options` is accepted (rows, chips,
+  composer controls), and menu items accept the same field. It is display-only, never command arguments, search
+  text, ordering, defaults or the selected value. Producers keep hints to about six words. Empty/nonstring hints
+  are absent. Rust menus with any hints have a small `?` chip at the right of the title/border row; hints start hidden
+  on each new menu. Click the chip, or Tab/Shift-Tab to focus it and Enter, to toggle. `?` also toggles except in a
+  type-to-filter list (more than ten options), where it remains literal filter text; F1 toggles hints in either case.
+  Hints are dim, inline after the label when they fit, otherwise on one indented line below (preferred at40 columns).
+  A hint is flattened and clipped to one display line with `…`, never wrapped into a paragraph. Indented hint lines
+  are not actions; choice indices stay unchanged. A menu without hints has no chip and retains its ordinary rendering.
+  The text client offers `?  hints` after a hint-bearing choice/menu listing; standalone `?` toggles that last
+  listing without choosing or invoking. `do ROW` lists option/chip choices, `menu PLACE` lists menu entries, and
+  `set ROW ARG` lists a composer's option-bearing control without selecting it. Existing value/number selection
+  and `set ROW ARG VALUE` remain unchanged, including a literal `?` option value. Without a hint listing, `?` keeps
+  its usual help meaning. Older/unaware clients, including paused OpenTUI, ignore `hint` and show labels only;
+  no new `requires` is needed. `options_description` continues working unchanged. For example,
   `{options_title: "Send again: “Keep the existing tests.”?", options_description: "This message may already have been delivered.",
   command: "example.confirm", options: […]}` names the subject even in a narrow confirmation. Context is display
   data, never command arguments; choice order and the default first choice are unchanged. An option with `input` (e.g.
@@ -2272,6 +2288,10 @@ popup behavior is unchanged.
   Clients without the feature, including the text client, ignore the field and show the same static text; no
   `requires` or separate fallback is needed for the hint.
 - `ui.notify {text, style?}`: a transient message every client shows briefly (event `notify`). Not state.
+  **Producer copy guidance:** one short headline; minimal option/action labels. Put explanations behind an optional
+  hint or collapsed Details toggle, with minimal words even in hints (about six). Keep required risk/confirmation
+  subjects visible. This generalizes the short-headline/collapsed-Details rule in
+  [restart UI copy](../recipes/agent-restart.md); it does not hide mandatory warnings or alter invocation semantics.
 - Status-bar menu items may name a live `view`; clients take the label, icon and style from its content
   (`{label, icon?, style}`), hiding it while the label is empty. Or they may name a field of the window's own
   context with `label_context` (`layout`, `layout_title`: the shown layout's `doc/layout/<name>.title`, else its

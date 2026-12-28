@@ -40,6 +40,7 @@ HELP = """commands (numbers refer to the last listing):
   p [<n>]                 the prefix menu: key bindings and recovery (always available); run row n
   commands [<filter>]     the command palette; run <name> [<json args>]
   safe [toggle <name> | apply | leave]  the safe-mode recovery chooser
+  ?                       show/hide hints for the last listed picker/menu; otherwise help (never chooses)
   help | quit"""
 
 
@@ -66,6 +67,8 @@ class TextClient:
         self.state = {}            # per view: {page, filter, open}
         self.listed = []           # the last numbered rows of `self.shown`
         self.menu = []             # the last listed menu/prefix rows: (label, binding)
+        self._hint_listing = None  # display-only labels/help, never action callbacks
+        self._hint_shown = False
         self.safe_selected = set()
         self.composers = {}           # (view, composer row id) -> client-local control values
         self.vqro = Vqro(socket_path, self.on_message, recover_notifications=True)
@@ -122,6 +125,55 @@ class TextClient:
                 with self.lock:
                     self.settle_window()
         return None
+
+    def hint_listing(self, entries, lines, legacy=None, heading=None):
+        """One optional disclosure used by option/control choices and contributed menus."""
+        hints = []
+        for entry in entries:
+            value = entry.get('hint') if isinstance(entry, dict) else None
+            value = model.cell_text(' '.join(value.split())) if isinstance(value, str) else ''
+            if model._width(value) > WIDTH - 4:
+                clipped, used = '', 0
+                for char in value:
+                    cells = model._cw(char)
+                    if used + cells + 1 > WIDTH - 4:
+                        break
+                    clipped += char
+                    used += cells
+                value = clipped + '…'
+            hints.append(value)
+        self._hint_listing = (list(zip(lines, hints)), heading) if any(hints) else None
+        self._hint_shown = False
+        return self.hint_lines() if self._hint_listing else legacy if legacy is not None else lines
+
+    def hint_lines(self):
+        listing = getattr(self, '_hint_listing', None)
+        if listing is None:
+            return ['no hints for the last listed picker or menu']
+        rows, heading = listing
+        lines = [heading] if heading else []
+        for label, hint in rows:
+            lines.append(label)
+            if getattr(self, '_hint_shown', False) and hint:
+                lines.append('    ' + hint)
+        return lines + ['  ?  hints']
+
+    def toggle_hints(self):
+        self._hint_shown = not getattr(self, '_hint_shown', False)
+        return self.hint_lines()
+
+    def option_choice(self, item, rest):
+        options = item['options']
+        option = options[int(rest) - 1] if rest.isdigit() and 0 < int(rest) <= len(options) else \
+            next((o for o in options if isinstance(o, dict) and rest and (rest == text_of(o.get('label')) or rest == str(o.get('value')))), None)
+        if isinstance(option, dict):
+            self._hint_listing = None
+            return option, None
+        pairs = [(i, o) for i, o in enumerate(options) if isinstance(o, dict)]
+        labels = [text_of(o.get('label')) or str(o.get('value')) for _, o in pairs]
+        legacy = ['choose one (number, label or value): ' + '; '.join(f'{i + 1}) {label}' for (i, _), label in zip(pairs, labels))]
+        lines = [f'{i + 1:>3}. {label}' for (i, _), label in zip(pairs, labels)]
+        return None, self.hint_listing([o for _, o in pairs], lines, legacy=legacy, heading='choose one (number, label or value):')
 
     def settle_window(self):
         settled = self.window.settle(self.ws)
@@ -811,11 +863,9 @@ class TextClient:
         args = dict(item.get("args") or {}) if isinstance(item.get("args"), dict) else {}
         options = item.get("options") if isinstance(item.get("options"), list) else None
         if options is not None:
-            # By number, label or value.
-            option = options[int(rest) - 1] if rest.isdigit() and 0 < int(rest) <= len(options) else \
-                next((o for o in options if isinstance(o, dict) and rest and (rest == text_of(o.get("label")) or rest == str(o.get("value")))), None)
+            option, lines = self.option_choice(item, rest)
             if not isinstance(option, dict):
-                return ["choose one (number, label or value): " + "; ".join(f"{i + 1}) " + (text_of(o.get("label")) or str(o.get("value"))) for i, o in enumerate(options) if isinstance(o, dict))]
+                return lines
             args["value"] = option.get("value")
             if option.get("input"):
                 return [f"this option asks for text: use `run {item['command']} {json.dumps(dict(args, text='...'))}`"]
@@ -993,9 +1043,10 @@ class TextClient:
             return self.run_listed(run, ctx)
         if not self.menu:
             return [f"no {place} menu items (are their extensions on?)"]
-        return [f"{i + 1:>3}. {label}" for i, (label, _) in enumerate(self.menu)]
+        return self.hint_listing([entry for _, entry in self.menu], [f"{i + 1:>3}. {label}" for i, (label, _) in enumerate(self.menu)])
 
     def prefix(self, run=None):
+        self._hint_listing = None
         ctx = self.ctx()
         rows = model.prefix_rows(self.ws, ctx)
         self.menu = [(label, b) for _, label, b in rows]
@@ -1012,7 +1063,14 @@ class TextClient:
         except (ValueError, IndexError):
             return [f"no row {spec}"]
         args = dict(b.get("args") or {}) if isinstance(b.get("args"), dict) else {}
-        if b.get("input"):
+        if isinstance(b.get('options'), list):
+            option, lines = self.option_choice(b, parts[1] if len(parts) > 1 else '')
+            if not isinstance(option, dict):
+                return lines
+            args['value'] = option.get('value')
+            if option.get('input'):
+                return [f"this option asks for text: use `run {b['command']} {json.dumps(dict(args, text='...'))}`"]
+        elif b.get("input"):
             if len(parts) < 2:
                 return [f"asks: {b['input']} (give it after the row number)"]
             args["text"] = parts[1]
@@ -1045,8 +1103,11 @@ class TextClient:
             return []
         cmd, rest = words[0], (words[1] if len(words) > 1 else "")
         with self.lock:
+            if cmd == '?' and not rest and getattr(self, '_hint_listing', None) is not None:
+                return self.toggle_hints()
             if cmd in ("help", "?"):
                 return HELP.split("\n")
+            self._hint_listing = None  # a new listing/action starts with hints hidden
             if cmd in ("quit", "exit", "q"):
                 raise SystemExit(0)
             if cmd in ("show", "s"):
@@ -1101,11 +1162,16 @@ class TextClient:
                 return self.composer_command({'panel': self.shown, 'row': r['id'], 'action': 'previous' if parts[1] == 'up' else 'next'}, self.action_context())
             if cmd == "set":
                 parts = rest.split(None, 2)
-                if len(parts) < 3 or not parts[0].isdigit() or not 0 < int(parts[0]) <= len(self.listed):
+                if len(parts) < 2 or not parts[0].isdigit() or not 0 < int(parts[0]) <= len(self.listed):
                     return ["set <row> <arg> <value>"]
                 r = self.listed[int(parts[0]) - 1]
                 if model.kind(r["item"]) != "composer":
                     return [f"row {parts[0]} is not a composer"]
+                if len(parts) == 2:
+                    control = next((c for c in model.composer_controls(r['item']) if c['arg'] == parts[1]), None)
+                    if isinstance(control, dict) and isinstance(control.get('options'), list):
+                        return self.option_choice(control, '')[1]
+                    return [f"control {parts[1]} has no choices; give its value"]
                 self.composer(r)["values"][parts[1]] = parts[2]
                 return self.view_lines(self.shown)
             if cmd in ("facet", "sort"):

@@ -19,6 +19,9 @@
 //! then follows only its own switches. Every command it invokes carries that layout in `args.context.layout`.
 
 mod icons;
+mod hints;
+#[cfg(test)]
+mod hint_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod word_delete_tests;
@@ -181,6 +184,8 @@ impl ClonePopup for Option<Overlay> {
 #[derive(Clone)]
 struct Item {
     label: String,
+    /// Optional display-only help, never part of invocation equality or arguments.
+    hint: Option<String>,
     /// Drawn before the label where items are shown (status bar, tab bar, menus); see `icons.rs`.
     icon: Value,
     /// Draw the icon right after the label instead (a compact `+◆` button).
@@ -213,12 +218,13 @@ impl Item {
         !self.command.is_empty() && self.command == other.command && self.args == other.args
             && self.input == other.input && self.pick == other.pick && self.prefill == other.prefill
             && self.multiline == other.multiline && self.max_bytes == other.max_bytes
-            && self.options == other.options && self.title_action == other.title_action
+            && option_action(&self.options) == option_action(&other.options) && self.title_action == other.title_action
     }
 
     fn from_entry(v: &Value) -> Item {
         Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
+            hint: hints::text(&v["hint"]),
             options: v["options"].is_array().then(||v.clone()),
             title_action: None,
             icon: v["icon"].clone(),
@@ -235,6 +241,16 @@ impl Item {
             group: v["group"].as_str().map(String::from),
         }
     }
+}
+
+/// Ignore only the new display-only hints, never a `hint` key inside an actual value/args payload.
+fn option_action(options: &Option<Value>) -> Option<Value> {
+    let mut value = options.clone()?;
+    if let Some(object) = value.as_object_mut() { object.remove("hint"); }
+    if let Some(options) = value["options"].as_array_mut() {
+        for option in options { if let Some(object) = option.as_object_mut() { object.remove("hint"); } }
+    }
+    Some(value)
 }
 
 /// The exact client-local draft a command reply belongs to (including a detail pane's owner).
@@ -287,6 +303,7 @@ struct Hit {
     overlay: Option<(Rect, Rect, usize)>,
     /// When a menu draws group rules: which item each line of the list is (`None`: a rule).
     overlay_lines: Vec<Option<usize>>,
+    overlay_hint: Option<Rect>,
 }
 
 #[derive(Clone)]
@@ -350,6 +367,7 @@ struct App {
     leaves: Vec<String>,
     focus: usize,
     overlay: Option<Overlay>,
+    picker_hints: hints::State,
     /// Client-side panel state (selection, expansion, page, filter, scroll) by panel key.
     pstate: HashMap<String, panel::State>,
     /// Panel key whose filter is being typed in the status bar.
@@ -834,7 +852,7 @@ impl App {
         Self {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
-            leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
+            leaves: Vec::new(), focus: 0, overlay: None, picker_hints: hints::State::default(), pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
@@ -2287,6 +2305,7 @@ impl App {
                 let mark = if o["value"] == current { "● " } else { "  " };
                 Item {
                     label: format!("{mark}{}", o["label"].as_str().or_else(|| o["value"].as_str()).unwrap_or("?")),
+                    hint: hints::text(&o["hint"]),
                     icon: Value::Null,
                     icon_after: false,
                     command: item["command"].as_str().unwrap_or("").to_string(),
@@ -2907,6 +2926,11 @@ impl App {
     }
 
     fn on_overlay_key(&mut self, k: KeyEvent) {
+        let has_hints = matches!(&self.overlay, Some(Overlay::Menu { items, .. }) if items.iter().any(|item| item.hint.is_some()));
+        if has_hints {
+            let filtering = self.pick_searchable();
+            if self.picker_hints.key(&k, filtering) { return; }
+        }
         // A multi-line prompt (feature multiline): the shared editor; Enter sends, Alt-Enter/Ctrl-J add a line.
         if let Some(Overlay::Input { multi: Some(ed), item, ctx, .. }) = self.overlay.as_mut() {
             let Some(name) = keys::name(&k) else { return };
@@ -3528,6 +3552,7 @@ impl App {
     fn open_over(&mut self, ov: Overlay) {
         if self.child_capture(){self.message="Finish the current mouse gesture before opening an overlay".into();return;}
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {let under=self.take_overlay();self.under=under;}
+        self.picker_hints = hints::State::default();
         self.set_overlay(Some(ov));
     }
 
@@ -3668,6 +3693,13 @@ impl App {
 
         if self.overlay.is_some() {
             let Some((outer, list, offset)) = self.hit.overlay else { return false };
+            if m.kind == MouseEventKind::Down(MouseButton::Left)
+                && self.hit.overlay_hint.is_some_and(|rect| rect.contains(pos))
+                && matches!(&self.overlay,Some(Overlay::Menu{items,..}) if items.iter().any(|item| item.hint.is_some())) {
+                self.picker_hints.toggle();
+                self.picker_hints.focused = true;
+                return true;
+            }
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     if list.contains(pos) {
@@ -5123,6 +5155,7 @@ impl App {
     fn draw_menu_overlay(&mut self, f: &mut Frame, area: Rect, pal: &Palette, icons: &Icons) {
         // `all`: every row of a filtered list, so its size doesn't jump while typing.
         self.hit.overlay_lines.clear();
+        self.hit.overlay_hint = None;
         let mut breaks: Vec<usize> = Vec::new();
         let (title, items, sel, query, all) = match &self.overlay {
             Some(Overlay::Popup { .. }) => return,
@@ -5172,9 +5205,29 @@ impl App {
             Some(Overlay::Menu { title, description, .. }) => (title.as_deref(), description.as_deref()),
             _ => (None,None),
         };
-        let wanted = all.iter().map(|i| icons::width(i)).max().unwrap_or(10).max(icons::width(&title))
+        let (all_hints, kept_hints): (Vec<Option<String>>, Vec<Option<String>>) = match &self.overlay {
+            Some(Overlay::Menu { items, .. }) => {
+                let all: Vec<_> = items.iter().map(|item| item.hint.clone()).collect();
+                let kept = self.pick_matches().into_iter().map(|index| all[index].clone()).collect();
+                (all, kept)
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
+        let has_hints = all_hints.iter().any(Option::is_some);
+        let shown = has_hints && self.picker_hints.shown;
+        let narrow = area.width <= 40;
+        let mut wanted = all.iter().map(|i| icons::width(i)).max().unwrap_or(10).max(icons::width(&title))
             .max(heading.0.map(icons::width).unwrap_or(0)).saturating_add(4);
+        if shown {
+            wanted = wanted.max(all.iter().zip(&all_hints).map(|(label,hint)| hints::wanted(label,hint.as_deref(),narrow))
+                .max().unwrap_or(0).saturating_add(4));
+        }
+        if has_hints { wanted = wanted.max(7); }
         let w = if matches!(self.overlay,Some(Overlay::Menu{..})) {wanted.min(area.width.saturating_sub(2))} else {area.width.saturating_sub(2).min(64)};
+        let hinted_rows: Vec<Vec<Line<'static>>> = if shown { items.iter().zip(&kept_hints)
+            .map(|(label,hint)| hints::lines(label,hint.as_deref(),w.saturating_sub(2),narrow,pal)).collect() } else { Vec::new() };
+        let total_rows = if shown { all.iter().zip(&all_hints)
+            .map(|(label,hint)| hints::lines(label,hint.as_deref(),w.saturating_sub(2),narrow,pal).len()).sum() } else { all.len().max(items.len()) };
         let mut heading_lines=Vec::new();
         for (value,role) in [(heading.0,"heading"),(heading.1,"dim")] {
             if let Some(value)=value {for line in panel::wrap_text(value,w.saturating_sub(4)) {heading_lines.push(Line::styled(line,pal.style(Some(role))));}}
@@ -5183,9 +5236,10 @@ impl App {
         let max_heading=area.height.saturating_sub(4+query.is_some() as u16) as usize;
         if heading_lines.len()>max_heading {heading_lines.truncate(max_heading);if let Some(last)=heading_lines.last_mut(){*last=Line::styled("…",pal.style(Some("dim")));}}
         let heading_h=heading_lines.len() as u16;
-        let h = (all.len().max(items.len()) as u16 + 2 + query.is_some() as u16 + heading_h).min(area.height).max(3);
-        // Group rules only when the whole menu fits, so a line on screen is always one item or one rule.
-        if (items.len() + breaks.len()) as u16 + 2 > area.height { breaks.clear(); }
+        let h = (total_rows as u16 + 2 + query.is_some() as u16 + heading_h).min(area.height).max(3);
+        // Group rules only when the whole menu fits, including expanded display-only hints.
+        if (items.len() + breaks.len()) as u16 + 2 > area.height
+            || shown && (hinted_rows.iter().map(Vec::len).sum::<usize>() + breaks.len()) as u16 + 2 + heading_h + query.is_some() as u16 > area.height { breaks.clear(); }
         let h = (h + breaks.len() as u16).min(area.height);
         let rect = if matches!(self.overlay, Some(Overlay::Prefix { .. }) | Some(Overlay::Palette { .. })) {
             // Anchored above the prompt line it belongs to.
@@ -5201,7 +5255,12 @@ impl App {
         };
         cover_panel_spinners(&mut self.hit.panels, rect);
         f.render_widget(Clear, rect);
-        let block = Block::bordered().title(title).title_bottom(Line::from(" Esc close ").right_aligned()).border_style(pal.border(true));
+        let mut block = Block::bordered().title(title).title_bottom(Line::from(" Esc close ").right_aligned()).border_style(pal.border(true));
+        if has_hints && rect.width >= 5 {
+            let style = pal.style(Some(if self.picker_hints.focused { "accent" } else { "dim" }));
+            block = block.title(Line::from(Span::styled(" ? ", style)).right_aligned());
+            self.hit.overlay_hint = Some(Rect::new(rect.right().saturating_sub(4),rect.y,3,1));
+        }
         let inner = block.inner(rect);
         f.render_widget(block, rect);
         if heading_h>0 {f.render_widget(Paragraph::new(heading_lines),Rect{x:inner.x+1,width:inner.width.saturating_sub(2),height:heading_h,..inner});}
@@ -5214,6 +5273,40 @@ impl App {
             }
             None => inner,
         };
+        if shown {
+            let selected = if self.picker_hints.focused { pal.style(None) } else { pal.selected() };
+            if !breaks.is_empty() {
+                let mut lines = Vec::new();
+                for (index, rows) in hinted_rows.into_iter().enumerate() {
+                    if breaks.contains(&index) {
+                        lines.push(Line::styled("─".repeat(list_area.width as usize),pal.border(false)));
+                        self.hit.overlay_lines.push(None);
+                    }
+                    for (part, mut line) in rows.into_iter().enumerate() {
+                        let padding=(list_area.width as usize).saturating_sub(line.width());
+                        line.spans.push(Span::raw(" ".repeat(padding)));
+                        lines.push(line.style(if index==sel { selected } else { pal.style(None) }));
+                        self.hit.overlay_lines.push((part==0).then_some(index));
+                    }
+                }
+                f.render_widget(Paragraph::new(lines),list_area);
+                self.hit.overlay=Some((rect,list_area,0));
+            } else {
+                let mut state=ListState::default();state.select(Some(sel));
+                let list=List::new(hinted_rows.iter().cloned().map(ListItem::new).collect::<Vec<_>>())
+                    .style(pal.style(None)).highlight_style(selected);
+                f.render_stateful_widget(list,list_area,&mut state);
+                for (index, rows) in hinted_rows.iter().enumerate().skip(state.offset()) {
+                    for part in 0..rows.len() {
+                        if self.hit.overlay_lines.len() >= list_area.height as usize { break; }
+                        self.hit.overlay_lines.push((part==0).then_some(index));
+                    }
+                    if self.hit.overlay_lines.len() >= list_area.height as usize { break; }
+                }
+                self.hit.overlay=Some((rect,list_area,state.offset()));
+            }
+            return;
+        }
         if !breaks.is_empty() {
             // Items and rules as lines; the selected item highlighted by hand (no scrolling: it all fits).
             let rule = "─".repeat(list_area.width as usize);
