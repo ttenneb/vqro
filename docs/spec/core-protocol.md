@@ -2535,7 +2535,8 @@ New row types, components and view kinds are progressive enhancements: every cli
   same-pane submission or after600s remains separate from explicit Clear and bounded history pruning.
   Unsettled No answer command reports may be cleared even after observed progress, but only through the existing
   Cancel-default confirmation: **may still finish in Pi — clear anyway?** (generic runtime wording when not Pi).
-  Cleared commands retain bounded operation correlation; unsettled cleared reports are hidden, not capacity-pruned.
+  Cleared commands retain bounded operation correlation while retained; unsettled cleared reports are hidden
+  and may leave bounded reporting with a counted gap. Eviction never cancels native work or replays input.
   A late actual native result updates retained history only, never repins or resends. Cleared final reports may be
   pruned as bounded history. Clearing reporting does not release native mutation fences or guarantee ledger capacity.
   Preview returns `would_remove` and ready-to-invoke `apply_args`, containing exact delivery ids and monotonic row
