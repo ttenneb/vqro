@@ -929,18 +929,13 @@ def tool_failure_reason(name, value, output):
 
 
 def tool_payload(value):
-    """One bounded read-only terminal panel; provisional generic fields are isolated here."""
+    """One bounded passive terminal row; all transcript data stays outside executable root fields."""
     name = plain(str(value.get('title') or 'tool'))
     main = full_main_argument(name, value.get('input'))
     command, command_cut = bounded_tool_text(main or '', ARGS_BYTES)
     output, cut = bounded_tool_text(text_of(value), TOOL_COPY_BYTES)
     shell = bool(main) and name.lower() in ('bash', 'shell', 'powershell')
-    text = (('$ ' if shell else '') + plain(command) + '\n' if main else '') + plain(output)
-    if command_cut:
-        text += f'\n… {command_cut} more command bytes not shown'
-    if cut:
-        text += f'\n… {cut} more output bytes not shown'
-    terminal = {'type': 'terminal', 'output': output, 'text': text}
+    terminal = {'output': output}
     if main:
         terminal['command'] = command
     if shell:
@@ -963,9 +958,11 @@ def tool_payload(value):
     if (note := tool_record_output(value)):
         # Preserve the existing witnessed native-record disclosure. Its total size
         # is NOT a guessed complete-output size and never feeds cut_bytes.
-        terminal['text'] += '\n' + note
         title.append(note)
-    return {'title': ' · '.join(title), 'items': [terminal]}
+    # A root row command means activation, even on clients that do not know
+    # type=terminal. Unknown clients must see only this short passive caption.
+    return {'title': ' · '.join(title), 'items': [{'id': 'captured-output', 'type': 'terminal',
+            'text': clip(name, 80) + ' transcript', 'transcript': terminal}]}
 
 
 def tool_row(eid, value, cwd=None, inline_output=True, record_details=True, resource=None, epoch=None):

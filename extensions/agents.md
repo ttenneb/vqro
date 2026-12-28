@@ -37,8 +37,10 @@
   duration appear only when reported, not inferred from failure text or local clocks. Command and output
   each retain at most 8 KiB, with exact locally omitted UTF-8 byte counts; a native record's reported total
   size is disclosed separately and never guessed to be an output cut count. A cut command is not offered
-  as a full copy. Terminal-row copy belongs to the client; older clients keep the plain-text popup fallback
-  and the tool row's explicit Copy command menu. Ordinary tool-row expansion, file links and output copy remain.
+  as a full copy. Transcript fields are nested under `transcript`, never the executable root `command` field.
+  Terminal-row copy belongs to the client. Older clients show only a short passive popup caption; the tool
+  row's expanded full-main details and explicit Copy command menu remain their fallback. Ordinary row
+  expansion, file links and output copy remain.
 - **Queue** is one section for runtime-reported items and locally held/unsettled entries: one plain line per item,
   sender · time (when known) · state · preview, with details collapsed and no table header. When native observation
   is unavailable, the count says **local only**; ordinary unknown observations without local context stay quiet.

@@ -27,33 +27,39 @@ class ToolPayload(unittest.TestCase):
         value.update(native={'structuredContent': {'exit_code': 1}}, duration_ms=2300)
         panel = transcript.tool_payload(value)
         self.assertEqual(panel['title'], 'bash · exit 1 · 2.3 s')
-        terminal = panel['items'][0]
-        self.assertEqual(terminal['type'], 'terminal')
+        root = panel['items'][0]
+        self.assertEqual(set(root), {'id', 'type', 'text', 'transcript'})
+        self.assertEqual(root['type'], 'terminal')
+        self.assertEqual(root['text'], 'bash transcript')
+        self.assertNotIn('command', root, 'root command activates an executable UI action')
+        self.assertNotIn('fallback', root)
+        terminal = root['transcript']
         self.assertEqual(terminal['command'], value['input']['command'])
         self.assertEqual(terminal['output'], transcript.text_of(value))
         self.assertEqual(terminal['exit'], 1)
         self.assertEqual(terminal['duration_ms'], 2300)
         self.assertTrue(terminal['shell'])
-        self.assertNotIn('\x1b', terminal['text'])
+        self.assertNotIn('\x1b', root['text'])
         self.assertNotIn('actions', terminal)  # generic client owns terminal copy, no duplicated output
         self.assertNotIn('cut_bytes', terminal)
-        unknown = transcript.tool_payload(self.value())['items'][0]
+        unknown = transcript.tool_payload(self.value())['items'][0]['transcript']
         self.assertNotIn('exit', unknown)
         self.assertNotIn('duration_ms', unknown)
 
     def test_non_shell_main_keeps_raw_path_without_a_shell_prompt(self):
         value = {'title': 'read', 'input': {'path': '/srv/fixture/' + 'long-path/'*40},
                  'content': [{'type': 'text', 'text': 'read output'}]}
-        terminal = transcript.tool_payload(value)['items'][0]
+        row = transcript.tool_payload(value)['items'][0]
+        terminal = row['transcript']
         self.assertEqual(terminal['command'], value['input']['path'])
         self.assertNotIn('shell', terminal)
-        self.assertNotIn('$ ', terminal['text'])
+        self.assertEqual(row['text'], 'read transcript')
 
     def test_tools_without_main_do_not_gain_a_fake_command_or_copy(self):
         value = {'title': 'status', 'input': {'verbose': True},
                  'content': [{'type': 'text', 'text': 'status output'}]}
         row = transcript.tool_row('no-main', value)
-        terminal = transcript.tool_payload(value)['items'][0]
+        terminal = transcript.tool_payload(value)['items'][0]['transcript']
         self.assertNotIn('command', terminal)
         self.assertNotIn('shell', terminal)
         self.assertFalse(any(item.get('label') == 'Copy command' for item in row.get('menu', [])))
@@ -72,7 +78,7 @@ class ToolPayload(unittest.TestCase):
         self.assertEqual(view['args'], {'resource': 'r2', 'tool': 'tool-fixture', 'epoch': 'e1'})
         effects = len([method for method, _ in base.core.calls if method == 'resource.invoke'])
         reply = base.core.handlers[view['command']](view['args'])
-        shown = base.core.live[reply['client']['popup']['view']]['items'][0]
+        shown = base.core.live[reply['client']['popup']['view']]['items'][0]['transcript']
         self.assertEqual(shown['command'], value['input']['command'])
         self.assertEqual(shown['output'], 'fixture output')
         self.assertEqual(len([method for method, _ in base.core.calls if method == 'resource.invoke']), effects)
@@ -89,25 +95,25 @@ class ToolPayload(unittest.TestCase):
         value['native'] = {'record_bytes': 1024 * 1024}
         panel = transcript.tool_payload(value)
         self.assertIn('1.0 MB', panel['title'])
-        self.assertIn('full output in Pi', panel['items'][0]['text'])
-        self.assertNotIn('cut_bytes', panel['items'][0])
-        self.assertEqual(panel['items'][0]['output'], 'fixture output')
+        self.assertIn('full output in Pi', panel['title'])
+        self.assertNotIn('cut_bytes', panel['items'][0]['transcript'])
+        self.assertEqual(panel['items'][0]['transcript']['output'], 'fixture output')
 
     def test_status_text_and_non_integer_exit_do_not_invent_runtime_facts(self):
         value = self.value(output='Command exited with code 9')
         value.update(status='failed', native={'structuredContent': {'exit_code': True}}, duration_ms=-1)
         panel = transcript.tool_payload(value)
         self.assertEqual(panel['title'], 'bash')
-        self.assertNotIn('exit', panel['items'][0])
-        self.assertNotIn('duration_ms', panel['items'][0])
+        self.assertNotIn('exit', panel['items'][0]['transcript'])
+        self.assertNotIn('duration_ms', panel['items'][0]['transcript'])
 
     def test_both_bounds_are_counted_and_uncopyable_tail_is_never_claimed_full(self):
         value = self.value(command='command-'*2000, output='🙂'*10000)
-        terminal = transcript.tool_payload(value)['items'][0]
+        terminal = transcript.tool_payload(value)['items'][0]['transcript']
         self.assertEqual(terminal['cut_bytes'], len(transcript.text_of(value).encode()) - len(terminal['output'].encode()))
         self.assertEqual(terminal['command_cut_bytes'], len(value['input']['command'].encode()) - len(terminal['command'].encode()))
-        self.assertIn(str(terminal['cut_bytes']), terminal['text'])
-        self.assertIn(str(terminal['command_cut_bytes']), terminal['text'])
+        self.assertGreater(terminal['cut_bytes'], 0)
+        self.assertGreater(terminal['command_cut_bytes'], 0)
         row = transcript.tool_row('tool-fixture', value)
         self.assertFalse(any(item.get('label') == 'Copy command' for item in row.get('menu', [])))
         self.assertIn('more', row['children'][0]['text'])
