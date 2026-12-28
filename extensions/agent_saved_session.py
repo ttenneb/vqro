@@ -1,5 +1,6 @@
 """Presentation of saved-session observations, not writer/exclusivity authority."""
 from vqro_ext import VqroError
+from vqro_display import sender_text
 
 
 def fact(resource):
@@ -15,30 +16,38 @@ def fact(resource):
 def guard(resource, op):
     value = fact(resource)
     if value and op in ('agent.send', 'agent.prompt', 'agent.steer', 'agent.follow_up'):
-        prefix = ('Saved session check unconfirmed' if value.get('source') == 'adapter.saved_session_guard'
-                  else 'Saved session changed')
-        raise VqroError(prefix + '; new input is fenced until guarded Restart. '
-                        'Earlier native work is not stopped, cleared or replayed.', 'conflict')
+        why = "couldn't be checked" if unavailable(value) else 'changed'
+        raise VqroError(f'Not sent: the saved conversation {why} — next: restart safely; '
+                        'the conversation is kept', 'conflict')
+
+
+def unavailable(value):
+    return value.get('source') == 'adapter.saved_session_guard' or value.get('reason') in (
+        'native_identity_unavailable', 'saved_observation_unavailable',
+        'native_observation_unavailable', 'observation_budget')
 
 
 def rows(resource):
     value = fact(resource)
     if not value:
         return []
-    unavailable = value.get('source') == 'adapter.saved_session_guard' or value.get('reason') in ('native_identity_unavailable', 'saved_observation_unavailable',
-                                        'native_observation_unavailable', 'observation_budget')
-    text = ('Native input remains fenced from an earlier saved-session observation' if value.get('reason') == 'prior_binding_fence' else
-            'Saved session check unavailable; writer unconfirmed' if unavailable else
-            'Saved session changed; this Pi has not loaded saved records' if value['state'] == 'stale' else
-            'Saved session changed; writer unconfirmed')
+    unchecked = unavailable(value)
+    detail = ('Native input remains fenced from an earlier saved-session observation' if value.get('reason') == 'prior_binding_fence' else
+              'Saved session check unavailable; writer unconfirmed' if unchecked else
+              'Saved session changed; this Pi has not loaded saved records' if value['state'] == 'stale' else
+              'Saved session changed; writer unconfirmed')
+    name = sender_text(str(resource.get('name') or 'the agent')[:80])
+    why = "couldn't be checked" if unchecked else 'changed'
+    text = f"Can't send to {name}: its saved conversation {why} — next: restart safely; the conversation is kept"
     pending = value.get('pending_at_observation')
     observed = ('Pi reported no queued messages at observation. ' if pending is False else
                 'Pi reported queued messages at observation. ' if pending is True else '')
     count = observed + 'The number of messages already queued in Pi before the change is unknown.'
     args = {'resource': resource['id']}
-    return [{'id': 'saved-session-change', 'text': text, 'style': 'dim', 'expanded': False,
-             'actions': [{'text': 'Restart agent…', 'command': 'agents.restart', 'args': args}],
+    return [{'id': 'saved-session-change', 'text': text, 'style': 'warn', 'pin': 'bottom', 'wrap': True, 'expanded': False,
+             'actions': [{'text': 'Restart safely', 'command': 'agents.restart', 'args': args}],
              'children': [
+                 {'type': 'text', 'style': 'dim', 'text': detail},
                  {'type': 'text', 'style': 'dim', 'text': 'New input is fenced until guarded Restart. '
                   'A bounded file/cache observation does not identify a writer or prove exclusive use.'},
                  {'type': 'text', 'style': 'dim', 'text': count + ' Pi already owns any earlier admitted or '

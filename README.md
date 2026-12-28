@@ -60,8 +60,9 @@ inventory is not a global file lock ([reopen guide](docs/recipes/reopen-saved-pi
 Pi's local **/session** opens the same panel without sending input. Missing files are not guessed, and filename/id
 mismatches stay explicit. **Open in Pi is omitted** until its single-writer protection is complete; Export is also
 omitted ([session guide](docs/recipes/agent-session.md)).
-Pi's bounded saved-file/cache observation can fence **new** input after a saved-session change. The dim warning
-never identifies a writer. **Reload saved history** changes only the view, not Pi's active context or the fence;
+Pi's bounded saved-file/cache observation can fence **new** input after a saved-session change. One plain warning
+offers **Restart safely**, which keeps the conversation; it never identifies a writer. Slow/unavailable checks
+are transient checking, not a permanent change fence. **Reload saved history** changes only the view, not Pi's active context or the fence;
 quit other copies before guarded Restart. Pi still owns already-admitted work; nothing clears or replays it
 ([saved-session change guide](docs/recipes/pi-saved-session-change.md)).
 Protected launch-notice links follow an attested same-session successor without rewriting original receipts.

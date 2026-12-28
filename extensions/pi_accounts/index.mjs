@@ -75,7 +75,10 @@ export default function accountExtension(pi) {
     // fences an owned bridge write that waited in its writer queue. Pi already
     // owns earlier ACKed/unknown/started work; never stop, clear or replay it.
     const blocked=()=>{
-      try {ctx.ui.notify('New input was not submitted: saved-session check requires guarded Restart. Earlier native work is unchanged.','info');}catch{/* Fail closed without UI. */}
+      const fenced=['stale','unconfirmed'].includes(savedSession.status()?.state);
+      try {ctx.ui.notify(fenced
+        ? 'Not sent: the saved conversation changed — next: restart safely; the conversation is kept'
+        : 'checking…','info');}catch{/* Fail closed without UI. */}
       return {action:'handled'};
     };
     return savedSession.check(ctx).then(allowed=>allowed?{action:'continue'}:blocked(),blocked);

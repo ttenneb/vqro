@@ -32,11 +32,12 @@ async function readBytes(file,length,position) {
   }
   return buffer;
 }
-export async function readSaved(file,previous) {
+export async function readSaved(file,previous,onSize) {
   let before;
   try {before=await stat(file,{bigint:true});}
   catch(error) {if(error.code==='ENOENT')return {missing:true};throw error;}
   if(!before.isFile() || before.size>BigInt(Number.MAX_SAFE_INTEGER)) throw Error('unsupported saved file');
+  onSize?.(Number(before.size));
   const observed=generation(before);
   if(previous?.generation===observed) return {...previous,unchanged:true};
   // O_NONBLOCK avoids a replaced FIFO blocking open on platforms exposing the flag.
@@ -113,12 +114,40 @@ export async function inspectSavedSession(ctx,{previous=null,read=readSaved,stam
   return {state:'current',reason:membership?'sample_loaded':'baseline_only',snapshot};
 }
 
-export function createSavedSessionWatch({read=readSaved,stamp:readStamp=stamp,interval=1000,timeout=750}={}) {
+// These reasons contain positive file/cache change evidence even if its native
+// cut or membership is uncertain. Inability to observe alone is never evidence.
+const CHANGE_REASONS=new Set(['saved_file_missing','header_mismatch','file_replaced','file_truncated',
+  'saved_file_rewritten','saved_records_not_loaded','native_cut_unconfirmed','membership_unavailable','prior_binding_fence']);
+export function createSavedSessionWatch({read=readSaved,stamp:readStamp=stamp,interval=1000,timeout=750,now=Date.now}={}) {
   let previous=null,key=null,latched=null,last=null,running=null,timer,latest,closed=false,published='',nativeRevision=0;
+  let misses=0,retryAt=0,bytes=0;
   function publish(ctx,value) {
     const text=JSON.stringify(value);
     if(text===published)return;
     try {ctx.ui.setStatus(STATUS_KEY,text);published=text;}catch{/* Publication failure never opens admission. */}
+  }
+  function fact(selected,value){return {v:1,session:selected?.session,file:selected?.file??null,state:value.state,reason:value.reason};}
+  function pending(ctx,selected,reason) {
+    last={state:'pending',reason};
+    misses=Math.min(misses+1,5);
+    retryAt=now()+Math.min(30000,interval*2**misses);
+    publish(ctx,fact(selected,last));
+  }
+  function accept(ctx,selected,value) {
+    last=value;
+    const report=fact(selected,value);
+    if(CHANGE_REASONS.has(value.reason)) {
+      // Current pending state cannot prove the queue BEFORE the file change.
+      report.queued_before_change=null;
+      let queued;try {queued=ctx.hasPendingMessages();}catch{/* Unknown stays unknown. */}
+      report.pending_at_observation=typeof queued==='boolean'?queued:null;
+      latched=report; // Positive fences survive current reports and native binding changes.
+    } else {
+      previous=value.snapshot??null;misses=0;retryAt=0;
+      // Private bridge validation data, never writer/owner authority.
+      report.saved_sample=previous?.missing?{missing:true}:previous?.sample??null;
+    }
+    publish(ctx,report);
   }
   async function check(ctx) {
     if(closed)return false;
@@ -126,62 +155,59 @@ export function createSavedSessionWatch({read=readSaved,stamp:readStamp=stamp,in
     latest=ctx;
     let selected;
     try {selected=binding(ctx);}catch {
-      latched={v:1,state:'unconfirmed',reason:'native_observation_unavailable',queued_before_change:null};
-      publish(ctx,latched);return false;
+      if(latched)publish(ctx,latched);
+      else pending(ctx,key,'native_observation_unavailable');
+      return false;
     }
     if(latched){
       if(!sameBinding(latched,selected))latched={...latched,session:selected.session,file:selected.file??null,
         state:'unconfirmed',reason:'prior_binding_fence',pending_at_observation:null};
       publish(ctx,latched);return false;
     }
-    if(running) {await running;return !latched && last?.state==='current' && sameBinding(selected,binding(ctx));}
-    if(!sameBinding(key??{},selected)){key=selected;previous=null;}
-    running=(async()=>{
-      let deadline;
-      const observe=()=>inspectSavedSession(ctx,{previous,read,stamp:readStamp,revision:()=>nativeRevision})
-        .catch(()=>({state:'unconfirmed',reason:'native_observation_unavailable'}));
-      const observation=observe();
-      let value=await Promise.race([observation,new Promise(resolve=>{
-        deadline=setTimeout(()=>resolve({state:'unconfirmed',reason:'observation_budget'}),timeout);
-      })]);
-      clearTimeout(deadline);
-      // Never publish an old callback as a fact about a replacement binding.
-      if(closed || !sameBinding(selected,binding(ctx))){last={state:'pending',reason:'binding_changed'};return;}
-      if(value.state==='pending' && value.reason==='file_racing') {
-        // One read-only retry, never an input or file repair. A second race remains unconfirmed.
-        value=await Promise.race([observe(),
-          new Promise(resolve=>{deadline=setTimeout(()=>resolve({state:'unconfirmed',reason:'observation_budget'}),timeout);})]);
-        clearTimeout(deadline);
-        if(closed || !sameBinding(selected,binding(ctx))){last={state:'pending',reason:'binding_changed'};return;}
-        if(value.state==='pending')value={state:'unconfirmed',reason:'file_racing'};
-      }
-      last=value;
-      const fact={v:1,session:selected.session,file:selected.file??null,state:value.state,reason:value.reason};
-      if(['stale','unconfirmed'].includes(value.state)) {
-        // A current pending boolean cannot establish the queue BEFORE an
-        // earlier file change. Preserve that historical count as unknown.
-        fact.queued_before_change=null;
-        const pending=ctx.hasPendingMessages();
-        fact.pending_at_observation=typeof pending==='boolean'?pending:null;
-        latched=fact; // Process lifetime latch: even a different native session cannot silently release it.
-      } else if(value.state==='current'){
-        previous=value.snapshot??null;
-        // Private native-to-bridge validation data, not a writer/owner proof.
-        // The bridge does not republish this content fingerprint in resource facts.
-        fact.saved_sample=previous?.missing?{missing:true}:previous?.sample??null;
-      }
-      publish(ctx,fact);
-    })().catch(()=>{
-      if(closed)return;
-      latched={v:1,session:selected.session,file:selected.file??null,state:'unconfirmed',
-        reason:'native_observation_unavailable',queued_before_change:null};
-      last=latched;publish(ctx,latched);
-    });
-    try {await running;}finally{running=null;}
-    return !latched && last?.state==='current';
+    if(running)return sameBinding(running.selected,selected)?running.wait:false;
+    if(!sameBinding(key??{},selected)){key=selected;previous=null;misses=0;retryAt=0;bytes=0;}
+    if(now()<retryAt)return false;
+    const flight={selected,expired:false,deadline:null,resolve:null,wait:null};
+    flight.wait=new Promise(resolve=>{flight.resolve=resolve;});
+    running=flight;
+    const started=performance.now();
+    const schedule=size=>{
+      if(Number.isFinite(size) && size>=0)bytes=size;
+      if(flight.expired || closed)return;
+      clearTimeout(flight.deadline);
+      const budget=Math.min(8000,(timeout+Math.ceil(bytes/(1024*1024))*50)*2**Math.min(misses,4));
+      flight.deadline=setTimeout(()=>{
+        flight.expired=true;pending(ctx,selected,'observation_budget');flight.resolve(false);
+        // Keep the actual IO flight. Its late positive evidence still matters;
+        // late current evidence cannot open admission without a fresh check.
+      },Math.max(0,budget-(performance.now()-started)));
+    };
+    schedule(bytes);
+    const observe=()=>inspectSavedSession(ctx,{previous,read:(file,prior)=>read(file,prior,schedule),
+      stamp:readStamp,revision:()=>nativeRevision});
+    void (async()=>{
+      let value;
+      try {
+        value=await observe();
+        if(value.reason==='file_racing')value=await observe(); // One read-only retry within the same budget.
+      }catch {value={state:'pending',reason:'native_observation_unavailable'};}
+      clearTimeout(flight.deadline);
+      try {
+        // An old callback has no authority over a replacement binding.
+        if(closed)return;
+        if(!sameBinding(selected,binding(ctx))){last={state:'pending',reason:'binding_changed'};return;}
+        if(CHANGE_REASONS.has(value.reason))accept(ctx,selected,value);
+        else if(!flight.expired){
+          if(value.state==='current')accept(ctx,selected,value);
+          else pending(ctx,selected,value.reason);
+        }
+      }catch {if(!closed && !latched)pending(ctx,selected,'native_observation_unavailable');}
+      finally {running=null;flight.resolve(!closed && !latched && last?.state==='current');}
+    })();
+    return flight.wait;
   }
   return {check,activity(){nativeRevision++;},status:()=>latched??(last?{state:last.state,reason:last.reason}:null),
     start(ctx){nativeRevision++;if(ctx.mode!=='rpc')return;latest=ctx;void check(ctx).catch(()=>{});
-      if(interval>0 && !timer){timer=setInterval(()=>{if(!running && !latched && latest)void check(latest).catch(()=>{});},interval);timer.unref();}},
-    close(){closed=true;clearInterval(timer);}};
+      if(interval>0 && !timer){timer=setInterval(()=>{if(!running && !latched && latest && now()>=retryAt)void check(latest).catch(()=>{});},interval);timer.unref();}},
+    close(){closed=true;clearInterval(timer);if(running){clearTimeout(running.deadline);running.resolve(false);}}};
 }

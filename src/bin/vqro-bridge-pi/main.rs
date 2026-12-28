@@ -381,7 +381,7 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
         let readonly_or_restart=effect.op=="agent.command" && matches!(args["name"].as_str(),Some("get_state"|"reload_saved_history"|"vqro-restart-quiesce"|"vqro-saved-session-check-v1"));
         if saved_session::fenced(agent.saved_session.as_ref()) && !readonly_or_restart
             && matches!(effect.op.as_str(),"agent.send"|"agent.command"|"agent.configure"|"agent.session"){
-            return rejected("conflict","Saved session changed; new input is fenced until guarded Restart. Existing native work is not stopped, cleared or replayed.");
+            return rejected("conflict","Not sent: the saved conversation changed — next: restart safely; the conversation is kept");
         }
     }
     match effect.op.as_str() {
@@ -443,7 +443,7 @@ fn send_receipt(base:&Value,id:&str,result:&Result<native::Reply,native::Error>)
 async fn send_with_sender(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool,sender_name:Option<&str>,timing:&mut vqro::send_timing::Trace)->Result<Outcome,ProviderError> {
     let prepared={
         let agent=shared.agent.lock().unwrap();let current=agent.signals.current();
-        if saved_session::fenced(agent.saved_session.as_ref()){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("conflict","Saved session changed; new input is fenced until guarded Restart.");}
+        if saved_session::fenced(agent.saved_session.as_ref()){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("conflict","Not sent: the saved conversation changed — next: restart safely; the conversation is kept");}
         if agent.configuration.pending{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","native configuration change is unresolved");}
         if args["mode"]=="start" && agent.state()!="idle"{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","endpoint is not evidenced idle");}
         if agent.caps()["agent.send"]["modes"].get(args["mode"].as_str().unwrap_or("")).is_none(){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("unsupported","mode not in current capabilities");}

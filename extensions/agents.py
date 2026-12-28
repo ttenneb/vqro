@@ -3895,7 +3895,7 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
-        content['items'][0:0] = agent_saved_session.rows(r)
+        content['items'].extend(agent_saved_session.rows(r))
         if conversation is None:
             # Queue and waiting are agent state, independent of native transcript support.
             content['items'].extend(feedback)
