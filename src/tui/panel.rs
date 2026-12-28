@@ -1890,6 +1890,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn real_unattributed_caption_renders_time_only_at_80_and_40() {
+        let value: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/agent-quiet-time.json")).unwrap();
+        let value = Arc::new(value);
+        for width in [80u16, 40] {
+            let area = Rect::new(0, 0, width, 12);
+            let mut buf = Buffer::empty(area);
+            render(&mut buf, area, &value, &mut State::default(), true, &Palette::default(), &Icons::default(), None);
+            let lines: Vec<String> = (0..area.height).map(|y| {
+                (0..area.width).map(|x| buf[(x, y)].symbol()).collect()
+            }).collect();
+            let caption = lines.iter().find(|line| line.contains("18:38")).expect("reported time must be painted");
+            assert_eq!(caption.trim(), "18:38", "no dangling sender separator at {width} columns");
+            let screen = lines.join("\n");
+            assert!(screen.contains("Unattributed native message"));
+            assert!(screen.contains("Sender details"));
+            assert!(!screen.contains("Sender not recorded"), "details stay collapsed");
+            assert!(!screen.contains("· 18:38"));
+        }
+    }
+
+    #[test]
     fn required_local_omissions_distinguish_above_below_and_real_size_at_80_and_40() {
         for width in [80u16, 40] {
             for (position, top, expected) in [(0, 8, ContextOmission::Above), (29, 0, ContextOmission::Below), (0, 0, ContextOmission::TooSmall)] {

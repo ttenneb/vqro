@@ -1,0 +1,54 @@
+{
+  "items": [
+    {
+      "type": "message",
+      "id": "m:m1",
+      "text": "18:38",
+      "title": "18:38",
+      "body": "Unattributed native message",
+      "look": "card",
+      "fold": 40,
+      "focusable": true,
+      "copy": "Unattributed native message",
+      "style": "you",
+      "requires": [
+        "message",
+        "card",
+        "fold"
+      ],
+      "fallback": [
+        {
+          "type": "text",
+          "focusable": true,
+          "id": "m:m1",
+          "text": "18:38",
+          "style": "you",
+          "copy": "Unattributed native message"
+        },
+        {
+          "type": "text",
+          "wrap": true,
+          "focusable": true,
+          "text": "Unattributed native message",
+          "style": "plain"
+        }
+      ],
+      "group": "agent-output"
+    },
+    {
+      "id": "sender:m1",
+      "text": "Sender details",
+      "style": "dim",
+      "expanded": false,
+      "children": [
+        {
+          "type": "text",
+          "style": "dim",
+          "wrap": true,
+          "text": "Sender not recorded (typed in the Pi pane or from before vqro recorded senders)."
+        }
+      ],
+      "group": "agent-output"
+    }
+  ]
+}

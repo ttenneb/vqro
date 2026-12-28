@@ -38,6 +38,19 @@ fn restored_unattributed_native_user_has_a_quiet_caption_in_the_rust_model() {
 }
 
 #[test]
+fn reported_time_without_a_sender_has_no_separator_in_either_panel_profile() {
+    let value: Value = serde_json::from_str(include_str!("fixtures/client/agent-quiet-time.json")).unwrap();
+    let mut enhanced = panel::BASE_FEATURES.to_vec();
+    enhanced.extend(["message", "card", "fold"]);
+    for features in [panel::BASE_FEATURES, enhanced.as_slice()] {
+        let rows = panel::rows_for(&value, &Default::default(), features);
+        let message = rows.iter().find(|row| row.id == "m:m1").unwrap();
+        assert_eq!(message.item["text"], "18:38");
+        assert!(!rows.iter().any(|row| row.item["text"].as_str().unwrap_or("").starts_with("Sender not recorded")));
+    }
+}
+
+#[test]
 fn a_tiny_lazy_thought_cannot_be_omitted_by_a_presentation_hint() {
     let fixture: Value = serde_json::from_str(include_str!("fixtures/client/agent-view-modes.json")).unwrap();
     let mut value = fixture["cases"].as_array().unwrap().iter()

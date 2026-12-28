@@ -52,7 +52,7 @@ class TranscriptAttribution(unittest.TestCase):
 
     def assert_quiet(self, rows, eid='m1'):
         caption = self.header(rows, eid)
-        self.assertTrue(caption == '' or caption.startswith('· '), caption)
+        self.assertFalse(caption.startswith('· '), caption)
         self.assertNotIn('You', caption)
         self.assertNotIn('unknown sender', caption)
 
@@ -61,13 +61,20 @@ class TranscriptAttribution(unittest.TestCase):
         value = self.message('unattributed native text')
         value.pop('origin')
         rows = self.show({('message', 'm1'): value})
-        self.assertEqual(self.header(rows), '· ' + pane.agent_transcript.when(value['at_ms']))
+        self.assertEqual(self.header(rows), pane.agent_transcript.when(value['at_ms']))
         row = next(row for row in rows if row.get('id') == 'm:m1')
         self.assertEqual(row['style'], 'you', 'ordinary user-turn styling, not a warning')
         details = next(row for row in rows if row.get('id') == 'sender:m1')
         self.assertFalse(details['expanded'])
         self.assertIn('Sender not recorded (typed in the Pi pane or from before vqro recorded senders).',
                       [child.get('text') for child in walk(details['children'])])
+
+    def test_time_only_publication_matches_shared_render_fixture(self):
+        import json
+        from pathlib import Path
+        from agent_view_fixture import quiet_time_caption
+        fixture = Path(__file__).parent / 'fixtures/client/agent-quiet-time.json'
+        self.assertEqual(quiet_time_caption(), json.loads(fixture.read_text()))
 
     def test_originless_unknown_runtime_details_never_guess_pi(self):
         self.prepare()
@@ -201,7 +208,7 @@ class TranscriptAttribution(unittest.TestCase):
                 self.send('same')
                 value = self.message('same', origin=origin)
                 rows = self.show({('message', 'm1'): value})
-                self.assertEqual(self.header(rows), '· ' + pane.agent_transcript.when(value['at_ms']))
+                self.assertEqual(self.header(rows), pane.agent_transcript.when(value['at_ms']))
                 details = [row for row in rows if row.get('id') == 'sender:m1']
                 self.assertEqual(len(details), 1)
                 self.assertTrue(any(row.get('text', '').startswith('Sender not recorded (')
@@ -269,7 +276,7 @@ class TranscriptAttribution(unittest.TestCase):
                 else:
                     record[condition] = 'different'
                 rows = self.show({('message', 'm1'): value})
-                expected = '· ' + pane.agent_transcript.when(value['at_ms']) if value['at_ms'] else ''
+                expected = pane.agent_transcript.when(value['at_ms']) if value['at_ms'] else ''
                 self.assertEqual(self.header(rows), expected)
 
     def test_trusted_native_sender_is_not_downgraded_by_ambiguous_local_reports(self):

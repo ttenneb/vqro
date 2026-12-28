@@ -88,6 +88,25 @@ def queue_cases():
     return out
 
 
+def quiet_time_caption():
+    """Real originless publication with a fixed display clock, shared by render guards."""
+    from test_plan14_attribution import TranscriptAttribution
+    from unittest.mock import patch
+    fixture = TranscriptAttribution()
+    try:
+        fixture.setUp()
+        fixture.prepare()
+        value = fixture.message('Unattributed native message', at=110000)
+        value.pop('origin')
+        original_when = source.agent_transcript.when
+        with patch.object(source.agent_transcript, 'when',
+                          side_effect=lambda at: '18:38' if at == 110000 else original_when(at)):
+            rows = fixture.show({('message', 'm1'): value})
+            return {'items': [row for row in rows if row.get('id') in ('m:m1', 'sender:m1')]}
+    finally:
+        fixture.doCleanups()
+
+
 def write_fixtures():
     from test_agent_adaptive import AdaptiveAgent
     fixture = AdaptiveAgent()
@@ -104,6 +123,7 @@ def write_fixtures():
     finally:
         working.doCleanups()
     root = Path(__file__).parent / 'fixtures/client'
+    (root / 'agent-quiet-time.json').write_text(json.dumps(quiet_time_caption(), ensure_ascii=False, indent=2) + '\n')
     (root / 'agent-adaptive.json').write_text(json.dumps(panel, ensure_ascii=False, indent=2) + '\n')
     (root / 'agent-working.json').write_text(json.dumps(working_panel, ensure_ascii=False, indent=2) + '\n')
     (root / 'agent-view-modes.json').write_text(json.dumps({'cases': cases()}, ensure_ascii=False, indent=2) + '\n')

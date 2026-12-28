@@ -609,7 +609,7 @@ def transform_names(names):
 
 def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",)):
     sender, style, _ = names.sender(value, eid)
-    head = [sender]
+    head = [sender] if sender else []
     matched = names.attribution.get(eid) or {}
     at = value.get('at_ms') or matched.get('dispatched_ms') or matched.get('created_ms')
     if show_time and when(at):
@@ -628,8 +628,6 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     # The sender line is selectable and copies the whole message (client.copy, bound to y in the pane).
     whole = copyable(value.get('_source_text', text_of(value)))
     caption = ' · '.join(head)
-    if not sender:
-        caption = caption.lstrip()
     rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": caption, "style": style or "bold",
              **({"copy": whole} if whole else {})}]
     quoted = value.get("quoted")

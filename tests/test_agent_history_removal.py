@@ -21,7 +21,7 @@ class HistoryRemoval(unittest.TestCase):
         restored = dict(value, historical=True, history_label='restored history')
         self.assertEqual(transcript.message_rows('one', value, names, {}),
                          transcript.message_rows('one', restored, names, {}))
-        self.assertEqual(transcript.message_rows('one', restored, names, {})[0]['text'], '· ' + transcript.when(value['at_ms']))
+        self.assertEqual(transcript.message_rows('one', restored, names, {})[0]['text'], transcript.when(value['at_ms']))
         self.assertNotIn('history_label', transcript.DEFAULT_VIEW)
 
     def test_profile_contract_has_only_tools_and_thinking(self):

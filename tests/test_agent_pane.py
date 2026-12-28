@@ -172,7 +172,8 @@ class TranscriptRows(unittest.TestCase):
 
     def test_senders_come_from_the_recorded_origin_in_order(self):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
-        self.assertTrue(headers[0].startswith('· '), "unresolved attribution stays quiet, never inferred to be the viewer")
+        self.assertTrue(headers[0].startswith(agent_transcript.when(CONVERSATION[("message", "m1")]["at_ms"])),
+                        "unresolved attribution starts with its time, never an empty sender separator")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
         self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi"], "activity never rewrites sender labels")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
@@ -746,7 +747,7 @@ class ViewSettings(unittest.TestCase):
                 for i in range(2)}
         rows = base(agent_transcript.rows({k: (1, v) for k, v in long.items()}, names, None, agent_transcript.view_settings({"density": "compact"})))
         headers = [r["text"] for r in rows if str(r.get("id", "")).startswith("m:")]
-        self.assertEqual(headers, ['· ' + agent_transcript.when(1_763_600_000_000)] * 2,
+        self.assertEqual(headers, [agent_transcript.when(1_763_600_000_000)] * 2,
                          "density is ignored and every message keeps its reported time")
         fold = next(r for r in rows if r.get("text") == "20 more lines")
         self.assertEqual((fold["expanded"], len(fold["children"])), (False, 20))
