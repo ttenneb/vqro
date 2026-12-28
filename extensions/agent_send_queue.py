@@ -413,7 +413,13 @@ class SendQueue:
         if before != tuple(record.get(key) for key in fields):
             self.touch(record)  # exact-revision Clear previews include command-only reporting changes
 
-    def reconcile(self, resource, entities, ready):
+    def resource_gone(self, rid):
+        """Loss of the resource is uncertainty, never proof that native work did not run."""
+        for record in list(self.records.values()):
+            if record['resource'] == rid and record['stage'] not in SETTLED and record['stage'] != 'choosing':
+                self.update(record, 'unknown')
+
+    def reconcile(self, resource, entities, ready, *, receipts_current=False):
         for record in list(self.records.values()):
             if record['resource'] != resource['id']:
                 continue
@@ -434,7 +440,7 @@ class SendQueue:
                 elif record['stage'] not in SETTLED and record['stage'] != 'choosing':
                     self.update(record, 'unknown')
                 continue
-            if not ready:
+            if not ready and not receipts_current:
                 continue
             receipt = entities.get(('receipt', record['delivery']), (None, None))[1]
             if isinstance(receipt, dict) and receipt.get('delivery', record['delivery']) == record['delivery']:
@@ -443,6 +449,8 @@ class SendQueue:
                     self.update(record, 'rejected', error['message'], error_kind=error.get('kind'))
                 else:
                     self.update(record, receipt.get('stage'))
+            if not ready:
+                continue  # exact retained receipts do not restore inventory or transcript/echo readiness
             # Keep a witnessed match even when the bounded native history later drops that message.
             echoed = record.get('echoed', False) or any(
                 kind == 'message' and isinstance(value, dict) and value.get('role') == 'user'

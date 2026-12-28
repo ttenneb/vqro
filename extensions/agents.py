@@ -985,8 +985,11 @@ class Agents:
                         c.view.stream_ended()
                         c.stream = None
                         c.generation += 1
+                self.reconcile_queue(rid)
                 if r is None:
                     del self.conversations[rid]
+            else:
+                self.reconcile_queue(rid)  # resource/epoch changes are lifecycle facts, not drawing effects
 
     def attach(self, rid):
         c, r = self.conversations.get(rid), self.ext.resources.get(rid)
@@ -1039,11 +1042,29 @@ class Agents:
         if late is not None:
             self.ext.close_stream(late)  # outside the lock (see above); otherwise the core keeps it open, using credit
 
+    def reconcile_queue(self, rid):
+        """Worker/lifecycle reporting only: never call the SDK from the stream reader."""
+        with self.lock:
+            r, c = self.ext.resources.get(rid), self.conversations.get(rid)
+            if r is None:
+                self.send_queue.resource_gone(rid)
+            elif c is None:
+                self.send_queue.reconcile(r, {}, False)
+            else:
+                with c.lock:
+                    # A later display rejection cannot erase already absorbed exact receipts.
+                    # Inventory/echo readiness stays separate from this historical reporting fact.
+                    self.send_queue.reconcile(r, c.view.entities, self.stream_current(c, r),
+                                              receipts_current=isinstance(c.view.epoch, str) and
+                                              c.view.epoch == agent_facts(r).get('epoch'))
+
     def flush_conversations(self):
-        """One worker pass: (re)attach what needs it, then republish changed panes."""
+        """One worker pass: reporting first, then (re)attach and publish independently."""
         with self.conv_lock:
             attach, dirty = self.conv_attach, self.conv_dirty
             self.conv_attach, self.conv_dirty = set(), set()
+        for rid in dirty | attach:
+            self.isolated(rid, "queue reporting", self.reconcile_queue, rid)
         for rid in attach:
             self.isolated(rid, "attach", self.attach, rid)
         remaining = set(dirty)
@@ -3829,12 +3850,6 @@ class Agents:
 
     def panel(self, r, target=None):
         title = label(r.get("name") or r.get("title") or "Agent")+" "+r["id"]
-        c = self.conversations.get(r['id'])
-        if c is not None:
-            with c.lock:
-                self.send_queue.reconcile(r, c.view.entities, self.stream_current(c, r))
-        else:
-            self.send_queue.reconcile(r, {}, False)
         declared = data(r).get("views")
         if isinstance(declared, list):
             sources = list(dict.fromkeys(v for v in declared[:8] if isinstance(v, str) and v))
@@ -4233,8 +4248,9 @@ class Agents:
                     self.published_pane[rid] = gear
 
     def publish_gone(self, rid):
+        self.reconcile_queue(rid)
         with self.lock:
-            self.send_queue.retire_resource(rid)  # history only; protected live rows remain
+            self.send_queue.retire_resource(rid)  # history only; retained choices remain protected
         self.table_pages.pop(rid, None)
         for key in list(self.table_pages):
             if isinstance(key, tuple) and key[0] == rid:
