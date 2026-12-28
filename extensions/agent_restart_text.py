@@ -3,7 +3,7 @@ import copy
 from vqro_display import label
 NOTICE = 'Same conversation; nothing is re-sent.'
 # Exact historical pane banner: also used to clear already-stuck display rows.
-# Never prefix-match this text: additional/unknown notices must remain untouched.
+# Only complete historical suffix sequences qualify; unknown extra text stays.
 _OLD_PANE_NOTICE = ('Protected launch-notice links follow only an attested same-session successor; Off and pause still win. '
                     'Notice and ordinary inbox outcomes are reported separately. Earlier input is never replayed.')
 NOTICE_DETAILS = ('Helper messages follow only when the same conversation is confirmed. Disabled delivery and pauses stay in force. '
@@ -24,9 +24,31 @@ FRESH_REFUSAL = 'Idle is not confirmed — next: wait for this turn to finish.'
 CUSTOM_GUARD_NOTE = 'This launcher needs a safer restart method — next: use a supported launcher.'
 
 
+# Frozen outputs of the old pi_testing.restore_notice writer. It appended a
+# period unconditionally (including after the second output's existing period),
+# then optionally appended the paused-recovery sentence. Do not normalize text
+# or use a bare prefix: those would erase unrelated historical facts.
+_OLD_TESTING_NOTICES = (
+    'Testing is off; hooks not restored',
+    'Testing was off when this launch was prepared; restart to load testing hooks.',
+    'testing hooks not restored: original setting unknown',
+)
+_OLD_HELD_NOTICE = ' Old launch-notice routing and inbox rows remain held; nothing transferred.'
+_OLD_PANE_NOTICES = frozenset(
+    [_OLD_PANE_NOTICE, _OLD_PANE_NOTICE + _OLD_HELD_NOTICE]
+    + [_OLD_PANE_NOTICE + ' ' + testing + '.' + ending
+       for testing in _OLD_TESTING_NOTICES for ending in ('', _OLD_HELD_NOTICE)]
+)
+
+
+def historical_pane_notice(value):
+    """Recognize only complete, exactly spelled obsolete display disclosures."""
+    return isinstance(value, str) and value in _OLD_PANE_NOTICES
+
+
 def pane_notices(notices):
-    """Display-only cleanup of the exact old generic banner; retain every other notice."""
-    return [row for row in notices if row.get('text') != _OLD_PANE_NOTICE]
+    """Display-only cleanup of known old banners; retain every other notice."""
+    return [row for row in notices if not historical_pane_notice(row.get('text'))]
 
 
 
@@ -46,7 +68,7 @@ def successor_notices(existing, added=(), *, remove_ids=()):
             rows.append(row)
     replaced = set(remove_ids) | {row['id'] for row in added if isinstance(row, dict) and isinstance(row.get('id'), str)}
     kept = [row for row in rows if not (isinstance(row, dict)
-            and (row.get('text') == _OLD_PANE_NOTICE or row.get('id') in replaced))]
+            and (historical_pane_notice(row.get('text')) or row.get('id') in replaced))]
     combined = copy.deepcopy(kept + list(added))
     if len(combined) <= 4:
         return combined

@@ -203,9 +203,10 @@ class RestartNoticeLifecycle(unittest.TestCase):
 
     def test_extended_historical_notice_is_not_removed_by_a_prefix_match(self):
         detail = 'Old launch-notice routing and inbox rows remain held; nothing transferred.'
-        entry = {'agent_notice': [{'type': 'text', 'style': 'warn', 'text': OLD_NOTICE + ' ' + detail}]}
+        # relay-154 recognizes this known suffix, but must not erase extra facts.
+        entry = {'agent_notice': [{'type': 'text', 'style': 'warn', 'text': OLD_NOTICE + ' ' + detail + ' Additional historical fact.'}]}
         content = Agents.binding_content({'items': []}, entry)
-        self.assertEqual(content['items'], entry['agent_notice'], 'only the exact old generic banner is filtered')
+        self.assertEqual(content['items'], entry['agent_notice'], 'only complete known historical banners are filtered')
 
     def test_shared_risk_and_refusal_notices_are_short_and_name_the_next_step(self):
         for name in ('LEGACY_NOTICE', 'EXTERNAL_RISK', 'CAPABILITY_REFUSAL', 'FRESH_REFUSAL', 'CUSTOM_GUARD_NOTE'):
