@@ -770,6 +770,13 @@ class Agents:
         self.ext, self.lock = ext, threading.RLock()
         self.send_timing = vqro_send_timing.Reporter.extension(ext)
         self.send_queue = SendQueue(ext.live, ext.entries, resources=lambda: self.ext.resources)
+        from agent_inbox import HELP as INBOX_HELP, Inbox
+        self.inbox = Inbox(self)
+        ext.command('agents.inbox', 'Read your incoming messages. ' + INBOX_HELP,
+                    description='Read-only list/read by n or locator; only the workspace owner may select agent. Native take is not yet safe.',
+                    args_schema={'type': 'object', 'properties': {'action': {'type': 'string'}, 'agent': {'type': 'string'},
+                                 'n': {'type': 'integer'}, 'locator': {'type': 'object'}}},
+                    execution={'script': True}, examples=[{'args': {}}, {'args': {'action': 'read', 'n': 1}}])(self.inbox.run)
         self.queue_retire_at = self.queue_retire_timer = None
         # strict: a render failure raises instead of becoming that pane's error row (tests set it, so a masked render
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.

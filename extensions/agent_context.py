@@ -2,6 +2,8 @@
 import json
 import time
 
+from agent_inbox import HELP as INBOX_HELP
+
 MAX_RESULT_BYTES = 64 * 1024
 MAX_RESOURCES, MAX_VIEWS, MAX_LOCATIONS = 64, 128, 256  # global result-list caps
 
@@ -139,7 +141,7 @@ def query(ext):
             notice_binding = resolved
     except Exception:
         pass  # generic snapshot associations remain useful without the optional notice resolver
-    return {'identity': identity, 'binding': multiplicity(total_resources), 'notice_binding':notice_binding, 'resources': list(resources.values()),
+    return {'inbox_help': INBOX_HELP, 'identity': identity, 'binding': multiplicity(total_resources), 'notice_binding':notice_binding, 'resources': list(resources.values()),
             'resources_more': more, 'truncated': omitted(more, 'resources'), 'qualification': 'unknown',
             'owner_principal': principal == owner if known else None,
             'observation': {'epoch': snapshot['epoch'], 'seq': snapshot['seq'], 'at_ms': time.time_ns() // 1_000_000,
