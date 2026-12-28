@@ -33,6 +33,7 @@ try {
   app.onKey({name:"return",sequence:"\r",ctrl:false,meta:false,shift:false} as any);
   await setup.flush();
   const picked=calls.find(call=>call.method==="command.invoke");
-  assert.equal(picked?.params.name,"fixture.pick");assert.deepEqual(picked?.params.args,{keep:"yes",value:"steer"});
+  assert.equal(picked?.params.name,"fixture.pick");
+  assert.deepEqual(picked?.params.args,{keep:"yes",value:"steer",context:{layout:"main",layout_version:null}});
   console.log(JSON.stringify({result:"PASS",width:40,label_only:true,correct_pick:true,native_effects:0}));
 } finally {app.spinner.finish();await setup.dispose();}
