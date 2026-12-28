@@ -222,6 +222,8 @@ pub fn name(key: &KeyEvent) -> Option<String> {
         return None;
     }
     let base = match key.code {
+        // CSI-u may identify Backspace by BS (8) instead of DEL (127). Keep its modifiers.
+        KeyCode::Char('\x08') => "Backspace".to_string(),
         KeyCode::Char(' ') => "Space".to_string(),
         KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => c.to_ascii_lowercase().to_string(),
         // A terminal that reports Shift without the shifted key: letters are still unambiguous.
@@ -246,7 +248,8 @@ pub fn name(key: &KeyEvent) -> Option<String> {
         _ => return None,
     };
     // Shift is already in a character (`O`, `%`) and implied by BackTab; only other named keys carry it.
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT) && !matches!(key.code, KeyCode::Char(_) | KeyCode::BackTab);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT)
+        && (!matches!(key.code, KeyCode::Char(_) | KeyCode::BackTab) || key.code == KeyCode::Char('\x08'));
     Some(compose(key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::ALT), shift, &base))
 }
 

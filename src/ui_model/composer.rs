@@ -109,6 +109,27 @@ impl Outcome {
     }
 }
 
+/// Built-in text editing aliases, not workspace/keymap bindings. Legacy BS is indistinguishable from Ctrl-H.
+/// `true` deletes forward; `false` deletes backward. Terminal passthrough never uses this table.
+fn word_delete_direction(key: &str) -> Option<bool> {
+    match key {
+        "M-Backspace" | "C-Backspace" | "C-M-Backspace" | "M-S-Backspace" | "C-S-Backspace" |
+        "C-M-S-Backspace" | "C-w" | "C-h" | "C-M-h" => Some(false),
+        "M-d" | "C-Delete" | "C-S-Delete" => Some(true),
+        _ => None,
+    }
+}
+
+/// Existing append-only filters/prompts have no separate cursor; reuse the same editing at their end.
+/// Recognized no-ops are handled too, so an empty Ctrl-W cannot insert a literal `w` afterward.
+pub fn edit_word_at_end(text: &mut String, key: &str) -> bool {
+    if word_delete_direction(key).is_none() { return false; }
+    let mut editor = Editor::new(text, None, None);
+    editor.key(key);
+    *text = editor.string();
+    true
+}
+
 /// A multi-line text buffer with a cursor (a character index). `submit_key` is `Enter` (default; Shift-Enter,
 /// Alt-Enter and Ctrl-J add a line) or `C-Enter` (Enter adds a line).
 #[derive(Debug, Clone, Default)]
@@ -145,8 +166,52 @@ impl Editor {
     fn line_start(&self, at: usize) -> usize { self.text[..at].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0) }
     fn line_end(&self, at: usize) -> usize { self.text[at..].iter().position(|c| *c == '\n').map(|i| at + i).unwrap_or(self.text.len()) }
 
+    /// Delete whitespace then one word/punctuation run, without crossing a hard line break.
+    /// Grapheme ranges keep combining marks and joined emoji intact even at a scalar-indexed caret.
+    fn delete_word(&mut self, forward: bool) -> Outcome {
+        if forward && self.cursor == self.text.len() || !forward && self.cursor == 0 { return Outcome::Ignored; }
+        let spans: Vec<(usize, usize, u8)> = self.string().graphemes(true).scan(0, |at, g| {
+            let start = *at;
+            *at += g.chars().count();
+            let kind = if g.contains('\n') { 0 } else if g.chars().all(char::is_whitespace) { 1 }
+                else if g.chars().any(|c| c.is_alphanumeric() || c == '_') { 2 } else { 3 };
+            Some((start, *at, kind))
+        }).collect();
+        let adjacent = if forward { spans.partition_point(|(_, end, _)| *end <= self.cursor) }
+            else { spans.partition_point(|(start, _, _)| *start < self.cursor) - 1 };
+        if spans[adjacent].2 == 0 {
+            let (start, end, _) = spans[adjacent];
+            self.text.drain(start..end);
+            self.cursor = start;
+            return Outcome::Edited;
+        }
+        let (start, end) = if forward {
+            let mut i = adjacent;
+            let start = spans[i].0;
+            while i < spans.len() && spans[i].2 == 1 { i += 1; }
+            if i < spans.len() && spans[i].2 != 0 {
+                let kind = spans[i].2;
+                while i < spans.len() && spans[i].2 == kind { i += 1; }
+            }
+            (start, spans[i - 1].1)
+        } else {
+            let mut i = spans.partition_point(|(start, _, _)| *start < self.cursor);
+            let end = spans[i - 1].1;
+            while i > 0 && spans[i - 1].2 == 1 { i -= 1; }
+            if i > 0 && spans[i - 1].2 != 0 {
+                let kind = spans[i - 1].2;
+                while i > 0 && spans[i - 1].2 == kind { i -= 1; }
+            }
+            (spans[i].0, end)
+        };
+        self.text.drain(start..end);
+        self.cursor = start;
+        Outcome::Edited
+    }
+
     /// One key, by its canonical name (core-protocol.md, Keys); a printable character is its own name.
     pub fn key(&mut self, key: &str) -> Outcome {
+        if let Some(forward) = word_delete_direction(key) { return self.delete_word(forward); }
         match key {
             "Enter" if !self.submit_ctrl => self.submit(),
             "C-Enter" if self.submit_ctrl => self.submit(),
@@ -352,7 +417,7 @@ impl Composer {
                 return if self.history_index.is_some() { self.navigate_history(1) } else { self.editor.key("End") };
             }
         }
-        let editing = matches!(key, "Backspace" | "Delete" | "Space" | "S-Enter" | "M-Enter" | "C-j") || key.chars().count() == 1 || (key == "Enter" && self.editor.submit_ctrl);
+        let editing = word_delete_direction(key).is_some() || matches!(key, "Backspace" | "Delete" | "Space" | "S-Enter" | "M-Enter" | "C-j") || key.chars().count() == 1 || (key == "Enter" && self.editor.submit_ctrl);
         let outcome = width.map(|w| self.editor.key_wrapped(key, w)).unwrap_or_else(|| self.editor.key(key));
         if outcome == Outcome::Submit && self.editor.bytes() > self.editor.max_bytes { return Outcome::Refused; }
         if outcome == Outcome::Edited && editing { self.exit_history(); }
@@ -467,6 +532,64 @@ pub fn buttons(row: &Value) -> Vec<Button> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_delete_boundaries_are_grapheme_safe_and_stop_at_hard_lines() {
+        let cases = [
+            ("alpha beta", 10, "M-Backspace", "alpha ", 6),
+            ("alpha beta   ", 13, "C-w", "alpha ", 6),
+            ("alpha...   ", 11, "C-Backspace", "alpha", 5),
+            ("foo_bar", 7, "C-h", "", 0),
+            ("left\nright", 5, "M-Backspace", "leftright", 4),
+            ("left\n  ", 7, "C-w", "left\n", 5),
+            ("alpha beta", 8, "C-w", "alpha ta", 6),
+            ("café e\u{301}", 7, "M-Backspace", "café ", 5),
+            ("界界 🙂👩‍💻", 7, "C-w", "界界 ", 3),
+            ("a 👩‍💻 b", 3, "M-Backspace", "a  b", 2),
+            ("a\u{2003}b", 3, "C-w", "a\u{2003}", 2),
+            ("  alpha... beta", 0, "C-Delete", "... beta", 0),
+            ("alpha... beta", 5, "M-d", "alpha beta", 5),
+            ("left\nright", 4, "C-Delete", "leftright", 4),
+            ("left  \nright", 4, "M-d", "left\nright", 4),
+            ("e\u{301}👩‍💻xy", 2, "C-Delete", "e\u{301}xy", 2),
+            ("a\r\nb", 1, "C-Delete", "ab", 1),
+        ];
+        for (text, cursor, key, expected, at) in cases {
+            for width in [4, 40, 80] {
+                let mut editor = Editor::new(text, None, None);
+                editor.cursor = cursor;
+                assert_eq!(editor.key_wrapped(key, width), Outcome::Edited, "{text:?} at{cursor} {key}");
+                assert_eq!(editor.string(), expected, "{text:?} at{cursor} {key}");
+                assert_eq!(editor.cursor, at);
+            }
+        }
+        for (text, cursor, key) in [("", 0, "C-w"), ("abc", 0, "M-Backspace"), ("abc", 3, "C-Delete")] {
+            let mut editor = Editor::new(text, None, None); editor.cursor = cursor;
+            assert_eq!(editor.key(key), Outcome::Ignored);
+            assert_eq!((editor.string(), editor.cursor), (text.into(), cursor));
+        }
+    }
+
+    #[test]
+    fn word_delete_aliases_leave_history_only_on_edit_and_respect_sending_guard() {
+        for key in ["M-Backspace", "C-Backspace", "C-M-Backspace", "M-S-Backspace", "C-S-Backspace",
+            "C-M-S-Backspace", "C-w", "C-h", "C-M-h", "M-d", "C-Delete", "C-S-Delete"] {
+            let mut composer = Composer::new(&json!({}));
+            composer.record_submission("alpha beta");
+            composer.navigate_history(-1);
+            composer.editor.cursor = if word_delete_direction(key) == Some(true) { 0 } else { 10 };
+            assert_eq!(composer.key(key), Outcome::Edited, "{key}");
+            assert!(composer.history_index.is_none(), "{key}: an edit leaves history");
+            assert_eq!(composer.history, ["alpha beta"]);
+            composer.sending = Some(json!({"clear_on_submit":false}));
+            let before = (composer.editor.string(), composer.editor.cursor);
+            assert_eq!(composer.key(key), Outcome::Refused, "{key}");
+            assert_eq!((composer.editor.string(), composer.editor.cursor), before);
+        }
+        let mut text = "alpha beta".to_string();
+        assert!(edit_word_at_end(&mut text, "C-w")); assert_eq!(text, "alpha ");
+        assert!(!edit_word_at_end(&mut text, "C-g")); assert_eq!(text, "alpha ");
+    }
 
     #[test]
     fn history_matches_pi_without_sending_or_changing_entries() {

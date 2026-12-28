@@ -20,6 +20,8 @@
 
 mod icons;
 mod keys;
+#[cfg(all(test, unix))]
+mod word_delete_tests;
 mod mouse;
 mod panel;
 mod panel_selection;
@@ -74,7 +76,7 @@ use crate::rpc::{Incoming, Peer};
 use crate::ui_model::recovery::{self, PrefixRow, SAFE_MODE_VIEW};
 use crate::ui_model::window::{self, Settled, Window};
 use crate::ui_model::workspace::{Change, Workspace};
-use crate::ui_model::composer::{Composer, Editor, Outcome};
+use crate::ui_model::composer::{Composer, Editor, Outcome, edit_word_at_end};
 use icons::Icons;
 use theme::Palette;
 
@@ -1529,7 +1531,7 @@ impl App {
         if is_prefix{self.cancel_child_capture("recovery opened");}
         // The prefix reaches recovery from popups, filters and anything opened over them (a drop-down,
         // prompt or picker is cancelled; a popup waiting underneath returns when the prefix menu closes).
-        if is_prefix && (self.filtering.is_some() || matches!(self.overlay,Some(Overlay::Popup{..}|Overlay::Menu{..}|Overlay::Input{..}|Overlay::Pick{..}))) {self.filtering=None;self.set_overlay(Some(Overlay::Prefix{sel:0}));return;}
+        if is_prefix && (self.filtering.is_some() || matches!(self.overlay,Some(Overlay::Popup{..}|Overlay::Menu{..}|Overlay::Input{..}|Overlay::Pick{..}|Overlay::Palette{..}))) {self.filtering=None;self.set_overlay(Some(Overlay::Prefix{sel:0}));return;}
         if self.filtering.is_some() {
             return self.on_filter_key(k);
         }
@@ -2389,7 +2391,7 @@ impl App {
         st.prepare_for(&value, panel::SUPPORTED);
         let keep = (panel::option(&value, st, "compact_facets") == true).then(|| panel::rows(&value, st).get(st.sel).map(|r|r.id.clone())).flatten();
         if !matches!(k.code, KeyCode::Enter) { st.clear_navigation_anchors(); }
-        match k.code {
+        if !keys::name(&k).is_some_and(|name| edit_word_at_end(&mut st.filter, &name)) { match k.code {
             KeyCode::Esc => {
                 st.filter.clear();
                 self.filtering = None;
@@ -2405,19 +2407,20 @@ impl App {
             }
             _ => {}
         }
+        }
         if panel::option(&value, st, "compact_facets") == true { panel::retain_selection(&value, st, keep.as_deref()); }
     }
 
     /// Typing a search (feature search): each change jumps to the first match; Enter keeps it for n/N, Esc ends it.
     fn on_search_key(&mut self, key: &str, k: KeyEvent) {
         let st = self.pstate.entry(key.to_string()).or_default();
-        match k.code {
+        if !keys::name(&k).is_some_and(|name| edit_word_at_end(&mut st.search, &name)) { match k.code {
             KeyCode::Esc => { st.search.clear(); st.searching = false; self.filtering = None; self.message.clear(); return; }
             KeyCode::Enter => { st.searching = false; self.filtering = None; return; }
             KeyCode::Backspace => { st.search.pop(); }
             KeyCode::Char(c) => st.search.push(c),
             _ => return,
-        }
+        } }
         st.search_hit = 0;
         let view = self.panel_view_for(key);
         self.search_step(key, &view, 0);
@@ -2590,12 +2593,13 @@ impl App {
         let Some(t) = self.terms.get_mut(&m.view) else { return };
         let scrolled = t.emu.scrolled();
         if m.typing {
-            match k.code {
+            if !keys::name(&k).is_some_and(|name| edit_word_at_end(&mut m.query, &name)) { match k.code {
                 KeyCode::Esc => { m.typing = false; m.query.clear(); m.hits.clear(); }
                 KeyCode::Enter => m.typing = false,
                 KeyCode::Backspace => { m.query.pop(); }
                 KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => m.query.push(c),
                 _ => {}
+            }
             }
             if !matches!(k.code, KeyCode::Enter | KeyCode::Esc) {
                 // Each change searches again and shows the nearest match at or above the bottom of the view.
@@ -2918,6 +2922,23 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        // Append-only prompts and filters share Editor's word boundaries; multiline prompts returned above.
+        if let Some(name) = keys::name(&k) {
+            let handled = match self.overlay.as_mut() {
+                Some(Overlay::Input { text, .. }) => edit_word_at_end(text, &name),
+                Some(Overlay::Palette { query, sel }) => {
+                    let handled = edit_word_at_end(query, &name);
+                    if handled { *sel = 0; }
+                    handled
+                }
+                _ => false,
+            };
+            if handled { return; }
+            if self.pick_searchable() && self.pick_query().is_some_and(|query| edit_word_at_end(query, &name)) {
+                if let Some(sel) = self.overlay_sel() { *sel = 0; }
+                return;
+            }
         }
         // A long menu or picker: typing filters it, Backspace edits, Esc clears the query first.
         if self.pick_list().is_some() {
@@ -8340,6 +8361,11 @@ mod tests {
                 assert_eq!(manual, scrolled, "width{width}");
                 let keys = [KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE), KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
                     KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+                    KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT), KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+                    KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL | KeyModifiers::ALT),
+                    KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL), KeyEvent::new(KeyCode::Char('\x08'), KeyModifiers::CONTROL),
+                    KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL), KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT),
+                    KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
                     KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
                     KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
                     KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)];
