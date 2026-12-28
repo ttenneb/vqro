@@ -17,7 +17,11 @@ rendered = json.dumps(rows)
 for text in ("earlier question", "earlier answer", "[tool call: Read]", "live before load", "live after load"):
     assert text in rendered, (text, rows)
 assert "Claude transcript history (extra)" not in rendered, rows
-assert any(row.get('text') == 'You' for row in rows), rows
+user = next(row for row in rows if row.get('id') == 'm:transcript-history:past-user')
+assert user['text'] == '' and user['style'] == 'you', user
+sender = next(row for row in rows if row.get('id') == 'sender:transcript-history:past-user')
+assert sender['expanded'] is False, sender
+assert any(row.get('text', '').startswith('Sender not recorded') for row in sender['children']), sender
 assert not any(row.get('id') == agent_transcript.HISTORY_GAP['id'] for row in rows), rows
 history = [value for (kind, _), (_, value) in entities.items() if kind == "message" and value.get("historical")]
 assert len(history) == 2

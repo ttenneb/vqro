@@ -594,10 +594,10 @@ class Names:
             return self.agent_name(key[6:])
         if key.startswith("principal:"):
             holder = self.by_principal(key[10:])
-            return (sender_label(holder[1], holder[0]) if holder else None) or 'From this pane'
+            return (sender_label(holder[1], holder[0]) if holder else None) or 'Unnamed sender'
         if key.startswith('human:') and any(record.get('principal') == key[6:] for record in self.attribution.values()):
             return 'From ' + sender_text(key[6:])
-        return {'you': 'You', 'user': 'User input'}.get(key, 'From this pane')
+        return {'you': 'You', 'user': 'User input'}.get(key, 'Unnamed sender')
 
 
 def transform_names(names):

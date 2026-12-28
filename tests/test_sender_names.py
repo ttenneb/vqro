@@ -53,7 +53,13 @@ class SenderNames(unittest.TestCase):
             resource = {'id': 'r2', 'kind': 'agent', 'name': 'Cached peer', 'principal': 'p:peer', **flags}
             names = agent_transcript.Names({'r2': resource}, 'r1')
             self.assertEqual(names.sender({'role': 'user', 'origin': {'principal': 'p:peer'}})[0], '')
-            self.assertEqual(names.sender_name('principal:p:peer'), 'From this pane')
+            self.assertEqual(names.sender_name('principal:p:peer'), 'Unnamed sender')
+
+    def test_unknown_filter_key_is_neutral_and_own_input_keeps_its_label(self):
+        names = agent_transcript.Names({}, 'r1')
+        self.assertEqual(names.sender_name('not-a-sender-key'), 'Unnamed sender')
+        self.assertEqual(names.sender_name('user'), 'User input')
+        self.assertEqual(names.sender_name('you'), 'You')
 
     def test_pinned_sender_text_vectors_match_native_spelling_and_safe_details(self):
         vectors = json.loads((Path(__file__).parent / 'fixtures/sender_text.json').read_text())
