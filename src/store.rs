@@ -37,6 +37,7 @@ use serde_json::{json,Value};
 
 use crate::rpc::RpcError;
 mod persistence;
+mod history_log;
 mod stack;
 use persistence::Persistence;
 
@@ -302,11 +303,8 @@ impl Store {
 
     /// Load from a file, or start empty if it does not exist.
     pub fn open(path: PathBuf) -> anyhow::Result<Store> {
-        let mut p: Persisted = match std::fs::File::open(&path) {
-            Ok(file) => serde_json::from_reader(std::io::BufReader::new(file))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Persisted { next_txn: 1, ..Default::default() },
-            Err(e) => return Err(e.into()),
-        };
+        let loaded=history_log::load(&path)?;
+        let mut p=loaded.state;
         let quarantined=p.entries.iter().filter(|(_,entry)|entry.depth_quarantined).map(|(key,_)|key.clone()).collect::<Vec<_>>();
         let panel=json!({"kind":"panel","title":"Quarantined view","items":[{"type":"text","style":"warn","text":"Unsafe legacy JSON quarantined. Use recovery commands to repair this view/layout; original data is preserved."}]});
         let mut recovery_view=String::from("vqro-depth-quarantine");
@@ -321,13 +319,19 @@ impl Store {
             if let Some(value)=replacement {let version=p.entries[key].version;p.entries.insert(key.clone(),std::sync::Arc::new(Entry {version,value,depth_quarantined:false}));} else {p.entries.remove(key);}
         }
         let unsafe_history=p.history.depth_quarantined;
-        let recovery=if !quarantined.is_empty() || unsafe_history>0 {
+        let unsafe_json=!quarantined.is_empty() || unsafe_history>0;
+        let mut notes=loaded.notice.into_iter().collect::<Vec<_>>();
+        if unsafe_json {
             let keys=quarantined.iter().take(5).map(|key|key.chars().take(120).collect::<String>()).collect::<Vec<_>>().join(", ");
-            let note=format!("Recovered over-deep JSON: {} entries quarantined ({keys}); {unsafe_history} unsafe undo records disabled. Other entries are unchanged. Repair affected layouts with recovery commands if necessary.",quarantined.len());
-            eprintln!("vqro: {note}");
-            Some(std::sync::Arc::new(Recovery {info:RecoveryInfo {note,backup:None},preserve_source:true,backup:Default::default()}))
+            notes.push(format!("Recovered over-deep JSON: {} entries quarantined ({keys}); {unsafe_history} unsafe undo records disabled. Other entries are unchanged. Repair affected layouts with recovery commands if necessary.",quarantined.len()));
+        }
+        let recovery=if !notes.is_empty() {
+            let note=notes.join(" ");eprintln!("vqro: {note}");
+            Some(std::sync::Arc::new(Recovery {info:RecoveryInfo {note,backup:None},preserve_source:loaded.preserve||unsafe_json,backup:Default::default()}))
         } else {p.recovery.map(|info|std::sync::Arc::new(Recovery {info,preserve_source:false,backup:Default::default()}))};
-        Ok(Store { rev: p.rev, next_txn: p.next_txn.max(1), entries: std::sync::Arc::new(p.entries), history: std::sync::Arc::new(p.history), path: Some(path), writer: std::sync::Arc::new(write_atomic), persistence:Persistence::new(p.next_txn.max(1)-1), lifetime:None,recovery })
+        let persistence=Persistence::new(p.next_txn.max(1)-1);
+        persistence.writer.lock().unwrap().history=loaded.log;
+        Ok(Store { rev: p.rev, next_txn: p.next_txn.max(1), entries: std::sync::Arc::new(p.entries), history: std::sync::Arc::new(p.history), path: Some(path), writer: std::sync::Arc::new(write_atomic), persistence, lifetime:None,recovery })
     }
 
     /// Acquire before reading state; blocking writers retain the same process-held lock.
@@ -396,15 +400,8 @@ impl Store {
         let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
         let sequence=self.next_txn.saturating_sub(1);
         if let Some(path)=&self.path {
-            if let Some(recovery)=&self.recovery {
-                if recovery.preserve_source && recovery.backup.get().is_none(){
-                    let backup=backup_quarantine(path).map_err(|error|RpcError::new("io",format!("quarantine backup failed; original workspace retained: {error}")))?;
-                    let _=recovery.backup.set(backup);
-                }
-            }
             let state=Persisted{rev:self.rev,next_txn:self.next_txn,entries:self.entries.as_ref().clone(),history:self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted())};
-            let bytes=serde_json::to_vec(&state).map_err(|error|RpcError::new("io",format!("could not serialize workspace: {error}")))?;
-            if let Err(error)=(self.writer)(path,&bytes){
+            if let Err(error)=history_log::write_workspace(path,&state,&mut order,&self.writer,self.recovery.as_ref()){
                 if error.renamed{order.published=sequence;return Err(RpcError::new("durability_unconfirmed",format!("workspace group adopted after replacement, durability unconfirmed: {error}; do not replay")));}
                 return Err(RpcError::new("io",format!("workspace group not persisted: {error}")));
             }
@@ -471,9 +468,9 @@ impl Store {
         let lane=self.persistence.clone();
         let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
         let sequence=self.next_txn;
-        let writer = self.writer.clone();
-        self.apply_with_writer(author, on_behalf_of, note, reverts, ops, &attribution, true, |path, bytes| {
-            let result=writer(path,bytes);
+        let writer = self.writer.clone();let recovery=self.recovery.clone();
+        self.apply_with_writer(author, on_behalf_of, note, reverts, ops, &attribution, true, |path, state| {
+            let result=history_log::write_workspace(path,state,&mut order,&writer,recovery.as_ref());
             if result.is_ok() || result.as_ref().is_err_and(|error|error.renamed) {order.published=sequence;}
             if result.is_ok() {order.confirmed=sequence;}
             result
@@ -482,7 +479,7 @@ impl Store {
 
     fn apply_with_writer(
         &mut self, author: &str, on_behalf_of: Option<&str>, note: Option<String>, reverts: Option<u64>, ops: Vec<Op>, attribution:&crate::principal::Attribution, persist:bool,
-        write: impl FnOnce(&Path, &[u8]) -> Result<(), AtomicWriteError>,
+        write: impl FnOnce(&Path, &Persisted) -> Result<(), AtomicWriteError>,
     ) -> Result<std::sync::Arc<Txn>, RpcError> {
         validate_note(note.as_deref())?;
         if ops.is_empty() {
@@ -546,6 +543,8 @@ impl Store {
             .filter(|change| change.before.as_ref().map(|entry|entry.version) != change.after_version)
             .collect();
         let txn = retained_txn(Txn { id: self.next_txn, author: author.to_string(), attribution:attribution.clone().recorded(), on_behalf_of:on_behalf_of.map(String::from), at_ms: now_ms(), note, reverts, changes, undoable:true, encoded_bytes:0, revert_bytes:0,depth_quarantined:false },false)?;
+        // Preserve the singleton's existing preflight rejection data. The shared writer's
+        // backup guard observes this same OnceLock, so it never repeats an actual backup.
         if let (true,Some(recovery),Some(path))=(persist,&self.recovery,&self.path) {
             if recovery.preserve_source && recovery.backup.get().is_none() {
                 let backup=backup_quarantine(path).map_err(|error| {
@@ -559,8 +558,7 @@ impl Store {
         candidate.history.push(txn.clone());
         let mut uncertain = None;
         if let (true,Some(path)) = (persist,&self.path) {
-            let bytes = serde_json::to_vec(&candidate).map_err(|e| RpcError::new("io", format!("could not serialize workspace: {e}")))?;
-            if let Err(e) = write(path, &bytes) {
+            if let Err(e) = write(path, &candidate) {
                 if !e.renamed {
                     return Err(RpcError::new("io", format!("could not persist workspace: {e}")));
                 }
@@ -1079,15 +1077,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ws.json");
         let mut s = Store::open(path.clone()).unwrap();
-        let err = s.apply_with_writer("t", None, None, None, vec![set("doc/a/b", json!(1))], &crate::principal::Attribution::default(), true, |path, bytes| {
-            write_atomic_with_sync(path, bytes, |_| Err(std::io::Error::other("injected directory sync failure")))
-        }).unwrap_err();
+        let first=std::sync::atomic::AtomicBool::new(true);
+        s.set_writer(std::sync::Arc::new(move |path,bytes| {
+            if first.swap(false,std::sync::atomic::Ordering::SeqCst) {
+                write_atomic_with_sync(path,bytes, |_|Err(std::io::Error::other("injected directory sync failure")))
+            }else{write_atomic(path,bytes)}
+        }));
+        let err=s.apply("t",None,vec![set("doc/a/b",json!(1))]).unwrap_err();
         assert_eq!(err.kind(), "durability_unconfirmed");
         assert_eq!(err.data.as_ref().unwrap()["txn"], 1);
         assert_eq!((s.rev, s.next_txn), (1, 2));
         assert_eq!(s.history(10).len(), 1);
         assert_eq!(Store::open(path).unwrap().entries, s.entries);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no stale temp after rename");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "only workspace and committed history; no stale temp after rename");
         let mut core = crate::core::Core::new(s, None, dir.path().join("unused.sock"), false).unwrap();
         assert_eq!(core.finish_txn(Err(err)).unwrap_err().kind(), "durability_unconfirmed");
         let events = core.events_since(0).unwrap();
@@ -1219,7 +1221,7 @@ mod tests {
         assert_eq!((store.rev, store.next_txn, store.history(10).len()), (rev, next_txn, history));
         assert_eq!(store.get("doc/value").unwrap().value, json!(1));
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "failed temp cleaned");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "workspace and history remain; failed main temp cleaned");
         drop(reader);
         let transaction = store.apply("user", None, vec![set("doc/value", json!(2))]).unwrap();
         assert_eq!(transaction.id, next_txn);

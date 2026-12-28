@@ -1,6 +1,21 @@
 # Build plan
 
-## Workspace save path, F2(a): durable groups (2026-12-28, light candidate)
+## Workspace save path, F2(b): separate undo log (2026-12-28, light candidate)
+
+Workspace replacements keep `history: []` beside a generation/committed-through descriptor. One store-local
+serialization path appends/syncs retained history before the main atomic replacement, the sole adoption point.
+Bounded recovery keeps healthy entries through bad/missing/gapped history, reports the undo boundary and preserves
+raw evidence. Legacy migration waits for the first save and backs up its raw source; rollback/roll-forward never
+reuses or rewrites an orphan generation. Compaction is periodic and post-commit; its failure cannot change an
+already committed transaction. In-memory history remains500/8MiB. An isolated append can add a sync; this reduces
+encoded bytes, not a promised per-save fsync latency. The deferred thread remains separate until F2(c).
+
+Public format/recovery/rollback and private history fault controls are drafted. A public fixture visibility error
+was corrected through existing server/writer/RPC primitives, without exposing Core internals. Light all-targets
+checking passes; actual RED/GREEN, full Rust and the saved real older-binary control remain pending a run grant.
+Final quick and protected review are still required before an offer.
+
+## Workspace save path, F2(a): durable groups (2026-12-28, Rust-green)
 
 Ready durable workspace requests now stage FIFO against one private candidate and share its final replacement.
 Validation failures keep their own rejection and do not allocate an adopted id. Namespace/authority/default-undo
@@ -14,8 +29,9 @@ Five public private-fixture controls cover N-ready→one replacement, validation
 clean/renamed outcomes, candidate default undo and hook/FIFO boundaries. They also run unchanged against the
 pre-F2 base for RED evidence; corrected RED-v3 is accepted. Six group-only unit controls add held-barrier
 cancellation/retirement/shutdown, retained admission, late state fencing, control fairness and deferred/operational
-boundaries, with notifications rather than sleeps. A duplicate queue helper was removed; all-targets checking
-passes without warnings. Candidate targeted GREEN and full Rust remain pending their granted run.
+boundaries, with notifications rather than sleeps. A duplicate queue helper was removed; all-targets checking,
+30 targeted commit tests,21 off-lock controls and full Rust (2,406 passing,52 already ignored) pass without warnings.
+The owned run's suspend clock is valid. This is not final quick/protected-review clearance.
 
 ## Durable host launch stamps and running-image identity (2026-12-27, light candidate)
 

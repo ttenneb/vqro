@@ -323,15 +323,20 @@ async fn integrated_core_cli_privacy_and_legacy_smoke() {
     assert_eq!(client[0]["send"], bridge[0]["send"]);
     let persisted: Value =
         serde_json::from_slice(&fs::read(state.join("workspace.json")).unwrap()).unwrap();
+    let history_path=state.join(format!("workspace.json.history-{}.jsonl",persisted["history_log"]["generation"].as_str().unwrap()));
+    let history=fs::read_to_string(&history_path).unwrap();
+    let authoritative=format!("{persisted}{history}");
     for secret in SECRETS {
         assert!(
-            persisted.to_string().contains(secret),
+            authoritative.contains(secret),
             "authoritative store/history must preserve {secret}"
         );
     }
-    assert!(persisted["history"].to_string().contains(SECRETS[3]));
+    assert_eq!(persisted["history"],json!([]));
+    assert!(history.contains(SECRETS[3]));
+    assert_eq!(history_path.metadata().unwrap().permissions().mode() & 0o777,0o600);
     for path in walk(root.path()) {
-        if path == state.join("workspace.json") {
+        if path == state.join("workspace.json") || path==history_path {
             continue;
         }
         let bytes = fs::read(&path).unwrap();

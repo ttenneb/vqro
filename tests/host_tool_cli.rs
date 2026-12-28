@@ -1,6 +1,6 @@
 #![cfg(unix)] // Unix-socket/signal fixtures; on Windows the lib's unit tests run (docs/windows.md).
 //! Real tool CLI children of a two-endpoint runtime use only its verified host context.
-use serde_json::json;
+use serde_json::{json,Value};
 use vqro::{client,provider_client::{Config,Provider},rpc::{Incoming,Peer},server::{self,Backend}};
 use std::{path::Path,time::Duration,sync::{Arc,Mutex,Condvar,atomic::{AtomicBool,Ordering}}};
 struct Gate {armed:AtomicBool,entered:tokio::sync::Notify,released:Mutex<bool>,wake:Condvar}
@@ -90,7 +90,10 @@ async fn two_endpoint_tools_use_public_sdk_environment_and_real_cli_and_retire_t
     let mut disabled_config=Config::new("two-endpoint-runtime","stable",serde_json::Map::new());disabled_config.role="runtime".into();disabled_config.token=Some(next_resume);
     let(disabled,_disabled_requests)=Provider::connect(tokio::net::UnixStream::connect(&socket).await.unwrap(),disabled_config).await.unwrap();
     let no_implicit_export=disabled.tool_context_env(socket.to_str().unwrap());disabled.close();
-    let persisted=std::fs::read(root.path().join("st/workspace.json")).unwrap();
+    let mut persisted=std::fs::read(root.path().join("st/workspace.json")).unwrap();
+    let main:Value=serde_json::from_slice(&persisted).unwrap();
+    let history_path=root.path().join("st").join(format!("workspace.json.history-{}.jsonl",main["history_log"]["generation"].as_str().unwrap()));
+    persisted.extend(std::fs::read(history_path).unwrap()); // Credentials must be absent from BOTH authoritative files.
     server::shutdown(&core).await;backend.close();
     assert_eq!(inventory["resources"].as_array().unwrap().len(),2);
     for resource in inventory["resources"].as_array().unwrap(){assert_eq!(resource["host"],host);assert!(resource["data"]["agent"]["caps"]["agent"]["tool_principal"].is_null(),"shared host does NOT claim endpoint env");}

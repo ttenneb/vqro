@@ -4,7 +4,7 @@ use std::sync::{Arc,Condvar,Mutex,atomic::{AtomicBool,Ordering}};
 use super::{Store,Entries,History,Recovery,DurableWriter,Persisted};
 use crate::rpc::RpcError;
 
-pub(super) struct WriterState {pub published:u64,pub confirmed:u64}
+pub(super) struct WriterState {pub published:u64,pub confirmed:u64,pub history:Option<super::history_log::Log>}
 #[derive(Default)]
 struct Pending {snapshot:Option<Snapshot>,running:bool}
 pub(super) struct Persistence {
@@ -14,7 +14,7 @@ pub(super) struct Persistence {
     poisoned:AtomicBool,
 }
 impl Persistence {
-    pub fn new(sequence:u64)->Arc<Self> {Arc::new(Self {writer:Mutex::new(WriterState {published:sequence,confirmed:sequence}),pending:Mutex::new(Pending::default()),idle:Condvar::new(),poisoned:AtomicBool::new(false)})}
+    pub fn new(sequence:u64)->Arc<Self> {Arc::new(Self {writer:Mutex::new(WriterState {published:sequence,confirmed:sequence,history:None}),pending:Mutex::new(Pending::default()),idle:Condvar::new(),poisoned:AtomicBool::new(false)})}
     pub fn healthy(&self)->Result<(),RpcError> {
         if self.poisoned.load(Ordering::Acquire) {Err(RpcError::new("indeterminate","workspace background writer stopped unexpectedly; restart required; do not replay"))}else{Ok(())}
     }
@@ -32,15 +32,8 @@ impl Snapshot {
         // A durable commit can win the gate before this queued background snapshot. Never
         // replace it with an older snapshot, even if that newer write's final sync failed.
         if sequence<order.published || sequence<=order.confirmed {return Ok(());}
-        if let Some(recovery)=&self.recovery {
-            if recovery.preserve_source && recovery.backup.get().is_none() {
-                let backup=super::backup_quarantine(&self.path).map_err(|e|RpcError::new("io",format!("quarantine backup failed; original workspace retained: {e}")))?;
-                let _=recovery.backup.set(backup);
-            }
-        }
         let state=Persisted {rev:self.rev,next_txn:self.next_txn,entries:self.entries.as_ref().clone(),history:self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted())};
-        let bytes=serde_json::to_vec(&state).map_err(|e|RpcError::new("io",format!("could not serialize workspace: {e}")))?;
-        match (self.writer)(&self.path,&bytes) {
+        match super::history_log::write_workspace(&self.path,&state,&mut order,&self.writer,self.recovery.as_ref()) {
             Ok(())=>{order.published=sequence;order.confirmed=sequence;Ok(())},
             Err(error)=>{
                 if error.renamed {order.published=sequence;}

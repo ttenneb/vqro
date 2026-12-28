@@ -50,15 +50,51 @@ barrier across receipt cancellation, lifetime retirement and shutdown. Controls 
 control ordering, four-control fairness, deferred/operational boundaries, retained request/byte charges and
 late state-lock fencing. Assertion blocks cite the protocol; a test-only extension-lifetime seam uses the
 ordinary lifetime checks/retirement without starting children. No sleeps arrange grouping or readiness.
-The successor all-targets check passes without warnings. Candidate targeted GREEN and full Rust remain pending.
+The successor all-targets check passes without warnings. Commit (a) passed 30 targeted commit tests, 21
+public off-lock controls and full Rust (2,406 passing, 52 already ignored), with no warnings and a valid suspend
+clock. The six new grouped-path tests and all five public RED controls are GREEN. This is not final quick or
+protected-review clearance.
 
-## (b)/(c) Pending implementation
+## (b) Split history (light candidate, runtime qualification pending)
 
-Split history and the common physical writer are not part of (a). Approved split-format compatibility is
-an always-empty legacy `history` array plus a separate descriptor. The real pre-F2 installed executable
-has been copied and hash-checked privately for the old-core load/save/new-core migration control. Its
-execution and final results belong in the eventual offer, not a source-only claim. Approved rollback wording:
-“rolling back keeps everything except undo history: an older core starts with an empty undo list”. Both the
-older writer and a later new-core migration must leave the orphan sidecar byte-for-byte untouched. A new
-generation uses a distinct filename; never delete/truncate/overwrite the orphan or merge its records into undo
-without the lost committed watermark. The actual binary control will check that evidence preservation.
+The workspace keeps an always-empty legacy `history` array beside a versioned generation/watermark descriptor.
+`src/store/history_log.rs` shares one serialization path among singleton, grouped and deferred saves under the
+existing writer gate. Only new history records are encoded/appended between compactions. The history barrier
+precedes the unchanged workspace atomic writer; its own rename can never classify a workspace adoption.
+A clean main-file failure leaves an owned provisional suffix to trim on the next explicit action. Main rename
+advances the committed history offset even when its final barrier is unconfirmed; members retain their exact ids.
+
+Recovery reads entries independently, caps log bytes/frames, validates generation and contiguous coverage through
+the main watermark, and never exposes an uncommitted suffix. Missing/corrupt/unsafe logs retain entries and raw
+sidecar bytes with a notice, then use another generation. Descriptor absence means embedded legacy history, not
+an orphan scan. Migration is read-only until the first save preserves the raw original. Compaction replaces a
+retained suffix only at a multiple of the history horizon, after main publication; maintenance failure is separate
+from the transaction outcome. Deferred coalescing that evicts an unsaved prefix likewise moves only its known
+retained suffix to a distinct generation. No retention limit is enlarged.
+
+The cost is honest: append history sync plus the main replacement may use more barriers for an isolated save.
+The reduction is encoded/replaced bytes, amortized by grouping, not a claimed machine-independent fsync latency
+win. The separate deferred thread remains in (b); the one physical I/O owner is still (c), not credited here.
+
+Six public controls in `tests/history_split.rs` cover split roundtrip/append bytes, legacy migration and old-shaped
+rollback, main clean/unconfirmed boundaries, corrupt/missing/gapped/wrong-generation logs, descriptor precedence,
+torn uncommitted tails, periodic compaction and undo. Private history tests cover append sync/publication faults,
+post-commit maintenance faults, bounded recovery, unsafe raw preimage preservation and coalesced-history gaps.
+The flight-recorder smoke classifies the sidecar as authoritative state while retaining diagnostic redaction and
+private-permission assertions. First all-targets checking caught a public fixture incorrectly accessing a private
+field; it now uses the existing public server/writer/RPC seams without a new API or visibility change. Runtime
+RED/GREEN, full Rust and actual rollback remain pending an explicit run grant.
+
+The real pre-F2 installed executable has been copied and hash-checked privately for the actual old-core
+load/save/new-core migration control. Its execution and final results belong in the eventual offer, not a source
+claim. Approved rollback wording: “rolling back keeps everything except undo history: an older core starts with
+an empty undo list”. Both the older writer and a later new-core migration must leave the orphan byte-for-byte
+untouched. A new generation uses a distinct filename; never delete/truncate/overwrite the orphan or merge its
+records into undo without the lost committed watermark. The actual binary control must establish that preservation.
+
+## (c) Pending implementation
+
+One physical I/O owner with at most one already-in-flight nonpreemptible write remains unimplemented. Durable
+work must supersede covered pending deferred snapshots, not an active syscall, and preserve deferred responsiveness,
+operational formats, poison/no-retry behavior and late state-lock fencing. Final quick and protected review remain
+required on the combined tip before any offer.

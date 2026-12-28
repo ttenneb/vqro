@@ -863,6 +863,34 @@ changes beyond that boundary remain undoable. A record whose metadata alone cann
 for legacy files, such a record and older undo history are discarded rather than undoing across an unrecorded gap.
 The D24 global selection rule still applies within this finite horizon; autonomous extension work is not selected.
 
+Current workspace replacements retain the old-shaped **`history: []`** and add a separate
+`history_log: {version: 1, generation: <32 lowercase hex>, committed_through: <transaction id>}`.
+The generation selects a sibling append log; it is not a caller-supplied path. History records are appended
+and synced before workspace replacement. **Only workspace replacement commits the history watermark**:
+an earlier append, history-file rename or history sync never makes a transaction visible or successful.
+Recovery exposes only the matching committed prefix through that watermark, not a provisional/torn tail.
+An explicit later save may trim only its writer's known uncommitted suffix before reusing a provisional id.
+
+Missing, malformed, wrong-generation or gapped separate history does not block healthy entries. It produces an explicit
+recovery notice, preserves raw evidence and disables older undo across an unknown gap; a known new suffix can
+remain usable. Reads are bounded independently of entries: at most 24 MiB + 4 KiB of log bytes and 1,500 transaction frames plus a header,
+with the existing per-record/history/depth limits. Unsafe preimages retain their explicit disabled-undo boundary.
+A recovered/unsafe log is preserved byte-for-byte; the next save uses a distinct generation. When coalesced
+view-state changes evict an unsaved prefix, only the known retained suffix moves to a new generation, never a
+fabricated gap. Physical compaction is periodic (twice the retained byte or count horizon), after workspace
+publication, not a complete-history rewrite at every eviction. Either complete compaction image reaches the
+committed watermark. A maintenance failure is reported separately and never retroactively rejects/replays a
+committed workspace change. Appending history can add a file sync: split storage reduces encoded bytes, not
+necessarily isolated-transaction sync count or latency; durable grouping shares that cost.
+
+A descriptor-absent file uses only its embedded legacy history, never a discovered orphan. Reading alone does
+not migrate or write; the first save backs up the original raw workspace before publishing separate history.
+If a descriptor and nonempty embedded history coexist, the descriptor wins, with a notice and raw preservation.
+**rolling back keeps everything except undo history: an older core starts with an empty undo list**.
+An older reader loads entries and ignores the descriptor; its next save drops that descriptor. Rolling forward
+then migrates the legacy file into another distinct generation. Neither the older writer nor that later migration
+may delete, truncate, overwrite or merge the orphan log without its lost committed watermark.
+
 Workspace snapshots capture immutable entry/resource/provider/live references and their epoch/sequence fence
 under the core mutex, then construct and preflight JSON on a blocking worker outside it. Two construction slots
 are reserved for ordinary recovery clients and two for the smaller provider envelopes; a provider snapshot storm
