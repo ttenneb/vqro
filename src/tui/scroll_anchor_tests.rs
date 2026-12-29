@@ -114,23 +114,25 @@ fn near_tail(width: u16) -> (State, String) {
 }
 
 #[test]
-fn removal_near_tail_preserves_surviving_reader_at_80_and_40() {
+fn removal_near_tail_clamps_excess_offset_at_80_and_40() {
     for width in [80, 40] {
-        let (mut state, line) = near_tail(width);
-        assert_eq!(draw(&publication(80, 0, None, 0), &mut state, width), line, "width{width}");
-        assert_eq!(state.top, 70, "blank space is not a reason to move a surviving reader");
+        let (mut state, _) = near_tail(width);
+        let line = draw(&publication(80, 0, None, 0), &mut state, width);
+        assert!(line.contains("Row 0066"), "width{width}: {line}");
+        assert_eq!(state.top, 66, "relay174: 80 rows minus 14 visible, not blank over-scroll at 70");
     }
 }
 
 #[test]
 fn layout_clamp_does_not_resume_follow_after_removal_at_80_and_40() {
     for width in [80, 40] {
-        let (mut state, line) = near_tail(width);
-        draw(&publication(80, 0, None, 0), &mut state, width);
+        let (mut state, _) = near_tail(width);
+        let line = draw(&publication(80, 0, None, 0), &mut state, width);
+        assert_eq!(state.top, 66, "relay174: clamp only the now-invalid excess offset");
         assert!(state.manual_scroll, "a content clamp cannot requestLatest");
         assert_eq!(draw(&publication(81, 0, None, 0), &mut state, width), line, "width{width}");
         assert!(state.manual_scroll);
-        assert_eq!(state.scroll_anchor.as_ref().unwrap().row, "r0070");
+        assert_eq!(state.scroll_anchor.as_ref().unwrap().row, "r0066");
     }
 }
 

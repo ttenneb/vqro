@@ -1,0 +1,33 @@
+{
+  "kind": "panel",
+  "title": "Sidebar",
+  "list_footer": false,
+  "items": [
+    {"id":"repo0","text":"Repository 00"},
+    {"id":"repo1","text":"Repository 01"},
+    {"id":"repo2","text":"Repository 02"},
+    {"id":"repo3","text":"Repository 03"},
+    {"id":"repo4","text":"Repository 04"},
+    {"id":"repo5","text":"Repository 05"},
+    {"id":"repo6","text":"Repository 06"},
+    {"id":"repo7","text":"Repository 07"},
+    {"id":"group","text":"Workspace group","expanded":true,"children":[
+      {"id":"pane0","text":"Pane 00"},
+      {"id":"pane1","text":"Pane 01"},
+      {"id":"pane2","text":"Pane 02"},
+      {"id":"pane3","text":"Pane 03"},
+      {"id":"pane4","text":"Pane 04"},
+      {"id":"pane5","text":"Pane 05"},
+      {"id":"pane6","text":"Pane 06"},
+      {"id":"pane7","text":"Pane 07"},
+      {"id":"pane8","text":"Pane 08"},
+      {"id":"pane9","text":"Pane 09"},
+      {"id":"pane10","text":"Pane 10"},
+      {"id":"pane11","text":"Pane 11"},
+      {"id":"pane12","text":"Pane 12"},
+      {"id":"pane13","text":"Pane 13"},
+      {"id":"pane14","text":"Pane 14"},
+      {"id":"pane15","text":"Pane 15"}
+    ]}
+  ]
+}

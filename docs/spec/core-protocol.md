@@ -2852,6 +2852,12 @@ presses/drags; a live tail does not scroll the selected text away. Rendered line
 so another row growing above them does not cancel selection. A change to a selected rendered row ends the
 selection with `selection ended: the text changed`. A cancelled press still consumes its
 release, without copying stale text or activating a replacement row. Dragging does not autoscroll.
+
+The Rust TUI rebases a panel's reader anchor before clamping its line offset to
+`max(0, measured_content_height - effective_viewport_height)`. Collapse, removal and a taller viewport cannot
+leave fitting rows hidden above an obsolete offset, including an empty list. A geometry clamp does not request
+Latest or resume following; surviving row/intra-row anchors remain stable where the resulting offset is valid,
+including on growth and unchanged content. Sidebar, ordinary panels, detail panes and popups share this path.
 Other clients may ignore mouse text selection. Ctrl-C is not a copy binding; an outer terminal's own selection
 can usually be reached with Shift-drag when mouse capture is enabled.
 

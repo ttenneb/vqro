@@ -45,6 +45,7 @@ mod clip_buffer;
 #[cfg(test)] mod relay136b_fix_tests;
 #[cfg(test)] mod scroll_anchor_tests;
 #[cfg(test)] mod transcript_tests;
+#[cfg(test)] mod relay174_scroll_clamp_tests;
 #[cfg(test)] mod tab_strip_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
