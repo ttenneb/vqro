@@ -56,7 +56,9 @@ def main():
 
     def call(method, params=None):
         result = subprocess.run([str(binary), 'call', method, json.dumps(params or {})], env=env,
-                                text=True, capture_output=True, timeout=10, check=True)
+                                text=True, capture_output=True, timeout=10)
+        if result.returncode:
+            raise RuntimeError(f'{method}: {result.stderr.strip() or result.stdout.strip()}')
         return json.loads(result.stdout)
 
     def screen():
@@ -91,7 +93,7 @@ def main():
         panel = json.loads(args.fixture.read_text())
         entries = call('workspace.snapshot')['entries']
         values = {'view/fixture': panel, 'layout/main': {'view': 'fixture'}, 'workspace/active': {'layout': 'main'}}
-        call('workspace.apply', {'label': 'relay172 private fixture', 'ops': [
+        call('workspace.apply', {'note': 'relay172 private fixture', 'ops': [
             {'op': 'set', 'key': key, 'value': value, 'expect': entries.get(key, {}).get('version', 0)}
             for key, value in values.items()]})
         script = root / 'tui.sh'
