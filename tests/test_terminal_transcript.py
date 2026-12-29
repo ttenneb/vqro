@@ -36,10 +36,10 @@ class TerminalTranscript(unittest.TestCase):
 
     def test_cut_count_means_omitted_not_threshold_and_bad_counts_do_not_invent_facts(self):
         value = transcript.projection(row('abc', cut_bytes=9000, command='test', command_cut_bytes=7))
-        self.assertIn('Output cut at 0.0 KB — 9000 bytes omitted', value['lines'])
-        self.assertIn('Command cut — 7 bytes omitted', value['lines'])
+        self.assertIn('9000 bytes not shown', value['lines'])
+        self.assertIn('Command: 7 bytes not shown', value['lines'])
         for bad in [True, -1, '42', None, 1 << 64]:
-            self.assertFalse(any('bytes omitted' in line for line in transcript.projection(row('abc', cut_bytes=bad))['lines']))
+            self.assertFalse(any('bytes not shown' in line for line in transcript.projection(row('abc', cut_bytes=bad))['lines']))
 
     def test_input_work_and_projected_cells_lines_are_bounded(self):
         value = transcript.projection(row('x' * (transcript.INPUT_BYTES * 4)))
@@ -60,7 +60,7 @@ class TerminalTranscript(unittest.TestCase):
         rendered = '\n'.join(client(FIXTURE['panel']).view_lines('p'))
         self.assertIn('$ ./check-example', rendered)
         self.assertIn('END OF RECORDED OUTPUT', rendered)
-        self.assertIn('1024 bytes omitted', rendered)
+        self.assertIn('1024 bytes not shown', rendered)
         self.assertNotIn('\x1b', rendered)
 
     def test_text_activation_is_read_only_even_with_accidental_root_action(self):

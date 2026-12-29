@@ -75,6 +75,21 @@ pub(super) fn single_transcript(rows: &[Flat]) -> bool {
     let mut readable = rows.iter().filter(|r| selectable(&r.item) && !r.pinned && !r.bottom);
     readable.next().is_some_and(|r| crate::ui_model::transcript::input(&r.item).is_some()) && readable.next().is_none()
 }
+/// Hints report the same Enter mechanisms as model::activate, without executing or probing commands.
+pub(super) fn popup_footer(v: &Value, st: &State, width: u16) -> &'static str {
+    let rows=rows(v,st);
+    let enter=!st.current_hidden && rows.iter().any(|row| selectable(&row.item) &&
+        if kind(&row.item)=="chips" {row.item["chips"].as_array().into_iter().flatten().any(|chip|chip["command"].is_string() && chip["disabled"]!=true)}
+        else {row.item["command"].is_string() || row.has_children || fold(&row.item).is_some()});
+    if !enter {
+        if single_transcript(&rows) {" ↑↓ scroll · Esc close "}
+        else if rows.iter().any(|row|!row.pinned && !row.bottom) {" Wheel scroll · Esc close "}
+        else {" Esc close "}
+    } else if width<60 {" Enter select · Esc close "}
+    else if list_detail(v,st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "}
+    else if page_titles(v).is_empty() {" ↑↓ move · Enter select · / filter · Esc close "}
+    else {" ↑↓ move · Tab page · Enter select · / filter · Esc close "}
+}
 pub fn status_items(v: &Value, st: &State) -> Vec<Value> { status_items_for(v,st,SUPPORTED) }
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
 pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> { reveal_for(v, st, target, SUPPORTED) }

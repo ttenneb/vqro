@@ -54,6 +54,22 @@ fn command_wrap_preserves_whitespace_and_copy_has_no_synthetic_prefix_or_soft_br
 }
 
 #[test]
+fn omission_facts_are_short_exact_and_never_part_of_copied_data() {
+    let mut value=row("\x1b[31mabc\x1b[0m");
+    value["transcript"]["command"]=json!("test");
+    value["transcript"]["command_cut_bytes"]=json!(7);
+    value["transcript"]["cut_bytes"]=json!(9000);
+    let parsed=parse(&value);
+    let notices=parsed.notices.iter().map(|line|line.iter().map(|span|span.0.as_str()).collect::<String>()).collect::<Vec<_>>();
+    assert_eq!(notices,["Command: 7 bytes not shown","9000 bytes not shown"]);
+    assert_eq!(parsed.command.as_deref(),Some("test"));assert_eq!(parsed.output,"abc");
+    for bad in [Value::Null,json!(true),json!(-1),json!("42")] {
+        let mut value=row("abc");value["transcript"]["cut_bytes"]=bad;
+        assert!(parse(&value).notices.is_empty(),"invalid counts never invent an omission fact");
+    }
+}
+
+#[test]
 fn raw_work_cells_lines_and_layout_are_bounded_and_notices_survive_layout_clipping() {
     let mut value = row(&"x".repeat(INPUT_BYTES * 4));
     value["transcript"]["cut_bytes"] = json!(1024);
@@ -64,8 +80,8 @@ fn raw_work_cells_lines_and_layout_are_bounded_and_notices_survive_layout_clippi
     assert!(lines.len() <= LAYOUT_LINES);
     let text = flattened(&lines);
     assert!(text.contains("View clipped"));
-    assert!(text.contains("Output cut at"));
-    assert!(text.contains("1024 bytes omitted"));
+    assert!(!text.contains("Output cut at"));
+    assert!(text.contains("1024 bytes not shown"));
     assert!(text.contains("Output preview clipped"));
     let (lines, limited, cells) = project(&"\t".repeat(INPUT_BYTES), CELLS, LOGICAL_LINES);
     assert!(limited); assert_eq!(cells, CELLS); assert!(plain(&lines).len() <= CELLS);

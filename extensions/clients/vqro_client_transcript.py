@@ -183,12 +183,12 @@ def projection(item):
     lines.extend(output_lines)
     command_cut = source.get('command_cut_bytes')
     if type(command_cut) is int and 0 < command_cut <= (1 << 64) - 1:
-        lines.append(f'Command cut — {command_cut} bytes omitted')
+        lines.append(f'Command: {command_cut} bytes not shown')
     if command_limit or raw_command is not None and len(raw_command) > len(command):
         lines.append('Command preview clipped')
     cut = source.get('cut_bytes')
     if type(cut) is int and 0 < cut <= (1 << 64) - 1:
-        lines.append(f'Output cut at {_bytes(raw_output) / 1000:.1f} KB — {cut} bytes omitted')
+        lines.append(f'{cut} bytes not shown')
     if output_limit or len(raw_output) > len(output):
         lines.append('Output preview clipped')
     return {'command': command_plain, 'output': output_plain, 'lines': lines}

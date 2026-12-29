@@ -5290,7 +5290,7 @@ impl App {
             let actions = panel::fit_title_actions(&actions, w.saturating_sub(6).saturating_sub(status_width));
             let run = panel::title_controls(&actions, right_status, v["title_right_style"].as_str(), false, pal);
             let title_budget = w.saturating_sub(4).saturating_sub(run.width);
-            let footer = if w < 60 {" Enter select · Esc close "} else if panel::list_detail(&v,&st) {" ↑↓ list · Tab details · [ ] pages · / search · Esc close "} else if panel::page_titles(&v).is_empty() {" ↑↓ move · Enter select · / filter · Esc close "} else {" ↑↓ move · Tab page · Enter select · / filter · Esc close "};
+            let footer = panel::popup_footer(&v,&st,w);
             let mut block = Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .title(Span::styled(format!(" {} ", icons::truncate(&title, usize::from(title_budget))), pal.style(Some("heading")).add_modifier(Modifier::BOLD)))

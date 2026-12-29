@@ -32,6 +32,36 @@ fn copied(app: &App) -> String {
 fn context() -> Value { json!({"panel":"@popup","panel_view":"transcript","row":"captured-output","panel_pane":"list"}) }
 
 #[tokio::test]
+async fn readonly_popup_footer_reports_only_existing_reader_keys_at_80_and_40() {
+    for width in [80,40] {
+        let mut app=app(width);let frame=text(&draw(&mut app,width));
+        assert!(frame.contains("↑↓ scroll"));assert!(!frame.contains("Enter select"));assert!(!frame.contains("/ filter"));
+        let copied=app.copied.clone();let submitted=app.command_submissions.clone();
+        app.on_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+        assert!(matches!(app.overlay,Some(Overlay::Popup {..})),"Enter does not pretend to select readonly output");
+        assert_eq!(app.copied,copied);assert_eq!(app.command_submissions,submitted);
+    }
+}
+
+#[test]
+fn popup_footer_uses_declared_enter_mechanisms_not_display_names() {
+    for (row,enter) in [
+        (json!({"type":"text","text":"Read only","focusable":true}),false),
+        (json!({"text":"Enter select","actions":[{"text":"Copy","command":"client.copy"}]}),false),
+        (json!({"text":"Command","command":"fixture.choose"}),true),
+        (json!({"text":"Disabled","command":"fixture.choose","disabled":true}),false),
+        (json!({"type":"chips","chips":[{"text":"Copy","command":"client.copy"}]}),true),
+        (json!({"text":"Tree","children":[{"type":"text","text":"Body"}]}),true),
+        (json!({"type":"text","text":"Body\\nMore","fold":1}),true),
+        (json!({"type":"header","focusable":false,"expanded":true,"text":"Structure","children":[{"type":"text","text":"Body"}]}),false),
+    ] {
+        let value=json!({"items":[row]});let state=panel::State::default();
+        for width in [80,40] {assert_eq!(panel::popup_footer(&value,&state,width).contains("Enter select"),enter,"{value}");}
+    }
+    assert_eq!(panel::popup_footer(&json!({"items":[]}),&panel::State::default(),40)," Esc close ");
+}
+
+#[tokio::test]
 async fn transcript_popup_wraps_colors_scrolls_end_back_and_esc_closes_at_80_and_40() {
     for width in [80,40] {
         let mut app = app(width);

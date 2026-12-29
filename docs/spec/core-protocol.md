@@ -2390,8 +2390,9 @@ popup behavior is unchanged.
 
   `cut_bytes` is a nonnegative integer count of **omitted output bytes**, not a retained-byte threshold;
   `command_cut_bytes` separately reports omitted command bytes. Positive counts get explicit notices:
-  `Output cut at N KB — M bytes omitted` derives N from the raw retained output's UTF-8 byte count
-  (decimal KB), M from `cut_bytes`. A missing field does not certify a complete original recording.
+  exact `M bytes not shown` uses `cut_bytes`; `Command: M bytes not shown` separately scopes command
+  omission. Each is one short fact, not a retained-size threshold or rounded completeness claim. A missing
+  field does not certify a complete original recording.
   Producer storage/publication caps remain unchanged. Clients parse at most 64 KiB of combined command/output,
   4,096 logical lines and 65,536 projected cells; Rust retains at most 8,192 wrapped lines. Additional client
   limits are disclosed separately and cannot hide producer cut notices. Source/copy/layout caches are bounded.
@@ -2404,6 +2405,10 @@ popup behavior is unchanged.
   preserve recorded LF/tab whitespace (display expands tabs); output copies reflect projected progress cells.
   It cannot recover omitted data. Literal `client.copy {text}` and ordinary row copies keep their existing semantics; combining
   `text` and `part` is refused. Clipboard notices report only that OSC 52 was sent, never that it arrived.
+  Rust popup footers advertise Enter selection only when declared rows have an actual command/chip/tree/fold
+  Enter mechanism. A sole readable transcript uses its existing `↑↓ scroll`; other passive scrolling lists use
+  `Wheel scroll`, empty/pinned-only readers just `Esc close`. Read-only popups do not promise `Enter select`
+  or `/ filter`; separate Copy controls remain available. This changes hints only, not activation or copy policy.
 - **`spinner`** (optional client feature): `spinner: true` on a row or badge draws a small animated glyph before
   its text, in that row's/badge's palette style. Frames, in order: `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`; TUI and OpenTUI advance
   them on a client-local 100 ms redraw tick. Incoming content and ordinary redraws do not advance the animation.

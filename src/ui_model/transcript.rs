@@ -264,14 +264,14 @@ impl Parsed {
             if lines.is_empty() { lines.push(Vec::new()); }
             lines[0].insert(0, ("$ ".into(), "dim"));
         }
-        if i.command_cut > 0 { notices.push(notice(format!("Command cut — {} bytes omitted", i.command_cut))); }
+        if i.command_cut > 0 { notices.push(notice(format!("Command: {} bytes not shown", i.command_cut))); }
         if command_limit || i.command_bytes > i.command.map_or(0, str::len) {
             notices.push(notice("Command preview clipped".into()));
         }
         if !lines.is_empty() { lines.push(Vec::new()); }
         lines.extend(output_lines);
         if i.cut > 0 {
-            notices.push(notice(format!("Output cut at {:.1} KB — {} bytes omitted", i.output_bytes as f64 / 1000.0, i.cut)));
+            notices.push(notice(format!("{} bytes not shown", i.cut)));
         }
         if output_limit || i.output_bytes > i.output.len() { notices.push(notice("Output preview clipped".into())); }
         Self { command, output, lines, notices }
