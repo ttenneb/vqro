@@ -66,6 +66,17 @@ class ConciseProducerContract(unittest.TestCase):
         self.assertIn(controls[0].get('type', 'item'), ('item',))
         self.assertTrue(all(not r.get('actions') for r in row['children'] if r.get('type') == 'text'))
 
+    def test_legacy_action_fallbacks_keep_identical_queue_and_details_arguments(self):
+        local = self.local_row(self.admit('rejected'))
+        legacy = next(r for r in local['children'] if r.get('requires_absent') == ['actions'])
+        self.assertEqual(legacy['chips'], local['actions'])
+        for row in (local, self.native_row('native body')):
+            control = next(r for r in row['children'] if r.get('actions'))
+            self.assertEqual(control['requires'], ['actions'])
+            self.assertEqual(control['fallback']['type'], 'chips')
+            self.assertEqual(control['fallback']['chips'], control['actions'])
+            self.assertEqual(control['fallback']['menu'], control['menu'])
+
     def test_explicit_message_details_retains_mode_and_edit_safety_without_default_paragraphs(self):
         record = self.admit('rejected')
         row = self.local_row(record)
@@ -217,6 +228,24 @@ class ConciseSenderContract(unittest.TestCase):
         self.assertIn('quoting alice?', message.get('title', ''))
         self.assertEqual(message.get('title', '').count('?'), 1)
         self.assertNotIn('hint', message)
+
+
+class SenderDetailsFallbackContract(unittest.TestCase):
+    def test_copy_details_preserves_exact_metadata_on_message_and_plain_fallback(self):
+        transcript = pane.agent_transcript
+        origin = {'principal': 'p:unbound', 'actor': 'extension:agents', 'extra': 'name\u202eclaim'}
+        value = {'position': 1, 'role': 'user', 'final': True, 'origin': origin,
+                 'content': [{'type': 'text', 'text': 'private sender body'}]}
+        names = transcript.Names({'r2': {'name': 'Pi'}}, 'r2')
+        root = transcript.rows({('message', 'sender-menu'): (1, value)}, names)[0]
+        fallback = next(row for row in root.get('fallback', []) if row.get('id') == 'm:sender-menu')
+        for row in (root, fallback):
+            actions = [a for a in row.get('menu', []) if a.get('label') == 'Copy details']
+            self.assertEqual(len(actions), 1)
+            self.assertEqual(actions[0]['command'], 'client.copy')
+            self.assertEqual(json.loads(actions[0]['args']['text'])['origin'], origin)
+            self.assertNotIn('\u202e', actions[0]['args']['text'])
+        self.assertNotIn('Sender details', root['text'])
 
 
 class ConciseStartupPopupPaging(unittest.TestCase):
@@ -437,6 +466,16 @@ class ConciseRestoreContract(unittest.TestCase):
         self.assertFalse(any(r.get('expanded') for r in card['items']))
         self.assertTrue(all(r.get('type', 'item') == 'item' for r in card['items'] if r.get('actions')),
                         'Unpause/Close/Details must be visible through the ordinary item action path')
+
+    def test_legacy_restore_control_fallbacks_keep_identical_arguments(self):
+        case = self.fixture()
+        card = case.policy.card(case.view, case.record, 'Native resume was not confirmed')
+        for row in card['items']:
+            if row.get('actions'):
+                self.assertEqual(row['requires'], ['actions'])
+                self.assertEqual(row['fallback']['type'], 'chips')
+                self.assertEqual(row['fallback']['chips'], row['actions'])
+                self.assertEqual(row['fallback']['menu'], row['menu'])
 
     def test_restore_strip_keeps_testing_diagnostics_out_of_default_text(self):
         case = self.fixture()

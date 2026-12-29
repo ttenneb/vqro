@@ -578,9 +578,13 @@ class SendQueue:
                 'actions': actions, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
                 'expanded': False, 'children': [{'type': 'text', 'wrap': True, 'text': shown},
                                                {'type': 'item', 'text': '', 'actions': [details],
-                                                'menu': [dict(details, label='Details')]}]}
+                                                'menu': [dict(details, label='Details')], 'requires': ['actions'],
+                                                'fallback': {'type': 'chips', 'chips': [dict(details)],
+                                                             'menu': [dict(details, label='Details')]}}]}
         if choices:
             row['children'].append({'type': 'chips', 'chips': copy.deepcopy(choices)})
+        if actions:
+            row['children'].append({'type': 'chips', 'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
         if not hint:
             row.pop('column_hints', None)
         if hint:

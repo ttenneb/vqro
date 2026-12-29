@@ -127,7 +127,9 @@ def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_
                'badges': [{'text': state, 'style': 'muted', 'priority': 'status', 'icon': 'queued'}],
                'children': [{'type': 'text', 'text': plain(body) or '(empty)', 'wrap': True},
                             {'type': 'item', 'text': '', 'actions': [dict(details)],
-                             'menu': [dict(details, label='Details')]}],
+                             'menu': [dict(details, label='Details')], 'requires': ['actions'],
+                             'fallback': {'type': 'chips', 'chips': [dict(details)],
+                                          'menu': [dict(details, label='Details')]}}],
                'menu': [dict(details, label='Details')]}
         if hint:
             fallback = copy.deepcopy(row)

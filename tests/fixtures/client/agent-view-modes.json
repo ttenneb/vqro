@@ -10201,7 +10201,34 @@
                         },
                         "label": "Details"
                       }
-                    ]
+                    ],
+                    "requires": [
+                      "actions"
+                    ],
+                    "fallback": {
+                      "type": "chips",
+                      "chips": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    }
                   }
                 ],
                 "menu": [
@@ -10269,7 +10296,34 @@
                           },
                           "label": "Details"
                         }
-                      ]
+                      ],
+                      "requires": [
+                        "actions"
+                      ],
+                      "fallback": {
+                        "type": "chips",
+                        "chips": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "native_details": true
+                            }
+                          }
+                        ],
+                        "menu": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "native_details": true
+                            },
+                            "label": "Details"
+                          }
+                        ]
+                      }
                     }
                   ],
                   "menu": [
@@ -10628,7 +10682,34 @@
                         },
                         "label": "Details"
                       }
-                    ]
+                    ],
+                    "requires": [
+                      "actions"
+                    ],
+                    "fallback": {
+                      "type": "chips",
+                      "chips": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    }
                   }
                 ],
                 "menu": [
@@ -10696,7 +10777,34 @@
                           },
                           "label": "Details"
                         }
-                      ]
+                      ],
+                      "requires": [
+                        "actions"
+                      ],
+                      "fallback": {
+                        "type": "chips",
+                        "chips": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "native_details": true
+                            }
+                          }
+                        ],
+                        "menu": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "native_details": true
+                            },
+                            "label": "Details"
+                          }
+                        ]
+                      }
                     }
                   ],
                   "menu": [
@@ -10853,7 +10961,34 @@
                         },
                         "label": "Details"
                       }
-                    ]
+                    ],
+                    "requires": [
+                      "actions"
+                    ],
+                    "fallback": {
+                      "type": "chips",
+                      "chips": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    }
                   },
                   {
                     "type": "chips",
@@ -10886,6 +11021,30 @@
                           "delivery": "d:00000000000000000000000000000001",
                           "mode": "settle",
                           "caps_rev": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "chips",
+                    "requires_absent": [
+                      "actions"
+                    ],
+                    "chips": [
+                      {
+                        "text": "Edit",
+                        "command": "agents.send_edit",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
+                        }
+                      },
+                      {
+                        "text": "Cancel",
+                        "command": "agents.send_cancel",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
                         }
                       }
                     ]
@@ -11020,7 +11179,34 @@
                           },
                           "label": "Details"
                         }
-                      ]
+                      ],
+                      "requires": [
+                        "actions"
+                      ],
+                      "fallback": {
+                        "type": "chips",
+                        "chips": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "delivery": "d:00000000000000000000000000000001"
+                            }
+                          }
+                        ],
+                        "menu": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "delivery": "d:00000000000000000000000000000001"
+                            },
+                            "label": "Details"
+                          }
+                        ]
+                      }
                     },
                     {
                       "type": "chips",
@@ -11053,6 +11239,30 @@
                             "delivery": "d:00000000000000000000000000000001",
                             "mode": "settle",
                             "caps_rev": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "chips",
+                      "requires_absent": [
+                        "actions"
+                      ],
+                      "chips": [
+                        {
+                          "text": "Edit",
+                          "command": "agents.send_edit",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          }
+                        },
+                        {
+                          "text": "Cancel",
+                          "command": "agents.send_cancel",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
                           }
                         }
                       ]
@@ -11489,7 +11699,34 @@
                         },
                         "label": "Details"
                       }
-                    ]
+                    ],
+                    "requires": [
+                      "actions"
+                    ],
+                    "fallback": {
+                      "type": "chips",
+                      "chips": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    }
                   },
                   {
                     "type": "chips",
@@ -11522,6 +11759,30 @@
                           "delivery": "d:00000000000000000000000000000001",
                           "mode": "settle",
                           "caps_rev": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "chips",
+                    "requires_absent": [
+                      "actions"
+                    ],
+                    "chips": [
+                      {
+                        "text": "Edit",
+                        "command": "agents.send_edit",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
+                        }
+                      },
+                      {
+                        "text": "Cancel",
+                        "command": "agents.send_cancel",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
                         }
                       }
                     ]
@@ -11656,7 +11917,34 @@
                           },
                           "label": "Details"
                         }
-                      ]
+                      ],
+                      "requires": [
+                        "actions"
+                      ],
+                      "fallback": {
+                        "type": "chips",
+                        "chips": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "delivery": "d:00000000000000000000000000000001"
+                            }
+                          }
+                        ],
+                        "menu": [
+                          {
+                            "text": "Details",
+                            "command": "agents.send_queue",
+                            "args": {
+                              "resource": "r2",
+                              "delivery": "d:00000000000000000000000000000001"
+                            },
+                            "label": "Details"
+                          }
+                        ]
+                      }
                     },
                     {
                       "type": "chips",
@@ -11689,6 +11977,30 @@
                             "delivery": "d:00000000000000000000000000000001",
                             "mode": "settle",
                             "caps_rev": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "chips",
+                      "requires_absent": [
+                        "actions"
+                      ],
+                      "chips": [
+                        {
+                          "text": "Edit",
+                          "command": "agents.send_edit",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          }
+                        },
+                        {
+                          "text": "Cancel",
+                          "command": "agents.send_cancel",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
                           }
                         }
                       ]

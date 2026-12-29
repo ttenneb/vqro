@@ -1378,8 +1378,11 @@ class Restore:
         return {'kind': 'panel', 'title': diagnostic['title'], 'title_right': 'paused', 'title_right_style': 'warn',
                 'columns': [{}, {'width': 'fill', 'min_width': 12}, {}],
                 'items': [{'type': 'item', 'text': 'After vqro restarted', 'icon': 'paused', 'icon_style': 'warn',
-                           'actions': primary, 'menu': controls}, saved_row,
-                          {'type': 'item', 'text': '', 'actions': [details], 'menu': [dict(details, label='Details')]}],
+                           'actions': primary, 'menu': controls, 'requires': ['actions'],
+                           'fallback': {'type': 'chips', 'text': 'After vqro restarted', 'chips': primary, 'menu': controls}}, saved_row,
+                          {'type': 'item', 'text': '', 'actions': [details], 'menu': [dict(details, label='Details')],
+                           'requires': ['actions'], 'fallback': {'type': 'chips', 'chips': [dict(details)],
+                                                              'menu': [dict(details, label='Details')]}}],
                 'data': {'paused': True, 'reason': 'restart', 'recovery_reason': reason}}
 
     def details(self, args):

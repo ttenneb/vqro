@@ -666,6 +666,17 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": caption, "style": style or "bold",
              **({'sender': {'verification': verification}} if value.get('role') == 'user' else {}),
              **({"copy": whole} if whole else {})}]
+    if value.get('role') == 'user':
+        metadata = {field: value[field] for field in ('origin', 'quoted', 'delivery', 'submission_id') if field in value}
+        basis = names.match_basis(value, eid)
+        if basis:
+            metadata['display_match_basis'] = basis
+        if value.get('_native_preface'):
+            metadata['original_preface'] = value['_native_preface']
+        if metadata:
+            detail = copyable(json.dumps(metadata, ensure_ascii=True, sort_keys=True))
+            if detail is not None:
+                rows[0].setdefault('menu', []).append({'label': 'Copy details', 'command': 'client.copy', 'args': {'text': detail}})
     quoted = value.get("quoted")
     if isinstance(quoted, dict) and quoted.get("label") and verification == 'matched':
         rows.append({"type": "text", "style": "dim", "text": "quoting " + clip(plain(str(quoted["label"])), 256) + "?"})
@@ -808,6 +819,7 @@ def framed(eid, value, plain_rows, own=False, fold=OTHER_FOLD):
              **({} if own else {"frame": True}),
              **({"copy": head["copy"]} if head.get("copy") else {}),
              **({'sender': head['sender']} if isinstance(head.get('sender'), dict) else {}),
+             **({'menu': [dict(action) for action in head['menu']]} if head.get('menu') else {}),
              **({"style": head["style"]} if head.get("style") not in (None, "bold") else {}),
              "requires": ["message", "card"] + (["fold"] if fold else []) if own else ["message", "fold"],
              "fallback": plain_rows}]
@@ -2310,20 +2322,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if key in view["hidden_senders"]:
             return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
         if value.get("role") == "user":
-            rendered = framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
-            quiet_origin = not label_
-            basis = names.match_basis(value, eid)
-            if isinstance(value.get("origin"), dict) or quiet_origin or basis:
-                metadata = {field: value[field] for field in ("origin", "quoted", "delivery", "submission_id") if field in value}
-                if basis:
-                    metadata['display_match_basis'] = basis
-                if value.get('_native_preface'):
-                    metadata['original_preface'] = value['_native_preface']
-                if metadata and rendered:
-                    text = copyable(json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2))
-                    rendered[0].setdefault('menu', []).append({'label': 'Copy details', 'command': 'client.copy',
-                                                             'args': {'text': text}})
-            return rendered
+            return framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
         return framed(eid, value, body) if other else body
 
     def inline_tool(eid, value, shown, run):
