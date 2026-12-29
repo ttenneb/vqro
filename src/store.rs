@@ -390,6 +390,12 @@ impl Store {
 
     pub(crate) fn set_writer(&mut self, writer: DurableWriter) { self.writer = writer; }
 
+    /// Per-store test seam for the history publisher, distinct from main replacement.
+    #[cfg(test)]
+    pub(crate) fn set_history_publisher(&mut self,publisher:DurableWriter) {
+        self.persistence.writer.lock().unwrap().history_publisher=Some(publisher);
+    }
+
     /// O(1) immutable committed-state copy. Only the serialized committer may persist it.
     pub(crate) fn committed_copy(&self) -> Self {
         Self { rev:self.rev, next_txn:self.next_txn, entries:self.entries.clone(), history:self.history.clone(), path:self.path.clone(), writer:self.writer.clone(), persistence:self.persistence.clone(), lifetime:self.lifetime.clone(),recovery:self.recovery.clone() }

@@ -218,6 +218,10 @@ impl Log {
 /// the existing writer gate; (b) does not change deferred scheduling or add another worker.
 pub(super) fn write_workspace(path:&Path,state:&Persisted,order:&mut super::persistence::WriterState,
     writer:&DurableWriter,recovery:Option<&Arc<Recovery>>)->Result<(),AtomicWriteError> {
+    #[cfg(test)]
+    if let Some(publisher)=order.history_publisher.clone() {
+        return write_workspace_with(path,state,order,writer,recovery,|path,bytes|publisher(path,bytes),File::sync_all);
+    }
     write_workspace_with(path,state,order,writer,recovery,super::write_atomic,File::sync_all)
 }
 fn write_workspace_with(path:&Path,state:&Persisted,order:&mut super::persistence::WriterState,

@@ -15,7 +15,7 @@ fn change(store:&mut Store,note:&str) {
     store.apply("fixture",Some(note.into()),vec![Op::Set {key:"doc/value".into(),value:serde_json::json!(note),expect:None}]).unwrap();
 }
 fn order()->super::super::persistence::WriterState {
-    super::super::persistence::WriterState {published:0,confirmed:0,history:None}
+    super::super::persistence::WriterState {published:0,confirmed:0,history:None,history_publisher:None}
 }
 
 #[test]

@@ -372,6 +372,28 @@ mod tests {
         }}))
     }
 
+    fn inject_persist_stage(store:&mut crate::store::Store,writer:crate::store::DurableWriter) {
+        store.set_history_publisher(writer);
+    }
+
+    #[test]
+    fn persist_stage_injection_targets_history_before_main() {
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");
+        let mut store=crate::store::Store::open(path.clone()).unwrap();
+        let calls=Arc::new(Mutex::new(Vec::new()));
+        store.set_history_publisher(Arc::new(crate::store::write_atomic));
+        store.set_writer(Arc::new({let calls=calls.clone();move |path,bytes| {
+            calls.lock().unwrap().push("main");crate::store::write_atomic(path,bytes)
+        }}));
+        inject_persist_stage(&mut store,Arc::new({let calls=calls.clone();move |written,bytes| {
+            calls.lock().unwrap().push(if written==path {"injected-main"}else{"injected-history"});
+            crate::store::write_atomic(written,bytes)
+        }}));
+        store.apply("fixture",None,vec![Op::Set {key:"doc/active-stage".into(),value:serde_json::json!(1),expect:None}]).unwrap();
+        assert_eq!(*calls.lock().unwrap(),vec!["injected-history","main"],
+            "persist stage injection must target history before main publication");
+    }
+
     #[tokio::test]
     async fn admitted_request_keeps_identity_and_submit_timestamp_without_payload() {
         let core=core();let (_worker,line)=observed_worker(&core);
@@ -402,7 +424,7 @@ mod tests {
         impl Drop for Release {fn drop(&mut self){*self.0.0.lock().unwrap()=true;self.0.1.notify_all();}}
         let _release=Release(gate.clone());
         let entered=Arc::new(tokio::sync::Notify::new());
-        store.set_writer(Arc::new({let gate=gate.clone();let entered=entered.clone();move |_,_| {
+        inject_persist_stage(&mut store,Arc::new({let gate=gate.clone();let entered=entered.clone();move |_,_| {
             entered.notify_one();let mut released=gate.0.lock().unwrap();
             while !*released {released=gate.1.wait(released).unwrap();} Ok(())
         }}));

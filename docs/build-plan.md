@@ -1,5 +1,16 @@
 # Build plan
 
+## Workspace save path, F2 diagnostic stage correction (2026-12-29, targeted-green)
+
+The four F2 commits restack onto main064a0a79e without conflicts; all range-diff entries are unchanged.
+The abandonment diagnostic now parks the history publisher, not the later main replacement. Its two-second
+wait and active/persist assertions are unchanged. A per-store cfg(test) hook reuses the existing history fault
+publisher; no production API, writer ownership, durability or admission behavior changes. A deterministic
+contract control fails with the old main injection and passes only for history-before-main ordering. Expected
+RED and all37 commit controls passed with zero warnings/valid clocks; GREEN actually recompiled the changed
+same-checkout source, with executable/source mtime and hash checks. Final new-pin full chain, real older-binary,
+exact quick and protected rev-f2 re-check remain required; this is not an install receipt.
+
 ## Workspace save path, protected F2 P2: hard-capacity compaction (2026-12-28, light fix-forward)
 
 Original b061803e completed full Rust 2,425 passing/52 existing ignores, zero warnings, actual older-binary

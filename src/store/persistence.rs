@@ -9,7 +9,10 @@ mod owner;
 #[path="persistence/owner_tests.rs"]
 mod ownership_tests;
 
-pub(super) struct WriterState {pub published:u64,pub confirmed:u64,pub history:Option<super::history_log::Log>}
+pub(super) struct WriterState {
+    pub published:u64,pub confirmed:u64,pub history:Option<super::history_log::Log>,
+    #[cfg(test)] pub history_publisher:Option<DurableWriter>,
+}
 type Finish=Box<dyn FnOnce()+Send>;
 type Report=Arc<dyn Fn(RpcError)+Send+Sync>;
 struct Job {work:Box<dyn FnOnce(&mut WriterState)->Finish+Send>,on_panic:Option<Report>}
@@ -23,7 +26,7 @@ pub(crate) struct Persistence {
     poisoned:AtomicBool,
 }
 impl Persistence {
-    pub fn new(sequence:u64)->Arc<Self> {Arc::new(Self {writer:Mutex::new(WriterState {published:sequence,confirmed:sequence,history:None}),pending:Mutex::new(Pending::default()),idle:Condvar::new(),poisoned:AtomicBool::new(false)})}
+    pub fn new(sequence:u64)->Arc<Self> {Arc::new(Self {writer:Mutex::new(WriterState {published:sequence,confirmed:sequence,history:None,#[cfg(test)] history_publisher:None}),pending:Mutex::new(Pending::default()),idle:Condvar::new(),poisoned:AtomicBool::new(false)})}
     pub fn healthy(&self)->Result<(),RpcError> {
         if self.poisoned.load(Ordering::Acquire) {Err(RpcError::new("indeterminate","workspace background writer stopped unexpectedly; restart required; do not replay"))}else{Ok(())}
     }

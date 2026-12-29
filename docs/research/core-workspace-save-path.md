@@ -143,3 +143,17 @@ through hard capacity, clean capacity refusals without append, explicit recovery
 publication after prefix compaction without losing the oldest retained undo, bounded files/restart undo, and
 post-rename capacity failure followed by a fresh save. Runtime qualification at the new fix pin remains pending;
 all prior fault, raw/orphan-preservation and exact transaction-outcome controls remain unchanged.
+
+## Abandonment diagnostic: park history publication, not main (2026-12-29)
+
+The P2 tip passed full Rust/real rollback but its exact quick hit the existing two-second wait for the injected
+main writer. F2 history publication and owner dispatch now precede that callback; the failed log did not identify
+which earlier step consumed the budget. The corrected diagnostic injects at history publication instead, using
+a per-store cfg(test) publisher hook over the existing write_workspace_with fault seam. No timeout or diagnostic
+assertion is relaxed, and main replacement remains the sole adoption point. Shipping code has no new hook/API.
+
+A deterministic contract test records the injected publication followed by main: the old helper produces only
+injected-main (expected RED), while the corrected helper produces injected-history then main. The same helper
+is used by the abandonment diagnostic. RED and37 commit controls pass; source/body hashes, actual GREEN
+recompilation and executable mtime prevent yesterday's cross-checkout stale-artifact mistake. All four original
+commits restack unchanged onto064a0a79e; full new-pin qualification and fresh protected review remain pending.
