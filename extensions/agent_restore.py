@@ -3066,19 +3066,25 @@ class Restore:
                 and preview.get('targets') == [rid]
                 and mapping(mapping(preview.get('gates')).get(rid)).get('open') is True)
 
-    def rehold_pane(self, view, rid, marker):
-        """Compensate presentation only; a later resource/owner binding is never retargeted."""
+    def pane_hold_cut(self, view, rid, custody):
+        """The original request, not a refreshed owner cache, owns any recovery."""
         cut = self.elsewhere_snapshot()
         row = mapping(cut['entries'].get('view/' + view))
         value = mapping(row.get('value'))
         saved = mapping(cut['entries'].get(PREFIX + view))
-        record = mapping(saved.get('value'))
         owner = mapping(cut['entries'].get('doc/principals/owner'))
-        if (owner.get('value') != self.ext.owner() or value.get('owner') != 'agents'
-                or value.get('kind') != 'panel' or value.get('resource') != rid or record.get('resource') != rid):
-            raise VqroError('Pane binding or owner changed; paused refresh unconfirmed; inspect, do not replay', 'conflict')
-        if value.get('publication_paused') is True:
-            return {'state': 'paused', 'view': view, 'resource': rid, 'native_dispatch': False, 'gate_changed': False}
+        caller = mapping(self.ext.caller())
+        epoch, principal, version, initiator = custody
+        if (cut['epoch'] != epoch or owner.get('value') != principal or owner.get('version') != version
+                or caller.get('principal') != principal or caller.get('initiator') != initiator or initiator != principal
+                or value.get('owner') != 'agents' or value.get('kind') != 'panel'
+                or value.get('resource') != rid or mapping(saved.get('value')).get('resource') != rid):
+            raise VqroError('Pane binding or original owner changed; paused refresh unconfirmed; inspect, do not replay', 'conflict')
+        return cut, row, value, saved, owner
+
+    def rehold_pane(self, view, rid, marker, custody):
+        """Compensate once and recover the publisher, even if the binding stayed paused."""
+        cut, row, value, saved, owner = self.pane_hold_cut(view, rid, custody)
         if value.get('publication_paused') is not True:
             result = self.ext.invoke('agents.bind', {'view': view, 'resource': None, 'expect': row['version'],
                 'preconditions': [{'key': PREFIX + view, 'expect': saved['version']},
@@ -3086,19 +3092,19 @@ class Restore:
             # UI provenance only. Never re-epoch/reclassify a historical native receipt.
             if self.attempts.refresh(view) == marker:
                 retained = dict(marker, presentation_hold={'binding_version': result.get('version'),
-                    'resource': rid, 'core_epoch': cut['epoch'], 'reason': 'gate changed during pane handback'})
+                    'resource': rid, 'core_epoch': cut['epoch'], 'reason': 'pane handback did not complete'})
                 try:
                     self.attempts.put(view, retained)
                 except VqroError:
                     self.ext.notify('Pane is paused; retained UI-version evidence unconfirmed. Do not replay.', 'warn')
-        self.cards.add(view)
-        self.menu(view, True)
-        self.ext.publish(view, {'kind': 'panel', 'title': value.get('title') or 'Agent',
-            'items': [{'type': 'text', 'text': 'This agent pane is paused.', 'style': 'warn'},
-                      {'type': 'text', 'text': 'Gate closed or became unavailable during pane handback; no gate was opened.'},
-                      *copy.deepcopy(value.get('agent_notice') or []),
+        # A true persisted flag does not mean our relinquished live card survived.
+        _, _, current, _, _ = self.pane_hold_cut(view, rid, custody)
+        self.ext.publish(view, {'kind': 'panel', 'title': current.get('title') or 'Agent',
+            'items': [{'type': 'text', 'text': 'Paused', 'style': 'warn'},
+                      *copy.deepcopy(current.get('agent_notice') or []),
                       {'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}],
-            'data': {'paused': True, 'reason': 'gate changed during pane handback'}})
+            'data': {'paused': True, 'reason': 'pane handback did not complete'}})
+        self.cards.add(view)
         return {'state': 'paused', 'view': view, 'resource': rid, 'native_dispatch': False, 'gate_changed': False}
 
     def release_live_pane_hold(self, view, marker):
@@ -3147,6 +3153,7 @@ class Restore:
                 or native_file != mapping(recorded.get('native')).get('file')
                 or self.ext.epoch != cut['epoch'] or self.attempts.refresh(view) != marker):
             raise VqroError('Current live identity, owner, pane hold or OPEN gate is not proven; nothing released', 'unavailable')
+        custody = (cut['epoch'], caller['principal'], owner['version'], caller['initiator'])
         if view in self.cards:
             self.ext.publish(view, None)  # Relinquish our card before the agent publisher can acquire it.
         release_error = None
@@ -3161,15 +3168,18 @@ class Restore:
             still_open = self.pane_gate_open(rid, cut['epoch'])
         except VqroError:
             still_open = False
-        if not still_open:
+        if not still_open or release_error is not None:
             try:
-                return self.rehold_pane(view, rid, marker)
+                recovered = self.rehold_pane(view, rid, marker, custody)
             except VqroError as error:
                 raise VqroError('Pane release may have applied; paused refresh unconfirmed. Inspect the pane; do not replay.',
                     error.kind, data={'view': view, 'resource': rid, 'pane_release': 'possibly_applied',
                                  'paused_refresh': 'unconfirmed', 'native_dispatch': False, 'gate_changed': False}) from error
-        if release_error is not None:
-            raise release_error  # Never repeat an uncertain binding write.
+            if release_error is not None and still_open:
+                raise release_error  # Preserve a refused handback after recovering its card; never replay release.
+            if release_error is not None:
+                recovered['release_error'] = release_error.kind
+            return recovered
         self.cards.discard(view)
         self.menu(view, False)
         return {'state': 'pane_hold_released', 'view': view, 'resource': rid,

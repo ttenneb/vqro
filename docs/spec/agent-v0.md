@@ -95,8 +95,10 @@ It requires the exact current live resource/native session/file, known account i
 paused binding, fresh authenticated owner and current-epoch OPEN scope; binding, saved record and
 owner versions fence the UI write. Testing notices and historical native epochs/receipts are preserved.
 After releasing it rechecks the gate: closed/unavailable restores the paused presentation through
-same-resource CAS, never overwriting a later resource/owner binding. This is NOT atomic: a concurrent
-pause can momentarily display the live pane. If compensation loses a CAS or authority, it reports
+same-resource CAS, never overwriting a later resource/owner binding. Recovery retains the ORIGINAL
+caller/initiator, Core epoch and owner identity/version; a later owner cache never supplies new authority.
+A failed bind also recovers the relinquished paused live author, even when its persisted flag stayed true.
+This is NOT atomic: a concurrent pause can momentarily display the live pane. If compensation loses a CAS or authority, it reports
 paused refresh unconfirmed, preserves the later writer and never automatically replays. Only UI-version
 provenance is retained after a confirmed compensating hold. A successful handback reports
 `pane_hold_released`, not a native resume. Ordinary confirmed current-pass restart Unpause retains its

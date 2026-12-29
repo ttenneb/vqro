@@ -1,11 +1,14 @@
 """Relay167 UI-only handback; real Restore and Agents.bind, entirely fake Core/native facts."""
 import copy
+import json
+import pathlib
+from types import SimpleNamespace
 import unittest
 
 import test_agent_restore as restore_fixture
 from agent_restore import PREFIX
 from agents import Agents
-from vqro_ext import VqroError
+from vqro_ext import Extension, VqroError
 
 VIEW = 'agents-r2'
 RID = 'r2'
@@ -56,7 +59,7 @@ class StaleLiveHoldTests(unittest.TestCase):
         self.binder.agent = lambda args, inspect=False: copy.deepcopy(self.ext.resources[args['resource']])
         self.binder.publish = lambda view, content: publish('agents', view, content)
         self.binder.publish_panel = lambda resource: publish('agents', VIEW, {'items': [{'text': 'live fixture'}]}) \
-            if self.ext.value(KEY).get('resource') == resource['id'] else None
+            if self.ext.value(KEY).get('resource') == resource['id'] and not self.ext.value(KEY).get('publication_paused') else None
         original_apply = self.ext.apply
         def apply(ops, note, *, preconditions=None):
             if self.before_write:
@@ -170,6 +173,51 @@ class StaleLiveHoldTests(unittest.TestCase):
         self.assertFalse(self.released(), result)
         self.assertTrue(self.ext.value(KEY)['publication_paused'])
         self.no_native_or_gate_effects()
+
+    def test_owner_transfer_after_release_cannot_borrow_the_new_owner_cache(self):
+        original_owner = self.ext.owner()
+        self.ext.owner = lambda: Extension.owner(self.ext)
+        self.ext.caller = lambda: {'principal': original_owner, 'initiator': original_owner}
+        def after(ops):
+            if any(op['key'] == KEY and op.get('value', {}).get('publication_paused') is False for op in ops):
+                self.ext.entries['doc/principals/owner'] = {'version': 2, 'value': 'p:new-owner-fixture'}
+                self.fixture.scope_gates[RID] = {'open': False}
+        self.after_write = after
+        result = self.act()
+        self.assertTrue(self.released(), 'arm: transfer follows the accepted release')
+        self.assertEqual(result.get('state'), 'refused')
+        self.assertIn('unconfirmed', result.get('message', ''))
+        self.assertFalse(any(op['key'] == KEY and op.get('value', {}).get('publication_paused') is True for op in self.ext.writes))
+        self.no_native_or_gate_effects()
+
+    def test_same_owner_return_with_new_version_does_not_renew_original_custody(self):
+        def after(ops):
+            if any(op['key'] == KEY and op.get('value', {}).get('publication_paused') is False for op in ops):
+                self.ext.entries['doc/principals/owner']['version'] += 2
+                self.fixture.scope_gates[RID] = {'open': False}
+        self.after_write = after
+        result = self.act()
+        self.assertTrue(self.released())
+        self.assertEqual(result.get('state'), 'refused')
+        self.assertIn('unconfirmed', result.get('message', ''))
+        self.no_native_or_gate_effects()
+
+    def test_rejected_record_CAS_recovers_actual_paused_publisher_open_and_closed(self):
+        for opened in (False, True):
+            with self.subTest(opened=opened):
+                self.setUp()
+                def before(ops):
+                    if any(op['key'] == KEY and op.get('value', {}).get('publication_paused') is False for op in ops):
+                        self.ext.entries[RECORD]['version'] += 1
+                        self.fixture.scope_gates[RID] = {'open': opened}
+                self.before_write = before
+                self.act()
+                self.assertFalse(self.released())
+                self.assertTrue(self.ext.value(KEY)['publication_paused'])
+                self.assertEqual(self.owners.get(VIEW), 'restore', 'a held flag alone is not a recovered live card')
+                self.assertTrue(any((body or {}).get('data', {}).get('paused') for _, body in self.ext.published))
+                self.assertEqual(self.ext.value(KEY)['agent_notice'], self.warning)
+                self.no_native_or_gate_effects()
 
     def test_compensated_hold_can_be_released_after_a_fresh_owner_reopen(self):
         def after(ops):
@@ -295,6 +343,72 @@ class StaleLiveHoldTests(unittest.TestCase):
         self.assertEqual(len(self.released()), 1)
         self.assertTrue(self.ext.value(KEY)['publication_paused'])
         self.no_native_or_gate_effects()
+
+
+# The seven independent review controls below are preserved verbatim; only their
+# runner globals are made portable for repository and installed-suite discovery.
+SOURCE = pathlib.Path(__file__).resolve().parents[1]
+canonical = SimpleNamespace(StaleLiveHoldTests=StaleLiveHoldTests, VIEW=VIEW, RID=RID, KEY=KEY, RECORD=RECORD)
+
+class ProtectedControls(unittest.TestCase):
+ def fixture(self):
+  f=canonical.StaleLiveHoldTests(methodName='runTest');f.setUp();return f
+ def diagnostic(self,f,result):
+  print('CUT',json.dumps({'source':str(SOURCE),'result':result,'publisher':f.owners.get(canonical.VIEW),'paused':f.ext.value(canonical.KEY).get('publication_paused'),'published':f.ext.published,'native_effects':f.fixture.launches+f.fixture.pauses+f.fixture.resumes+f.ext.effects},default=str),flush=True)
+ def test_saved_record_CAS_failure_with_closed_gate_keeps_actual_paused_card(self):
+  f=self.fixture()
+  def before(ops):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):
+    f.ext.entries[canonical.RECORD]['version']+=1;f.fixture.scope_gates[canonical.RID]={'open':False,'reason':'owner pause'}
+  f.before_write=before;result=f.act();self.diagnostic(f,result)
+  self.assertFalse(f.released());self.assertTrue(f.ext.value(canonical.KEY)['publication_paused']);f.no_native_or_gate_effects()
+  self.assertEqual(f.owners.get(canonical.VIEW),'restore','paused binding alone is not a visible paused card')
+ def test_saved_record_CAS_failure_with_open_gate_keeps_actual_paused_card(self):
+  f=self.fixture()
+  def before(ops):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):f.ext.entries[canonical.RECORD]['version']+=1
+  f.before_write=before;result=f.act();self.diagnostic(f,result)
+  self.assertFalse(f.released());self.assertTrue(f.ext.value(canonical.KEY)['publication_paused']);f.no_native_or_gate_effects()
+  self.assertEqual(f.owners.get(canonical.VIEW),'restore','refused handback must not discard its existing paused presentation')
+ def test_owner_transfer_after_release_does_not_borrow_new_owner_for_compensation(self):
+  f=self.fixture();original_owner=f.ext.owner();f.ext.owner=lambda:Extension.owner(f.ext);f.ext.caller=lambda:{'principal':original_owner,'initiator':original_owner}
+  def after(ops):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):
+    f.ext.entries['doc/principals/owner']={'version':2,'value':'p:new-owner'};f.fixture.scope_gates[canonical.RID]={'open':False,'reason':'new owner pause'}
+  f.after_write=after;result=f.act();self.diagnostic(f,result)
+  self.assertTrue(f.released(),'arm: transfer occurs only after first accepted UI write');f.no_native_or_gate_effects()
+  self.assertEqual(result.get('state'),'refused','former owner must not adopt the fresh owner cut for a second UI write')
+  self.assertIn('unconfirmed',result.get('message',''));self.assertFalse(any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is True for op in f.ext.writes))
+ def test_owner_transfer_at_compensation_commit_is_fenced(self):
+  f=self.fixture();original_owner=f.ext.owner();f.ext.owner=lambda:Extension.owner(f.ext);f.ext.caller=lambda:{'principal':original_owner,'initiator':original_owner}
+  def after(ops):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):f.fixture.scope_gates[canonical.RID]={'open':False}
+  def before(ops):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is True for op in ops):f.ext.entries['doc/principals/owner']={'version':2,'value':'p:new-owner'}
+  f.after_write=after;f.before_write=before;result=f.act();self.diagnostic(f,result)
+  self.assertEqual(result.get('state'),'refused');self.assertIn('unconfirmed',result.get('message',''));self.assertFalse(f.ext.value(canonical.KEY)['publication_paused']);f.no_native_or_gate_effects()
+ def test_positive_compensation_preserves_original_native_provenance(self):
+  f=self.fixture();before=copy.deepcopy(f.original_marker)
+  def after(ops):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):f.fixture.scope_gates[canonical.RID]={'open':False}
+  f.after_write=after;result=f.act();self.diagnostic(f,result)
+  self.assertEqual(result.get('state'),'paused');self.assertEqual(f.owners.get(canonical.VIEW),'restore');self.assertEqual(f.ext.value(canonical.KEY)['agent_notice'],f.warning)
+  marker=copy.deepcopy(f.attempts.get(canonical.VIEW));hold=marker.pop('presentation_hold');self.assertEqual(marker,before);self.assertEqual(hold['resource'],canonical.RID);f.no_native_or_gate_effects()
+ def test_unknown_compensation_reply_is_not_replayed(self):
+  f=self.fixture()
+  def after(ops):
+   for op in ops:
+    if op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False:f.fixture.scope_gates[canonical.RID]={'open':False}
+    elif op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is True:raise VqroError('owned fixture adopted compensation reply lost','durability_unconfirmed')
+  f.after_write=after;result=f.act();self.diagnostic(f,result)
+  self.assertEqual(result.get('state'),'refused');self.assertIn('unconfirmed',result.get('message',''));self.assertEqual(sum(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is True for op in f.ext.writes),1);f.no_native_or_gate_effects()
+ def test_standard_workspace_fences_share_one_binding_transaction(self):
+  f=self.fixture();calls=[];original=f.ext.apply
+  def apply(ops,note,*,preconditions=None):
+   if any(op['key']==canonical.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):calls.append((copy.deepcopy(ops),copy.deepcopy(preconditions)))
+   return original(ops,note,preconditions=preconditions)
+  f.ext.apply=apply;result=f.act();self.assertEqual(result.get('state'),'pane_hold_released');self.assertEqual(len(calls),1);self.assertEqual(calls[0][0][0]['expect'],7)
+  self.assertEqual(calls[0][1],[{'key':canonical.RECORD,'expect':4},{'key':'doc/principals/owner','expect':1}]);f.no_native_or_gate_effects()
 
 
 if __name__ == '__main__':

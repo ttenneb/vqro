@@ -56,7 +56,7 @@ class InstallExtensionTests(unittest.TestCase):
             'tests/test_agent_restore.py', 'tests/test_agent_restore_publication.py',
             'tests/test_agent_restore_regressions.py', 'tests/test_agent_restore_review.py',
             'tests/test_agent_restore_reopen.py',
-            'tests/test_agent_restore_handback.py', 'tests/agent_fixture.py'])
+            'tests/test_agent_restore_handback.py', 'tests/test_restore_stale_live_hold.py', 'tests/agent_fixture.py'])
         with tempfile.TemporaryDirectory(prefix='vqro-agent-restore-unit-') as temporary:
             home = Path(temporary)
             destination = home / 'extensions'
