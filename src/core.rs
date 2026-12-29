@@ -863,7 +863,8 @@ impl Core {
             prepared.push((facts,host,bytes,!unchanged,principal));
         }
         let newly_synced=authoritative&&!self.providers[name].synced;
-        if authoritative{self.providers.get_mut(name).unwrap().synced=true;}
+        // The completed-inventory flag is published only after finish_upsert
+        // adopts this batch; validation before off-lock IO is not visibility.
         // Pending facts reserve capacity throughout the off-lock write, not only after a failure.
         for (facts,_,bytes,changed,_) in &prepared {
             if *changed {
@@ -915,7 +916,10 @@ impl Core {
                 let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),provider_generation,available:true,host,principal,bridge,observation,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
             }
         }
-        if newly_synced{self.provider_event(name);}
+        if newly_synced{
+            self.providers.get_mut(name).unwrap().synced=true;
+            self.provider_event(name);
+        }
         if let Some(mut error)=update.uncertain {
             let data=error.data.as_mut().unwrap();data["backend_outcome"]=json!("observed");data["resource_count"]=json!(update.ids.len());if update.ids.len()==1{data["resource"]=json!(update.ids[0]);data["resource_facts"]=json!(self.resources.get(&update.ids[0]).map(|r|&r.facts));}
             return Err(self.identity_error(name,error));

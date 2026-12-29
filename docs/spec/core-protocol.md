@@ -1033,8 +1033,12 @@ retry or workspace recovery event; a subsequent completed durable write persists
 ## Providers (native and wire)
 
 The registry exports `providers: {name: {name, role, instance, generation, software, capabilities, state,
-connected, synced, since, error, identity_persistence}}`. `state` is `connected` or `disconnected`; `synced` means
-a complete native inventory has arrived. `capabilities` maps names to parameter objects; absent means unsupported,
+connected, synced, since, error, identity_persistence}}`. `state` is `connected` or `disconnected`; `synced` becomes
+true only after every resource in the provider's first complete (final) sync for this registration/generation is
+adopted and visible; it then stays true while later updates apply. Re-registration starts with `synced:false`
+again. This is an initial-inventory visibility marker, not an atomic completeness barrier for later resyncs or
+incremental updates, nor an extra durability promise; identity persistence is reported separately.
+`capabilities` maps names to parameter objects; absent means unsupported,
 unknown names are preserved, and non-object declarations are invalid. Explicit capability parameter `effect:false`
 rejects generic `resource.invoke` before dispatch with `unsupported`/`outcome:rejected`. `terminal.input` also
 supports `stream:false` to reject `stream.input`; missing flags retain legacy handler behaviour. Current native

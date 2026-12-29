@@ -26,8 +26,9 @@ The fixed source keeps one original bridge/native process and sends no input.
 
 ## Eligibility, not elapsed-time proof
 
-`managed_restart_state` is an extension policy over existing public facts, not a
-new core/protocol contract. It uses a fresh snapshot in the selected core epoch:
+`managed_restart_state` is an extension policy over public facts. The initial
+provider-inventory readiness marker is clarified/fixed below; the restore rule
+itself is unchanged. It uses a fresh snapshot in the selected core epoch:
 
 - A fresh live original agent is observed, not a restore permission.
 - An original host that is live, unavailable, stale, from a different provider
@@ -67,6 +68,12 @@ epoch, a live source fails `restart_candidate`, the persisted plan stays in that
 epoch, and there are zero pending deferred views. Restarting the policy extension
 is not a new core epoch or permission to repeat native work.
 
+The first fresh `observed` or `ended` result also settles a neutral marker when no
+prior deferred row exists. Fresh protected claim, epoch, record/source/version and
+binding cuts prevent replacing an intervening UNKNOWN or a human retarget. This
+stops a missing-row plan entry from remaining pending and re-snapshotting forever;
+it creates no card, rebind, native submission or input.
+
 The opt-in harness's `--restart-extension` control adds a second distinct live
 synthetic agent after reconnect recovery. In a separate no-core-restart phase it
 replaces the enabled Python launcher/presenter/restore extension generations
@@ -75,6 +82,29 @@ core/plan epoch, zero pending views and restart candidates, no confirmed native
 restore, unchanged two-spawn count, original bridge PID/birth pairs alive, and no
 spurious publication pause. Other affected but disabled extensions are not enabled
 by the real extension-only installer; declarations preserve their existing state.
+
+## Initial inventory adoption and upgrade evidence
+
+For a new provider registration/generation, core now sets `synced:true` only after
+its first complete inventory has been adopted and all reported resources are
+visible. The previous prepare-time flag could escape during off-lock identity IO.
+The held-writer conformance tests cover both first registration and a replacement
+generation. Existing per-reference readiness checks remain useful fixture checks;
+the old assertion that the public flag intentionally preceded adoption is inverted.
+
+The flag stays true during later updates/resyncs: it is not a new continuous or
+atomic inventory barrier. This explicit sticky-resync limit remains a residual;
+restore's current host-generation/staleness and identity checks are not weakened.
+This core change requires a full install; bridge error/lifetime policy is unchanged.
+
+Upgrade health failure evidence now retains bounded scalar provider sync/identity,
+original source and host state/exit/generation, protected pass/attempt rows, and a
+clearly labelled candidate-snapshot classification. The snapshot and protected reads
+are not one atomic observation. Successful and failed health phases record observed
+backend-sync, original-availability and composer timing in the receipt. Native
+payloads/argv are excluded; existing byte/time caps remain. These observations can
+distinguish a genuinely withheld/ended source from a slow publication, rather than
+inferring inventory deferral from a missing composer or a separate fresh-root pass.
 
 ## Bridge behavior and limits of the incident evidence
 

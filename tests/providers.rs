@@ -41,7 +41,7 @@ fn registration_ready(core: &Shared, name: &str, references: &[String]) -> bool 
 async fn register(core: &Shared, name: &str, instance: &str, resources: Vec<ResourceFacts>) -> (mpsc::UnboundedSender<(String, AdapterEvent)>, mpsc::UnboundedReceiver<AdapterCmd>) {
     let references = resources.iter().map(|facts| facts.backend_ref.clone()).collect::<Vec<_>>();
     let result = begin_registration(core, name, instance, resources);
-    // Snapshot validation marks synced before off-lock identity persistence/adoption.
+    // Keep the per-reference invariant as well as the public completed-sync flag.
     until(|| registration_ready(core, name, &references)).await;
     result
 }
@@ -78,9 +78,10 @@ async fn registration_waits_for_snapshot_resources_while_identity_writer_is_held
     let (events, _commands) = begin_registration(&state, "fixture", "A",
         vec![facts(&references[0], "birth1"), facts(&references[1], "birth2")]);
     tokio::time::timeout(Duration::from_secs(2), waiting).await.unwrap().unwrap();
-    let synced_without_resources = {
+    let (synced_before_adoption, public_synced_before_adoption, resources_empty_before_adoption) = {
         let core = state.lock().unwrap();
-        core.providers["fixture"].synced && core.resources.is_empty()
+        (core.providers["fixture"].synced, core.snapshot()["providers"]["fixture"]["synced"] == true,
+         core.resources.is_empty())
     };
     let prematurely_ready = registration_ready(&state, "fixture", &references);
     drop(release);
@@ -95,9 +96,59 @@ async fn registration_waits_for_snapshot_resources_while_identity_writer_is_held
     until(|| state.lock().unwrap().identity_pending_commits() == 0).await;
     drop(events);
     drop(state);
-    assert!(synced_without_resources, "fixture must expose the pre-adoption synced interval");
+    assert!(resources_empty_before_adoption, "fixture did not hold the reported resource batch");
+    assert!(!synced_before_adoption, "synced escaped before reported resources were adopted");
+    assert!(!public_synced_before_adoption, "public snapshot exposed premature completed inventory");
     assert!(ready_after_adoption);
     assert!(!prematurely_ready, "registration readiness escaped before snapshot resource adoption");
+}
+
+#[tokio::test]
+async fn reregistered_generation_waits_for_its_own_adopted_first_inventory() {
+    struct Release(std::sync::mpsc::Sender<()>);
+    impl Drop for Release { fn drop(&mut self) { let _ = self.0.send(()); } }
+    let dir = tempfile::tempdir().unwrap();
+    let state = core(dir.path());
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let entered = Mutex::new(Some(entered));
+    let (release, held) = std::sync::mpsc::channel();
+    let held = Mutex::new(held);
+    let release = Release(release);
+    let marker = b"held-new-generation";
+    state.lock().unwrap().configure_identity_writer(Arc::new(move |path, bytes| {
+        if bytes.windows(marker.len()).any(|window| window == marker) {
+            if let Some(entered) = entered.lock().unwrap().take() {
+                let _ = entered.send(());
+                held.lock().unwrap().recv().unwrap();
+            }
+        }
+        vqro::store::write_atomic(path, bytes)
+    })).unwrap();
+    let (old_events, _old_commands) = register(&state, "fixture", "A", vec![facts("old", "birth-old")]).await;
+    let old_generation = state.lock().unwrap().providers["fixture"].generation;
+    let references = vec!["held-new-generation".to_string(), "new-second".to_string()];
+    let (events, _commands) = begin_registration(&state, "fixture", "B",
+        vec![facts(&references[0], "birth-new1"), facts(&references[1], "birth-new2")]);
+    tokio::time::timeout(Duration::from_secs(2), waiting).await.unwrap().unwrap();
+    let (generation_changed, premature_sync, current_resources_absent) = {
+        let core = state.lock().unwrap();
+        let provider = &core.providers["fixture"];
+        (provider.generation > old_generation,
+         core.snapshot()["providers"]["fixture"]["synced"] == true,
+         !core.resources.values().any(|resource| resource.adapter == "fixture" && resource.available &&
+             resource.provider_generation == provider.generation))
+    };
+    drop(release);
+    until(|| registration_ready(&state, "fixture", &references)).await;
+    let ready_after_adoption = registration_ready(&state, "fixture", &references);
+    until(|| state.lock().unwrap().identity_pending_commits() == 0).await;
+    drop(old_events);
+    drop(events);
+    drop(state);
+    assert!(generation_changed);
+    assert!(current_resources_absent, "fixture did not hold the new generation's inventory");
+    assert!(!premature_sync, "a replacement inherited readiness before its own inventory adoption");
+    assert!(ready_after_adoption);
 }
 
 #[tokio::test]
