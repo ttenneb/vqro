@@ -44,6 +44,8 @@ pub struct Provider {
     pub since: u64,
     pub error: Option<String>,
     pub synced: bool,
+    /// Validated first-final inventory, not adopted readiness. Never crosses a registration/source.
+    pub(crate) initial_inventory: Option<(u64,u64)>,
     /// Additional validated wire registration metadata (version, effective limits, runtime host).
     pub metadata: Value,
     pub owner: Option<crate::ext::Owner>,
@@ -60,7 +62,7 @@ pub struct Provider {
 impl Provider {
     pub fn new(handle: AdapterHandle, source: u64, generation: u64) -> Self {
         let (health, _) = watch::channel(Health { connected: false, generation, instance: String::new() });
-        Self { registration_bytes:0,handle, info: None, source, generation, since: crate::store::now_ms(), error: None, synced: false, metadata: json!({}), owner:None, host_context_token:None, health, registration_pending:false, registration_progress:watch::channel(()).0, native_observations:None }
+        Self { registration_bytes:0,handle, info: None, source, generation, since: crate::store::now_ms(), error: None, synced: false, initial_inventory: None, metadata: json!({}), owner:None, host_context_token:None, health, registration_pending:false, registration_progress:watch::channel(()).0, native_observations:None }
     }
 
     pub fn register(&mut self, info: ProviderInfo) {
@@ -78,6 +80,7 @@ impl Provider {
         self.since = crate::store::now_ms();
         self.error = None;
         self.synced = false;
+        self.initial_inventory = None;
         self.set_registration_pending(true);
         self.health.send_replace(Health { connected: false, generation: self.generation, instance: info.instance.clone() });
         self.handle.session = Some(info.connection);
@@ -108,6 +111,7 @@ impl Provider {
         self.health.send_replace(health);
         self.error = error;
         self.synced = false;
+        self.initial_inventory = None;
         self.since = crate::store::now_ms();
     }
 

@@ -224,12 +224,21 @@ async fn run()->Result<std::process::ExitCode> {
     if std::env::var("VQRO_EXTENSION_LIFETIME").as_deref()==Ok("stdin") {
         let notify=life.clone();std::thread::spawn(move||{use std::io::Read;let mut buf=[0;4096];while matches!(std::io::stdin().read(&mut buf),Ok(n) if n>0){} notify.notify_one();});
     }
-    let mut credential=token;let mut failures=0u32;let mut registrations=0u64;
+    let mut credential=token;let mut failures=0u32;let mut registrations=0u64;let mut reconnect=ReconnectNotice::default();
     while native.alive() {
-        let mut config=Config::new(&name,&instance,shared.agent.lock().unwrap().provider_capabilities());
-        config.role="runtime".into();config.token=Some(credential.clone());config.max_effect_ids=2048;config.max_item_streams=4;config.max_streams=1;config.call_timeout=Duration::from_secs(5);
-        config.software=json!({"name":"vqro-bridge-pi","version":env!("CARGO_PKG_VERSION")});
-        let connected=async {let socket=vqro::transport::connect(&endpoint).await.map_err(|e|ProviderError::new("unavailable",format!("core transport: {e}")))?;Provider::connect(socket,config).await};
+        let connected=async {
+            let proof=if registrations>0 || failures>0 {
+                Some(reprove_native_identity(&shared,&native).await.ok_or_else(||ProviderError::new("unavailable","native identity checking; Core registration deferred"))?)
+            }else{None};
+            let socket=vqro::transport::connect(&endpoint).await.map_err(|e|ProviderError::new("unavailable",format!("core transport: {e}")))?;
+            if proof.is_some_and(|proof|native_identity(&shared.agent.lock().unwrap()).as_ref()!=Some(&proof)) {
+                return Err(ProviderError::new("unavailable","native identity changed before Core registration; checking again"));
+            }
+            let mut config=Config::new(&name,&instance,shared.agent.lock().unwrap().provider_capabilities());
+            config.role="runtime".into();config.token=Some(credential.clone());config.max_effect_ids=2048;config.max_item_streams=4;config.max_streams=1;config.call_timeout=Duration::from_secs(5);
+            config.software=json!({"name":"vqro-bridge-pi","version":env!("CARGO_PKG_VERSION")});
+            Provider::connect(socket,config).await
+        };
         let result=tokio::select! {result=connected=>result,_=life.notified()=>{native.stop();break;},_=native.exited()=>break};
         let mut healthy=None;
         match result {
@@ -253,6 +262,7 @@ async fn run()->Result<std::process::ExitCode> {
                 }.await;
                 match setup {
                     Ok(())=>{
+                        if reconnect.restored(){eprintln!("Core connection restored; same Pi identity observed; no input replayed");}
                         healthy=Some(Instant::now());shared.connected.store(true,std::sync::atomic::Ordering::Relaxed);shared.wake();
                         let publish=tokio::spawn(publish(shared.clone(),provider.clone(),name.clone()));
                         loop {
@@ -281,10 +291,16 @@ async fn run()->Result<std::process::ExitCode> {
                 shared.connected.store(false,std::sync::atomic::Ordering::Relaxed);shared.wake();provider.close();
             }
             Err(error)=>{
+                // An adopted registration can return its rotated credential with an
+                // uncertain-durability receipt. Retain it exactly as the SDK reports; never log it.
+                if error.remote && error.kind=="durability_unconfirmed" {
+                    if let Some(token)=error.data["resume_token"].as_str().filter(|token|!token.is_empty()){credential=token.into();}
+                }
                 if definitive(&error){return Ok(termination::refused(&native,"runtime_registration").await);}
                 eprintln!("Pi bridge core unavailable; no input is replayed ({})",error.kind);
             }
         }
+        if native.alive() && reconnect.failed(){eprintln!("Core not reachable for registration after 3 attempts; Pi is still running; reconnecting with backoff; no input is replayed");}
         if healthy.is_some_and(|start:Instant|start.elapsed()>=Duration::from_secs(30)){failures=0;}
         failures=failures.saturating_add(1);
         let ceiling=(0.25*2f64.powi(failures.saturating_sub(1).min(7) as i32)).min(30.0);
@@ -317,9 +333,37 @@ async fn announce_end(shared:&Shared,provider:&Provider,name:&str) {
         Err(_)=>eprintln!("Pi ended; end evidence not confirmed before core deadline"),
     }
 }
+#[derive(Default)]
+struct ReconnectNotice { attempts:u32 }
+impl ReconnectNotice {
+    fn failed(&mut self)->bool {self.attempts=self.attempts.saturating_add(1);self.attempts==3}
+    fn restored(&mut self)->bool {let visible=self.attempts>=3;self.attempts=0;visible}
+}
+#[derive(Clone,PartialEq,Eq,Debug)]
+struct NativeIdentity { boot:String,epoch:String,session:String,file:Option<String> }
+fn native_identity(agent:&Agent)->Option<NativeIdentity> {
+    if agent.session_pending{return None;}
+    let session=agent.session.as_ref()?;
+    Some(NativeIdentity {boot:agent.incarnation().into(),epoch:agent.epoch().into(),
+        session:session["id"].as_str().filter(|id|!id.is_empty())?.into(),
+        file:session["native"]["file"].as_str().map(String::from)})
+}
+async fn reprove_native_identity(shared:&Shared,native:&Native)->Option<NativeIdentity> {
+    let before=native_identity(&shared.agent.lock().unwrap());
+    // Observation only. The native reader normalizes the result BEFORE waking this
+    // caller; never rebuild a session, clear a guard or replay a mutation to prove it.
+    let reply=native.call("get_state",json!({}),Duration::from_secs(3)).await.ok()?;
+    let before=before?;
+    if !reply.success || !native.alive() || reply.data["sessionId"].as_str()!=Some(before.session.as_str()) ||
+        reply.data["sessionFile"].as_str()!=before.file.as_deref() {return None;}
+    (native_identity(&shared.agent.lock().unwrap()).as_ref()==Some(&before)).then_some(before)
+}
 fn definitive(error:&ProviderError)->bool {
-    if error.remote && ((error.kind=="forbidden" && error.data["reason"]=="safe_mode") || error.kind=="durability_unconfirmed"){return false;}
-    error.remote || !matches!(error.kind.as_str(),"unavailable"|"timeout")
+    // A stopping/unreachable Core or failed identity write says nothing about Pi's
+    // lifetime. Keep the native process and reconnect; never replay its input.
+    if matches!(error.kind.as_str(),"unavailable"|"timeout"){return false;}
+    if error.remote && (matches!(error.kind.as_str(),"io"|"durability_unconfirmed") || (error.kind=="forbidden" && error.data["reason"]=="safe_mode")){return false;}
+    true
 }
 async fn monitor(shared:Arc<Shared>){
     let mut signals=shared.agent.lock().unwrap().signals.changes();

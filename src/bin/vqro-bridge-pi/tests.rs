@@ -3,6 +3,56 @@ use super::*;
 #[path="../../../tests/support/frame_metadata.rs"] mod frame_metadata;
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,WriteHalf};
 #[test]
+fn relay170_core_liveness_failures_never_authorize_native_termination(){
+    for remote in [false,true] {
+        for kind in ["unavailable","timeout"] {
+            let mut error=ProviderError::new(kind,"Core cannot currently serve registration");error.remote=remote;
+            assert!(!definitive(&error),"{kind}, remote={remote}: availability is not a native end/refusal");
+        }
+    }
+}
+#[test]
+fn relay170_remote_identity_io_is_not_a_native_refusal(){
+    let mut error=ProviderError::new("io","identity persistence failed");error.remote=true;
+    assert!(!definitive(&error),"hard remote io must reconnect without replacing Pi");
+}
+#[test]
+fn relay170_existing_safe_mode_and_uncertain_durability_exceptions_remain(){
+    let mut uncertain=ProviderError::new("durability_unconfirmed","adopted; durability unknown");uncertain.remote=true;
+    assert!(!definitive(&uncertain));
+    let mut safe=ProviderError::new("forbidden","safe mode").with_data(json!({"reason":"safe_mode"}));safe.remote=true;
+    assert!(!definitive(&safe));
+}
+#[test]
+fn relay170_genuine_refusals_and_local_protocol_failures_still_end_cleanly(){
+    for kind in ["forbidden","invalid","unsupported","conflict","not_found"] {
+        let mut error=ProviderError::new(kind,"definitive refusal");error.remote=true;
+        assert!(definitive(&error),"remote {kind} remains definitive");
+    }
+    let mut revoked=ProviderError::new("forbidden","revoked").with_data(json!({"reason":"revoked"}));revoked.remote=true;
+    assert!(definitive(&revoked));
+    for kind in ["io","invalid","protocol"] {assert!(definitive(&ProviderError::new(kind,"local failure")));}
+}
+#[test]
+fn relay170_reconnect_notice_is_bounded_visible_and_resets_on_recovery(){
+    let mut notice=ReconnectNotice::default();
+    assert!(!notice.failed());assert!(!notice.failed());assert!(notice.failed());
+    for _ in 0..128 {assert!(!notice.failed(),"one plain warning per outage, not a hot log loop");}
+    assert!(notice.restored());assert!(!notice.restored());
+    assert!(!notice.failed());assert!(!notice.failed());assert!(notice.failed());
+}
+#[test]
+fn relay170_native_identity_never_uses_an_unknown_or_pending_session(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    assert!(native_identity(&agent).is_none());
+    agent.session=Some(json!({"id":"private-session","native":{"file":"/private/file"}}));
+    let pin=native_identity(&agent).unwrap();
+    assert_eq!(pin.session,"private-session");assert_eq!(pin.file.as_deref(),Some("/private/file"));
+    agent.session_pending=true;assert!(native_identity(&agent).is_none());
+    agent.session_pending=false;agent.session.as_mut().unwrap()["id"]=json!("changed");
+    assert_ne!(native_identity(&agent).as_ref(),Some(&pin));
+}
+#[test]
 fn startup_prewrite_reason_survives_the_async_receipt_without_relabelling_unknown(){
     let message="Not sent: Pi was still starting. Send again.";
     let result=Err(native::Error{kind:"starting",message:message.into(),may_have_acted:false});

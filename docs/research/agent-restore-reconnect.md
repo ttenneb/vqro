@@ -113,7 +113,7 @@ unavailable/timeout: jitter starts at 125–250 ms and caps at 15–30 seconds; 
 30-second connection resets the failure counter. Idle and a core epoch change are
 not exit conditions. Native exit, explicit configured stdin lifetime end, and a
 definitive registration/setup refusal can end it. Remote unavailable/timeout are
-currently definitive (apart from the existing safe-mode/durability exceptions).
+definitive at the relay-169 base (apart from its safe-mode/durability exceptions).
 An installed-bridge/private-wire/synthetic-native probe confirmed this separate
 exit condition; the core can return remote unavailable while shutting down.
 
@@ -136,3 +136,41 @@ hosts, delayed original return, later positive end, no replay, both submission
 cuts, UNKNOWN/epoch races, and handback clear ACKs. Existing positive restore
 fixtures now explicitly model both old source and host ending in authoritative
 backend inventory; a missing agent alone is no longer used as reboot proof.
+
+## Relay-170: native continuity and first-inventory recovery
+
+The Pi bridge now retries remote unavailable/timeout and hard identity `io` without
+ending its native process. Genuine authorization/protocol refusals remain fatal.
+It retains a rotated credential from an adopted `durability_unconfirmed` registration
+receipt without logging it. Reconnect observes `get_state` with a three-second budget
+and compares native boot/session/epoch/file identity before registering current facts;
+unknown/pending/changing identity defers rather than publishing an old pin. This is
+read-only observation, never native session recreation or input replay. Existing guard
+latches and Pi-owned queues are not cleared. One plain warning after three unsuccessful
+connection attempts keeps the outage visible; backoff remains capped, and recovery is
+reported. There is no retry-count native kill or invented backend lifetime guarantee.
+
+Core keeps only a private `(source, generation)` first-final intent. After validation
+and admission it can reconstruct complete initial retry material from retained pending
+facts plus the already-adopted current-generation prefix. It does not retain/replay a
+second stale snapshot body: later positive replacements/removals remain effective.
+An empty first-final retries its authoritative identity tombstones even with no pending
+rows. Both ordered and synchronous recovery use this mechanism; reservations remain
+charged until adoption. Non-final-only material and prior registrations cannot mark
+ready. The public flag still stays true during later updates/resyncs, and adopted
+uncertain durability is still reported separately. Concurrent prepared finals evaluate
+the readiness transition at adoption rather than each emitting a duplicate transition.
+
+RED-first coverage lives in `core_initial_sync_tests.rs`, `identity_commit_tests.rs`,
+and `tests/pi_core_reconnect.rs`. The latter uses production bridge images with a
+synthetic native: deterministic wire unavailability/timeout/io/credential-rotation and
+genuine-refusal controls, plus actual private Core first-sync IO and Core stop/start.
+It checks a single native spawn/PID/birth and stable native session/epoch, a different
+Core epoch, current facts and zero native input/mutation replay. These are not real-Pi
+or live-install claims; real-runtime admission and coordinator release gates remain
+separate. Original incident causation above remains unproven.
+
+This is a **full install**, effective only for subsequently started bridges. Old bridges
+still run old fatal-error policy during that first cutover. The coordinator owns idle
+checks, stopped-agent and duplicate checks, and the human-approved guarded restart round;
+nothing automatically resumes an unknown or still-live original.

@@ -65,6 +65,12 @@ offers **Restart safely**, which keeps the conversation; it never identifies a w
 are transient checking, not a permanent change fence. **Reload saved history** changes only the view, not Pi's active context or the fence;
 quit other copies before guarded Restart. Pi still owns already-admitted work; nothing clears or replays it
 ([saved-session change guide](docs/recipes/pi-saved-session-change.md)).
+New Pi bridges keep the same native process through Core stop/restart, registration unavailability/timeouts,
+and hard remote identity-IO errors. Reconnect rechecks the current native session/identity, republishes facts,
+and never replays input or clears Pi's own queue or saved-session fences. After three unsuccessful connection
+attempts a plain warning says Pi is still running; retries have bounded backoff. Genuine authorization/protocol
+refusals still end cleanly. **Existing bridges keep their old code:** the first full install needs the normal
+idle/cutover checks and a human-approved guarded restart round afterward.
 Protected launch-notice links follow an attested same-session successor without rewriting original receipts.
 Both legacy routes use the same protected boundaries without upgrading their weaker idle evidence; a disarmed or
 aborted restart carries nothing. Off and pause still win; later ordinary inbox moves need an explicit owner action.

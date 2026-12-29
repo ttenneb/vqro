@@ -628,25 +628,38 @@ impl Core {
         }
     }
 
+    /// Reuse accepted facts, not a stale snapshot body. A first-final intent proves
+    /// coverage; current prefix rows plus pending rows retain later replacements/removals.
+    fn pending_identity_batches(&self)->Vec<(String,Vec<ResourceFacts>,bool)> {
+        self.providers.iter().filter_map(|(name,p)| {
+            let health=p.health.borrow();
+            if !health.connected {return None;}
+            let instance=&p.info.as_ref()?.instance;
+            let initial=!p.synced && p.initial_inventory==Some((p.source,p.generation));
+            if !p.synced && !initial {return None;}
+            let mut facts=BTreeMap::new();
+            if initial {
+                for resource in self.resources.values().filter(|r|r.adapter==*name && r.instance==*instance && r.available && r.provider_generation==p.generation) {
+                    facts.insert(resource.facts.backend_ref.clone(),resource.facts.as_ref().clone());
+                }
+            }
+            if let Some(pending)=self.pending_facts.get(name) {
+                for (reference,(_,fact)) in pending.iter().filter(|(_, (source,_))|source==instance) {
+                    facts.insert(reference.clone(),fact.clone());
+                }
+            }
+            // Empty first-final work must still retry its authoritative tombstones.
+            (initial || !facts.is_empty()).then(||(name.clone(),facts.into_values().collect(),initial))
+        }).collect()
+    }
+
     fn recover_pending_identities(&mut self) {
         if self.recovering_identities { return; }
         self.recovering_identities = true;
-        let pending = std::mem::take(&mut self.pending_facts);
-        self.admission.clear_pending();
-        for (name, records) in pending {
-            let mut ready_facts=Vec::new();
-            for (reference, (instance, facts)) in records {
-                let current = self.providers.get(&name).is_some_and(|p| p.info.as_ref().is_some_and(|i| i.instance == instance));
-                if !current { continue; }
-                let ready = self.providers[&name].synced && self.providers[&name].health.borrow().connected;
-                if ready { ready_facts.push(facts); }
-                else {
-                    let host = self.providers[&name].metadata["host"].as_str();
-                    self.admission.pending(&name, &reference, crate::resource_admission::charge(&name, &instance, host, &facts));
-                    self.pending_facts.entry(name.clone()).or_default().insert(reference, (instance, facts));
-                }
-            }
-            if !ready_facts.is_empty(){let _=self.upsert_resources(&name,ready_facts,false);}
+        // Reservations remain charged until matching facts really adopt; a failed
+        // preparation/write must not lose their retry material or capacity custody.
+        for (name,facts,authoritative) in self.pending_identity_batches() {
+            let _=self.upsert_resources(&name,facts,authoritative);
         }
         self.recovering_identities = false;
     }
@@ -863,6 +876,10 @@ impl Core {
             prepared.push((facts,host,bytes,!unchanged,principal));
         }
         let newly_synced=authoritative&&!self.providers[name].synced;
+        if newly_synced {
+            let p=self.providers.get_mut(name).unwrap();
+            p.initial_inventory=Some((p.source,p.generation));
+        }
         // The completed-inventory flag is published only after finish_upsert
         // adopts this batch; validation before off-lock IO is not visibility.
         // Pending facts reserve capacity throughout the off-lock write, not only after a failure.
@@ -916,8 +933,12 @@ impl Core {
                 let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),provider_generation,available:true,host,principal,bridge,observation,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
             }
         }
-        if newly_synced{
-            self.providers.get_mut(name).unwrap().synced=true;
+        let initial_complete=newly_synced && !self.providers[name].synced &&
+            self.providers[name].initial_inventory==Some((source,provider_generation)) &&
+            self.pending_facts.get(name).is_none_or(|rows|rows.values().all(|(i,_)|i!=&instance));
+        if initial_complete {
+            let p=self.providers.get_mut(name).unwrap();
+            p.synced=true;p.initial_inventory=None;
             self.provider_event(name);
         }
         if let Some(mut error)=update.uncertain {
@@ -1048,6 +1069,10 @@ pub fn add_adapter(core: &Shared, handle: AdapterHandle, events: mpsc::Unbounded
         if c.providers.get(&name).is_some_and(|p|p.source==source){c.on_adapter_event(&name,AdapterEvent::Connected(false,Some("provider event connection closed".into())));}
     });
 }
+
+#[cfg(test)]
+#[path="core_initial_sync_tests.rs"]
+mod initial_sync_tests;
 
 #[cfg(test)] mod hygiene_tests {
     use super::*;

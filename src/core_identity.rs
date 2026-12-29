@@ -21,28 +21,9 @@ impl Core {
         map: &mut IdentityMap,
         tokens: &mut Tokens,
     ) -> Vec<Finish> {
-        let pending = self
-            .pending_facts
-            .iter()
-            .filter_map(|(name, rows)| {
-                let p = self.providers.get(name)?;
-                if !p.synced || !p.health.borrow().connected {
-                    return None;
-                }
-                let instance = &p.info.as_ref()?.instance;
-                Some((
-                    name.clone(),
-                    rows.values()
-                        .filter(|(i, _)| i == instance)
-                        .map(|(_, facts)| facts.clone())
-                        .collect::<Vec<_>>(),
-                ))
-            })
-            .filter(|(_, facts)| !facts.is_empty())
-            .collect::<Vec<_>>();
-        pending
+        self.pending_identity_batches()
             .into_iter()
-            .filter_map(|(name, facts)| self.stage_upsert(map, tokens, name, facts, false).ok())
+            .filter_map(|(name, facts, authoritative)| self.stage_upsert(map, tokens, name, facts, authoritative).ok())
             .collect()
     }
     pub(crate) fn stage_upsert(

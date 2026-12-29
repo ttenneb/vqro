@@ -72,6 +72,135 @@ fn identity(reference: &str) -> Identity {
     }
 }
 
+fn first_write_fails(core: &Shared) {
+    let writes = Arc::new(AtomicUsize::new(0));
+    core.lock().unwrap().configure_identity_writer(Arc::new(move |path, bytes| {
+        if writes.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(std::io::Error::other("injected first inventory identity failure").into());
+        }
+        crate::store::write_atomic(path, bytes)
+    })).unwrap();
+}
+fn final_inventory(core: &Shared, rows: Vec<ResourceFacts>) -> Receipt {
+    enqueue(core, 1024, move |c, map, tokens| {
+        c.stage_upsert(map, tokens, "fixture".into(), rows, true)
+    }).unwrap()
+}
+
+#[tokio::test]
+async fn relay170_first_final_failure_recovers_all_rows_without_a_second_final() {
+    for prefix in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let core = core(root.path());
+        let mut initial = vec![facts("initial-a"), facts("initial-b")];
+        if prefix {
+            let mut c = core.lock().unwrap();
+            c.upsert_resources("fixture", vec![facts("prefix")], false).unwrap();
+            assert!(!c.providers["fixture"].synced);
+            initial.push(facts("prefix"));
+        }
+        first_write_fails(&core);
+        assert_eq!(wait(final_inventory(&core, initial)).await.unwrap_err().kind(), "io");
+        assert!(!core.lock().unwrap().providers["fixture"].synced);
+        // Only an ordinary incremental update: never another final inventory.
+        wait(upsert(&core, "retry-trigger")).await.unwrap();
+        let snapshot = core.lock().unwrap().snapshot();
+        shutdown(&core, Duration::from_secs(1)).await;
+        assert_eq!(snapshot["providers"]["fixture"]["synced"], true, "prefix={prefix}: first-final intent must survive failed adoption");
+        assert_eq!(snapshot["providers"]["fixture"]["identity_persistence"]["state"], "ok");
+        for reference in ["initial-a", "initial-b", "retry-trigger"].into_iter().chain(prefix.then_some("prefix")) {
+            assert!(snapshot["resources"].as_array().unwrap().iter().any(|row|
+                row["backend_ref"] == reference && row["available"] == true &&
+                row["provider_generation"] == snapshot["providers"]["fixture"]["generation"]), "missing {reference}: {snapshot}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn relay170_nonfinal_failure_never_confers_initial_completeness() {
+    let root = tempfile::tempdir().unwrap();
+    let core = core(root.path());
+    first_write_fails(&core);
+    assert_eq!(wait(upsert(&core, "partial-only")).await.unwrap_err().kind(), "io");
+    wait(upsert(&core, "retry-trigger")).await.unwrap();
+    let snapshot = core.lock().unwrap().snapshot();
+    shutdown(&core, Duration::from_secs(1)).await;
+    assert_eq!(snapshot["providers"]["fixture"]["synced"], false);
+}
+
+#[tokio::test]
+async fn relay170_failed_empty_final_retries_its_authoritative_removals() {
+    let root = tempfile::tempdir().unwrap();
+    let core = core(root.path());
+    let old = {
+        let mut c = core.lock().unwrap();
+        let id = c.upsert_resources("fixture", vec![facts("old")], true).unwrap()[0].clone();
+        c.on_adapter_event("fixture", AdapterEvent::Registered(ProviderInfo {
+            connection: 2, instance: "instance".into(), role: "backend".into(),
+            software: json!({"name":"fixture","version":"1"}),
+        }));
+        id
+    };
+    first_write_fails(&core);
+    assert_eq!(wait(final_inventory(&core, vec![])).await.unwrap_err().kind(), "io");
+    assert!(!core.lock().unwrap().providers["fixture"].synced);
+    // Unrelated metadata admission triggers existing pending recovery, not a second snapshot.
+    submit(&core, 256, |_, _, _| Ok(Box::new(|_, _| Ok(json!({}))))).await.unwrap();
+    let (snapshot, old_identity_active) = {
+        let c = core.lock().unwrap();
+        (c.snapshot(), c.has_resource_identity(&old))
+    };
+    shutdown(&core, Duration::from_secs(1)).await;
+    assert_eq!(snapshot["providers"]["fixture"]["synced"], true, "empty pending rows alone cannot erase failed authoritative completion");
+    assert!(!old_identity_active, "readiness must not bypass the failed tombstone write");
+    assert!(snapshot["resources"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn relay170_same_instance_reregistration_cannot_inherit_first_final_intent() {
+    let root = tempfile::tempdir().unwrap();
+    let core = core(root.path());
+    first_write_fails(&core);
+    assert_eq!(wait(final_inventory(&core, vec![facts("old-pending")])).await.unwrap_err().kind(), "io");
+    let generation = core.lock().unwrap().providers["fixture"].generation;
+    submit(&core, 256, |c, map, tokens| c.stage_adapter_event(map, tokens, "fixture".into(),
+        AdapterEvent::Registered(ProviderInfo { connection: 2, instance: "instance".into(), role: "backend".into(),
+            software: json!({"name":"fixture","version":"1"}) }))).await.unwrap();
+    wait(upsert(&core, "new-partial")).await.unwrap();
+    let snapshot = core.lock().unwrap().snapshot();
+    shutdown(&core, Duration::from_secs(1)).await;
+    assert!(snapshot["providers"]["fixture"]["generation"].as_u64().unwrap() > generation);
+    assert_eq!(snapshot["providers"]["fixture"]["synced"], false);
+}
+
+#[tokio::test]
+async fn relay170_two_first_finals_in_one_batch_emit_one_ready_transition() {
+    let root = tempfile::tempdir().unwrap();
+    let core = core(root.path());
+    let gate = Gate::new();
+    core.lock().unwrap().configure_identity_writer(gate.writer()).unwrap();
+    let active = upsert(&core, "active");
+    tokio::time::timeout(Duration::from_secs(2), gate.entered.notified()).await.unwrap();
+    let from = core.lock().unwrap().seq;
+    let first = final_inventory(&core, vec![facts("active"), facts("first")]);
+    let second = final_inventory(&core, vec![facts("active"), facts("first"), facts("second")]);
+    // Both finals are queued behind the held writer, hence prepared together in the next batch.
+    gate.release();
+    wait(active).await.unwrap();
+    wait(first).await.unwrap();
+    wait(second).await.unwrap();
+    let (snapshot, ready_events) = {
+        let c = core.lock().unwrap();
+        (c.snapshot(), c.events_since(from).unwrap().iter().filter(|event|
+            event["type"] == "provider" && event["data"]["name"] == "fixture" &&
+            event["data"]["state"]["synced"] == true).count())
+    };
+    shutdown(&core, Duration::from_secs(1)).await;
+    assert_eq!(snapshot["providers"]["fixture"]["synced"], true);
+    assert_eq!(snapshot["resources"].as_array().unwrap().len(), 3);
+    assert_eq!(ready_events, 1, "false→true is evaluated at adoption, not once per prepared final");
+}
+
 #[tokio::test]
 async fn blocked_writer_burst_keeps_only_committed_candidate_and_transient_checkpoint_generations()
 {

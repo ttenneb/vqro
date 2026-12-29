@@ -1038,6 +1038,10 @@ true only after every resource in the provider's first complete (final) sync for
 adopted and visible; it then stays true while later updates apply. Re-registration starts with `synced:false`
 again. This is an initial-inventory visibility marker, not an atomic completeness barrier for later resyncs or
 incremental updates, nor an extra durability promise; identity persistence is reported separately.
+A validated first-final inventory retains private source/generation-scoped completion intent after failed
+identity IO. Existing pending recovery can adopt its complete accepted inventory (including an earlier
+adopted prefix or an empty authoritative removal) without another snapshot. A non-final prefix alone
+cannot confer this authority; re-registration/disconnect invalidates it. Readiness changes only at adoption.
 `capabilities` maps names to parameter objects; absent means unsupported,
 unknown names are preserved, and non-object declarations are invalid. Explicit capability parameter `effect:false`
 rejects generic `resource.invoke` before dispatch with `unsupported`/`outcome:rejected`. `terminal.input` also
