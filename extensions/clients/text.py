@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(1, os.path.dirname(HERE))  # vqro_ext.py beside the bundled extensions
 import vqro_client_model as model  # noqa: E402
+from vqro_client_transcript import projection as transcript_projection  # noqa: E402
 from vqro_ext import Vqro, VqroError  # noqa: E402
 
 FEATURES = model.BASE_FEATURES + ["icon_names", "current_when", "markdown", "pin", "composer", "multiline", "facets", "sort", "columns",
@@ -555,6 +556,11 @@ class TextClient:
         item, pad = r["item"], "  " * r["depth"]
         gutter = current_gutter(item)
         k0 = model.kind(item)
+        if k0 == "terminal":
+            transcript = transcript_projection(item)
+            if transcript is not None:
+                return "\n".join((f"{pad}{n:>3}. " if i == 0 else pad + "     ") + line
+                                 for i, line in enumerate(transcript['lines']))
         if k0 == "message" or (k0 == "text" and model.fold(item) is not None):
             # A message block (framed) or a folding text row: its lines, the first `fold` until `expand <row>`. A card
             # (feature `card`) has no background here: its sender line and body, framed only with `frame: true`.
@@ -851,6 +857,8 @@ class TextClient:
                 return [f"no chip {spec}"]
         elif not model.selectable(item):
             return [f"row {row} is not selectable"]
+        if model.kind(item) == "terminal":
+            return ["Read-only"]
         if model.kind(item) == "composer":
             return self.compose(r, rest)
         if not isinstance(item.get("command"), str):

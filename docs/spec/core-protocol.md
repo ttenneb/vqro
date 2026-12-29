@@ -2338,6 +2338,48 @@ popup behavior is unchanged.
   plain text and needs no `requires`. A badge may also carry `color` (a theme colour value) to show a
   colour as data, e.g. a swatch (feature `badge_color`; clients without it show a neutral badge). Use styles for
   everything else, so extensions follow the theme.
+
+  A passive **terminal transcript row** uses `{"type":"terminal", "text":"Saved output",
+  "transcript":{"command":"./check", "shell":true, "output":"captured output\n", "cut_bytes":0}}`.
+  It belongs inside an ordinary `kind:"panel"` view opened with the existing `client.popup` reply hint;
+  it is not a terminal view, resource, emulator or input destination. Keep the inline source row unchanged;
+  an extension may open the popup from a View action/menu. Never put the raw command in the row's root
+  `command`: that field is an executable UI action. The nested `command` is the raw recorded main argument,
+  before inline display clipping; only `shell:true` adds the synthetic `$ ` prefix. Other tools can supply
+  a path/pattern/main argument without a shell prefix. The panel title is producer-supplied, including
+  exit/duration only when reported; optional nested `exit`/`duration_ms` are metadata, not inferred facts.
+
+  Rust renders wrapped command and output, client-owned Copy command / Copy output actions and a row menu,
+  scrolling (wheel, PageUp/PageDown, Home/End), and ordinary popup Esc close. The text client prints the plain
+  retained command/output and notices; it does not claim clipboard support. Old clients and OpenTUI retain
+  the unknown row and draw only its short, control-free `text` caption. No new capability or `requires` is
+  needed for that caption-only degradation; do not attach an explicit `fallback` to this shape. An extension
+  needing richer fallback negotiation must separately use the ordinary feature/fallback contract.
+
+  Output accepts only passive SGR mapped to semantic palette roles: red/bright red → `error`, green → `ok`,
+  yellow → `warn`, blue/cyan/magenta → `accent` (bright variants use the same roles), bold, dim and reset.
+  Black/white/default foreground use plain text; background/indexed/RGB groups are ignored. All other
+  escapes and control-string payloads (including OSC clipboard/title, bells, cursor/erase commands) are
+  stripped, never forwarded. LF, per-line CR overwrite, backspace and 8-cell tabs are projected with
+  wide/combining/emoji cell handling before wrapping; this is deliberately not full VT emulation.
+  Plain-text grapheme handling uses the existing stdlib approximation described under Formatted text.
+
+  `cut_bytes` is a nonnegative integer count of **omitted output bytes**, not a retained-byte threshold;
+  `command_cut_bytes` separately reports omitted command bytes. Positive counts get explicit notices:
+  `Output cut at N KB — M bytes omitted` derives N from the raw retained output's UTF-8 byte count
+  (decimal KB), M from `cut_bytes`. A missing field does not certify a complete original recording.
+  Producer storage/publication caps remain unchanged. Clients parse at most 64 KiB of combined command/output,
+  4,096 logical lines and 65,536 projected cells; Rust retains at most 8,192 wrapped lines. Additional client
+  limits are disclosed separately and cannot hide producer cut notices. Source/copy/layout caches are bounded.
+
+  Rust's client-owned actions use `client.copy {part:"command"|"output"}` with the current panel/view/row
+  context (and detail-owner context when applicable). Selectors are allowlisted and valid only for the targeted
+  transcript row; missing, invalid or stale targets refuse rather than copying another selection. The producer
+  must not duplicate command/output in action arguments. Copy uses the same bounded, normalized plain projection
+  as display: no ANSI/control payloads, synthetic `$ `, title, notices or visual wrap breaks. Command copies
+  preserve recorded LF/tab whitespace (display expands tabs); output copies reflect projected progress cells.
+  It cannot recover omitted data. Literal `client.copy {text}` and ordinary row copies keep their existing semantics; combining
+  `text` and `part` is refused. Clipboard notices report only that OSC 52 was sent, never that it arrived.
 - **`spinner`** (optional client feature): `spinner: true` on a row or badge draws a small animated glyph before
   its text, in that row's/badge's palette style. Frames, in order: `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`; TUI and OpenTUI advance
   them on a client-local 100 ms redraw tick. Incoming content and ordinary redraws do not advance the animation.

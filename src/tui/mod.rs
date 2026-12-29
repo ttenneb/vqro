@@ -44,6 +44,7 @@ mod clip_buffer;
 #[cfg(test)] mod plan_3_tests;
 #[cfg(test)] mod relay136b_fix_tests;
 #[cfg(test)] mod scroll_anchor_tests;
+#[cfg(test)] mod transcript_tests;
 #[cfg(test)] mod tab_strip_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
@@ -1937,12 +1938,32 @@ impl App {
         let composer_owner = in_detail.then(|| selected.as_ref().unwrap().0.clone());
         let (value,mut st)=if in_detail {let(id,v)=selected.unwrap();panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         st.prepare_for(&value, panel::SUPPORTED);
-        let was_scrolling=st.manual_scroll;st.manual_scroll=false;
+        let was_scrolling=st.manual_scroll;
+        let rows = panel::rows(&value, &st);
+        let transcript = rows.get(st.sel).is_some_and(|r| panel::kind(&r.item) == "terminal");
+        if !transcript { st.manual_scroll=false; }
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
+        if transcript && st.editing.is_none() {
+            let page = self.hit.panels.get(key).and_then(|hits| if in_detail { hits.detail.as_deref() } else { Some(hits) })
+                .map(|hits| hits.text.lines.len().max(1)).unwrap_or(st.page_step.max(1));
+            let top = match k.code {
+                KeyCode::PageUp => Some(st.top.saturating_sub(page)),
+                KeyCode::PageDown => Some(st.top.saturating_add(page)),
+                KeyCode::Home => Some(0), KeyCode::End => Some(u16::MAX as usize),
+                KeyCode::Up | KeyCode::Char('k') if panel::single_transcript(&rows) => Some(st.top.saturating_sub(1)),
+                KeyCode::Down | KeyCode::Char('j') if panel::single_transcript(&rows) => Some(st.top.saturating_add(1)),
+                _ => None,
+            };
+            if let Some(top) = top {
+                st.manual_scroll = true; st.top = top;
+                self.pstate.insert(key.into(), save(container, st)); return true;
+            }
+            // A transcript is data, including any accidentally supplied root command.
+            if matches!(k.code, KeyCode::Enter | KeyCode::Char(' ')) { return true; }
+        }
         // A wheel-scrolled pane may have moved its selection out of view: reveal before activating.
         // Not while typing: Enter/Space then belong to the draft (relay-153).
         if was_scrolling && st.editing.is_none() && matches!(k.code,KeyCode::Enter|KeyCode::Char(' ')){self.pstate.insert(key.into(),save(container,st));return true;}
-        let rows = panel::rows(&value, &st);
         // Composer (feature composer): while typing, keys edit its draft (the prefix was handled before).
         if let Some(id) = st.editing.clone() {
             // PgUp/PgDn while typing scroll the conversation above the composer (the editor has no use for them).
@@ -2077,6 +2098,11 @@ impl App {
             KeyCode::Char('m') => {
                 if let Some(r) = rows.get(st.sel) {
                     let item = r.item.clone();
+                    if transcript {
+                        ctx["row"] = json!(r.id);
+                        ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+                        if in_detail { ctx["panel_detail_owner"] = json!(composer_owner); }
+                    }
                     self.pstate.insert(key.to_string(), save(container,st));
                     self.row_menu(&item, ctx, None);
                     return true;
@@ -2513,6 +2539,29 @@ impl App {
         let mut out = std::io::stdout();
         let _ = out.write_all(&bytes).and_then(|_| out.flush());
         self.message = format!("copy: sent {} characters to the terminal clipboard (OSC 52; some terminals ignore it)", t.chars().count());
+    }
+
+    /// A part selector is scoped to a current row; it must never fall back to another selection.
+    fn copy_transcript(&mut self, args: &Value, ctx: &Value) {
+        let text = (|| {
+            if args.get("text").is_some() { return None; }
+            let part = args["part"].as_str().filter(|p| matches!(*p, "command" | "output"))?;
+            let key = ctx["panel"].as_str()?;
+            let view = ctx["panel_view"].as_str()?;
+            if self.input_source_id(key) != self.real_view(view) || !self.hit.panels.contains_key(key) { return None; }
+            let value = self.panel_value_for(key, view);
+            let state = self.pstate.get(key)?.clone();
+            let (value, state) = if ctx["panel_pane"] == "detail" {
+                let (_, detail) = panel::selected_detail(&value, &state)?;
+                (Arc::new(detail), *state.detail?)
+            } else { (value, state) };
+            let id = ctx["row"].as_str()?;
+            let rows = panel::rows(&value, &state);
+            let row = rows.iter().find(|row| row.id == id)?;
+            row.body.terminal_copy(&row.item, part)
+        })();
+        if let Some(text) = text { self.copy_text(&text); }
+        else { self.message = "Copy unavailable".into(); }
     }
 
     /// The text selected in a terminal view, if any.
@@ -3363,6 +3412,12 @@ impl App {
                     // Navigation for pane-scoped keys (D29): j/k, Home/End, next/previous matching row, expand.
                     action @ ("down" | "up" | "first" | "last" | "end" | "next" | "prev" | "toggle") => {
                         let rows = panel::rows(&value, st);
+                        if panel::single_transcript(&rows) && matches!(action, "up" | "down" | "first" | "last" | "end") {
+                            st.manual_scroll = true;
+                            st.top = match action { "up" => st.top.saturating_sub(1), "down" => st.top.saturating_add(1),
+                                "first" => 0, _ => u16::MAX as usize };
+                            return;
+                        }
                         st.begin_current_navigation();
                         st.manual_scroll = false;
                         match action {
@@ -3393,6 +3448,10 @@ impl App {
                 }
             }
             "client.copy" => {
+                if args.get("part").is_some() {
+                    self.copy_transcript(&args, &ctx);
+                    return;
+                }
                 // Copy `text`, or the selected row's `copy` (else its text), through the terminal (OSC 52). The
                 // terminal reports nothing back, so the notice says what was sent, not that it arrived.
                 let text = args["text"].as_str().map(String::from).or_else(|| {
@@ -4102,7 +4161,13 @@ impl App {
                 return true;
             }
             let field = if cell.is_some() { "column_actions" } else { "actions" };
-            if let Some(a) = panel::rows(&value, &st).get(row).and_then(|r| r.item[field].get(ai).cloned()) {
+            if let Some((id, terminal, a)) = panel::rows(&value, &st).get(row)
+                .and_then(|r| r.item[field].get(ai).cloned().map(|a| (r.id.clone(), panel::kind(&r.item) == "terminal", a))) {
+                if terminal {
+                    ctx["row"] = json!(id);
+                    ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+                    if in_detail { ctx["panel_detail_owner"] = json!(detail_owner); }
+                }
                 if let Some(actions) = a.as_array() {
                     let items: Vec<Value> = actions.iter().map(|a| { let mut a = a.clone(); if a.is_object() { a["label"] = a["text"].clone(); } a }).collect();
                     self.row_menu(&json!({"menu":items}), ctx, Some(pos));

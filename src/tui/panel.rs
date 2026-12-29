@@ -52,7 +52,26 @@ pub const SUPPORTED:&[&str]=&supported_features();
 
 // Keep projection and navigation on the same features this renderer advertises.
 // Model defaults intentionally remain unchanged for other clients.
-pub fn rows(v: &Value, st: &State) -> Vec<Flat> { rows_for(v, st, SUPPORTED) }
+pub fn rows(v: &Value, st: &State) -> Vec<Flat> {
+    let mut rows = rows_for(v, st, SUPPORTED);
+    for row in &mut rows {
+        if kind(&row.item) == "terminal" {
+            // Client-owned actions carry only selectors, never a duplicated transcript body.
+            let actions = crate::ui_model::transcript::actions(&row.item);
+            row.item["menu"] = actions.clone();
+            row.item["actions"] = actions;
+            for field in ["command", "input", "options", "pick", "prefill"] {
+                row.item.as_object_mut().unwrap().remove(field);
+            }
+        }
+    }
+    rows
+}
+/// A sole readable transcript gets physical scrolling rather than a no-op row move.
+pub(super) fn single_transcript(rows: &[Flat]) -> bool {
+    let mut readable = rows.iter().filter(|r| selectable(&r.item) && !r.pinned && !r.bottom);
+    readable.next().is_some_and(|r| crate::ui_model::transcript::input(&r.item).is_some()) && readable.next().is_none()
+}
 pub fn status_items(v: &Value, st: &State) -> Vec<Value> { status_items_for(v,st,SUPPORTED) }
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
 pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> { reveal_for(v, st, target, SUPPORTED) }
@@ -231,8 +250,8 @@ impl Hits {
 /// Read-only text keeps mouse text selection and row menus, not single-click row activation.
 /// This is TUI hit behaviour, not keyboard selectability in the shared panel model.
 pub(super) fn passive_text(item: &Value) -> bool {
-    kind(item) == "text" && !item["command"].is_string()
-        && !item["actions"].as_array().is_some_and(|actions| !actions.is_empty())
+    kind(item) == "terminal" || (kind(item) == "text" && !item["command"].is_string()
+        && !item["actions"].as_array().is_some_and(|actions| !actions.is_empty()))
 }
 
 pub(super) use crate::ui_model::panel_body::wrap_text;
@@ -386,6 +405,9 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
         painted = Flat { item: crate::ui_model::spinner::labels(&r.item, 0).into_owned(), ..r.clone() };
         &painted
     } else { r };
+    if crate::ui_model::transcript::input(&r.item).is_some() {
+        return body_len(r, text_layout(r, width).width).saturating_add(1).min(u16::MAX as usize) as u16;
+    }
     if kind(&r.item) == "composer" {return composer_surface_height(&r.item,st.composers.get(&r.id),width);}
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
         return block_height(r,width,unfolded(r,st));
@@ -1418,6 +1440,12 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
 
 /// Shared markdown tags contain only semantic roles and attributes. Keep text/message/fold rendering identical.
 fn markdown_style(base: Style, tag: &str, pal: &Palette) -> Style {
+    if let Some((role, bold, dim)) = crate::ui_model::transcript::style(tag) {
+        let mut style = base.patch(pal.style(Some(role)));
+        if bold { style = style.add_modifier(Modifier::BOLD); }
+        if dim { style = style.add_modifier(Modifier::DIM); }
+        return style;
+    }
     let style = match tag {
         "h" | "hi" => base.patch(pal.style(Some("heading"))).add_modifier(Modifier::BOLD),
         "b" | "bi" => base.add_modifier(Modifier::BOLD),
@@ -1537,6 +1565,51 @@ fn necessary_context(item: &Value) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_transcript(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, skip: u16, hits: &mut Hits, pal: &Palette) {
+    let layout = text_layout(r, row.width);
+    let x0 = row.x + layout.indent;
+    let base = if selected { pal.selected() } else { Style::new().fg(pal.text) };
+    buf.set_style(row, base);
+    hits.rows.push((row, i));
+    let lines = body_lines(r, layout.width);
+    let joins = r.body.joins(&r.item, layout.width);
+    // Paint uses prepared raw rows; the command path uses rows()' client projection. Generate the
+    // same small action list here, without cloning the transcript body or trusting producer actions.
+    let client_actions = serde_json::json!({"actions": crate::ui_model::transcript::actions(&r.item)});
+    if skip == 0 && row.height > 0 {
+        let mut x = x0;
+        for (ai, label) in inline_actions(&client_actions) {
+            let label = format!("[{label}]");
+            let width = icons::width(&label);
+            if x.saturating_add(width) > row.right() {
+                let room = row.right().saturating_sub(x);
+                if room > 0 {
+                    buf.set_string(x, row.y, truncate("[Copy…]", room as usize), base.patch(pal.style(Some("control"))));
+                    hits.action_overflows.push((Rect::new(x, row.y, room, 1), i));
+                }
+                break;
+            }
+            buf.set_string(x, row.y, &label, base.patch(pal.style(Some("control"))));
+            hits.actions.push((Rect::new(x, row.y, width, 1), i, ai));
+            x = x.saturating_add(width).saturating_add(1);
+        }
+    }
+    let body_skip = usize::from(skip).saturating_sub(1);
+    let start = usize::from(skip == 0);
+    for (dy, line) in lines.iter().enumerate().skip(body_skip).take(usize::from(row.height).saturating_sub(start)) {
+        let y = row.y + (dy - body_skip + start) as u16;
+        let mut x = x0;
+        for (text, tag) in line {
+            let room = row.right().saturating_sub(x) as usize;
+            if room == 0 { break; }
+            buf.set_string(x, y, truncate(text, room), markdown_style(base, tag, pal));
+            x = x.saturating_add(icons::width(text));
+        }
+        hits.text.capture(buf, Rect::new(x0, y, layout.width, 1), joins.get(dy).copied().unwrap_or("\n"));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     hits.row_ids.insert(i,r.id.clone());
     let animated = crate::ui_model::spinner::requested(&r.item);
@@ -1547,10 +1620,14 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
     } else { r };
     let text = text_layout(r, row.width);
     if necessary_context(&r.item) {
-        let expected=if kind(&r.item)=="composer" {composer_surface_height(&r.item,comp.map(|(c,_)|c),row.width)}else if kind(&r.item)=="message"||fold(&r.item).is_some(){block_height(r,row.width,open)}else{lines(&r.item,row.width,icons)};
+        let expected=if crate::ui_model::transcript::input(&r.item).is_some(){body_len(r,text.width).saturating_add(1).min(u16::MAX as usize) as u16}else if kind(&r.item)=="composer" {composer_surface_height(&r.item,comp.map(|(c,_)|c),row.width)}else if kind(&r.item)=="message"||fold(&r.item).is_some(){block_height(r,row.width,open)}else{lines(&r.item,row.width,icons)};
         let complete = skip == 0 && row.height >= expected && r.item["_tui_tiny"] != true;
         hits.surfaces.push((Rect{height:expected,..row}, i, complete));
         if !complete { hits.context_omissions.entry(r.id.clone()).or_insert(ContextOmission::TooSmall); }
+    }
+    if crate::ui_model::transcript::input(&r.item).is_some() {
+        draw_transcript(buf, row, r, selected, i, skip, hits, pal);
+        return;
     }
     // Multi-line text selection is a full-width card, including blank lines, indent and marker columns.
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.

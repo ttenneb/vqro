@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {"name":"SGR", "output":"\u001b[31mred\u001b[0m plain", "plain":"red plain"},
+    {"name":"CR and backspace overwrite", "output":"abc\rXY\bZ", "plain":"XZc"},
+    {"name":"tab stops", "output":"a\tb", "plain":"a       b"},
+    {"name":"wide overwrite", "output":"界X\rA", "plain":"A X"},
+    {"name":"wide backspace", "output":"界\bA", "plain":" A"},
+    {"name":"emoji backspace", "output":"👩‍💻\bX", "plain":" X"},
+    {"name":"combining overwrite", "output":"é\bX", "plain":"X"},
+    {"name":"OSC clipboard and title", "output":"\u001b]52;c;YWJj\u0007safe\u001b]0;bad\u001b\\!", "plain":"safe!"},
+    {"name":"DCS", "output":"start\u001bPpayload\u001b\\end", "plain":"startend"},
+    {"name":"charset escape", "output":"x\u001b(Bz", "plain":"xz"},
+    {"name":"unsupported erase has no effect", "output":"left\u001b[2Jright", "plain":"leftright"},
+    {"name":"unterminated OSC", "output":"visible\u001b]never show", "plain":"visible"},
+    {"name":"unterminated CSI", "output":"visible\u001b[31", "plain":"visible"},
+    {"name":"C1 control string", "output":"x\u009d52;c;data\u009cy", "plain":"xy"},
+    {"name":"other controls", "output":"x\u0007\u0000\u007fy", "plain":"xy"},
+    {"name":"trailing blank lines", "output":"a\n\n", "plain":"a\n\n"},
+    {"name":"ignored RGB group", "output":"\u001b[38;2;31;32;33mplain\u001b[31mred\u001b[0m", "plain":"plainred"}
+  ],
+  "panel": {
+    "title":"bash · exit 1 · 2.3 s",
+    "items":[{
+      "id":"captured-output", "type":"terminal", "text":"Saved bash transcript",
+      "transcript":{
+        "command":"./check-example --verbose --target 'a long descriptive target with spaces' --include alpha,beta,gamma,delta,epsilon --report detailed --preserve-whitespace --no-retry --explain-result --working-directory ./example-fixture",
+        "shell":true, "exit":1, "duration_ms":2300, "cut_bytes":1024,
+        "output":"\u001b[31;1merror: fixture check failed\u001b[0m\n\u001b[32mok: first check\u001b[0m\n\u001b[33mwarn: saved output is bounded\u001b[0m\n\u001b[36mchecking details\u001b[0m\nline 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\nline 39\nline 40\nEND OF RECORDED OUTPUT"
+      }
+    }]
+  }
+}

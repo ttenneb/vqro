@@ -26,7 +26,12 @@ struct Store { entries: BTreeMap<u64, Cached>, bytes: usize, limit: usize, clock
 struct Cached { source: Option<Source>, widths: Vec<(u16, Layout)>, heights: Vec<(u16, usize)>, touched: u64, bytes: usize }
 #[derive(Clone)]
 struct Layout { lines: Arc<Vec<markdown::Line>>, joins: Arc<Vec<&'static str>> }
-struct Source { text: String, markdown: bool, wrap: bool }
+struct Source {
+    text: String, markdown: bool, wrap: bool,
+    terminal: Option<Box<TranscriptBody>>,
+}
+// Box the optional payload: legacy text rows must not carry an inline transcript-sized cache entry.
+struct TranscriptBody { input: super::transcript::Source, parsed: super::transcript::Parsed }
 impl Store {
     fn new(limit: usize) -> Self { Self { entries: BTreeMap::new(), bytes: 0, limit, clock: 0 } }
     fn remove(&mut self, id: u64) {
@@ -66,7 +71,10 @@ impl Cached {
         self.bytes = self.charge();
     }
     fn charge(&self) -> usize {
-        ENTRY_OVERHEAD + self.source.as_ref().map_or(0, |s| s.text.capacity())
+        ENTRY_OVERHEAD + std::mem::size_of::<Option<Box<TranscriptBody>>>()
+            + self.source.as_ref().map_or(0, |s| s.text.capacity()
+                + s.terminal.as_deref().map_or(0, |body| body.input.bytes() + body.parsed.bytes()
+                    + std::mem::size_of::<TranscriptBody>() + 2 * std::mem::size_of::<usize>()))
             + self.heights.capacity() * std::mem::size_of::<(u16, usize)>()
             + self.widths.capacity() * std::mem::size_of::<(u16, Layout)>()
             + self.widths.iter().map(|(_, layout)| {
@@ -79,11 +87,14 @@ impl Cached {
     }
 }
 fn source(item: &Value) -> (&str, bool, bool) {
+    if super::transcript::input(item).is_some() { return ("", false, true); }
     let message = kind(item) == "message";
     let text = if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or("");
     (text, item["format"] == "markdown", message || item["wrap"] == true)
 }
-pub(crate) fn same_source(a: &Value, b: &Value) -> bool { source(a) == source(b) }
+pub(crate) fn same_source(a: &Value, b: &Value) -> bool {
+    source(a) == source(b) && super::transcript::input(a) == super::transcript::input(b)
+}
 
 impl Default for Cache {
     fn default() -> Self {
@@ -127,16 +138,32 @@ impl Cache {
 
     pub(crate) fn lines(&self, item: &Value, width: u16) -> Arc<Vec<markdown::Line>> { self.layout(item, width).lines }
 
+    /// Explicit transcript copies use the same bounded projection as paint; never the fallback caption.
+    pub(crate) fn terminal_copy(&self, item: &Value, part: &str) -> Option<String> {
+        let input = super::transcript::input(item)?;
+        if !matches!(part, "command" | "output") { return None; }
+        // Populate only if needed. Parsing is retained independently of the two width layouts.
+        let ready = self.store.lock().unwrap().entries.get(&self.id)
+            .and_then(|e| e.source.as_ref()).and_then(|s| s.terminal.as_deref())
+            .is_some_and(|body| body.input.input() == input);
+        if !ready { self.layout(item, 80); }
+        let store = self.store.lock().unwrap();
+        let body = store.entries.get(&self.id)?.source.as_ref()?.terminal.as_deref()?;
+        match part { "command" => body.parsed.command.clone(), "output" => Some(body.parsed.output.clone()), _ => None }
+    }
+
     /// Copy joins share the source/width lifetime and byte budget with the painted body.
     pub(crate) fn joins(&self, item: &Value, width: u16) -> Arc<Vec<&'static str>> { self.layout(item, width).joins }
 
     fn layout(&self, item: &Value, width: u16) -> Layout {
         let (text, markdown, wrap) = source(item);
+        let terminal = super::transcript::input(item);
         let mut store = self.store.lock().unwrap();
         store.clock = store.clock.saturating_add(1);
         let touched = store.clock;
         let matches = store.entries.get(&self.id).and_then(|e| e.source.as_ref())
-            .is_some_and(|s| s.text == text && s.markdown == markdown && s.wrap == wrap);
+            .is_some_and(|s| s.text == text && s.markdown == markdown && s.wrap == wrap
+                && s.terminal.as_deref().map(|body| body.input.input()) == terminal);
         if matches {
             let entry = store.entries.get_mut(&self.id).unwrap();
             entry.touched = touched;
@@ -144,16 +171,24 @@ impl Cache {
         }
         #[cfg(test)]
         LAYOUTS.with(|n| n.set(n.get() + 1));
-        let lines = Arc::new(if markdown { super::markdown::lines(text, width as usize) }
-            else if wrap { wrap_text(text, width).into_iter().map(|line| vec![(line, "")]).collect() }
-            else { vec![vec![(text.into(), "")]] });
-        let layout = Layout { lines, joins: Arc::new(if !markdown && wrap { wrapped_joins(text, width) } else { Vec::new() }) };
         let mut entry = store.entries.remove(&self.id).map(|entry| { store.bytes -= entry.bytes; entry })
             .unwrap_or_else(|| Cached::empty(touched));
         if !matches {
             entry.widths = Vec::new();
-            entry.source = Some(Source { text: text.into(), markdown, wrap });
+            if entry.source.is_some() { entry.heights = Vec::new(); }
+            entry.source = Some(Source { text: text.into(), markdown, wrap,
+                terminal: terminal.map(|input| Box::new(TranscriptBody {
+                    input: super::transcript::Source::new(input), parsed: super::transcript::Parsed::new(input) })) });
         }
+        let (lines, joins) = if let Some(body) = entry.source.as_ref().and_then(|s| s.terminal.as_deref()) {
+            body.parsed.layout(width)
+        } else {
+            (if markdown { super::markdown::lines(text, width as usize) }
+                else if wrap { wrap_text(text, width).into_iter().map(|line| vec![(line, "")]).collect() }
+                else { vec![vec![(text.into(), "")]] },
+             if !markdown && wrap { wrapped_joins(text, width) } else { Vec::new() })
+        };
+        let layout = Layout { lines: Arc::new(lines), joins: Arc::new(joins) };
         entry.touched = touched;
         if entry.widths.len() == 2 { entry.widths.remove(0); }
         entry.widths.push((width, layout.clone()));
