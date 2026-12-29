@@ -804,17 +804,18 @@ else:
             e2e-pi-rust-default e2e-pi-account-auto e2e-pi-account-auto-unknown-queue e2e-agents-ui e2e-codex-launcher e2e-claude-launcher
             e2e-claude-restart e2e-agent-stop e2e-agent-origin e2e-claude-hook pi-bridge-memory
             e2e-sidebar-scale e2e-tui-scale-budgets e2e-item-streams scale-harness no-leftover-processes'''.split())
+        static_added = {'undefined-names'}
         quick = set('''licenses vendor-libghostty manifest-deps build-zero-warnings cargo-test
-            python-unittest windows-check opentui-model no-leftover-processes'''.split())
+            python-unittest windows-check opentui-model no-leftover-processes'''.split()) | static_added
         moved = set('''e2e-testing-unit e2e-testing-integration e2e-testing-perf e2e-testing-finish-gate
             scale-harness e2e-tui-scale-budgets e2e-scale-herdr history-budget
             opt-in:core_storm opt-in:fd_lifecycle e2e-close-confirm-opentui'''.split())
         full, nightly = self.registered_steps('full'), self.registered_steps('nightly')
         self.assertEqual(self.registered_steps('quick'), quick)
-        self.assertEqual(full, before - moved)
+        self.assertEqual(full, (before - moved) | static_added)
         added = {'e2e-upgrade-opentui-matrix'}
         self.assertEqual(nightly, quick | moved | added)
-        self.assertEqual(full | nightly, before | added)
+        self.assertEqual(full | nightly, before | added | static_added)
         self.assertEqual(full & nightly, quick)
 
     def test_upgrade_full_matrix_is_nightly_only_with_private_build_environment_and_distinct_receipt(self):

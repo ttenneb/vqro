@@ -18,7 +18,7 @@ fi
 # read/clean/write; a direct unwrapped run is prepare-safe, not artifact-use-safe.
 # The existing no-leftover step still reports survivors and kills only scoped ones.
 #
-#   scripts/check.sh quick   licence policy/notices + cargo build (zero warnings) + cargo test + Python unittests
+#   scripts/check.sh quick   licence/manifest/name checks + cargo build (zero warnings) + cargo test + Python unittests
 #   scripts/check.sh full    quick + release e2e/opt-in suites, all Pi checks, upgrade and one OpenTUI smoke
 #   scripts/check.sh nightly quick + testing-extension suites, scale/perf budgets, core_storm,
 #                            fd_lifecycle, OpenTUI close-confirm and the full upgrade matrix; non-release receipt kind
@@ -461,6 +461,7 @@ if [ "$MODE" != timing ]; then
 step licenses "${CARGO[@]}" python3 scripts/license_check.py --check
 step vendor-libghostty "${CARGO[@]}" python3 scripts/check_vendor.py
 step manifest-deps "${CLEAN[@]}" python3 scripts/check_manifest_deps.py
+step undefined-names "${CLEAN[@]}" python3 scripts/check_undefined_names.py
 step build-zero-warnings no_warnings
 step cargo-test "${CARGO[@]}" cargo test
 step python-unittest "${CLEAN[@]}" python3 -m unittest discover -s tests -p 'test_*.py'
