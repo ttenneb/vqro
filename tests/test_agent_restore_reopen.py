@@ -35,7 +35,8 @@ class ReopenTests(unittest.TestCase):
             {'name': 'Pi', 'argv': ['pi', '--mode', 'rpc']},
             {'name': 'Other', 'argv': ['pi', '--mode', 'rpc', '--thinking', 'high']}]}}
         self.ext.resources = {}
-        self.ext.providers = {'fake': {'connected': True, 'synced': True,
+        self.ext.providers = {'fake': {'name': 'fake', 'role': 'backend', 'connected': True, 'synced': True,
+                                      'generation': 1, 'identity_persistence': {'state': 'ok'},
                                       'capabilities': {'terminal.spawn': {'env': True}}}}
         original_apply = self.ext.apply
         def apply(ops, note, *, preconditions=None):
@@ -272,6 +273,15 @@ class ReopenTests(unittest.TestCase):
         with self.assertRaises(VqroError):
             self.policy.reopen_confirm(args)
         self.assertFalse(self.base.launches)
+
+    def test_owner_reopen_does_not_override_a_still_retained_host(self):
+        self.ext.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'provider': 'fake',
+            'state': 'finished', 'exit': {'reason': 'exited'}, 'available': True,
+            'stale': False, 'provider_generation': 1}
+        with self.assertRaises(VqroError):
+            self.prepare()  # Existing reopen custody is stricter than automatic restart-end eligibility.
+        self.assertFalse(self.base.launches)
+        self.assertFalse(self.base.resumes)
 
     def test_confirm_reuses_driver_preserves_config_testing_and_leaves_confirmed_unpause(self):
         _, args = self.prepare()

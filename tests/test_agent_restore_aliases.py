@@ -16,7 +16,7 @@ class RestoreAliases(unittest.TestCase):
         self.ext.entries[fixture.PREFIX + 'zz-alias'] = copy.deepcopy(self.ext.entries[fixture.PREFIX + 'agents-r2'])
         self.ext.entries['layout/main'] = {'version': 1, 'value': {'tabs': [
             {'node': {'view': 'agents-r2'}}, {'node': {'view': 'zz-alias'}}]}}
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         self.done()
 

@@ -47,7 +47,7 @@ class PublicationRaces(unittest.TestCase):
                 self.assertFalse(self.launches)
 
     def test_own_paused_items_after_claim_before_dispatch_do_not_supersede(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         original = self.ext.invoke
         fired = []
@@ -64,7 +64,7 @@ class PublicationRaces(unittest.TestCase):
         self.assert_original_completed_once()
 
     def test_own_items_during_one_native_resume_keep_original_binding(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         original = self.ext.invoke
         def invoke(name, args):
@@ -78,7 +78,7 @@ class PublicationRaces(unittest.TestCase):
         self.assert_original_completed_once()
 
     def test_own_items_between_final_read_and_atomic_binding_cas_retry_only_ui(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         original = self.ext.apply
         fired = []

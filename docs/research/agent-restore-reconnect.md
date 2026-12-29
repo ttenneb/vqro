@@ -1,0 +1,89 @@
+# Managed agent restore and delayed reconnection
+
+## Failure and reproduced boundary
+
+A new core epoch does not mean that every agent bridge has re-registered. Shell
+`restore.pass.done` is not an all-runtime inventory barrier: shell restore excludes
+agent panes from its pending count. Coordination readiness likewise does not prove
+that an old native process ended.
+
+The previous managed restore planner considered an absent SDK resource a candidate.
+Pi's restore handler already refused a freshly observed live original host, but it
+could see neither source nor host while the backend was connected and still sending
+its initial, non-final inventory. Its connected backend could accept a spawn before
+that authoritative inventory completed. Thus a late original bridge could be
+resumed twice on the same native session.
+
+The opt-in `tests/agent_restore_reconnect_e2e.py` reproduces this with an actual
+scratch core and production bridge, a persistent exec-fake backend, and synthetic
+JSONL native programs. It never starts real Pi, a model, a real backend or a live
+service. It stops only its owned original bridge to delay registration and holds a
+backend non-final inventory on a fixture marker. On the original source, a second
+bridge/native process appeared and the operational receipt reported
+`confirmed_restore` with “paused for restart; pause could not be recorded”. Releasing
+the barriers brought the original bridge back too, with the same synthetic session.
+The fixed source keeps one original bridge/native process and sends no input.
+
+## Eligibility, not elapsed-time proof
+
+`managed_restart_state` is an extension policy over existing public facts, not a
+new core/protocol contract. It uses a fresh snapshot in the selected core epoch:
+
+- A fresh live original agent is observed, not a restore permission.
+- An original host that is live, unavailable, stale, from a different provider
+  generation, or otherwise unproven defers managed native restore.
+- A missing host is end evidence only after the recorded backend positively reports
+  connected, synced, a current generation, and successful identity persistence.
+- A fresh finished original host with an existing restart reason retains the
+  automatic restore path. An explicit user exit does not become automatic restore.
+- Missing/malformed snapshots and missing or non-backend provider facts remain
+  unknown. A timer never proves absence or exit. Permanently unobservable execution
+  can remain deferred indefinitely; existing recovery controls remain available.
+
+The first check precedes the presentation/native-attempt claim; the second is at
+the immediate native-dispatch boundary. Both preserve the existing epoch, binding,
+account, configuration, principal, reservation and no-replay guards. Fresh claim
+comparison prevents either a positive inventory or a readiness deferral from
+replacing an intervening UNKNOWN. Known not-submitted readiness waits use the
+existing serialized, capped-backoff retry mechanism; dispatched/unknown native work
+is never placed in a new executable queue or automatically retried.
+
+A fresh `resource.list == []` also cannot clear the original-reconnect presentation
+fence by itself. Clearing it now needs the same authoritative end evidence (or an
+explicit fresh original endpoint end). Matching readback remains presentation
+recovery, not native admission. Existing owner reopen custody remains unchanged.
+
+This is sampled point-in-time backend evidence, not a global saved-file writer
+lease or a continuous cross-layer transaction. It does not invent native exit,
+stop a backend-owned process, reopen coordination gates, or replay input.
+
+## Bridge behavior and limits of the incident evidence
+
+`vqro-bridge-pi` normally reconnects indefinitely on local transport
+unavailable/timeout: jitter starts at 125–250 ms and caps at 15–30 seconds; a healthy
+30-second connection resets the failure counter. Idle and a core epoch change are
+not exit conditions. Native exit, explicit configured stdin lifetime end, and a
+definitive registration/setup refusal can end it. Remote unavailable/timeout are
+currently definitive (apart from the existing safe-mode/durability exceptions).
+An installed-bridge/private-wire/synthetic-native probe confirmed this separate
+exit condition; the core can return remote unavailable while shutting down.
+
+The controlled delayed-source/incomplete-backend-inventory race is reproduced. It
+is **not** a forensic proof of why the two particular live bridges ended or became
+absent. Their individual reconnect phase, load and possible registration refusal
+remain unproven; idle is not a special case in the reconnect implementation. This
+patch changes restore admission, not bridge error classification or native lifetime.
+
+## Integration boundary
+
+Ship the minimal reviewed safety change on live main first. Relay-149 change 1's
+uncommitted canonical restore rework also retains absence-based eligibility; its
+owner ports this lifecycle guard to the canonical planning/pre-effect admission
+path. Do not replace canonical DTO/reservation/ACK semantics with legacy writes or
+reset any UNKNOWN to fit the new evidence. No new ledger or schema is required.
+
+Focused tests cover unsynced/disconnected/failed-identity backends, live and stale
+hosts, delayed original return, later positive end, no replay, both submission
+cuts, UNKNOWN/epoch races, and handback clear ACKs. Existing positive restore
+fixtures now explicitly model both old source and host ending in authoritative
+backend inventory; a missing agent alone is no longer used as reboot proof.

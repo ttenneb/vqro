@@ -24,6 +24,8 @@ class Fake:
     def __init__(self):
         self.entries = {'view/agents-r2': {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}}
         self.resources = {}
+        self.providers = {'fake': {'name': 'fake', 'role': 'backend', 'connected': True, 'synced': True,
+                                   'generation': 1, 'identity_persistence': {'state': 'ok'}}}
         self.live = {}
         self.epoch = 'core-a'
         self.writes = []
@@ -73,6 +75,9 @@ class Fake:
         return {'changes': changes}
 
     def call(self, name, args):
+        if name == 'workspace.snapshot':
+            return {'epoch': self.epoch, 'entries': copy.deepcopy(self.entries),
+                    'providers': copy.deepcopy(self.providers), 'resources': list(copy.deepcopy(self.resources).values())}
         if name == 'workspace.get':
             return copy.deepcopy(self.entries.get(args['key']))
         if name == 'resource.list':
@@ -107,15 +112,22 @@ class MemoryAttempts:
         self.rows.update(copy.deepcopy(values))
 
 
+def ended_source(ext, resource='r2', host='r1'):
+    """Positive restore fixture: old agent AND host absent from a completed backend inventory."""
+    ext.resources.pop(resource, None)
+    ext.resources.pop(host, None)
+
+
 class Tests(unittest.TestCase):
     def setUp(self):
         self.ext = Fake()
-        self.agent = {'id': 'r2', 'host': 'r1', 'kind': 'agent', 'state': 'live',
+        self.agent = {'id': 'r2', 'host': 'r1', 'kind': 'agent', 'state': 'live', 'available': True, 'stale': False,
                       'name': 'Pi', 'cwd': '/work', 'data': {'agent': {
                           'session': {'id': 's1', 'native': {'file': '/native/history'},
                                       'model': {'id': 'm', 'effort': 'high'}}}}}
         self.ext.resources = {'r2': self.agent, 'r1': {'id': 'r1', 'kind': 'terminal',
-                                                     'state': 'live', 'provider': 'fake'}}
+                                                     'state': 'live', 'provider': 'fake', 'available': True,
+                                                     'stale': False, 'provider_generation': 1}}
         record_launch(self.ext, self.agent, 'agents-r2', 'Pi')
         self.attempts = MemoryAttempts()
         self.ext.invoke = self.invoke
@@ -179,9 +191,9 @@ class Tests(unittest.TestCase):
         self.ext.writes.clear()
         self.agent['provider'] = 'runtime-fixture'
         self.agent['principal'] = 'p:observed'
-        self.ext.providers = {'runtime-fixture': {'role': 'runtime', 'software': {
+        self.ext.providers.update({'runtime-fixture': {'role': 'runtime', 'software': {
             'name': {'pi': 'vqro-bridge-pi', 'codex': 'vqro-bridge-codex',
-                     'claude-code': 'vqro-bridge-claude'}[runtime]}}}
+                     'claude-code': 'vqro-bridge-claude'}[runtime]}}})
 
     def test_adopts_observed_runtime_once_across_extension_restart(self):
         for runtime in ('pi', 'codex', 'claude-code'):
@@ -251,7 +263,7 @@ class Tests(unittest.TestCase):
             'runtimes': [{'name': 'chosen', 'argv': ['pi']}]}}
         self.ext.resources['r1']['argv'] = ['bridge', '--', 'pi']
         self.policy.reconcile()
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.ext.epoch = 'next-core'
         self.resumed = True
         self.done()
@@ -266,7 +278,7 @@ class Tests(unittest.TestCase):
         self.ext.entries['doc/settings/pi'] = {'version': 1, 'value': {
             'runtimes': [{'name': 'chosen', 'argv': ['pi']}]}}
         self.policy.reconcile()
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.done()
         self.resumed = True
         self.policy.reconcile()
@@ -309,11 +321,11 @@ class Tests(unittest.TestCase):
         bad = copy.deepcopy(self.agent)
         bad.update(id='r9', provider='fixture')
         bad['data']['agent']['session']['native']['file'] = 'x' * 17000
-        self.ext.providers = {'fixture': {'role': 'runtime', 'software': {'name': 'vqro-bridge-pi'}}}
+        self.ext.providers['fixture'] = {'role': 'runtime', 'software': {'name': 'vqro-bridge-pi'}}
         self.ext.resources['r9'] = bad
         self.ext.entries['view/agents-r9'] = {'version': 1, 'value': {
             'kind': 'panel', 'owner': 'agents', 'resource': 'r9'}}
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.resumed = True
         self.done()
         self.policy.reconcile()  # same initial call as main(), before ext.run()
@@ -393,7 +405,7 @@ class Tests(unittest.TestCase):
         for native in ({}, {'id': 's1'}):
             rec = dict(self.ext.value(PREFIX + 'agents-r2'), session=native)
             self.ext.entries[PREFIX + 'agents-r2']['value'] = rec
-            self.ext.resources.pop('r2', None)
+            ended_source(self.ext)
             self.ext.epoch += '-next'
             self.done()
             self.policy.reconcile()
@@ -453,7 +465,7 @@ class Tests(unittest.TestCase):
                 record = self.ext.value(PREFIX + 'agents-r2')
                 self.assertEqual(record['account']['account'], 'a')
                 self.assertTrue(record['account_unknown'])
-                self.ext.resources.pop('r2')
+                ended_source(self.ext)
                 self.done()
                 self.policy.reconcile()
                 self.assertFalse(self.launches)
@@ -493,7 +505,7 @@ class Tests(unittest.TestCase):
                 self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
                 self.policy.reconcile()  # unchanged positive evidence must not stay known
                 self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
-                self.ext.resources.pop('r2')
+                ended_source(self.ext)
                 self.done()
                 self.policy.reconcile()
                 self.assertFalse(self.launches)
@@ -531,7 +543,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(record['account'], {'account': 'a', 'ref': reference, 'revision': 3})
 
     def test_waits_for_current_shell_pass(self):
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.policy.reconcile()
         self.ext.live['restore.pass'] = {'data': {'epoch': 'old', 'done': True}}
         self.policy.reconcile()
@@ -540,7 +552,7 @@ class Tests(unittest.TestCase):
         self.policy.reconcile()
         self.assertEqual(len(self.ext.published), 2)
         self.assertEqual(len(self.launches), 1)
-        self.assertEqual(self.ext.effects, [])  # never removes the live host
+        self.assertEqual(self.ext.effects, [])  # no old host remains in the authoritative inventory
 
     def test_restart_only_and_cleanup_after_card(self):
         self.done()
@@ -560,7 +572,7 @@ class Tests(unittest.TestCase):
                          ['Unpause', 'Close'])
 
     def test_one_pass_per_epoch_and_disabled(self):
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'enabled': False}}
         for _ in range(100):
             self.policy.reconcile()
@@ -591,6 +603,7 @@ class Tests(unittest.TestCase):
         self.ext.entries['layout/main'] = {'version': 1, 'value': {'tabs': [{'node': {'view': 'agents-r2'}}]}}
         core.entries = self.ext.entries
         self.ext.resources = core.resources
+        ended_source(self.ext)
         owners = {}
         publications = []
 
@@ -635,7 +648,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.ext.value('menu/agent-restore.unpause.agents-r2')['when'], {'view': 'agents-r2'})
 
     def test_pause_grant_refusal_keeps_default_denied_and_never_relaunches(self):
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.resumed = True
         self.pause_granted = False
         self.done()
@@ -650,7 +663,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.ext.effects)
 
     def test_extension_restart_never_replays_claim(self):
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.done()
         self.policy.reconcile()
         Restore(self.ext, self.attempts, asynchronous=False).reconcile()
@@ -660,7 +673,7 @@ class Tests(unittest.TestCase):
         rec = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))
         self.ext.entries[PREFIX + 'duplicate'] = {'version': 1, 'value': rec}
         self.ext.entries['view/duplicate'] = {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         self.done()
         self.policy.reconcile()
         self.assertEqual(len(self.launches), 1)
@@ -670,7 +683,7 @@ class Tests(unittest.TestCase):
     def test_two_hundred_agents_visible_first_serial(self):
         rec = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))
         self.ext.entries.pop(PREFIX + 'agents-r2')
-        self.ext.resources.pop('r2')
+        ended_source(self.ext)
         for i in range(200):
             view = 'pane-' + str(i)
             value = dict(rec, session={'id': 's' + str(i), 'native': {'file': '/history/' + str(i)}})
@@ -688,7 +701,10 @@ class Tests(unittest.TestCase):
         from agents import Agents
         from agent_fixture import FakeCore
         self.agent.update(state='finished', available=False, exit={'reason': 'stopped_by_restart'})
-        human = dict(copy.deepcopy(self.agent), id='r8', state='live', available=True, exit=None)
+        self.ext.resources.pop('r1')  # positive host absence, retaining the old finished agent row
+        human = dict(copy.deepcopy(self.agent), id='r8', host='r9', state='live', available=True, exit=None)
+        self.ext.resources['r9'] = {'id': 'r9', 'kind': 'terminal', 'state': 'live', 'provider': 'fake',
+                                    'available': True, 'stale': False, 'provider_generation': 1}
         human['data']['agent']['session'] = {'id': 'human-session', 'native': {'file': '/human/history'}}
         self.ext.resources['r8'] = human
         record_launch(self.ext, human, 'agents-r8', 'pi', {'configuration': 'selected', 'account': None})
@@ -891,6 +907,7 @@ class Tests(unittest.TestCase):
 
     def test_restart_recovers_mapping_after_completed_attempt_before_map_write(self):
         self.agent.update(state='finished', available=False, exit={'reason':'stopped_by_restart'})
+        self.ext.resources.pop('r1')  # original host ended in authoritative backend inventory
         self.resumed = True
         self.done()
         def crash(*args, **kwargs):
@@ -932,6 +949,7 @@ class Tests(unittest.TestCase):
 
     def test_confirmed_pause_failure_republishes_own_card_on_restart(self):
         self.agent.update(state='finished', available=False, exit={'reason':'stopped_by_restart'})
+        self.ext.resources.pop('r1')  # original host ended in authoritative backend inventory
         self.resumed = True; self.pause_granted = False; self.done()
         self.policy.reconcile()
         self.assertTrue(self.attempts.get('agents-r2')['confirmed_restore'])

@@ -143,7 +143,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
         for prefix in ('view/', PREFIX):
             self.ext.entries[prefix + original_view] = copy.deepcopy(self.ext.entries[prefix + old_view])
         self.layouts(original_view)
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         self.done()
         self.policy.reconcile()
@@ -153,7 +153,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
         self.assertFalse(any(v.startswith('restored-') for v in agent_restore_views(self.ext)))
 
     def test_in_place_rebind_retains_new_canonical_restart_metadata(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         original = self.ext.invoke
         def invoke(name, args):
@@ -177,7 +177,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
                          'preserve the richer acknowledged launcher metadata before retiring its duplicate')
 
     def test_canonical_with_unknown_native_attempt_keeps_record_and_protected_claim(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         original = self.ext.invoke
         prior = {'epoch': self.ext.epoch, 'state': 'unknown', 'source': 'r2'}
@@ -219,7 +219,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
 
     def test_source_generates_durable_pre_dispatch_proof_without_native_call(self):
         self.ext.entries['view/agents-r2']['value']['agent_binding'] = True
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         original = self.policy.binding_snapshot
         injected = []
         def binding(view, record, expected_version=None):
@@ -241,7 +241,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
         self.assertFalse(self.launches)
 
     def test_native_dispatch_is_durably_marked_before_invoke(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         original = self.ext.invoke
         observed = []
@@ -260,7 +260,7 @@ class RestoreLayoutAndPhantoms(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
 
     def test_placed_alias_restore_record_is_not_pruned_as_a_phantom(self):
-        self.ext.resources.pop('r2')
+        fixture.ended_source(self.ext)
         self.resumed = True
         self.layouts()
         original = self.ext.invoke

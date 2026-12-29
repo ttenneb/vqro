@@ -358,7 +358,7 @@ class OriginalReconnect(unittest.TestCase):
         self.policy.reconcile()
         self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
 
-    def test_pending_clears_on_successful_fresh_absence_not_on_missing_cache(self):
+    def test_pending_clears_only_on_authoritative_host_absence_not_fresh_sdk_absence(self):
         self.stale_cache_fixture('conflict')
         self.policy.reconcile()
         call = self.ext.call
@@ -366,6 +366,10 @@ class OriginalReconnect(unittest.TestCase):
             if name == 'resource.list': return {'resources': []}
             return call(name, args)
         self.ext.call = absent
+        self.policy.reconcile()
+        self.assertEqual((self.attempts.get('handback/' + self.view) or {}).get('state'), 'pending',
+                         'fresh resource.list==[] does not prove the still-live original host ended')
+        self.ext.resources.pop('r133')  # recorded backend is positively connected+synced
         self.policy.reconcile()
         self.assertFalse(self.attempts.get('handback/' + self.view))
         self.assertFalse(self.policy.handback_fenced(self.view, self.record))
@@ -438,6 +442,7 @@ class OriginalReconnect(unittest.TestCase):
             for lost in (False, True):
                 with self.subTest(mutation=mutation, lost=lost):
                     self.setUp()
+                    self.ext.resources.pop('r133')  # positive backend-end cut before racing its clear ACK
                     key = 'handback/' + self.view
                     self.attempts.put(key, {'epoch': self.ext.epoch, 'resource': 'r134',
                                            'session': 'native-original', 'state': 'pending'})
@@ -464,6 +469,7 @@ class OriginalReconnect(unittest.TestCase):
         self.reconnect()
         self.policy.reconcile()
         self.ext.resources.pop('r134')
+        self.ext.resources.pop('r133')  # authoritative old-host absence, not just missing registration
         put = self.attempts.put
         def changed(key, value):
             put(key, value)
@@ -517,6 +523,7 @@ class OriginalReconnect(unittest.TestCase):
         self.policy.reconcile()
         self.assertFalse(self.policy.handback_fenced(self.view, self.ext.value(PREFIX + self.view)))
         self.ext.resources.pop('r134')
+        self.ext.resources.pop('r133')  # authoritative host absence allows retiring presentation-only custody
         self.ext.epoch = 'next-core'
         self.assertFalse(self.policy.defer_original_restore(self.view, self.ext.value(PREFIX + self.view)))
         self.assertEqual(len(self.calls), 1)  # no bind replay
@@ -526,6 +533,7 @@ class OriginalReconnect(unittest.TestCase):
         self.reconnect()
         self.policy.reconcile()
         self.ext.resources.pop('r134')
+        self.ext.resources.pop('r133')  # completed backend inventory positively removed original host
         record = self.ext.value(PREFIX + self.view)
         self.assertFalse(self.policy.defer_original_restore(self.view, record))
         versions = {key: row['version'] for key, row in rows.items()}

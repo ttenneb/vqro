@@ -23,7 +23,7 @@ class ReviewRegressions(unittest.TestCase):
         e.entries[PREFIX + 'agents-r2']['value'].update(configuration='selected', testing_enabled=True)
         e.entries['layout/inactive'] = {'version': 1, 'value': {
             'tabs': [{'node': {'view': 'agents-r20'}}], 'active': 0}}
-        e.resources.pop('r2')
+        fixture.ended_source(e)
         self.case.resumed = True
         self.case.done()
         self.policy.reconcile()
@@ -64,7 +64,7 @@ class ReviewRegressions(unittest.TestCase):
 
     def test_uncertain_retention_hint_does_not_undo_confirmed_native_handoff(self):
         e = self.ext
-        e.resources.pop('r2')
+        fixture.ended_source(e)
         self.case.resumed = True
         invoke = e.invoke
         def selected(name, args):
@@ -118,7 +118,7 @@ class ReviewRegressions(unittest.TestCase):
         e.entries[PREFIX + 'agents-r2']['value'].update(configuration='selected', testing_enabled=True)
         e.entries['layout/inactive'] = {'version': 1, 'value': {
             'tabs': [{'node': {'view': 'agents-r20'}}], 'active': 0}}
-        e.resources.pop('r2')
+        fixture.ended_source(e)
         self.case.resumed = True
         original = e.apply
         fired = []

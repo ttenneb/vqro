@@ -532,11 +532,42 @@ def adopt_live_views(ext, failures):
 
 
 def restart_candidate(record, resources):
+    """Planning hint only; SDK absence is not managed-native end permission."""
     if not isinstance(record, dict) or not record.get('resource'):
         return False
     resource = resources.get(record.get('resource'))
     return resource is None or (resource.get('state') == 'finished'
             and (resource.get('exit') or {}).get('reason') in RESTART_REASONS)
+
+
+def managed_restart_state(record, inventory):
+    """Same-epoch fresh inventory only: missing registration is not host exit."""
+    resources = mapping(inventory.get('resources'))
+    source = resources.get(record.get('resource'))
+    if source and source.get('kind') != 'agent':
+        return 'deferred'
+    if not restart_candidate(record, resources):
+        if source and source.get('state') == 'finished':
+            return 'ended'
+        if source and source.get('state') == 'live' and source.get('available') is True and not source.get('stale'):
+            return 'observed'
+        return 'deferred'
+    provider = mapping(mapping(inventory.get('providers')).get(record.get('provider')))
+    if (not isinstance(record.get('host'), str) or not record['host']
+            or provider.get('role') != 'backend' or provider.get('connected') is not True
+            or provider.get('synced') is not True or type(provider.get('generation')) is not int
+            or mapping(provider.get('identity_persistence')).get('state') != 'ok'):
+        return 'deferred'
+    host = resources.get(record['host'])
+    if host is None:
+        return 'eligible'  # This backend's completed authoritative inventory, not resource.list == [].
+    if (host.get('kind') != 'terminal' or host.get('provider') != record.get('provider')
+            or host.get('available') is not True or host.get('stale')
+            or host.get('provider_generation') != provider['generation']):
+        return 'deferred'
+    if host.get('state') == 'finished':
+        return 'eligible' if mapping(host.get('exit')).get('reason') in RESTART_REASONS else 'ended'
+    return 'deferred'  # A live/unknown original host vetoes automatic native resume indefinitely.
 
 
 class Attempts:
@@ -1864,6 +1895,8 @@ class Restore:
                     and session(resource).get('id') == mapping(rec.get('session')).get('id'))
                 if resource and not ended:
                     return False
+                if not resource and self.managed_source_state(rec, epoch) not in ('eligible', 'ended'):
+                    return False  # SDK registration absence is not authoritative backend end evidence.
                 current = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
                 actual = self.attempts.refresh(key)
                 current_claim = self.attempts.refresh(view)
@@ -2178,15 +2211,16 @@ class Restore:
             # arrived. Add only unclaimed tier-1 views; completed/unknown effects stay fenced.
             additions = [view for view in sorted(agent_restore_views(ext))
                          if view not in plan['views'] and 'view/' + view in ext.entries
-                         and is_tier1(mapping(ext.value(PREFIX + view))) and self.terminal_pending(view, ext.epoch)]
+                         and (is_tier1(mapping(ext.value(PREFIX + view)))
+                              or restart_candidate(ext.value(PREFIX + view), ext.resources))
+                         and self.terminal_pending(view, ext.epoch)]
             additions = additions[:max(0, MAX_RECORDS - len(plan['views']))]
             if additions:
                 plan = dict(plan, views=plan['views'] + additions,
                             sources={**plan.get('sources', {}), **{view: ext.value(PREFIX + view)['resource'] for view in additions}})
                 self.attempts.put('pass', plan)
             if repeat:
-                pending = [view for view in plan['views']
-                           if is_tier1(mapping(ext.value(PREFIX + view))) and self.terminal_pending(view, ext.epoch)]
+                pending = [view for view in plan['views'] if self.terminal_pending(view, ext.epoch)]
                 if not pending:
                     return
                 plan = dict(plan, views=pending)
@@ -2209,15 +2243,48 @@ class Restore:
 
     def terminal_inventory(self):
         snapshot = self.ext.vqro.call('workspace.snapshot', {})
-        if snapshot.get('epoch') != self.ext.epoch:
+        if not isinstance(snapshot, dict) or snapshot.get('epoch') != self.ext.epoch:
             raise VqroError('Core epoch changed during terminal inventory read.', 'stale_generation')
-        return {'providers': mapping(snapshot.get('providers')),
-                'resources': {row['id']: row for row in snapshot.get('resources', [])}}
+        rows, providers = snapshot.get('resources'), snapshot.get('providers')
+        if (not isinstance(rows, list) or not isinstance(providers, dict)
+                or any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in rows)):
+            raise VqroError('Authoritative backend inventory is unconfirmed.', 'unavailable')
+        return {'providers': providers, 'resources': {row['id']: row for row in rows}}
 
     @staticmethod
     def terminal_provider_ready(record, inventory):
         provider = mapping(mapping(inventory).get('providers')).get(record.get('provider')) or {}
         return provider.get('connected') is True and provider.get('synced') is True
+
+    def managed_source_state(self, record, epoch):
+        if getattr(self.ext, 'degraded', False):
+            return 'deferred'
+        try:
+            inventory = self.terminal_inventory()
+        except VqroError:
+            return 'deferred'
+        if self.ext.epoch != epoch:
+            return 'deferred'
+        return managed_restart_state(record, inventory)
+
+    def defer_agent(self, view, record, epoch, attempt=None, *, prepared=False):
+        if self.ext.epoch != epoch:
+            return  # A previous epoch's observation cannot write into its successor.
+        current = self.attempts.refresh(view)
+        if self.ext.epoch != epoch or current != attempt:
+            raise VqroError('The restore claim changed during the readiness observation.', 'conflict')
+        if prepared:
+            uncertain = not attempt or attempt.get('dispatch_phase') != 'not_started'
+        else:
+            uncertain = attempt and (attempt.get('state') in ('unknown', 'claimed', 'retry_dispatched', 'reopen_dispatched')
+                or (attempt.get('dispatch_phase') == 'dispatched' and attempt.get('state') not in ('resumed', 'unpaused')
+                    and attempt.get('confirmed_restore') is not True))
+        if uncertain:
+            raise VqroError('An unknown native attempt cannot become a readiness retry.', 'conflict')
+        value = dict(attempt or {}, epoch=epoch, source=record['resource'], state='deferred',
+                     reason='Waiting for the original agent or authoritative backend end evidence.')
+        if self.attempts.get(view) != value:
+            self.attempts.put(view, value)
 
     def defer_terminal(self, view, record, epoch, claim_key=None):
         if claim_key:
@@ -2243,8 +2310,8 @@ class Restore:
                 return
             plan = self.attempts.get('pass') or {}
             pending = plan.get('epoch') == self.ext.epoch and any(
-                'view/' + view in self.ext.entries and is_tier1(mapping(self.ext.value(PREFIX + view)))
-                and self.terminal_pending(view, self.ext.epoch) for view in plan.get('views', []))
+                'view/' + view in self.ext.entries and self.terminal_pending(view, self.ext.epoch)
+                for view in plan.get('views', []))
             if not pending:
                 self.cancel_terminal_retry()
                 self.retry_next = self.retry_delay
@@ -2686,7 +2753,7 @@ class Restore:
                 if prior.get('state') != 'retry_dispatched':
                     self.render_elsewhere(view, rec)
                 return
-            if prior and prior.get('epoch') == plan['epoch'] and not (selected and (prior.get('state') == 'settings_unknown' or retrying or reopening)):
+            if prior and prior.get('epoch') == plan['epoch'] and prior.get('state') != 'deferred' and not (selected and (prior.get('state') == 'settings_unknown' or retrying or reopening)):
                 reserved.add(key)
                 # Completion is durable before the separate identity-map write. Recover only
                 # those protected facts after a crash; never dispatch another native resume.
@@ -2703,8 +2770,15 @@ class Restore:
                     self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.',
                                 prior.get('binding_version'))
                 return
-            if not restart_candidate(rec, self.ext.resources):
+            lifecycle = self.managed_source_state(rec, plan['epoch'])
+            if lifecycle != 'eligible':
                 reserved.add(key)
+                if lifecycle == 'deferred':
+                    self.defer_agent(view, rec, plan['epoch'], prior)
+                elif (mapping(prior).get('state') == 'deferred' and self.ext.epoch == plan['epoch']
+                      and self.attempts.refresh(view) == prior):
+                    self.attempts.put(view, {'epoch': plan['epoch'], 'source': rec['resource'],
+                                             'state': 'source_' + lifecycle})
                 return
             if session_reserved(key, reserved) and key[1]:
                 claim = self.notice(view, rec, 'Session already reserved by another pane — next: Close this card', binding)
@@ -2755,6 +2829,13 @@ class Restore:
                 payload = {'view': view, 'record': rec}
                 if reopening:
                     payload['settings_version'] = prior['settings_version']
+                # Earlier planning/claims are not end permission. A provider may
+                # reconnect or withdraw readiness while presentation is prepared.
+                if self.managed_source_state(rec, plan['epoch']) != 'eligible':
+                    self.defer_agent(view, rec, plan['epoch'], expected_attempt, prepared=True)
+                    return  # known not submitted; never reset a native UNKNOWN
+                if self.ext.epoch != plan['epoch'] or self.attempts.refresh(view) != expected_attempt:
+                    raise VqroError('Restore claim changed at the native submission cut.', 'stale')
                 # Durable before the native call: superseded/unknown results can
                 # never be reclassified as no-dispatch merely from missing fields.
                 self.attempts.put(view, dict(self.attempts.get(view), dispatch_phase='dispatched'))

@@ -13,6 +13,7 @@ class Pipeline(ElsewhereActions):
     def setUp(self):
         super().setUp()
         self.record['session']['native'] = {'file': '/native/saved'}
+        self.record.update(host='ended-original-host', provider='fake')
         self.ext.entries[PREFIX+self.view]['value'] = copy.deepcopy(self.record)
         self.native, self.admitted = [], []
         self.policy.pause_resource = lambda rid: {'receipt': 'restart-pause'}
@@ -26,6 +27,10 @@ class Pipeline(ElsewhereActions):
         call = self.ext.call
         def command_list(name, args=None):
             if name == 'command.list': return {'commands': [{'name': 'tier1.restore'}]}
+            if name == 'workspace.snapshot':
+                value = call(name, args)
+                value['providers'] = copy.deepcopy(self.ext.providers)  # positive completed old-host inventory
+                return value
             return call(name, args)
         self.ext.call = command_list
         self.ext.invoke = self.invoke
