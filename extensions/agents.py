@@ -4326,7 +4326,7 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"), ("session", "Session"),
-                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("queue-dismiss", "Clear local queue rows"), ("pane", "Agent pane"), ("tools", "Tools"), ("tool-output", "Tool output"), ("thinking", "Thinking"), ("children", "Child agent"),
+                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-edit", "Edit queued message"), ("send-queue", "Message queue"), ("native-queue-details", "Queue details"), ("queue-dismiss", "Clear local queue rows"), ("pane", "Agent pane"), ("tools", "Tools"), ("tool-output", "Tool output"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [

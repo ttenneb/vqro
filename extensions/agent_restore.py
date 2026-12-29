@@ -3444,8 +3444,10 @@ class Restore:
 
 def main():
     ext = Extension('agent-restore', event_types=['entries', 'resource', 'resource.removed', 'provider', 'view.content', 'command'],
-                    view_content={'names': [PASS_VIEW], 'prefixes': ['agent-restore.reopen.']})
+                    view_content={'names': [PASS_VIEW, 'agent-restore.details'], 'prefixes': ['agent-restore.reopen.']})
     policy = Restore(ext, Attempts(ext))
+    ext.contribute({'view/agent-restore.details': {'kind': 'panel', 'title': 'Recovery details',
+                    'items': [{'type': 'text', 'text': 'Recovery details are loading.'}]}}, exclusive=False)
     for name, title, handler in [('reopen', 'Reopen saved Pi session…', policy.reopen),
                                   ('reopen.confirm', 'Confirm reopening saved Pi session', policy.reopen_confirm),
                                   ('reopen.cancel', 'Cancel reopening saved Pi session', policy.reopen_cancel),
