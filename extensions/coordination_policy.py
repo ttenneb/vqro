@@ -223,6 +223,7 @@ class Policy:
                     self.grants.append(value)
             elif key.startswith(TERMINALS):
                 self.markers.add(_agent(key[len(TERMINALS):]))
+        self._grant_row_count = grant_rows  # raw captured keys, including every invalid row
         self.grant_errors_incomplete = self.grant_error_count > len(self.grant_errors)
         if len(self.members) > MAX_MEMBERS or len(self.grants) > MAX_GRANTS:
             _fail("quota", "configuration exceeds declared row bound")
@@ -984,7 +985,7 @@ class Policy:
             for right in row["can"]:
                 if not self._has_scope(principal, right, row["on"], through=through):
                     _fail("no_grant", "cannot grant or revoke rights not held", right=right)
-        if old is None and len(self.grants) >= MAX_GRANTS:
+        if key not in self.entries and self._grant_row_count >= MAX_GRANTS:
             _fail("quota", "grant row limit")
         return [self._cas(key, value, args.get("expect"))]
 

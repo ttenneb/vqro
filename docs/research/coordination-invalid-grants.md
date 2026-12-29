@@ -8,7 +8,15 @@ Policy still uses its one strict `_validate_grant` definition. During snapshot c
 failures exclude the entire row from additive authority. No supported-right subset is retained; no ordinary entry
 is repaired or deleted. Explicit new grant issuance/mutation remains strict. Names/membership/overall snapshot
 validation, raw traversal and quotas keep their existing error semantics. Every raw grant, invalid or valid, counts
-toward MAX_GRANTS so malformed rows cannot manufacture capacity.
+toward MAX_GRANTS so malformed rows cannot manufacture capacity. New-row admission also uses that captured raw
+count and actual key presence, not the filtered authority list or a null value as an absence test. Existing valid
+updates and occupied-null-key replacement retain their prior admission behavior at the limit; no general
+malformed-row repair is added.
+
+Protected R1 controls on83b found two genuine assertion REDs: pure grant issuance and the public fake configuration
+action admitted a new absent-key row at the full raw limit because admission still counted only valid grants.
+The successor keeps those controls verbatim as regressions (including full-limit update/null-key positives), counts
+raw keys for issuance, and preserves the failed source/controls rather than amending them.
 
 Pure Policy retains exact invalid-row count and bounded scalar details: at most8rows/8KiB encoded, including JSON
 list/comma overhead, and an explicit incomplete marker. Validator messages are bounded; raw payloads are not echoed.
