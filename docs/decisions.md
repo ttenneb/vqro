@@ -769,7 +769,13 @@ then a parity/catch-up pass before new features. Nothing paused is deleted.
   button on their card (refines D28.3).
 - **Herdr resumes the session it last saw.** A team pane resumes the conversation it last observed; launch options
   that select or fork a session are never re-run; if the last session is unknown, the pane holds with a note.
-- **Messaging permissions:** default-deny stays.
+- **Messaging wording (clarified by the human, 2026-12-29): ordinary agent-to-agent sends are OPEN.** The daily
+  `agents.send` path does not consult coordination notice permissions or gates. Those gates/default-deny permissions
+  cover notices and their delivery, not a blanket restriction on ordinary messages. The explicit coordination inbox
+  retains its own grant/admission rules; native capability, identity, saved-session and busy checks still apply.
+  Sources: `extensions/agents.py` (`_send`, `_send_mode`, `invoke_agent`) and `extensions/agent_restart.py:dispatch`
+  for the ordinary effect path; `extensions/coordination_engine.py` (`_rpc_admitted`, `dispatch_one`) for the separate
+  gated inbox/notice path. This corrects the promise, not those paths.
 - **Priority:** this rework (review R1-R4, R6) comes before held agent messages (relay-134 Stage 2) and the agent inbox.
 **Why.** The 24 Dec reboot put agents into the wrong views, skipped two, hid two running ones, and left cards whose
 buttons could not work; Herdr resumed a team pane on an old forked-from session. Independent review:

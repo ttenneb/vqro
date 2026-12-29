@@ -157,6 +157,16 @@ label and the delegation rows are not built yet.
 
 ## 4. Names, membership, grants
 
+**Ordinary agent-to-agent sends are OPEN.** Daily `agents.send` does not consult coordination grants or gates.
+A notice-permission gate is not a general message firewall: closing it does not promise that ordinary peer messages
+cannot be sent. Gates/default-deny permissions govern notices and their delivery. Calls explicitly using the
+coordination inbox still use that path's grant/admission rules (§5); this clarification removes no checks there.
+Open ordinary messaging also does not bypass native capabilities, busy/refusal evidence, identity/saved-session
+fences or an already held restart. Source: `extensions/agents.py` (`_send` → `_send_mode` → `invoke_agent`) and
+`extensions/agent_restart.py:dispatch` go to the native `resource.invoke` path without consulting coordination
+permissions. The separate `extensions/coordination_engine.py` (`_rpc_admitted`, `dispatch_one`) owns gated
+inbox/notice delivery. This is the shipped route distinction, not a new default-deny promise (D32 clarification).
+
 **Names.** Handles (at most 4 per agent): `@` + 1–3 `/`-separated segments of `[a-z0-9][a-z0-9-]{0,31}`;
 `doc/agents/names/<handle> = {agent, principal?}`, changed through `coord.names` (right `names`). A handle identifies
 and confers no rights. It is resolved once when an action starts; records keep the exact `rN`. A handle whose agent
