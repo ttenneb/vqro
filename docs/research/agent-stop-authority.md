@@ -1,0 +1,38 @@
+# Daily Stop authority and restart explanation (29 December 2026)
+
+The coordination audit found the daily Agents Stop route bypassed the authority already present in managed restart
+and coordination control. Popup confirmation was consent only. This correction stays in replaceable extensions,
+not Core policy, and uses current cooperative C2 attribution (AS6), not process authentication.
+
+`agents.stop_confirmed` now checks before any popup and at the last read-only cut before its existing effect:
+configured owner; uniquely observable coherent self; exact coordination stop right; or current protected direct
+launcher. Owner is evaluated before ordinary grant parsing and optional coordinator access. The original requester
+helper remains the callback/owner definition; `Policy.has` remains the grant definition; the existing read-only
+policy-B source check remains the launcher proof. There is no permission inferred from args, environment, labels,
+placement or consent. A lagging owner cache cannot grant the former owner's implicit Policy owner right.
+
+A host kill requires authority for every observed served agent. A graceful choice can remain while an unauthorized
+collateral kill choice is omitted. Identity, capabilities, coverage, host/serves confirmation, no escalation and
+accepted/observed/UNKNOWN reporting stay intact. The guard creates no grant, intent or durable permission ticket;
+these are current snapshot cuts, not an atomic Core permission boundary or a lifetime guarantee. A read-only
+failure is not evidence of permission; a post-effect UNKNOWN is never converted to a safe retry.
+
+Verified Agents forwarding is allowed only in the existing read-only `notice.restart.check {source}` branch.
+Restart prepare and protected continuation still require their existing principals/verified Pi actor. The service
+already joins actual connection/supervision fields; the body cannot select a forwarding role.
+
+The existing `notice.parent` resolver optionally explains one protected ACTIVE current-core attested tail. Current
+native pin, head and captured receipt/role resolution must agree; a plain session match is not lineage. The bounded
+summary says “same conversation, restarted” with predecessor/successor resource ids and an opaque reference.
+`agents.context` projects that explanation without qualifying generic snapshot identity or minting stop/resume
+rights. Missing/ambiguous/historical/held/changed-pin evidence stays unknown. This is not a new lineage state machine.
+
+Regression tests use existing fake Core and protected coordination handler fixtures only:
+`tests/test_agents_stop_authority.py`, `tests/test_stop_preview_lineage.py`; no real stop, backend or runtime.
+The preserved baseline RED run had26executions:15assertion failures,3missing-projection/forwarding product errors,
+8positive/conservative controls. Existing tests independently cover native rejection/UNKNOWN, exact coverage,
+changed host/session and bounded policy-B lineage. No replay or live unauthorized-stop reproduction is needed.
+
+Scope excludes gate representation/pair continuity, invalid grant-row repair, general downtime handover, Core,
+SDK and native runtime changes. The separately requested wording correction to D32/coordination§4 is doc-only:
+ordinary daily message sends are open, not protected by the coordination notice-permission gate.

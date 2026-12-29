@@ -18,9 +18,11 @@ class RestartAuthority:
         # Ordinary fresh current snapshots are not claimed as historical pins.
         self.generation += 1
 
-    def caller(self, context, policy):
+    def caller(self, context, policy, *, agents_preview=False):
         principal = context.get('principal')
         forwarded = (context.get('verified_extension') == 'pi' and context.get('actor') == 'extension:pi')
+        forwarded = forwarded or (agents_preview and context.get('verified_extension') == 'agents'
+                                   and context.get('actor') == 'extension:agents')
         if (not isinstance(principal, str) or principal in ('', 'undeclared', 'owner-unset')
                 or principal.startswith(('extension:', 'host:', 'system:')) or principal == 'system'
                 or context.get('initiator') != principal
@@ -133,10 +135,12 @@ class RestartAuthority:
                 descriptor = link['value']['after']
         return result
 
-    def evaluate(self, source, context, policy, resources, providers, work=None):
-        principal = self.caller(context, policy)
+    def evaluate(self, source, context, policy, resources, providers, work=None, *, agents_preview=False):
+        principal = self.caller(context, policy, agents_preview=agents_preview)
         if principal == policy.owner:
-            self.flow.owner(context, policy)
+            if not (agents_preview and context.get('verified_extension') == 'agents'
+                    and context.get('actor') == 'extension:agents'):
+                self.flow.owner(context, policy)
             return {'kind': 'owner', 'principal': principal}
         return self.relation(source, principal, resources, providers, work)
 

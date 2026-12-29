@@ -27,6 +27,7 @@ from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings,
 import agent_display
 import agent_work
 import agent_context
+import agent_stop_authority
 import agent_model_settings
 import agent_session
 import agent_saved_session
@@ -2491,9 +2492,9 @@ class Agents:
         """
         self.ext.fresh()
         r = self.agent(args, inspect=True)
+        agent_stop_authority.require(self.ext, [r])
         rid, name = r["id"], label(r.get("name") or "Agent")
         if 'expect_identity' in args:
-            from vqro_views import resource_identity
             expected = args['expect_identity']
             actual = resource_identity(r, self.ext.entries, getattr(self.ext, 'epoch', None))
             if not isinstance(expected, dict) or expected != actual:
@@ -2535,6 +2536,11 @@ class Agents:
                 raise VqroError(f"{name} {rid}: what a graceful stop covers changed since you confirmed; confirm again. "
                                 "Nothing sent.", "stale")
             native = {"v": 0, "covers": covers, **({"caps_rev": args["caps_rev"]} if type(args.get("caps_rev")) is int else {})}
+            agent_stop_authority.require(self.ext, [r])
+            current_stop = self.endpoint(self.ext.resources[rid], 'stop')
+            if (current_stop is None or caps(self.ext.resources[rid]).get('rev') != args.get('caps_rev')
+                    or current_stop.get('covers', []) != covers):
+                raise VqroError('graceful stop coverage changed before dispatch; nothing sent', 'stale')
             result = self.stop_effect("resource.invoke", {"resource": rid, "op": "agent.stop", "args": native}, auto)
             outcome = result.get("outcome", "unknown")
             what = {"accepted": "stop accepted; it is ended only when the runtime reports its end",
@@ -2552,6 +2558,12 @@ class Agents:
                 self.stop_popup(r, declared, host, args.get('expect_identity'))
             raise VqroError(f"{name} {rid}: its host terminal or the agents it serves changed since you confirmed; "
                             "confirm again. Nothing sent.", "conflict")
+        affected = [r] + [self.ext.resources[other] for other in self.served(hid) if other != rid]
+        agent_stop_authority.require(self.ext, affected)
+        if (args.get('serves') != self.served(hid)
+                or resource_identity(host, self.ext.entries, getattr(self.ext, 'epoch', None))
+                != resource_identity(self.ext.resources.get(hid), self.ext.entries, getattr(self.ext, 'epoch', None))):
+            raise VqroError('host or served agents changed before Stop; nothing sent', 'stale')
         result = self.stop_effect("resource.kill", {"resource": hid}, auto)
         outcome = result.get("outcome", "unknown")
         if owns_lifecycle(r):
@@ -2564,6 +2576,14 @@ class Agents:
 
     def stop_popup(self, r, declared, host, expect_identity=None):
         rid, name = r["id"], label(r.get("name") or "Agent")
+        if host is not None:
+            affected = [r] + [self.ext.resources[other] for other in self.served(host['id']) if other != rid]
+            try:
+                agent_stop_authority.require(self.ext, affected)
+            except VqroError as error:
+                if error.kind != 'not_authorized' or declared is None:
+                    raise
+                host = None  # a valid graceful choice does not confer collateral host-kill rights
         selection = ({'selected_resource': rid, 'expect_identity': expect_identity}
                      if expect_identity is not None else {})
         if declared is None and host is None:

@@ -151,7 +151,15 @@ def query(ext):
             notice_binding = resolved
     except Exception:
         pass  # generic snapshot associations remain useful without the optional notice resolver
-    return {'inbox_help': INBOX_HELP, 'identity': identity, 'binding': multiplicity(total_resources), 'notice_binding':notice_binding, 'resources': list(resources.values()),
+    continuity = {'state': 'unknown', 'reason': 'no confirmed protected restart explanation'}
+    explained = mapping(notice_binding.get('continuity'))
+    if (notice_binding.get('state') == 'bound' and explained.get('state') == 'confirmed'
+            and explained.get('meaning') == 'same conversation, restarted'
+            and all(text(explained.get(key)) for key in ('predecessor', 'successor', 'lineage'))
+            and explained.get('successor') == mapping(notice_binding.get('parent')).get('id')):
+        continuity = {key: explained[key] for key in ('state', 'meaning', 'predecessor', 'successor', 'lineage')}
+    return {'inbox_help': INBOX_HELP, 'identity': identity, 'binding': multiplicity(total_resources), 'notice_binding':notice_binding,
+            'continuity':continuity, 'resources': list(resources.values()),
             'resources_more': more, 'truncated': omitted(more, 'resources'), 'qualification': 'unknown',
             'owner_principal': principal == owner if known else None,
             'observation': {'epoch': snapshot['epoch'], 'seq': snapshot['seq'], 'at_ms': time.time_ns() // 1_000_000,

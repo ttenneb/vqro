@@ -430,6 +430,7 @@ class LaunchNotices:
         count = sum(row.get('initiator') == initiator for row in retained)
         arms = sum(key.startswith(ARMS) for key in work.rows)
         return {'state':'bound','parent':descriptor,'pin':current_pin,'delivery_gate':gate,
+                'continuity':self.engine.restart_continuity.explain(descriptor, current_pin, work),
                 'source':'protected_launch_receipt' if rid in protected else 'principal_association',
                 'capacity':{'available':len(retained) < MAX_RECEIPTS and count < MAX_PER_LAUNCHER and arms < MAX_NOTICE_ARMS,
                             'receipts':len(retained),'limit':MAX_RECEIPTS,'caller_receipts':count,'caller_limit':MAX_PER_LAUNCHER,

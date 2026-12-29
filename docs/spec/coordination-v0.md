@@ -516,6 +516,31 @@ inspected list (bounded; oversized is rejected before any change).
 stop | retire`) checks the matching right, records principal and caller, invokes the native op once and returns the
 coordination envelope. It never waits behind inbox records and runs on reserved control capacity (§9.4).
 
+**Daily Stop (`agents.stop`).** Consent is not authority. Before showing a stop choice, and again immediately
+before its effect, the Agents extension checks the original core callback against the configured owner, a uniquely
+observable coherent self binding, an exact coordination `stop` grant, or the protected direct-launch relationship
+used by restart policy B. Body fields, environment, names and placement grant nothing. Missing, ambiguous or stale
+proof refuses `not_authorized`: “<agent> was started by someone else — next: ask its owner or launcher to stop it”.
+Owner recovery does not depend on parsing ordinary grants or a running optional coordinator. A host-kill choice
+requires authority for **every** agent that host serves; permission for the selected agent alone does not cover peers.
+An authorized graceful choice may remain when collateral host kill is unavailable. Existing identity, capability,
+coverage and host/serves confirmation checks still apply. A refusal or UNKNOWN never escalates or replays input.
+These are current cooperative AS6 checks, not process authentication or a lifetime permission lease.
+
+The existing read-only `coordination.notice.restart.check {source}` accepts verified Agents forwarding solely for
+this policy-B preview. That adds no restart intent, grant or admission: Agents forwarding remains forbidden for
+restart preparation and later protected phases. The service joins the actual supervised connection, not an actor
+label in args. Explicit coordination grants continue to use `coordination_policy.Policy.has` without a second parser.
+
+**Read-only restart explanation.** `coordination.notice.parent` optionally adds `continuity` for the caller's
+current endpoint. Only an unambiguous protected ACTIVE current-core lineage, matching head/receipt-role chain and
+current native pin, returns `{state: confirmed, meaning: "same conversation, restarted", predecessor, successor,
+lineage}`. Those last three fields are opaque resource/reference observations. Held, historical, ambiguous,
+unsupported or changed-pin evidence is not current confirmation. `agents.context` projects the bounded explanation
+while its generic snapshot `qualification` remains `unknown`. Neither the phrase nor a matching session/name/cwd
+creates stop, restart, notice or send authority. No resolver is an explicitly unknown explanation, not an error that
+removes the remaining read-only context. See `agent-identity-inbox.md` and the mocked protected-lineage controls.
+
 | Coordination lifecycle | From | Inbox | Handle, membership |
 |---|---|---|---|
 | `live`, `stopping`, `disconnected`, `unknown`, `ended` | the adapter's lifecycle evidence (`agent-v0.md` §7) | normal; `stopping` closes the gate; otherwise held `agent_absent` / `agent_ended` | `ended` resolves handles to `ended`, membership marked ended |

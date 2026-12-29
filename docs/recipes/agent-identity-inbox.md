@@ -38,6 +38,21 @@ there is no pagination/lease or automatic mutation/retry.
 The checked example and defensive/bound tests are in `tests/test_agent_context.py`
 (fake public core).
 
+### Is this the same conversation after a restart?
+
+`agents.context.continuity` can say **`same conversation, restarted`** only when the optional protected
+`coordination.notice.parent` resolver confirms an ACTIVE current-core restart lineage against the current native
+pin and exact receipt/role chain. It reports the predecessor/successor resource ids and an opaque lineage reference.
+A changed resource or process is then not evidence of a duplicate conversation. Do not stop a peer merely because
+its id or bridge changed. Missing, ambiguous, held, historical or changed-pin evidence remains unknown; a shared
+session string, name, cwd or layout is not a substitute. The explanation is read-only, not a stop/resume grant,
+and `qualification` of the generic snapshot associations above remains unknown.
+
+Stop consent also is not authority: `agents.stop` requires the configured owner, uniquely evidenced self,
+an exact coordination stop grant, or the protected direct launcher. A kill affecting a shared host requires
+permission for all its served agents. Others receive a plain refusal before a popup/effect: ask its owner or
+launcher to stop it. Confirmation never supplies missing permission; uncertain outcomes are never retried.
+
 For a direct SDK connection, retain its own hello; for narrow manual inspection:
 
 ```sh

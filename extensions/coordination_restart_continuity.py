@@ -301,6 +301,39 @@ class RestartContinuity:
         return {'state':'retired_epoch' if retired else 'current','retired_receipts':len(retired),
                 'reason':'Prior-core restart lineage is inspection-only; it authorizes no notice continuation.' if retired else None}
 
+    def explain(self, descriptor, point, work=None):
+        """Bounded read-only explanation of a protected, currently attested tail.
+
+        A matching session string alone is not lineage. HEADS, protected ACTIVE
+        attestation, current native pin and every captured receipt/role must agree.
+        This projects existing evidence; it creates no authority or new state.
+        """
+        rows, matches = self._rows(work), []
+        for key, row in rows.items():
+            link = row['value']
+            if (not key.startswith(LINEAGE) or link.get('v') != 1 or link.get('state') != 'active'
+                    or link.get('core_epoch') != self.engine.core_epoch or link.get('after') != descriptor):
+                continue
+            try:
+                if ((rows.get(HEADS + source_key(link['before'])) or {}).get('value') != {'lineage': link['lineage']}
+                        or link.get('after_pin') != point or not link.get('before_pin', {}).get('session')
+                        or link['before_pin']['session'] != point['session']):
+                    continue
+                for receipt, role in link['slots']:
+                    original = self.engine.launch_notices.get(receipt)
+                    source = original['child'] if role == 'child' else original['launcher']['agent']
+                    if (role not in ('child', 'launcher') or self.resolve(source, receipt, role, work) != descriptor
+                            or self.resolve_pin(link['before'], link['before_pin'], receipt, role, work) != (descriptor, point)):
+                        fail('conflict', 'restart explanation has no exact protected slot/pin chain')
+                matches.append(link)
+            except (PolicyError, KeyError, TypeError, ValueError):
+                continue
+        if len(matches) != 1:
+            return {'state': 'unknown', 'reason': 'no unique current attested restart lineage'}
+        link = matches[0]
+        return {'state': 'confirmed', 'meaning': 'same conversation, restarted',
+                'predecessor': link['before']['id'], 'successor': descriptor['id'], 'lineage': link['lineage']}
+
     def effective(self, original, work=None):
         if original['receipt'] in self.retired_epoch_receipts(work):
             fail('conflict','Restart notice continuity is retired after a core epoch change; inspection only.')
@@ -362,8 +395,10 @@ class RestartContinuity:
         with self.engine.lock:
             if set(args) == {'source'}:
                 resources, providers = self.inventory()
+                # Only this read-only source preview accepts the verified Agents
+                # forwarding path. No body flag can enable it for restart admission.
                 return self.authority.evaluate(binding(resources, args['source']), context,
-                                               self.engine.policy(), resources, providers)
+                                               self.engine.policy(), resources, providers, agents_preview=True)
             self._exact(args, ('intent',))
             self.launcher(context)
             record = self.get(args['intent'], INTENTS)
