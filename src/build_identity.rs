@@ -82,16 +82,31 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
     #[test]
-    fn running_image_is_computed_once_and_has_canonical_sha256() {
+    fn running_image_identity_is_started_once() {
         let first = start();
         let second = start();
         assert!(Arc::ptr_eq(&first, &second));
-        let until = Instant::now() + Duration::from_secs(10);
-        while first.known().is_none() {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let digest = &first.known().unwrap().sha256;
+    }
+    #[test]
+    fn canonical_sha256_waits_for_injected_reader_completion() {
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let pending = Pending::spawn(move || {
+            entered.send(()).map_err(std::io::Error::other)?;
+            gate.recv().map_err(std::io::Error::other)?;
+            super::digest(&b"abc"[..])
+        });
+        started.recv().unwrap();
+        assert!(
+            pending.result.get().is_none(),
+            "reader is held before publication"
+        );
+        assert!(pending.known().is_none());
+        release.send(()).unwrap();
+        // Wait for RESULT publication, not merely a signal from inside the reader.
+        // A completed error is observed immediately instead of looking like pending work.
+        let result = pending.result.wait();
+        let digest = &result.as_ref().expect("injected image hash failed").sha256;
         assert_eq!(digest.len(), 64);
         assert!(
             digest
@@ -99,7 +114,7 @@ mod tests {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         );
         assert_eq!(
-            super::digest(&b"abc"[..]).unwrap(),
+            digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -128,21 +143,21 @@ mod tests {
             "pending is absent, never a matching placeholder"
         );
         release.send(()).unwrap();
-        let until = Instant::now() + Duration::from_secs(1);
-        while pending.known().is_none() {
-            assert!(Instant::now() < until);
-            std::thread::yield_now();
-        }
+        pending
+            .result
+            .wait()
+            .as_ref()
+            .expect("released hash failed");
         assert_eq!(core.snapshot()["build"]["sha256"], "a".repeat(64));
     }
     #[test]
     fn image_read_failure_stays_unknown_without_failing_the_core() {
         let pending = Pending::spawn(|| Err(std::io::Error::other("image unavailable")));
-        let until = Instant::now() + Duration::from_secs(1);
-        while pending.result.get().is_none() {
-            assert!(Instant::now() < until);
-            std::thread::yield_now();
-        }
+        let result = pending.result.wait();
+        assert_eq!(
+            result.as_ref().err().map(String::as_str),
+            Some("image unavailable")
+        );
         assert!(pending.known().is_none());
         let core = crate::core::Core::with_build(
             crate::store::Store::in_memory(),
