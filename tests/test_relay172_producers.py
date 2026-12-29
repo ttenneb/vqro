@@ -1,5 +1,6 @@
 """Agreed concise producer contract: fake public Core only, no runtime or renderer claims."""
 import copy
+import json
 import unittest
 
 import test_agent_pane as pane
@@ -175,6 +176,58 @@ class ConciseSenderContract(unittest.TestCase):
         self.assertIn('quoting alice?', message.get('title', ''))
         self.assertEqual(message.get('title', '').count('?'), 1)
         self.assertNotIn('hint', message)
+
+
+class ConciseStartupPopupPaging(unittest.TestCase):
+    setUp = pane.AgentPane.setUp
+    feed = pane.AgentPane.feed
+
+    def test_every_validated_entry_remains_reachable_in_the_one_details_popup(self):
+        value = {'runtime': {'name': 'Pi'}, 'incomplete': ['skills'], 'skills': [
+            {'name': f'skill{i}', 'path': f'/skills/{i}', 'description': 'x' * 20} for i in range(100)]}
+        self.core.providers['items']['capabilities']['items.stream']['entity_bytes'] = 1024 * 1024
+        self.core.resources['r2']['data']['agent'] = {'epoch': 'e1'}
+        self.agents.refresh_history({'resource': 'r2', 'selected_resource': 'r2'})
+        self.agents.flush_conversations()
+        self.assertEqual(self.agents.conversations['r2'].view.max_entity_bytes, 1024 * 1024)
+        wire = pane.snapshot({('startup', 'current'): value})
+        for offset in range(0, len(wire), 4096):
+            self.feed(wire[offset:offset + 4096])
+        self.assertIn(('startup', 'current'), self.agents.conversations['r2'].view.entities,
+                      'the fixture must first retain its actual startup evidence')
+        # Exercise existing declared aggregate capacity with individually bounded records;
+        # no shared framing/viewer limit changes. These are valid JSON-pointer appends.
+        for i in range(100):
+            self.feed(pane.line({'op': 'append', 'seq': i + 1, 'kind': 'startup', 'id': 'current',
+                                 'base': i + 1, 'rev': i + 2, 'field': f'/skills/{i}/path',
+                                 'text': '/' + 'p' * 3000}))
+        retained = self.agents.conversations['r2'].view.entities[('startup', 'current')][1]
+        self.assertEqual(retained['skills'][-1]['path'], '/skills/99/' + 'p' * 3000)
+        self.core.calls.clear()
+        before = copy.deepcopy(self.agents.send_queue.records)
+        popup = self.agents.startup({'resource': 'r2', 'selected_resource': 'r2', 'category': 'skills'})
+        target = popup['client']['popup']['view']
+        previous = next((a for a in self.core.live[target].get('toolbar', [])
+                         if a.get('args', {}).get('direction') == 'prev'), None)
+        if previous is not None:
+            saved = copy.deepcopy(self.agents.table_pages[('r2', target)][1].state)
+            with self.assertRaises(pane.VqroError):
+                self.core.handlers[previous['command']](dict(previous['args'], view=target + '-wrong'))
+            self.assertEqual(self.agents.table_pages[('r2', target)][1].state, saved)
+        seen, pages = set(), 0
+        for _ in range(200):
+            content = self.core.live[target]
+            self.assertLessEqual(len(json.dumps(content, ensure_ascii=False).encode()), pane.agent_transcript.BUDGET)
+            seen.update(row['copy'] for row in content['items'] if row.get('copy', '').startswith('/skills/'))
+            previous = next((a for a in content.get('toolbar', []) if a.get('args', {}).get('direction') == 'prev'), None)
+            if previous is None:
+                break
+            self.core.handlers[previous['command']](previous['args'])
+            pages += 1
+        self.assertEqual(seen, {f'/skills/{i}/' + 'p' * 3000 for i in range(100)})
+        self.assertGreater(pages, 0, 'the fixture must exercise actual popup navigation, not just a fitting single page')
+        self.assertEqual(self.agents.send_queue.records, before)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
 
 class ConciseToolViewContract(unittest.TestCase):

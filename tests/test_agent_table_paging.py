@@ -53,17 +53,16 @@ class Paging(unittest.TestCase):
         self.assertEqual(t.tools_table(t.tool_runs(entities)['t0'],'Tools'),old_popup)
         self.assertLessEqual(len(json.dumps(rows,ensure_ascii=False).encode()),t.BUDGET)
     def test_startup_can_page_every_validated_entry(self):
-        value={'runtime':{'name':'Pi'},'incomplete':['skills'],'skills':[{'name':f'skill{i}','path':f'/skills/{i}','description':'x'*1000} for i in range(100)]}
+        value={'runtime':{'name':'Pi'},'incomplete':['skills'],'skills':[{'name':f'skill{i}','path':f'/skills/{i}/'+'p'*3000,'description':'x'*1000} for i in range(100)]}
         popup = t.startup_table(value,'skills')
         self.assertLessEqual(len(json.dumps(popup,ensure_ascii=False).encode()),t.BUDGET,'popup is independently bounded')
         seen=set()
         for _ in range(200):
-            rows=t.startup_rows(value,'r',pager=self.pager)
-            group=next(r for r in rows if r.get('id')=='startup:skills')
-            seen.update(c['id'] for c in group['children'] if c.get('id','').startswith('startup:skills:'))
-            self.assertIn('of 100 entries',next(c['text'] for c in group['children'] if c.get('type')=='chips'))
+            group=t.startup_table(value,'skills',pager=self.pager)
+            seen.update(c['id'] for c in group['items'] if c.get('id','').startswith('startup:skills:'))
+            self.assertIn('of 100 entries',json.dumps(group))
             self.assertIn('Incomplete start-up details',json.dumps(group))
-            self.assertLessEqual(len(json.dumps(rows,ensure_ascii=False).encode()),t.STARTUP_INLINE_BYTES)
+            self.assertLessEqual(len(json.dumps(group,ensure_ascii=False).encode()),t.BUDGET)
             if not self.pager.move('startup:skills','prev'): break
         self.assertEqual(len(seen),100)
 
@@ -94,10 +93,12 @@ class PruningAnchors(unittest.TestCase):
             with self.subTest(duplicate_names=duplicate_names):
                 pager=t.TablePager('r')
                 value={'runtime':{'name':'Pi'},'skills':[{'name':'shared' if duplicate_names else f'skill{i:03}',
-                    'path':'/shared' if duplicate_names else f'/skills/{i}', 'description':f'entry {i:03} '+('x'*1000)} for i in range(100)]}
-                def draw():return next(r for r in t.startup_rows(value,'r',pager) if r.get('id')=='startup:skills')
-                data=lambda g:[(r['id'],r['columns']) for r in g['children'] if r.get('columns') and not r.get('table_header')]
+                    'path':('/shared/' if duplicate_names else f'/skills/{i}/')+'p'*3000, 'description':f'entry {i:03} '+('x'*1000)} for i in range(256)]}
+                def draw():return t.startup_table(value,'skills',pager=pager)
+                data=lambda g:[(r['id'],r['columns']) for r in g['items'] if r.get('columns')]
                 draw();self.assertTrue(pager.move('startup:skills','prev'));before=draw()
+                self.assertTrue(all('entry 000 ' not in columns[2] for _, columns in data(before)),
+                                'the pruned entry must be outside the current page')
                 value['skills'].pop(0)
                 after=draw();self.assertEqual(data(before),data(after),'no ordinal rebinding after an earlier entry prunes')
                 anchor_columns=data(after)[-1][1]
@@ -106,10 +107,10 @@ class PruningAnchors(unittest.TestCase):
                 value['skills']=[entry for entry in value['skills'] if not entry['description'].startswith(f'entry {entry_number:03} ')]
                 self.assertIn('showing latest',json.dumps(draw()))
     def test_identical_duplicate_count_changes_are_explicit_not_guessed(self):
-        pager=t.TablePager('r');entry={'name':'same','path':'/same','description':'x'*1000}
+        pager=t.TablePager('r');entry={'name':'same','path':'/same/'+'p'*3000,'description':'x'*1000}
         value={'runtime':{'name':'Pi'},'skills':[dict(entry) for _ in range(100)]}
-        def draw():return next(r for r in t.startup_rows(value,'r',pager) if r.get('id')=='startup:skills')
-        first=draw();ids=[r['id'] for r in first['children'] if r.get('columns') and not r.get('table_header')]
+        def draw():return t.startup_table(value,'skills',pager=pager)
+        first=draw();ids=[r['id'] for r in first['items'] if r.get('columns')]
         self.assertEqual(len(ids),len(set(ids)))
         pager.move('startup:skills','prev');draw();value['skills'].pop(0)
         self.assertIn('showing latest',json.dumps(draw()),'indistinguishable duplicate removal cannot silently rebind')

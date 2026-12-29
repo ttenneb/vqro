@@ -1866,11 +1866,18 @@ class Agents:
             with conversation.lock:
                 value = conversation.view.entities.get(("startup", "current"), (None, None))[1]
                 stale = not self.view_ready(conversation, r)
-                content = agent_transcript.startup_table(value, category, "Start-up · " + label(r.get("name") or r["id"]))
+                target = 'agents-startup-' + category + '-' + r['id']
+                key = (r['id'], target)
+                saved = self.table_pages.get(key)
+                if saved is None or saved[0] != conversation.view.epoch:
+                    saved = (conversation.view.epoch, agent_transcript.TablePager(r['id'], target))
+                    self.table_pages[key] = saved
+                content = agent_transcript.startup_table(value, category, "Start-up · " + label(r.get("name") or r["id"]),
+                                                        pager=saved[1])
         else:
             content = agent_transcript.startup_table(None, category)
         if category != "identity":
-            content["toolbar"] = [{"text": "Full start-up details and sources…", "command": "agents.startup",
+            content["toolbar"] = content.get('toolbar', []) + [{"text": "Full start-up details and sources…", "command": "agents.startup",
                                    "args": {"resource": r["id"], "category": "identity"}}]
         else:
             content["toolbar"] = [{"text": title + "…", "command": "agents.startup",
@@ -2183,7 +2190,12 @@ class Agents:
                 raise VqroError("the conversation is no longer retained", "not_found")
             with conversation.lock:
                 target = args.get('view', view(r['id']))
-                if target != view(r['id']):
+                category = group[len('startup:'):] if group.startswith('startup:') else None
+                startup_popup = (category in self.open_startup.get(r['id'], ())
+                                 and target == 'agents-startup-' + str(category) + '-' + r['id'])
+                if category is not None and not startup_popup:
+                    raise VqroError('the startup inventory is no longer open in this view', 'conflict')
+                if target != view(r['id']) and not startup_popup:
                     binding = self.ext.value('view/' + str(target)) or {}
                     if binding.get('agent_binding') is not True or binding.get('resource') != r['id']:
                         raise VqroError('the table view is no longer bound to this agent', 'conflict')

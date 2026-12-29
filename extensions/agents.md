@@ -44,6 +44,10 @@
   Terminal-row copy belongs to the client. Older clients show only a short passive popup caption; the tool
   row's expanded full-main details and explicit Copy command menu remain their fallback. Ordinary row
   expansion, file links and output copy remain.
+- Start-up uses one identity row; its existing menu opens each native inventory in the same read-only Details popup.
+  Large inventories use the existing Prev/Next toolbar and table cursor mechanism, bounded per page. Anchors follow
+  source-derived entry identities, not shifting ordinals; an unidentifiable/pruned anchor is reported explicitly.
+  Paging reads only retained SDK data, never queries or sends input to the runtime.
 - **Queue** is one section for runtime-reported items and locally held/unsettled entries: one plain line per item,
   sender · time (when known) · state · preview, with details collapsed and no table header. When native observation
   is unavailable, the count says **local only**; ordinary unknown observations without local context stay quiet.

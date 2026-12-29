@@ -2036,7 +2036,7 @@ def startup_details(value, facts, category, entry=None):
     return items
 
 
-def startup_table(value, category, title="Start-up", bounded=True):
+def startup_table(value, category, title="Start-up", bounded=True, pager=None):
     """The same ordinary columns/detail/menu popup as Activity; all native paths stay copy-only."""
     if category not in (*STARTUP_CATEGORIES, "identity"):
         raise ValueError("unknown start-up category")
@@ -2085,9 +2085,33 @@ def startup_table(value, category, title="Start-up", bounded=True):
         items.append({"type": "text", "style": "dim", "text": message})
     if category in facts["incomplete"]:
         items.append({"type": "text", "style": "dim", "text": "Incomplete start-up details: " + category + " (partial)"})
-    projected = budget_row({"children": items}, BUDGET - 2048) if bounded else {"children": items}
+    toolbar = []
+    if pager is not None:
+        # Reuse the former inline catalog's source-derived anchors in the one popup.
+        # Ordinals or names alone would silently retarget after pruning/reordering.
+        entries = facts['inventories'].get(category, [])
+        fingerprints = [hashlib.sha256(json.dumps([category, facts['sources'].get(category), entry],
+                        sort_keys=True, ensure_ascii=False).encode()).hexdigest() for entry in entries]
+        counts, occurrences = Counter(fingerprints), Counter()
+        for item, fingerprint in zip(items, fingerprints):
+            item['id'] = f'startup:{category}:{fingerprint}:{counts[fingerprint]}:{occurrences[fingerprint]}'
+            occurrences[fingerprint] += 1
+        data = [item for item in items if item.get('columns')]
+        notices = [item for item in items if not item.get('columns')]
+        page = pager.window('startup:' + category, data, BUDGET - 4096, 'entries')
+        projected_items = []
+        for item in page:
+            if item.get('type') == 'chips':
+                toolbar.extend(action for action in item.get('chips', []) if action.get('command'))
+                projected_items.append({'type': 'text', 'style': 'dim', 'text': item['text']})
+            else:
+                projected_items.append(item)
+        projected = {'children': projected_items + notices}
+    else:
+        projected = budget_row({'children': items}, BUDGET - 2048) if bounded else {'children': items}
     return {"title": title + " · " + category_title, "title_right": count, "search": True, "requires": ["menu"],
             "columns": STARTUP_COLUMNS, "list_detail": {"requires": ["list_detail"]},
+            **({'toolbar': toolbar} if toolbar else {}),
             "sorts": [{"key": "name", "label": "name"}], "items": projected.get("children", [projected])}
 
 
