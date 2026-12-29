@@ -1,6 +1,7 @@
 """Owned fake-native barriers: pause revokes admission, not an invoked effect."""
 import threading
 import unittest
+from test_coordination_engine import open_gates
 from unittest import mock
 from test_coordination_service import StoreError
 import test_requested_finish_permission as fixture
@@ -68,7 +69,7 @@ class RequestedFinishRaces(unittest.TestCase):
         self.assertEqual(self.engine.get(self.sent['delivery'])['state'],'accepted')
         self.engine.dispatch_one('r1')
         self.assertEqual(len(calls),1)  # never replay the acknowledged effect
-        self.assertFalse(self.engine.permits)
+        self.assertFalse(open_gates(self.engine))
 
 
 if __name__=='__main__': unittest.main()

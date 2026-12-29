@@ -1,6 +1,7 @@
 """JSON-encoded identity bounds and isolation of unrepresentable history rows."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 import test_coordination_recipe_history as recipes
 from coordination_engine import digest
@@ -43,7 +44,7 @@ class CompactionIsolationTests(unittest.TestCase):
                 self.assertEqual(f.engine.send(dict(args, op=f.op()), caller)['delivery'], delivery)
                 f.engine.fence(); f.engine = f.make_engine()
                 self.assertEqual(f.engine.send(dict(args, op=f.op()), caller)['delivery'], delivery)
-                self.assertEqual(f.engine.permits, set())
+                self.assertEqual(open_gates(f.engine), set())
                 self.assertEqual(len(f.ledger), 3)
 
     def test_one_unrepresentable_legacy_record_does_not_abort_other_compaction(self):

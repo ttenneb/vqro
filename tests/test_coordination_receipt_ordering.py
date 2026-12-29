@@ -1,6 +1,7 @@
 """Every retained receipt write boundary; deterministic metadata, NOT native proof."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 from unittest.mock import patch
 
 import coordination_engine as engine
@@ -99,7 +100,7 @@ class ReceiptWritePaths(unittest.TestCase):
         f.store.apply([{'op': 'set', 'key': key, 'expect': row['version'], 'value': full[0]}], control=True)
         f.engine.fence(); f.engine = f.make_engine()
         self.check(f, delivery)
-        self.assertEqual(f.engine.permits, set())
+        self.assertEqual(open_gates(f.engine), set())
 
     def test_restart_bounded_receipts_in_both_orders_is_idempotent(self):
         for before in (False, True):
@@ -108,7 +109,7 @@ class ReceiptWritePaths(unittest.TestCase):
                 value = copy.deepcopy(self.check(f, delivery))
                 f.engine.fence(); f.engine = f.make_engine()
                 self.assertEqual(self.check(f, delivery), value)
-                self.assertEqual(f.engine.permits, set())
+                self.assertEqual(open_gates(f.engine), set())
 
     def test_restart_then_late_typed_receipt_is_bounded_before_write(self):
         f, delivery, _, _, _ = recipes.RecipeHistoryTests().recipe(
@@ -127,7 +128,7 @@ class ReceiptWritePaths(unittest.TestCase):
             'receipt': {'delivery': delivery, 'stage': 'queued', 'run': 'r' * 128}}]))
         self.assertTrue(writes)
         self.check(f, delivery)
-        self.assertEqual(f.engine.permits, set())
+        self.assertEqual(open_gates(f.engine), set())
 
     def test_unrepresentable_before_finalization_refuses_and_fences_existing_attempt(self):
         with self.assertRaises(engine.CoordinationError) as caught:
@@ -135,4 +136,4 @@ class ReceiptWritePaths(unittest.TestCase):
         self.assertEqual(caught.exception.kind, 'too_large')
         coordinator = self.last_engine
         self.assertEqual(coordinator.attention.get(self.last_delivery), 'outcome_persistence_failed')
-        self.assertNotIn('r1', coordinator.permits)
+        self.assertNotIn('r1', open_gates(coordinator))

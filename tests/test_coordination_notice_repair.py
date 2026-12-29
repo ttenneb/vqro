@@ -1,6 +1,7 @@
 """Managed late-repair exception: original provenance, not current owner adoption."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 from coordination_launch_notices import binding,pin,RECEIPTS
 from coordination_engine import Working,digest
 from unittest import mock
@@ -37,7 +38,7 @@ class ProtectedNoticeRepair(unittest.TestCase):
         self.assertEqual(row['effect'],'e:spawn')
         self.assertEqual(len(self.receipts()),1)
         self.assertFalse(self.engine.launch_notices.requested_pairs)
-        self.assertFalse(self.engine.permits)
+        self.assertFalse(open_gates(self.engine))
         self.assertFalse(any(name=='resource.invoke' for name,_ in self.base.ext.vqro.calls))
 
     def test_owner_repair_is_not_an_owner_workspace_relation(self):

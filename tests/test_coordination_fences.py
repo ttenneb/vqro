@@ -1,6 +1,7 @@
 """Uncached refusal IDs cannot invalidate an unrelated owner's fetched epoch."""
 from unittest.mock import patch
 import unittest
+from test_coordination_engine import open_gates
 import coordination_engine as engine
 from coordination_policy import PolicyError
 import test_coordination_engine as fixtures
@@ -103,7 +104,7 @@ class RefusalFenceTests(unittest.TestCase):
         self.assertNotEqual(f.engine.window()['epoch'], old)
         historical = f.engine.scope(pause, fixtures.OWNER)
         self.assertTrue(historical['historical'])
-        self.assertEqual(f.engine.permits, set())
+        self.assertEqual(open_gates(f.engine), set())
         f.config['doc/agents/grants/new'] = {'version': 1, 'value': {
             'who': self.caller['principal'], 'on': 'agent:r1', 'can': ['send:start']}}
         with self.assertRaises(PolicyError) as expired:

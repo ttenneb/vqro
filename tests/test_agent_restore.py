@@ -890,7 +890,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r3')
         self.assertFalse(self.ext.value('view/agents-r2')['publication_paused'])
         self.assertEqual(self.ext.effects, [('resource.forget', {'resource': 'r1'})])
-        self.assertNotIn('r3', engine.permits)
+        control = engine.store.get('control')['value']
+        self.assertNotIn('r3', {rid for rid in control['gates'] if engine.gate_open(rid, control=control)})
         op = engine.window()['epoch'] + ':queued-private-fixture'
         sent = engine.send({'op': op, 'submission': op, 'to': 'r3', 'mode': 'start',
                             'content': [{'type': 'text', 'text': 'private fake only'}]}, OWNER)
@@ -900,7 +901,8 @@ class Tests(unittest.TestCase):
         self.ext.actor = 'p:owner'
         result = self.policy.unpause({'view': 'agents-r2'})
         self.assertEqual(result['state'], 'accepted')
-        self.assertEqual(engine.permits, {'r3'})
+        control = engine.store.get('control')['value']
+        self.assertEqual({rid for rid in control['gates'] if engine.gate_open(rid, control=control)}, {'r3'})
         self.assertEqual([row['action'] for row in operations], ['pause', 'resume'])
         self.assertTrue(all(row['op'].startswith('w:') and ':agent-restore-' in row['op'] for row in operations))
         self.assertFalse(ledger)

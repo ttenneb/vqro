@@ -1,6 +1,7 @@
 """I11 every settled recipe step stays observable within compact history bounds."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 from unittest.mock import patch
 import coordination_engine as engine
 import test_coordination_engine as fixtures
@@ -87,7 +88,7 @@ class RecipeHistoryTests(unittest.TestCase):
         again = f.engine.send(dict(args, op=f.op()), caller)
         self.assertEqual(again['delivery'], delivery)
         self.assertEqual(len(f.engine.records()), 2)
-        self.assertEqual(f.engine.permits, set())
+        self.assertEqual(open_gates(f.engine), set())
         self.assertEqual(len(f.ledger), 3)
 
     def test_compacted_success_keeps_every_observed_step_too(self):

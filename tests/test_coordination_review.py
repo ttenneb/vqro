@@ -2,6 +2,7 @@
 import copy
 import threading
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 from coordination_engine import IDENTITY_SUMMARY_BYTES
 from coordination_policy import MEMBERSHIP_REVISION, PolicyError
@@ -116,7 +117,7 @@ class ReviewRegressions(unittest.TestCase):
         self.assertEqual(paused['state'], 'accepted')
         resumed = f.resume()
         self.assertEqual(resumed['selected'], 2)
-        self.assertEqual(f.engine.permits, {'r1', 'r2'})
+        self.assertEqual(open_gates(f.engine), {'r1', 'r2'})
         stone = f.engine.tombstones()['r2']
         self.assertTrue(stone['identity_incomplete'])
         self.assertTrue(stone['identity']['incomplete'])

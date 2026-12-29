@@ -193,7 +193,7 @@ class ClaudeCode:
             host = result.get('resource', {}).get('id')
             if not host:
                 return failed('launch outcome unconfirmed; do not retry')
-            # Fresh endpoints have no permit (coordination_engine Engine.permits starts empty).
+            # Fresh endpoints have a default-closed persisted coordination gate.
             # Neither route initialization nor coord.scope resume is invoked here.
             def published(row):
                 data = (row.get('data') or {}).get('agent') or {}

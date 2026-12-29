@@ -3,7 +3,7 @@ import copy
 import unittest
 
 from test_coordination_service import FakeExtension
-from test_coordination_engine import resource
+from test_coordination_engine import resource, open_gates
 from coordination import CoordinationService
 from coordination_policy import PolicyError
 from coordination_store import StoreError
@@ -82,7 +82,7 @@ class EndEventRetentionTests(unittest.TestCase):
         self.assert_ended()
         self.assertEqual(result['reason'], 'handover_pending')
         self.assertEqual(self.service.engine.get(self.sent['delivery'])['to']['agent'], 'r2')
-        self.assertEqual(self.service.engine.permits, set())
+        self.assertEqual(open_gates(self.service.engine), set())
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
 
     def test_end_then_gone_during_deferred_bootstrap_is_retained(self):

@@ -1,6 +1,7 @@
 """Optional scope narrowing never widens selection or opens unavailable endpoints."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 from coordination_engine import CoordinationError, Coordinator
 from coordination_policy import MEMBERS
@@ -21,14 +22,14 @@ class ScopeNarrowing(unittest.TestCase):
         self.f.resources['r2']['available'] = False
         result = self.scope()
         self.assertEqual(result['targets'], ['r1', 'r2', 'r3'])
-        self.assertEqual(self.f.engine.permits, {'r1', 'r2', 'r3'})
+        self.assertEqual(open_gates(self.f.engine), {'r1', 'r2', 'r3'})
         self.assertNotIn('skipped', result)
 
     def test_only_and_availability_can_only_narrow_and_report_each_skip(self):
         self.f.resources['r2']['available'] = False
         result = self.scope(only=['r2', 'r1'], available_only=True)
         self.assertEqual(result['targets'], ['r1'])
-        self.assertEqual(self.f.engine.permits, {'r1'})
+        self.assertEqual(open_gates(self.f.engine), {'r1'})
         self.assertEqual({row['agent']:row['reason'] for row in result['skipped']},
                          {'r2':'unavailable', 'r3':'not_selected'})
         self.assertFalse(self.f.store.get('control')['value']['gates'].get('r2', False))
@@ -78,7 +79,7 @@ class ScopeNarrowing(unittest.TestCase):
         self.scope(only=['r1'])
         restarted = Coordinator(self.f.store, config=lambda:self.f.config, resources=lambda:self.f.resources,
                                 core_epoch='different-core', owner_incarnation='next')
-        self.assertFalse(restarted.permits)
+        self.assertFalse(open_gates(restarted))
         for gate in restarted.scope_preview('team:r1')['gates'].values():
             self.assertFalse(gate['open'])
             self.assertEqual(gate['reason'], 'default_closed')
@@ -91,4 +92,4 @@ class ScopeNarrowing(unittest.TestCase):
         result = self.f.engine.scope({'op':self.f.op(), 'action':'resume', 'scope':'team:r1',
             'expect':preview['expect'], 'only':['r1','r2','r3'], 'available_only':True}, fixtures.OWNER)
         self.assertEqual(result['targets'], ['r1','r3'])
-        self.assertNotIn('r2', self.f.engine.permits)
+        self.assertNotIn('r2', open_gates(self.f.engine))

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import threading
 import unittest
+from test_coordination_engine import open_gates
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions"))
@@ -131,7 +132,7 @@ class BootstrapTests(unittest.TestCase):
         release.set()
         self.assertTrue(service.bootstrap_done.wait(2))
         self.assertEqual(self.handle(service, "status")["state"], "ready")
-        self.assertEqual(service.engine.permits, set())
+        self.assertEqual(open_gates(service.engine), set())
 
     def test_recovery_write_blocks_after_snapshot_without_exposing_partial_engine(self):
         ext, service, entered, release, timeline, registered = self.make(block="operational.apply")
@@ -148,7 +149,7 @@ class BootstrapTests(unittest.TestCase):
         release.set()
         self.assertTrue(service.bootstrap_done.wait(2))
         self.assertEqual(service.engine.get("d:claimed")["state"], "unknown")
-        self.assertEqual(service.engine.permits, set())
+        self.assertEqual(open_gates(service.engine), set())
 
     def test_failed_registration_keeps_captured_reads_without_workspace_fallback(self):
         ext, service, entered, release, timeline, registered = self.make(block="operational.register", error="io")

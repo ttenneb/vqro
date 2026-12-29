@@ -1,6 +1,7 @@
 """Retained claims, explicit handover recovery and layered sender provenance."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 from test_coordination_service import FakeExtension
 from coordination import CoordinationService
@@ -91,8 +92,8 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(restored['state'], 'held')
         self.assertNotIn('handover_plan', restored)
         self.assertEqual(f.config['doc/agents/names/@kept']['value']['agent'], 'r2')
-        self.assertNotIn('r1', f.engine.permits)
-        self.assertNotIn('r2', f.engine.permits)
+        self.assertNotIn('r1', open_gates(f.engine))
+        self.assertNotIn('r2', open_gates(f.engine))
         with self.assertRaises(PolicyError):
             f.engine.handover({'op': f.op(), 'action': 'stage', 'plan': plan, 'stage': 1}, fixtures.OWNER)
         self.assertEqual(f.ledger, [])

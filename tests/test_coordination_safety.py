@@ -1,6 +1,7 @@
 """Additional fake-ledger safety cases; not public-core/runtime qualification."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 
 from coordination_engine import CoordinationError
@@ -172,7 +173,7 @@ class SafetyTests(unittest.TestCase):
         f.resume()
         self.assertEqual(len(f.engine.tombstones()), 200)
         self.assertLessEqual(sum(key.startswith("agents/") for key in f.store.snapshot()), 16)
-        self.assertEqual(len(f.engine.permits), 200)
+        self.assertEqual(len(open_gates(f.engine)), 200)
 
     def test_known_ended_identity_cannot_be_resurrected_by_late_live_facts(self):
         f = self.f
@@ -319,7 +320,7 @@ class SafetyTests(unittest.TestCase):
         result = f.engine.control({"op": f.op(), "target": "r1", "action": "stop"}, fixtures.OWNER)
         self.assertEqual(result["state"], "partial")
         self.assertIsNone(result["native"])
-        self.assertNotIn("r1", f.engine.permits)
+        self.assertNotIn("r1", open_gates(f.engine))
         self.assertEqual(f.ledger, [])
 
 

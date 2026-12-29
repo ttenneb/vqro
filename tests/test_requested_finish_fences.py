@@ -3,6 +3,7 @@ import ast
 import copy
 from pathlib import Path
 import unittest
+from test_coordination_engine import open_gates
 from coordination_engine import Working
 import test_requested_finish_permission as fixture
 
@@ -31,7 +32,7 @@ class RequestedFinishFences(unittest.TestCase):
         self.assertEqual(len(self.case.effects()),1)
         self.assertNotIn('ordinary control',str(self.case.effects()))
         self.assertIn(self.engine.get(sent['delivery'])['state'],('pending','held'))
-        self.assertFalse(self.engine.permits)
+        self.assertFalse(open_gates(self.engine))
 
     def test_wrong_envelopes_fail_all_rpc_gate_cuts(self):
         _,record = self.queued()
@@ -179,20 +180,24 @@ class RequestedFinishFences(unittest.TestCase):
         self.assertFalse(self.engine._rpc_admitted(record))
         self.assertFalse(self.case.effects())
 
-    def test_all_permit_revocations_use_shared_close(self):
+    def test_all_gate_writes_use_shared_mark_and_safety_closes_use_shared_close(self):
         path = Path(__file__).resolve().parents[1]/'extensions/coordination_engine.py'
         tree = ast.parse(path.read_text())
         mutations,close_sites = [],[]
         for method in next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='Coordinator').body:
             if not isinstance(method,ast.FunctionDef): continue
             for node in ast.walk(method):
-                if not isinstance(node,ast.Call): continue
-                text = ast.unparse(node.func)
-                if text in ('self.permits.clear','self.permits.discard','self.permits.difference_update'):
-                    mutations.append(method.name)
-                if text=='self._close_admission': close_sites.append(method.name)
-        self.assertEqual(set(mutations),{'_close_admission'})
-        self.assertEqual(len(close_sites),13)
+                if isinstance(node,ast.Assign):
+                    for target in node.targets:
+                        if (isinstance(target,ast.Subscript) and isinstance(target.value,ast.Subscript)
+                                and ast.unparse(target.value) == "control['gates']"):
+                            mutations.append(method.name)
+                if isinstance(node,ast.Attribute):
+                    self.assertNotEqual(node.attr,'permits','no shadow gate or compatibility property')
+                if isinstance(node,ast.Call) and ast.unparse(node.func)=='self._close_admission':
+                    close_sites.append(method.name)
+        self.assertEqual(set(mutations),{'_mark_gate'})
+        self.assertEqual(len(close_sites),11)
         for name in ('fence','_remember_refusal','scope','claim_one','_finish_attempt','_external','control','handover','lifecycle_sweep','observe_resource_end'):
             self.assertIn(name,close_sites)
         # Execute the exact call expressions at all current revocation sites,
@@ -203,7 +208,7 @@ class RequestedFinishFences(unittest.TestCase):
             with self.subTest(close_site=index):
                 self.setUp(); _,record = self.queued()
                 frame = {'self':self.engine,'targets':['r1'],'gates':['r1'],'record':record,
-                         'agent':'r1','source':{'agent':'r1'}}
+                         'agent':'r1','source':{'agent':'r1'},'action':'pause'}
                 eval(compile(ast.Expression(node),str(path),'eval'),frame)
                 self.assertFalse(self.engine._rpc_admitted(record))
         for targets in (None,['r1'],['r2'],['r11']):

@@ -2,6 +2,7 @@
 import copy
 import threading
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 import test_coordination_service as service_fixtures
 
@@ -35,7 +36,7 @@ class SharedHostTests(unittest.TestCase):
         with self.assertRaises(PolicyError) as failure:
             self.stop("r100")
         self.assertEqual(failure.exception.kind, "conflict")
-        self.assertEqual(f.engine.permits, {"r1", "r2"})
+        self.assertEqual(open_gates(f.engine), {"r1", "r2"})
         self.assertEqual(f.ledger, [])
 
     def test_stop_right_on_one_endpoint_cannot_kill_another_endpoints_host(self):
@@ -44,14 +45,14 @@ class SharedHostTests(unittest.TestCase):
         with self.assertRaises(PolicyError) as failure:
             self.stop(self.preview(fixtures.WORKER), fixtures.WORKER)
         self.assertEqual(failure.exception.kind, "no_grant")
-        self.assertEqual(f.engine.permits, {"r1", "r2"})
+        self.assertEqual(open_gates(f.engine), {"r1", "r2"})
         self.assertEqual(f.ledger, [])
 
     def test_confirmed_host_kill_closes_all_gates_but_never_invents_endpoint_end(self):
         f = self.f
         result = self.stop(self.preview())
         self.assertEqual(result["state"], "accepted")
-        self.assertEqual(f.engine.permits, set())
+        self.assertEqual(open_gates(f.engine), set())
         self.assertEqual([(rid, op) for rid, op, _ in f.ledger], [("r100", "terminal.kill")])
         self.assertEqual(result["native"], {"outcome": "accepted", "data": {"receipt": {"stage": "admitted"}}})
         self.assertTrue(all(stone["lifecycle"] != "ended" for stone in f.engine.tombstones().values()))
@@ -64,7 +65,7 @@ class SharedHostTests(unittest.TestCase):
         with self.assertRaises(PolicyError) as failure:
             self.stop(preview)
         self.assertEqual(failure.exception.kind, "conflict")
-        self.assertEqual(f.engine.permits, {"r1", "r2"})
+        self.assertEqual(open_gates(f.engine), {"r1", "r2"})
         self.assertEqual(f.ledger, [])
 
     def test_host_snapshot_rechecked_after_durable_intent_before_invoke(self):
@@ -83,7 +84,7 @@ class SharedHostTests(unittest.TestCase):
         self.assertIsNone(result["native"])
         self.assertEqual(result["coordination"]["error"]["kind"], "stale")
         self.assertEqual(f.ledger, [])
-        self.assertEqual(f.engine.permits, set())
+        self.assertEqual(open_gates(f.engine), set())
 
     def test_grant_rechecked_after_control_intent_and_local_refusal_is_not_native(self):
         f = self.f
@@ -171,7 +172,7 @@ class SharedHostTests(unittest.TestCase):
         with self.assertRaises(PolicyError) as failure:
             f.engine.control({"op": f.op(), "target": "r1", "action": "stop", "args": {"how": "future-stop"}}, fixtures.OWNER)
         self.assertEqual(failure.exception.kind, "unsupported")
-        self.assertEqual(f.engine.permits, {"r1", "r2"})
+        self.assertEqual(open_gates(f.engine), {"r1", "r2"})
         self.assertEqual(f.ledger, [])
 
 

@@ -469,9 +469,11 @@ inspected list (bounded; oversized is rejected before any change).
   every target, the caller's own agent included, before changing anything (all or nothing; stale revision →
   `conflict`). A scope action is not a page: it is bounded by the declared **scope capacity** (≥ 200 targets at the
   target topology); expansion may be paged internally but is frozen atomically, and its results are paged. Over
-  capacity is rejected before any change. Live permits exist only after acceptance is confirmed durable; replay,
-  restore, revert, adapter registration or an old epoch's result never create permits; a non-revertible
-  `control_revision` makes stale requests fail.
+  capacity is rejected before any change. Live admission reads the persisted `control.gates` flag only under
+  the current `control_epoch`, with no separate in-memory permit set. Resume opens it only after durable
+  acceptance; an unconfirmed resume closes it again or fences the coordinator. Replay, restore, revert,
+  adapter registration or an old epoch's result never open a gate; a non-revertible `control_revision`
+  makes stale requests fail.
 - **Optional resume narrowing.** `only:[rN,...]` must be a unique subset of the selected scope;
   `available_only:true` further excludes endpoints that are not live and available at mutation time: either
   an agent resource or a terminal with a valid tier-1 pull declaration (§7). Membership re-key uses the same
@@ -484,8 +486,11 @@ inspected list (bounded; oversized is rejected before any change).
 - **Gate provenance.** An optional nonempty `reason` (at most128 UTF-8 bytes) accompanies a scope
   action. Inspect/preview includes `gates` with each selected agent's current `open`, reason, last
   action `receipt` and effective principal. Pause/resume, stop, retire and handover update that provenance;
-  the default-closed gate has no receipt. A coordinator restart within the same core preserves
-  known closed-gate receipts/reasons, but creates a new control epoch and clears every live permit;
+  the default-closed gate has no receipt. Safety closes (such as an unconfirmed claim or outcome write)
+  persist a false flag and bounded reason through the same control path. Unreported caller/receipt fields
+  remain null; such marks confer no resume authority. If a safety close cannot be persisted, the existing
+  engine-wide fence stops admission and inspection reports unavailable rather than stale OPEN. A coordinator restart within the same core preserves
+  known closed-gate receipts/reasons, but creates a new control epoch and closes every gate;
   previously open gates stay closed without carrying their open provenance. A new core epoch does
   not carry the old marks. This describes admission state, not native execution. A
   caller may compare its own prior pause receipt, then use the preview's control revision to avoid

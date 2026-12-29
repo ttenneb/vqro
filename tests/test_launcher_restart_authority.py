@@ -1,6 +1,7 @@
 """Relay122c policy B: protected direct-launch relation, AS6 attribution, one admission."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_restart_continuity as existing
 import test_coordination_service as fixture
 
@@ -42,7 +43,7 @@ class LauncherRestartAuthority(existing.RestartContinuityTests):
         self.command('notice.restart.cancel', self.fresh(reservation=reservation), 'extension:pi')
         self.assertEqual(notices.pair_status(notices.effective(receipt))['reason'], 'volatile_permission_absent')
         self.assertEqual(self.command('notice.restart.check', {'source': 'r2'})['kind'], 'launching_principal')
-        self.assertFalse(self.service.engine.permits, 'restart authority never opens the general inbox gate')
+        self.assertFalse(open_gates(self.service.engine), 'restart authority never opens the general inbox gate')
 
     def test_policy_b_survives_parent_departure_without_reconstructing_typed_finish_permission(self):
         receipt = self.requested_launch()['receipt']
@@ -58,7 +59,7 @@ class LauncherRestartAuthority(existing.RestartContinuityTests):
         self.assertEqual(self.attest(reservation, 'r4')['state'], 'active')
         self.assertNotIn(receipt, notices.requested_pairs)
         self.assertEqual(notices.pair_status(notices.effective(receipt))['reason'], 'volatile_permission_absent')
-        self.assertFalse(self.service.engine.permits)
+        self.assertFalse(open_gates(self.service.engine))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
 
     def test_owner_notice_repair_preserves_original_launcher_not_typed_consent(self):
@@ -74,7 +75,7 @@ class LauncherRestartAuthority(existing.RestartContinuityTests):
         with self.assertRaises(fixture.PolicyError):
             repaired.base.command('notice.restart.check', {'source': 'r2'}, 'p:other')
         self.assertFalse(repaired.engine.launch_notices.requested_pairs)
-        self.assertFalse(repaired.engine.permits)
+        self.assertFalse(open_gates(repaired.engine))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in repaired.base.ext.vqro.calls))
 
     def test_preview_is_read_only_and_not_a_dispatch_grant(self):

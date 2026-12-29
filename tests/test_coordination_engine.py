@@ -26,6 +26,12 @@ def resource(agent="r1", state="idle", pull=None):
     return {"id": agent, "kind": "agent", "incarnation": "i1", "available": True, "data": {"agent": native}}
 
 
+def open_gates(engine):
+    """Derived test observation, not a permit mirror or native execution claim."""
+    control = (engine.store.get('control') or {}).get('value', {})
+    return {agent for agent in control.get('gates', {}) if engine.gate_open(agent, control=control)}
+
+
 class EngineTests(unittest.TestCase):
     def setUp(self):
         self.now = 1000
@@ -274,7 +280,7 @@ class EngineTests(unittest.TestCase):
         self.engine.scope(scope_args, OWNER)
         self.resume(action="pause")
         self.engine.scope(scope_args, OWNER)
-        self.assertNotIn("r1", self.engine.permits)
+        self.assertNotIn("r1", open_gates(self.engine))
         self.engine.dispatch_one()
         self.assertEqual(self.ledger, [])
 
@@ -286,7 +292,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "conflict")
         with self.assertRaises(PolicyError):
             self.resume(context=WORKER)
-        self.assertEqual(self.engine.permits, set())
+        self.assertEqual(open_gates(self.engine), set())
 
     def test_edit_before_claim_changes_payload_and_after_claim_is_too_late(self):
         sent = self.send()
@@ -407,7 +413,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(self.ledger), 1)
         self.engine.control(args, OWNER)
         self.assertEqual(len(self.ledger), 1)
-        self.assertEqual(self.engine.permits, set())
+        self.assertEqual(open_gates(self.engine), set())
 
     def test_retire_is_administrative_not_end_evidence(self):
         sent = self.send()
@@ -568,12 +574,12 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(PolicyError) as caught:
             self.resume(action="pause")
         self.assertEqual(caught.exception.kind, "io")
-        self.assertEqual(self.engine.permits, {"r1"})
+        self.assertEqual(open_gates(self.engine), {"r1"})
         self.assertEqual(self.store.get("control"), before)
         self.store.fault = "after"
         with self.assertRaises(StoreError):
             self.resume(action="pause")
-        self.assertEqual(self.engine.permits, set())
+        self.assertEqual(open_gates(self.engine), set())
 
     def test_archive_verified_export_then_free_returns_locator_without_redelivery(self):
         op = self.op()
@@ -612,7 +618,7 @@ class EngineTests(unittest.TestCase):
         result = self.resume()
         self.assertEqual(result["selected"], 200)
         self.assertEqual(len(result["targets"]), 64)
-        self.assertEqual(len(self.engine.permits), 200)
+        self.assertEqual(len(open_gates(self.engine)), 200)
         all_targets = list(result["targets"])
         cursor = result["next"]
         self.resources["r999"] = resource("r999")
@@ -623,7 +629,7 @@ class EngineTests(unittest.TestCase):
             cursor = page["next"]
         self.assertEqual(len(set(all_targets)), 200)
         self.assertNotIn("r999", all_targets)
-        self.assertNotIn("r999", self.engine.permits)
+        self.assertNotIn("r999", open_gates(self.engine))
 
     def test_unassigned_endpoint_added_after_preview_invalidates_scope_cut(self):
         args = {"op": self.op(), "action": "resume", "scope": "workspace", "expect": self.engine.scope_preview("workspace")["expect"]}
@@ -631,7 +637,7 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(PolicyError) as caught:
             self.engine.scope(args, OWNER)
         self.assertEqual(caught.exception.kind, "conflict")
-        self.assertEqual(self.engine.permits, set())
+        self.assertEqual(open_gates(self.engine), set())
 
     def test_settled_record_gc_never_recreates_a_current_window_submission(self):
         op = self.op()

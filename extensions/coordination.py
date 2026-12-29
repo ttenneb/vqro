@@ -198,7 +198,7 @@ class CoordinationService:
                                  providers=self.providers, core_epoch=self.ext.epoch,
                                  invoke=self.invoke, config_apply=self.config_apply, wake=self.wake,
                                  plugin_cut=self.plugin_cut, plugin_catalogue=self.plugin_catalogue)
-            # Do not expose a partially recovered engine or any of its permits.
+            # Do not expose a partially recovered engine or its admission state.
             # Every Coordinator boot write has confirmed before this publication.
             engine.notice_principal = self.ext.info.get("principal")
             engine.launch_notices.notify = lambda args: self.rpc('ui.notify', args)
@@ -830,8 +830,9 @@ class CoordinationService:
                     pending, self.pending_wakes = self.pending_wakes, {}
                     sequence = self.wake_seq
                 with self.engine.lock:
-                    pending = {agent: count for agent, count in pending.items() if agent in self.engine.permits}
                     control = self.store.get("control")["value"] if pending else None
+                    pending = {agent: count for agent, count in pending.items()
+                               if self.engine.gate_open(agent, control=control)}
                 if pending:
                     # A count hint is fenced by its epoch/revision, never authority
                     # to wake/insert; the plugin must still make a gated take.

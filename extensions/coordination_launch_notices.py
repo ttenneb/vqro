@@ -370,10 +370,10 @@ class LaunchNotices:
         if not isinstance(parent, str):
             return {'state':'unknown','reason':'protected parent unavailable'}
         control = work.get('control') if work is not None else (self.engine.store.get('control') or {}).get('value')
-        if not isinstance(control, dict):
+        if not isinstance(control, dict) or control.get('epoch') != self.engine.control_epoch:
             return {'state':'unknown','reason':'coordination control unavailable'}
         gate = self.engine._gate_state(control, parent)
-        if gate['open'] and (parent not in self.engine.permits or control.get('reconciling', {}).get(parent)):
+        if gate['open'] and control.get('reconciling', {}).get(parent):
             return {'state':'unknown','reason':'delivery admission fenced','scope':'agent:' + parent}
         return {'state':'open' if gate['open'] else 'paused','reason':gate['reason'],'scope':'agent:' + parent}
 

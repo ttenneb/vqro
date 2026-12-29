@@ -41,18 +41,23 @@ class DeliveryGateTests(unittest.TestCase):
                 row = f.command('notice.list',args,principal,author)['receipts'][0]
                 self.assertEqual('delivery_gate' in row,visible)
 
-    def test_fenced_owner_or_volatile_admission_loss_never_reports_open(self):
+    def test_fenced_owner_is_unknown_and_current_owner_reads_persisted_gate(self):
         f = protected.LaunchNoticeTests(); f.setUp(); f.launch()
         preview = f.service.engine.scope_preview('agent:r1')
         f.command('scope',f.fresh(action='resume',scope='agent:r1',expect=preview['expect']),'p:owner')
         engine = f.service.engine
         self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'open')
         before = copy.deepcopy(f.ext.vqro.store.snapshot())
-        engine.current = False; engine.permits.clear()
+        engine.current = False
         self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'unknown')
         with self.assertRaises(protected.fixture.PolicyError): f.command('notice.parent',{})
-        engine.current = True  # stored gate is still open; volatile permission is NOT restored
-        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'unknown')
+        engine.current = True  # no volatile gate exists: the persisted open flag is the one truth
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'open')
+        self.assertEqual(f.ext.vqro.store.snapshot(),before)
+        preview = engine.scope_preview('agent:r1')
+        f.command('scope',f.fresh(action='pause',scope='agent:r1',expect=preview['expect']),'p:owner')
+        before = copy.deepcopy(f.ext.vqro.store.snapshot())
+        self.assertEqual(f.command('notice.list',{'children':['r2']})['receipts'][0]['delivery_gate']['state'],'paused')
         self.assertEqual(f.ext.vqro.store.snapshot(),before)
 
     def test_cached_live_view_does_not_present_a_current_gate(self):

@@ -1,6 +1,7 @@
 """One native endpoint predicate gates narrowed scopes and membership re-key."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 
 import test_coordination_engine as fixtures
 from test_coordination_policy import entry
@@ -48,7 +49,7 @@ class LiveEndpoint(unittest.TestCase):
                                         'available_only': True,
                                         'expect': f.engine.scope_preview('agent:r1')['expect']}, fixtures.OWNER)
                 self.assertEqual(result['targets'], expected)
-                self.assertEqual(f.engine.permits, set(expected))
+                self.assertEqual(open_gates(f.engine), set(expected))
 
     def test_rekey_destination_and_prior_reference_share_the_same_predicate(self):
         for position in ('destination', 'reference'):

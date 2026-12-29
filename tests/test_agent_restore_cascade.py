@@ -1,6 +1,7 @@
 """Restore policy against the actual coordination engine, with synthetic endpoints only."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 import test_coordination_engine as fixtures
 from test_coordination_policy import entry, grant
 from test_agent_restore import Fake, MemoryAttempts
@@ -83,7 +84,7 @@ class Cascade(unittest.TestCase):
                         self.assertEqual(self.ext.value(GRANTS + 'tier1-r1' + str(n)), {
                             'who': 'p:terminal-' + str(n), 'on': 'agent:r1' + str(n), 'can': ['receive']})
                         self.assertEqual(self.attempts.get('v' + str(n))['state'], 'unpaused')
-                    self.assertEqual(self.f.engine.permits, {'r11', 'r12'})
+                    self.assertEqual(open_gates(self.f.engine), {'r11', 'r12'})
                     self.assertFalse(self.f.ledger)
 
     def test_terminal_receive_refusal_skips_child_without_opening_its_gate(self):
@@ -97,7 +98,7 @@ class Cascade(unittest.TestCase):
 
         self.ext.invoke = refused
         result = self.unpause(1)
-        self.assertEqual(self.f.engine.permits, {'r11'})
+        self.assertEqual(open_gates(self.f.engine), {'r11'})
         self.assertEqual(self.attempts.get('v2')['state'], 'resumed')
         self.assertIn('receive grant unconfirmed', next(row['reason'] for row in result['members'] if row['agent'] == 'r12'))
 
@@ -108,7 +109,7 @@ class Cascade(unittest.TestCase):
                     'expect': self.f.engine.scope_preview('agent:r12')['expect']})
         self.unpause(1)
         self.assertIsNone(self.ext.value(GRANTS + 'tier1-r12'))
-        self.assertEqual(self.f.engine.permits, {'r11'})
+        self.assertEqual(open_gates(self.f.engine), {'r11'})
 
     def test_parent_first_and_child_first_produce_same_subtree(self):
         for order in ((1,2,3,4),(3,4,2,1)):
@@ -116,10 +117,10 @@ class Cascade(unittest.TestCase):
                 self.setUp()
                 for n in order: self.restored(n)
                 self.ext.resources['r14']['data']['agent']['launched_by'] = 'r12'
-                self.assertFalse(self.f.engine.permits)
+                self.assertFalse(open_gates(self.f.engine))
                 result = self.unpause(2)
                 self.assertEqual(result['targets'], ['r12','r13'])
-                self.assertEqual(self.f.engine.permits, {'r12','r13'})
+                self.assertEqual(open_gates(self.f.engine), {'r12','r13'})
                 self.assertFalse(self.f.ledger)
 
     def test_finished_available_prior_root_cannot_poison_an_independent_rekey(self):
@@ -143,7 +144,7 @@ class Cascade(unittest.TestCase):
                           and any(move['from']=='r2' for move in args['moves'])]
         self.assertEqual(requests_after, requests)
         self.assertTrue(self.restore.restored_claims()['r12']['linked'])
-        self.assertFalse(self.f.engine.permits)
+        self.assertFalse(open_gates(self.f.engine))
         self.assertFalse(self.f.ledger)
 
     def test_newer_human_child_pause_is_not_overridden(self):
@@ -152,7 +153,7 @@ class Cascade(unittest.TestCase):
         self.invoke('coord.scope', {'op':self.f.op(), 'scope':'agent:r12', 'action':'pause', 'reason':'human review',
             'expect':self.f.engine.scope_preview('agent:r12')['expect']})
         result = self.unpause(1)
-        self.assertEqual(self.f.engine.permits, {'r11','r13','r14'})
+        self.assertEqual(open_gates(self.f.engine), {'r11','r13','r14'})
         self.assertIn('human review', next(row['reason'] for row in result['members'] if row['agent']=='r12'))
 
     def test_same_core_coordinator_restart_preserves_later_closed_pause_provenance(self):
@@ -166,18 +167,18 @@ class Cascade(unittest.TestCase):
                 self.ext.actor = principal
                 paused = self.invoke('coord.scope', {'op':self.f.op(), 'scope':'agent:r12', 'action':'pause', 'reason':reason,
                     'expect':self.f.engine.scope_preview('agent:r12')['expect']})
-                self.assertEqual(self.f.engine.permits, {'r14'})
+                self.assertEqual(open_gates(self.f.engine), {'r14'})
                 previous_epoch = self.f.engine.control_epoch
                 observed = []
                 for _ in range(2):
                     self.f.engine = self.f.make_engine()
                     self.assertNotEqual(self.f.engine.control_epoch, previous_epoch)
                     previous_epoch = self.f.engine.control_epoch
-                    self.assertFalse(self.f.engine.permits)
+                    self.assertFalse(open_gates(self.f.engine))
                     gate = self.f.engine.scope_preview('agent:r12')['gates']['r12']
                     observed.append(gate)
                 result = self.unpause(1)
-                self.assertEqual(self.f.engine.permits, {'r11','r14'})
+                self.assertEqual(open_gates(self.f.engine), {'r11','r14'})
                 for gate in observed:
                     self.assertFalse(gate['open'])
                     self.assertEqual((gate['reason'],gate['receipt']), (reason,paused['receipt']))
@@ -189,7 +190,7 @@ class Cascade(unittest.TestCase):
         self.invoke('coord.scope', {'op':self.f.op(), 'scope':'agent:r12', 'action':'pause', 'reason':'restart',
             'expect':self.f.engine.scope_preview('agent:r12')['expect']})
         result = self.unpause(1)
-        self.assertEqual(self.f.engine.permits, {'r11'})
+        self.assertEqual(open_gates(self.f.engine), {'r11'})
         self.assertIn('later pause', next(row['reason'] for row in result['members'] if row['agent']=='r12'))
 
     def test_public_record_cannot_reauthorize_a_switched_native_session(self):
@@ -197,7 +198,7 @@ class Cascade(unittest.TestCase):
         self.ext.resources['r11']['data']['agent']['session'] = {'id':'other-session'}
         self.ext.entries[PREFIX+'v1']['value']['session'] = {'id':'other-session'}
         result = self.unpause(1)
-        self.assertFalse(self.f.engine.permits)
+        self.assertFalse(open_gates(self.f.engine))
         self.assertEqual(result['selected'], 0)
         self.assertIn('session changed', result['members'][0]['reason'])
 
@@ -206,7 +207,7 @@ class Cascade(unittest.TestCase):
         self.ext.entries['view/v2']['version'] += 1
         self.ext.entries['view/v2']['value'].update(publication_paused=True)
         result = self.unpause(1)
-        self.assertEqual(self.f.engine.permits, {'r11'})
+        self.assertEqual(open_gates(self.f.engine), {'r11'})
         self.assertEqual(self.ext.value('view/v2')['resource'], 'r12')
         self.assertTrue(self.ext.value('view/v2')['publication_paused'])
         self.assertIn('publication suspended', next(row['reason'] for row in result['members'] if row['agent']=='r12'))
@@ -226,7 +227,7 @@ class Cascade(unittest.TestCase):
         self.restored(1); self.restored(2)
         result = self.unpause(1)
         self.assertEqual(result['targets'], ['r11'])
-        self.assertEqual(self.f.engine.permits, {'r11'})
+        self.assertEqual(open_gates(self.f.engine), {'r11'})
         self.assertIn(MEMBERS + 'r1', self.ext.entries)
         self.assertNotIn(MEMBERS + 'r11', self.ext.entries)
 
@@ -234,7 +235,7 @@ class Cascade(unittest.TestCase):
         self.restored(1); self.restored(2)
         self.attempts.put('v3', {'epoch':self.ext.epoch, 'source':'r3', 'reason':'native resume unavailable'})
         result = self.unpause(1)
-        self.assertEqual(self.f.engine.permits, {'r11','r12'})
+        self.assertEqual(open_gates(self.f.engine), {'r11','r12'})
         self.assertEqual(self.ext.value(MEMBERS+'r3')['reports_to'], 'r2')
         self.assertIn('native resume unavailable', next(row['reason'] for row in result['members'] if row['agent']=='r3'))
 
@@ -251,7 +252,7 @@ class Cascade(unittest.TestCase):
         self.restored(1); self.restored(2)
         self.assertEqual(requests, [[{'from':'r1','to':'r11'}], [{'from':'r2','to':'r12'}]])
         self.assertNotIn(MEMBERS+'r11', self.ext.entries)
-        self.assertFalse(self.f.engine.permits)
+        self.assertFalse(open_gates(self.f.engine))
 
     def test_publicly_removed_mapping_is_not_recreated_by_a_later_restore(self):
         self.restored(1)
@@ -273,7 +274,7 @@ class Cascade(unittest.TestCase):
             return result
         self.ext.invoke = suspend
         self.unpause(1)
-        self.assertEqual(self.f.engine.permits, {'r11','r12'})
+        self.assertEqual(open_gates(self.f.engine), {'r11','r12'})
         self.assertEqual(self.ext.value('view/v2')['resource'], 'r12')
         self.assertTrue(self.ext.value('view/v2')['publication_paused'])
 
@@ -286,4 +287,4 @@ class Cascade(unittest.TestCase):
         restarted.rekey_memberships()
         self.assertEqual(sum(name=='coord.membership.set' for name,args in self.calls), before)
         self.assertTrue(restarted.restored_claims()['r12']['linked'])
-        self.assertFalse(self.f.engine.permits)
+        self.assertFalse(open_gates(self.f.engine))

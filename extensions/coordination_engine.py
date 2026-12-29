@@ -2,7 +2,7 @@
 
 Only a confirmed operational CAS authorizes an external attempt. Native calls run
 outside the state lock so controls do not sit behind long-running content calls.
-Every restart changes control_epoch and destroys live permits, not message evidence.
+Every restart changes control_epoch and closes persisted gates, not message evidence.
 """
 import copy
 import hashlib
@@ -127,7 +127,6 @@ class Coordinator:
         self.core_epoch = core_epoch
         self.control_epoch = core_epoch + ":" + (owner_incarnation or nonce("owner:"))
         self.lock = threading.RLock()
-        self.permits = set()
         # Volatile uncertainty cuts, NEVER rebuilt from receipt history.
         self.notice_admission_closed = False
         self.notice_admission_fences = set()
@@ -267,7 +266,7 @@ class Coordinator:
         prior = work.get("control", {})
         # A same-core owner restart closes admission, but must not erase a known
         # later pause into indistinguishable default-denied state. Carry only
-        # closed provenance, never open gates or live execution permits.
+        # closed provenance, never open gates.
         closed_marks = {}
         if prior.get('epoch', '').startswith(self.core_epoch + ':'):
             closed_marks = {agent: marker for agent, marker in prior.get('gate_marks', {}).items()
@@ -279,7 +278,7 @@ class Coordinator:
         self.refusal_epoch = meta["window_epoch"]
 
     def _fence_notice_pairs(self, agents=None):
-        """Revocation is separate from general permits; absence is not default consent."""
+        """Typed-notice revocation is separate from general gates; absence is not consent."""
         with self.lock:
             if agents is None:
                 self.notice_admission_closed = True
@@ -292,14 +291,52 @@ class Coordinator:
             if notices is not None:
                 notices.revoke_pairs(agents)
 
-    def _close_admission(self, agents=None):
+    def gate_open(self, agent, *, control=None):
+        """One stateless admission projection over the current owner's persisted control."""
         with self.lock:
-            if agents is None:
-                self.permits.clear()
-            else:
-                agents = tuple(agents)
-                self.permits.difference_update(agents)
+            if not self.current:
+                return False
+            if control is None:
+                control = (self.store.get('control') or {}).get('value')
+            return (isinstance(control, dict) and control.get('epoch') == self.control_epoch
+                    and control.get('gates', {}).get(agent) is True)
+
+    def _close_admission(self, agents=None, *, reason='admission_closed', force=False, reraise=False):
+        """Persist a safety close, or fence the engine; never create a shadow gate.
+
+        Confirmed owner marks survive an idempotent close. An uncertain write must
+        force a new CAS even if its reloaded value already looks closed.
+        """
+        with self.lock:
+            agents = None if agents is None else tuple(agents)
             self._fence_notice_pairs(agents)
+            try:
+                work = Working(self)
+                control = work.get('control', {})
+                if control.get('epoch') != self.control_epoch:
+                    self.current = False
+                    self._fence_notice_pairs()
+                    return False  # a retired owner must not close its replacement's gates
+                selected = tuple(control['gates']) if agents is None else agents
+                changed = False
+                for agent in selected:
+                    if (control['gates'].get(agent) is False
+                            and control.get('gate_marks', {}).get(agent)):
+                        changed = changed or force
+                        continue  # preserve a real pause/stop/handover receipt and principal
+                    self._mark_gate(control, agent, False, {'principal': None}, reason, None)
+                    changed = True
+                if changed:
+                    control['revision'] += 1
+                    work.put('control', control)
+                    work.commit(control=True)
+                return True
+            except (PolicyError, StoreError):
+                self.current = False
+                self._fence_notice_pairs()
+                if reraise:
+                    raise  # end observers must retain their existing error/logging boundary
+                return False  # caller retains the original failure; no recursive persistence retry
 
     @staticmethod
     def _pair_heads(records):
@@ -313,11 +350,13 @@ class Coordinator:
                 heads[lane] = candidate
         return heads
 
-    def _rpc_admitted(self, record, *, pair_heads=None):
-        if not self.current:
+    def _rpc_admitted(self, record, *, pair_heads=None, control=None):
+        if control is None:
+            control = (self.store.get('control') or {}).get('value')
+        if not self.current or not isinstance(control, dict) or control.get('epoch') != self.control_epoch:
             self._fence_notice_pairs()
             return False
-        if record['to']['agent'] in self.permits:
+        if self.gate_open(record['to']['agent'], control=control):
             return True
         notices = getattr(self,'launch_notices',None)
         if notices is None or not notices.pair_admitted(record):
@@ -330,7 +369,7 @@ class Coordinator:
     def fence(self):
         with self.lock:
             self.current = False
-            self._close_admission()
+            self._close_admission(reason='engine_fenced')
 
     def _fence_count(self, epoch):
         return len(self.refused_ops) if self.refusal_epoch == epoch else 0
@@ -429,6 +468,10 @@ class Coordinator:
             if not self.current:
                 raise CoordinationError("unavailable", "inbox owner was replaced")
             work = Working(self, archive=archive)
+            if work.get('control', {}).get('epoch') != self.control_epoch:
+                self.current = False
+                self._fence_notice_pairs()
+                raise CoordinationError('unavailable', 'coordination control belongs to another owner')
             meta = work.get("meta")
             self._sync_refusals(meta)
             saved = self._cached(work, principal, op)
@@ -506,7 +549,7 @@ class Coordinator:
             except (PolicyError, StoreError) as error:
                 if error.kind != "quota":
                     self.current = False
-                    self._close_admission()
+                    self._close_admission(reason='refusal_cache_failed', force=True)
                     raise
         # Fence only this refused ID: an ungranted flood cannot invalidate an
         # unrelated owner's freshly fetched epoch. No eviction within an epoch;
@@ -525,7 +568,7 @@ class Coordinator:
                 work.commit(control=True)
             except (PolicyError, StoreError):
                 self.current = False
-                self._close_admission()
+                self._close_admission(reason='refusal_cache_failed', force=True)
                 raise
             self._sync_refusals(meta)
         return dict(failure, data=dict(failure["data"], uncached=True, fenced=True, window=self.window()))
@@ -1025,10 +1068,9 @@ class Coordinator:
             work.put("control", control)
             def release():
                 if action == "resume":
-                    self.permits.update(targets)
                     self._wake_many(targets)  # one records() pass for all targets, not one per target
                 else:
-                    self._close_admission(targets)
+                    self._fence_notice_pairs(targets)  # false flags/owner marks already committed
             retained = sorted((key for key in work.rows if key.startswith("scope/")),
                               key=lambda key: work.rows[key]["value"]["control_revision"])
             for key in retained[:-15] if len(retained) >= 16 else []:
@@ -1045,7 +1087,7 @@ class Coordinator:
                     **(self._skipped_page(skipped, receipt) if narrowed else {}),
                     **({"outstanding": outstanding, "outstanding_count": summary["count"],
                         "outstanding_hash": summary["sha256"], "outstanding_incomplete": False} if action == "pause" else {}),
-                    "_uncertain": lambda: self._close_admission(targets) if action == "pause" else None}
+                    "_uncertain": lambda: self._close_admission(targets, reason=action + '_unconfirmed', force=True)}
         return self._mutate("inbox.scope", args, context, apply, control=True)
 
     @staticmethod
@@ -1055,9 +1097,8 @@ class Coordinator:
             'receipt': receipt, 'reason': reason, 'principal': context['principal'],
             'revision': control['revision'] + 1}
 
-    @staticmethod
-    def _gate_state(control, agent):
-        opened = control['gates'].get(agent, False)
+    def _gate_state(self, control, agent):
+        opened = self.gate_open(agent, control=control)
         marker = control.get('gate_marks', {}).get(agent, {})
         return {'open': opened, 'reason': marker.get('reason') or ('unspecified' if opened else 'default_closed'),
                 'receipt': marker.get('receipt'), 'principal': marker.get('principal')}
@@ -1069,12 +1110,15 @@ class Coordinator:
                 'skipped_count': len(skipped), 'skipped_next': result['next']}
 
     def scope_preview(self, scope):
-        policy = self.policy()
-        control = self.store.get("control")["value"]
-        targets = policy.scope(scope)
-        return {"targets": targets, 'gates': {agent:self._gate_state(control, agent) for agent in targets}, "expect": {
-            "control_epoch": self.control_epoch, "control_revision": control["revision"],
-            "membership_revision": self._membership_cut(policy)}}
+        with self.lock:
+            control = (self.store.get('control') or {}).get('value')
+            if not self.current or not isinstance(control, dict) or control.get('epoch') != self.control_epoch:
+                raise CoordinationError('unavailable', 'coordination owner is fenced; gate state unavailable')
+            policy = self.policy()
+            targets = policy.scope(scope)
+            return {"targets": targets, 'gates': {agent:self._gate_state(control, agent) for agent in targets}, "expect": {
+                "control_epoch": self.control_epoch, "control_revision": control["revision"],
+                "membership_revision": self._membership_cut(policy)}}
 
     def scope_result(self, receipt, page=None, skipped_page=None):
         row = self.store.get("scope/" + str(receipt))
@@ -1135,12 +1179,13 @@ class Coordinator:
         lifecycle = native.get("lifecycle", "live")
         if lifecycle == "ended":
             return "agent_ended"
-        if ((agent not in self.permits or not self.current) if at is not None
-                else not self._rpc_admitted(record, pair_heads=pair_heads)):
+        control = (self.store.get('control') or {}).get('value', {})
+        if (not self.gate_open(agent, control=control) if at is not None
+                else not self._rpc_admitted(record, pair_heads=pair_heads, control=control)):
             return "paused"
         if stone.get("identity_incomplete"):
             return "identity_unavailable"
-        if (self.store.get("control") or {}).get("value", {}).get("reconciling", {}).get(agent):
+        if control.get('reconciling', {}).get(agent):
             return "reconciling"
         if record.get("review_required"):
             return "stale_guard"
@@ -1320,7 +1365,7 @@ class Coordinator:
                     try:
                         recovery.commit(control=True)
                     except StoreError:
-                        self._close_admission([record["to"]["agent"]])
+                        self._close_admission([record["to"]["agent"]], reason='claim_unconfirmed', force=True)
                 raise
             self.native_inflight[selected["to"]["agent"]] = selected["attempt"]["id"]
             return selected
@@ -1562,7 +1607,7 @@ class Coordinator:
                 work.commit(control=True)
             except (StoreError, PolicyError):
                 self.attention[record["delivery"]] = "outcome_persistence_failed"
-                self._close_admission([record["to"]["agent"]])
+                self._close_admission([record["to"]["agent"]], reason='outcome_unconfirmed', force=True)
                 raise
             self.attention.pop(record["delivery"], None)
             return copy.deepcopy(result)
@@ -1656,7 +1701,7 @@ class Coordinator:
                 raise CoordinationError("conflict", "consumer must reconcile before taking")
             if control.get("reconciling", {}).get(agent):
                 return {"state": "held", "records": [], "held": "reconciling"}
-            if agent not in self.permits:
+            if not self.gate_open(agent, control=control):
                 return {"state": "held", "records": [], "held": "paused"}
             records = self.records()
             if agent in self.native_inflight or any(r["to"]["agent"] == agent and r["state"] == "claimed" for r in records):
@@ -1825,10 +1870,10 @@ class Coordinator:
                            "principal": context["principal"], "caller": context.get("author"),
                            "from": {name: context.get(name) for name in ("principal", "actor", "author", "initiator", "label")},
                            "control_epoch": self.control_epoch, "attempt": {"id": nonce("a:"), "steps": []}})
-            def close():
-                gates = intent.get("close_gates") or ([intent["close_gate"]] if intent.get("close_gate") else [])
-                self._close_admission(gates)
-            return {"state": "claimed", "result_ref": key, "_after": close, "_uncertain": close}
+            gates = intent.get("close_gates") or ([intent["close_gate"]] if intent.get("close_gate") else [])
+            return {"state": "claimed", "result_ref": key,
+                    "_after": lambda: self._fence_notice_pairs(gates),
+                    "_uncertain": lambda: self._close_admission(gates, reason='control_unconfirmed', force=True)}
         result = self._mutate(command, args, context, begin, control=True,
                               normal=command != "coord.inbox.archive.export")
         if result.get("historical"):
@@ -1957,8 +2002,9 @@ class Coordinator:
                 self._mark_gate(control, agent, False, context, action, digest([context['principal'], args['op']]))
                 control["revision"] += 1
                 work.put("control", control)
-                close = lambda: self._close_admission([agent])
-                return {"state": "retired", "execution": "unknown", "native": None, "_after": close, "_uncertain": close}
+                return {"state": "retired", "execution": "unknown", "native": None,
+                        "_after": lambda: self._fence_notice_pairs([agent]),
+                        "_uncertain": lambda: self._close_admission([agent], reason='retire_unconfirmed', force=True)}
             return self._mutate("coord.control", args, context, administrative, control=True)
         right, operation = actions.get(action, (None, None))
         def prepare(work, policy):
@@ -2074,6 +2120,7 @@ class Coordinator:
                 if any(stage["state"] != "accepted" for stage in plan["stages"]):
                     raise CoordinationError("conflict", "handover still has unfinished or uncertain ordinary stages")
                 successor_session = (native.get("session") or {}).get("id")
+                destination_open = self.gate_open(destination['agent'], control=work.get('control'))
                 skipped = []
                 for delivery in plan["deliveries"]:
                     record = work.get("message/" + delivery)
@@ -2091,7 +2138,7 @@ class Coordinator:
                         raise CoordinationError("conflict", "handover record changed")
                     record.pop("handover_plan")
                     record["to"]["session"] = successor_session
-                    record["reason"] = "paused" if destination["agent"] not in self.permits else "awaiting_route"
+                    record["reason"] = 'awaiting_route' if destination_open else 'paused'
                     work.put("message/" + delivery, record)
                 plan["state"] = "completed"
                 plan["to"]["session"] = successor_session
@@ -2153,8 +2200,8 @@ class Coordinator:
                 raise CoordinationError("too_large", "handover plan exceeds 4 KiB; inspect a smaller plan")
             work.put("plan/" + plan_id, plan)
             return {"state": "held", "reason": "handover_pending", "plan": plan_id,
-                    "_after": lambda: self._close_admission([source["agent"]]),
-                    "_uncertain": lambda: self._close_admission([source["agent"]])}
+                    "_after": lambda: self._fence_notice_pairs([source['agent']]),
+                    "_uncertain": lambda: self._close_admission([source['agent']], reason='handover_unconfirmed', force=True)}
         return self._mutate("coord.handover", args, context, transfer, control=True)
 
     def _handover_stage(self, args, context):
@@ -2226,7 +2273,8 @@ class Coordinator:
                 if current is not None:
                     if current.get('kind') != 'agent' or self._resource_identity(current) != identity:
                         return False  # A delayed old event cannot end the current replacement.
-                self._close_admission([agent])
+                if not self._close_admission([agent], reason='agent_ended', reraise=True):
+                    return False
                 if stone.get('lifecycle') == 'ended' and stone.get('last_evidence') == 'native_ended':
                     return True
                 stone.update(lifecycle='ended', last_evidence='native_ended')
@@ -2264,7 +2312,8 @@ class Coordinator:
                 stone = copy.deepcopy(old)
                 if native.get("lifecycle") == "ended" or stone.get("lifecycle") == "ended":
                     stone.update(lifecycle="ended", last_evidence="native_ended")
-                    self._close_admission([agent])
+                    if not self._close_admission([agent], reason='agent_ended', reraise=True):
+                        return []
                 elif stone.get("lifecycle") == "retired":
                     continue
                 elif not resource or resource.get("available") is False:

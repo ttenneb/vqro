@@ -1,6 +1,7 @@
 """A2: requested typed-finish authority never opens the parent's general gate."""
 import copy
 import unittest
+from test_coordination_engine import open_gates
 from unittest import mock
 import test_coordination_launch_notices as fixture
 
@@ -41,7 +42,7 @@ class RequestedFinishPermission(unittest.TestCase):
         self.engine.dispatch_one('r1')
         self.assertEqual(len(self.effects()),1)
         self.assertEqual(self.effects()[0]['resource'],'r1')
-        self.assertFalse(self.engine.permits)
+        self.assertFalse(open_gates(self.engine))
         self.assertFalse(self.engine.scope_preview('agent:r1')['gates']['r1']['open'])
         self.assertFalse(any(key.startswith('doc/agents/grants/') for key in self.base.ext.entries))
 
