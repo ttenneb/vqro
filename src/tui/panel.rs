@@ -26,6 +26,8 @@
 //! the theme. A badge's `color` (any palette colour value) is the one exception: it shows a colour as
 //! data, e.g. a theme preview swatch, and needs the `badge_color` feature.
 
+mod body_actions;
+
 use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 
@@ -432,6 +434,10 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
 }
 
 fn row_content_lines(r: &Flat, composer: Option<&crate::ui_model::composer::Composer>, open: bool, width: u16, icons: &Icons) -> u16 {
+    row_base_lines(r,composer,open,width,icons).saturating_add(body_actions::height(&r.item,width.saturating_sub(current_gutter(&r.item)),icons))
+}
+
+fn row_base_lines(r: &Flat, composer: Option<&crate::ui_model::composer::Composer>, open: bool, width: u16, icons: &Icons) -> u16 {
     let width = width.saturating_sub(current_gutter(&r.item));
     let painted;
     let r = if crate::ui_model::spinner::requested(&r.item) {
@@ -532,7 +538,9 @@ pub fn height(v: &Value, st: &State, width: u16, icons: &Icons) -> u16 {
     let bar = bar.saturating_add(u16::from(option(v, st, "compact_header")["title"].is_string()))
         .saturating_add(compact_layout(v, st, width).last().map(|(_, y, _, _)| y.saturating_add(1)).unwrap_or(0));
     if list_detail(v,st){return bar.saturating_add(28);}
-    let rows = rows(v, st);
+    let source = rows(v, st);
+    let projected = body_actions::project(&source,width);
+    let rows = projected.as_deref().unwrap_or(&source);
     // Chrome uses styles only for painting, so the default palette has the same measured widths.
     let chrome = chrome_lines(v, st, width, &Palette::default());
     let rule = (chrome == 0 && rows.iter().any(|r| r.pinned)) as u16; // render_list draws one shared rule
@@ -758,7 +766,8 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if area.width<2 || area.height==0{return;}
     let show_footer = indicator && option(v, st, "list_footer") != false;
     let prepared = st.prepare_for(v, SUPPORTED);
-    let rows = &prepared.rows;
+    let action_projection = body_actions::project(&prepared.rows,area.width);
+    let rows = action_projection.as_deref().unwrap_or(&prepared.rows);
     // Autofocus can mark a fresh composer as editing before any key has created
     // its draft. Materialize it here so its rules, cursor and hints agree.
     for r in rows.iter().filter(|r| kind(&r.item) == "composer") {
@@ -1111,7 +1120,11 @@ fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
 /// (further badges, rarer, take room from that row's own cells).
 fn suffix_width(item: &Value, action_header:bool) -> u16 {
     let detail = if action_header {0}else{item["detail"].as_str().map(|d| icons::width(d) + 1).unwrap_or(0)};
-    let badge = item["badges"].get(0).and_then(|b| b["text"].as_str().map(|t| icons::width(t) + 3 + if b["spinner"] == true { 2 } else { 0 })).unwrap_or(0);
+    let hinted = panel_hint::source(item).and_then(|(anchor,_)| match anchor { HintAnchor::Badge(index) => Some(index), _ => None });
+    let badge_width = |badge: &Value| badge["text"].as_str().map(|text| icons::width(text).saturating_add(3).saturating_add(if badge["spinner"] == true { 2 } else { 0 })).unwrap_or(0);
+    let status = item["badges"].as_array().into_iter().flatten().enumerate().filter(|(index,badge)| badge["priority"] == "status" || hinted == Some(*index))
+        .fold(0u16,|width,(_,badge)|width.saturating_add(badge_width(badge)));
+    let badge = if status > 0 { status } else { item["badges"].get(0).map(badge_width).unwrap_or(0) };
     let hint = panel_hint::source(item).map(|(anchor, _)| match anchor { HintAnchor::Row | HintAnchor::Badge(0) => 2, _ => 0 }).unwrap_or(0);
     detail.saturating_add(badge).saturating_add(1).saturating_add(hint)
 }
@@ -1143,7 +1156,7 @@ fn action_columns(spec: &[Value], rows: &[Flat], available: usize, wanted: usize
 fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> ColumnLayout {
     let data: Vec<&Flat> = rows.iter().filter(|r| r.item["columns"].is_array()).collect();
     let start = data.iter().map(|r| prefix_width(r, icons)).max().unwrap_or(1);
-    let wanted = data.iter().map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
+    let wanted = data.iter().filter(|r| r.item["_narrow_actions"] != true).map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
         n.saturating_add(icons::width(text).saturating_add(3))).saturating_sub(1)).max().unwrap_or(0);
     let reserve = data.iter().map(|r| suffix_width(&r.item,wanted>0&&r.item["table_header"]==true)).max().unwrap_or(1);
     let mut owned: Vec<Flat> = data.iter().map(|r| (*r).clone()).collect();
@@ -1259,6 +1272,9 @@ impl ColumnLayout {
                 if let Some(item) = out.item.as_object_mut() {
                     for field in ["columns", "column_hints"] { item.remove(field); }
                     item.insert("_hint_layout_fallback".into(), Value::Bool(true));
+                }
+                for field in ["_body_actions", "_narrow_actions"] {
+                    if let Some(value) = r.item.get(field) { out.item[field] = value.clone(); }
                 }
                 out.body_bound = false;
                 return out;
@@ -1624,16 +1640,19 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     let gutter = current_gutter(&r.item).min(row.width);
     let content = Rect::new(row.x + gutter, row.y, row.width - gutter, row.height);
     let target = panel_hint::target(r);
-    let base_height = row_content_lines(r, comp.map(|(c, _)| c), open, row.width, icons);
+    let base_height = row_base_lines(r, comp.map(|(c, _)| c), open, row.width, icons);
+    let action_height = body_actions::height(&r.item,content.width,icons);
+    let content_height = base_height.saturating_add(action_height);
     let shown = target.as_ref().is_some_and(|target| hits.hint_open.as_ref() == Some(target));
     let body_take = base_height.saturating_sub(skip).min(content.height);
-    if !shown {
+    if !shown && action_height == 0 {
         draw_row_content(buf, content, r, selected, chip, i, skip, hits, pal, icons, comp, open);
     } else if body_take > 0 {
         draw_row_content(buf, Rect { height: body_take, ..content }, r, selected, chip, i, skip, hits, pal, icons, comp, open);
     }
-    if shown && skip <= base_height && base_height.saturating_sub(skip) < content.height {
-        let y = content.y + base_height.saturating_sub(skip);
+    body_actions::paint(buf,content,&r.item,base_height,skip,hits,pal,icons);
+    if shown && skip <= content_height && content_height.saturating_sub(skip) < content.height {
+        let y = content.y + content_height.saturating_sub(skip);
         let x = content.x.saturating_add(2).min(content.right());
         buf.set_string(x, y, truncate(&target.as_ref().unwrap().text, content.right().saturating_sub(x) as usize), pal.style(Some("dim")));
     }
@@ -1946,10 +1965,19 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 buf.set_string(x, y, &cell, ink(pal.style(item["icon_style"].as_str().or(Some("muted")))));
                 x += cells + 1;
             }
-            // Right side: inline buttons (`actions`, feature actions), then detail, then badges before it.
+            let hint_target = panel_hint::target(r);
+            let badges: Vec<(String, Style, bool, bool, Option<HintTarget>, String)> = item["badges"]
+                .as_array().into_iter().flatten().enumerate()
+                .filter_map(|(index, b)| {
+                    let hint = hint_target.as_ref().filter(|target| target.anchor == HintAnchor::Badge(index)).cloned();
+                    let fallback = icons.resolve(&b["icon"]).filter(|glyph| icons::width(glyph) == 1).unwrap_or("…").to_string();
+                    Some((format!(" {}{} ", b["text"].as_str()?, if hint.is_some() { " ?" } else { "" }), badge_style(b, pal), b["spinner"] == true, b["priority"] == "status" || hint.is_some(), hint, fallback))
+                }).collect();
+            let protected_status = badges.iter().filter(|(_,_,_,status,_,_)| *status).fold(0u16,|width,(text,_,_,_,_,_)|width.saturating_add(icons::width(text)).saturating_add(1));
+            // Right side: actions and detail may not spend a status badge's cells.
             let mut right = row.right().saturating_sub(1);
             if item["suffix_position"] == "after_text" && !item["_table_actions"].is_array() {
-                let actions = item["actions"].as_array().into_iter().flatten()
+                let actions = item["actions"].as_array().into_iter().flatten().filter(|_| item["_narrow_actions"] != true)
                     .filter(|a| a["command"].is_string()).filter_map(|a| a["text"].as_str())
                     .fold(0u16, |n, t| n.saturating_add(icons::width(t).saturating_add(3)));
                 let badges = item["badges"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str())
@@ -1961,6 +1989,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 right = right.min(x.saturating_add(text_width.max(12)).saturating_add(1)
                     .saturating_add(actions).saturating_add(badges).saturating_add(detail));
             }
+            if item["_narrow_actions"] != true {
             if let Some(table) = item["_table_actions"].as_array().filter(|table| table.len() == 2) {
                 let left = row.x.saturating_add(table[0].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16).min(right);
                 let end = left.saturating_add(table[1].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16).min(right);
@@ -1992,17 +2021,18 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 for (ai, t) in inline_actions(item).collect::<Vec<_>>().into_iter().rev() {
                     let label = format!("[{t}]");
                     let aw = icons::width(&label);
-                    if right < x + aw + 12 { break; }
+                    if right < x.saturating_add(aw).saturating_add(12).saturating_add(protected_status) { break; }
                     right -= aw;
                     buf.set_string(right, y, &label, ink(pal.style(Some("control"))));
                     hits.actions.push((Rect { x: right, y, width: aw, height: 1 }, i, ai));
                     right = right.saturating_sub(1);
                 }
             }
+            }
             let detail = item["detail"].as_str().unwrap_or("");
             if !detail.is_empty() {
                 let dw = icons::width(detail);
-                if right > x + dw + 2 {
+                if right > x.saturating_add(dw).saturating_add(2).saturating_add(protected_status) {
                     right -= dw;
                     let ds = item["detail_style"].as_str().unwrap_or("dim");
                     let ds = pal.style(Some(ds));
@@ -2010,31 +2040,25 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                     right = right.saturating_sub(1);
                 }
             }
-            let hint_target = panel_hint::target(r);
-            let badges: Vec<(String, Style, bool, bool, Option<HintTarget>)> = item["badges"]
-                .as_array().into_iter().flatten().enumerate()
-                .filter_map(|(index, b)| {
-                    let hint = hint_target.as_ref().filter(|target| target.anchor == HintAnchor::Badge(index)).cloned();
-                    Some((format!(" {}{} ", b["text"].as_str()?, if hint.is_some() { " ?" } else { "" }), badge_style(b, pal), b["spinner"] == true, b["priority"] == "status" || hint.is_some(), hint))
-                }).collect();
             let room_for_text = |right: u16| right.saturating_sub(x) as usize;
             let mut bx = right;
             let mut placed = Vec::new();
             // Explicit status badges reserve space before informational badges and the name.
             // Keep room for a shortened name when the full badge fits; otherwise retain a styled icon.
-            let mut remaining = right.saturating_sub(x);
-            let status_icon = serde_json::json!({"name": "blocked", "text": "!"});
-            let fallback = icons.resolve(&status_icon).filter(|g| icons::width(g) == 1).unwrap_or("!");
+            let hint_room = if hint_target.as_ref().is_some_and(|target| target.anchor == HintAnchor::Row) { 2 } else { 0 };
+            let mut remaining = right.saturating_sub(x).saturating_sub(hint_room);
             let mut status_text = vec![None; badges.len()];
-            for (index, (t, _, _, status, hint)) in badges.iter().enumerate().rev() {
+            for (index, (t, _, _, status, hint, fallback)) in badges.iter().enumerate().rev() {
                 if !status || remaining == 0 { continue; }
-                let shown = if remaining >= icons::width(t) + icons::width(text).min(2) + 1 { t.clone() } else if hint.is_some() { "?".into() } else { fallback.into() };
+                let shown = if remaining >= icons::width(t) { t.clone() }
+                    else if hint.is_some() { if remaining >= 3 && fallback != "?" { format!("{fallback} ?") } else { "?".into() } }
+                    else { fallback.clone() };
                 remaining = remaining.saturating_sub(icons::width(&shown) + 1);
                 status_text[index] = Some(shown);
             }
             let keep = icons::width(text).min(12) + 1;
             let mut informational = true;
-            for (index, (t, s, spinner, status, hint)) in badges.iter().enumerate().rev() {
+            for (index, (t, s, spinner, status, hint, _)) in badges.iter().enumerate().rev() {
                 let shown = if *status {
                     status_text[index].clone()
                 } else if informational && remaining >= icons::width(t) + keep {
@@ -2046,7 +2070,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 };
                 let Some(shown) = shown else { continue };
                 bx -= icons::width(&shown);
-                let animate = *spinner && shown != fallback && shown != "?";
+                let animate = *spinner && &shown == t;
                 placed.push((bx, shown, *s, animate, hint.clone()));
                 bx = bx.saturating_sub(1).max(x);
             }
@@ -2067,7 +2091,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 if cw > 0 { hits.column_actions.push((Rect::new(x + off as u16, y, cw as u16, 1), i, column as usize)); }
             }
             for (bx, t, s, spinner, hint) in placed {
-                let marker = bx.saturating_add(if t == "?" { 0 } else { icons::width(&t).saturating_sub(2) });
+                let marker = bx.saturating_add(icons::width(&t).saturating_sub(if t.ends_with(' ') { 2 } else { 1 }));
                 buf.set_string(bx, y, t, s);
                 if spinner { hits.record_spinner(buf, row, bx.saturating_add(1), y); }
                 if let Some(target) = hint { paint_hint_mark(buf, row, marker, y, target, hits, pal); }
@@ -3399,8 +3423,10 @@ mod tests {
         ]}]});
         crate::ui_model::window::mark_current(&mut value, Some("main"));
         let value = Arc::new(value);
-        for (icon_set, fallback) in [(Value::Null, "!"), (json!({"glyphs":{"blocked":"?"}}), "?"),
-            (json!({"glyphs":{"blocked":"!!"}}), "!")] { for width in [28, 14] {
+        // No declared badge icon means neutral clipping, never an invented blocked state.
+        let fallback = "…";
+        for icon_set in [Value::Null, json!({"glyphs":{"blocked":"?"}}),
+            json!({"glyphs":{"blocked":"!!"}})] { for width in [28, 14] {
             let area = Rect::new(0, 0, width, 5);
             let mut buf = Buffer::empty(area);
             let palette = Palette::default();
@@ -3410,7 +3436,7 @@ mod tests {
                 assert!(terminal.contains("ended"), "nested status must precede name room: {terminal:?}");
                 assert!(terminal.contains('…'), "the name, not status, truncates: {terminal:?}");
             } else {
-                let dot = (0..width).find(|x| buf[(*x, 2)].symbol() == fallback).expect("narrow status retains a one-cell icon");
+                let dot = (0..width).rev().find(|x| buf[(*x, 2)].symbol() == fallback).expect("narrow status retains a one-cell icon");
                 assert_eq!(buf[(dot, 2)].fg, palette.badge(Some("dim")).fg.unwrap());
             }
         } }

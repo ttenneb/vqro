@@ -6434,7 +6434,7 @@ mod tests {
             assert!(matches!(app.overlay, Some(Overlay::Menu { .. })), "{item}: right click opens its menu");
             assert!(!app.quit);
         }
-        let mut app = foldable_click_app(json!({"text":"alpha beta","children":[{"text":"Child"}],
+        let mut app = foldable_click_app(json!({"text":"alpha beta","expanded":true,"children":[{"text":"Child"}],
             "actions":[{"text":"Table","command":"client.copy","args":{"text":"button"}}]}));
         let rect = app.hit.panels["p"].actions[0].0;
         panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);

@@ -2301,7 +2301,7 @@ popup behavior is unchanged.
   description text; a height-clipped body shows `…` beside the close hint rather than implying complete context.
 - Panels: `{title?, items: [row]}` or `{title?, pages: [{title, items}]}`. Rows:
   `{type?: "item"|"toggle"|"header"|"separator"|"text", text, id?, detail?, detail_style?, description?, checked?,
-  style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true, priority?: "status"}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
+  style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true, priority?: "status", icon?, hint?}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
   menu?: [menu item], icon?: an icon (see Icons) before the text, in the icon column, icon_style?}`, plus `chips`
   rows (`{type: "chips", chips: [{text, icon?, checked?, style?, command, args?, input?, prefill?, options?}]}`, wrapping; a
   chip with an icon and empty text is the icon alone) and `select` rows (`{type: "select", text, value, options: [{label, value, hint?}], command}`);
@@ -2948,14 +2948,24 @@ Rust TUI and OpenTUI support them; the text client ignores the chrome and keeps 
 
 Row badges retain declared left-to-right order. Width-constrained packing reserves the final badge first;
 leading badges and label/detail text may truncate or drop before later badges. An optional badge
-`priority: "status"` reserves that badge before informational badges and name room: shorten the name with
-`…` first (retaining two cells for a shortened name when the full badge fits). If the full badge still does
-not fit, show a one-cell icon in the badge's semantic style instead of dropping it, whenever a cell remains
-after the row prefix. Resolve the active icon set's `blocked` glyph; use ASCII `!` if it is absent or wider
-than one cell (never use the colour-only agent-status dot). Multiple status badges reserve space last-first, retaining declared display order.
+`priority: "status"` reserves that badge before informational badges, row detail, inline actions and preview
+room: shorten/drop the preview first. Column priority/min-width declarations determine which cells drop;
+producers put low priority on time so it drops before the preview. If the full badge cannot fit, optional badge
+`icon` supplies its one-cell fallback through the existing icon resolver (including active sets and text fallbacks).
+Missing/invalid/wider icons use neutral `…` clipping, never an invented `blocked` state or an agent-status dot.
+The compact glyph keeps the badge's semantic style. A badge hint still retains one explicit `?` control.
+Multiple status badges reserve space last-first, retaining declared display order.
 This is producer-declared importance, not client lifecycle policy; semantic `style` alone does not imply
 importance. Absent or unknown `priority` values retain existing packing. Older clients ignore this optional
 hint. Text clients retain their ordinary readable badge text without width-constrained packing.
+
+Below60 available columns, Rust ordinary item/toggle rows with a declared tree body move inline `actions`
+to the end of that opened body. A group-local table's valid `max_width` also counts as available row width.
+Closed bodies add no action lines; producers retain the complete actions in the row's `menu`. Rows without a
+declared body keep their ordinary rendering; the client never invents a body or changes an activation policy.
+Action bars reuse chip packing/wrapping, preserve the original row id/action index/command/args/input, and do
+not create model rows or change counts. Text rows gain no new inline-action behavior. This is optional client
+presentation, not a new `requires` flag; older clients retain their existing inline rendering.
 
 Collapsible “More” sections need no new widget: use ordinary tree rows with `expanded:false` and readable
 children. Every action and warning must remain available in the ordinary fallback. None of these hints changes
