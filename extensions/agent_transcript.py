@@ -2135,7 +2135,7 @@ def startup_rows(value, resource=None, pager=None):
         menu.append({'label': title + ' · ' + count, **action(category)})
         if category in ('skills', 'commands') and category in facts['inventories']:
             counts.append(count + (' skills' if category == 'skills' else ' cmds'))
-    return [{'id': 'startup:identity', 'type': 'text', 'text': clip(identity, 512), 'style': 'plain',
+    return [{'id': 'startup:identity', 'type': 'item', 'text': clip(identity, 512), 'style': 'plain',
              'focusable': True, **action('identity'), 'menu': menu,
              'actions': [{'text': ' · '.join(counts) if counts else 'Details', **action('identity')}]}]
 
@@ -2395,8 +2395,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         def flush_hidden():
             nonlocal hidden_total, hidden_badge
             if hidden:
-                hidden_total += sum(hidden.values())
+                pending = sum(hidden.values())
+                hidden.clear()  # begin() may flush other hidden groups while creating the header.
                 begin()
+                hidden_total += pending
                 header = next(row for row in result if row.get('id') == 'turn:' + boundary)
                 if hidden_badge is None:
                     hidden_badge = {'text': '', 'style': 'muted'}

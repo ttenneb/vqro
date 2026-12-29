@@ -296,7 +296,14 @@ class SendQueue:
         technical = list(wording['technical'])
         if not record.get('command'):
             descriptor = modes.get(record['mode'], {}) if isinstance(modes, dict) else {}
-            technical.extend(queue_mode_words(record['mode'], descriptor)['technical'])
+            mode = queue_mode_words(record['mode'], descriptor)
+            technical.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': mode['summary']})
+            technical.extend(mode['technical'])
+            guidance = ('Edit opens this locally held message.' if record['stage'] == 'choosing' else
+                        'Edit opens this row; sending again may duplicate an earlier attempt.') if self.editable(record) else (
+                        'Waiting to confirm it arrived.' if record['stage'] in ('recorded', 'dispatched') else None)
+            if guidance:
+                technical.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': guidance})
         if when(record.get('created_ms')):
             technical.append({'type': 'text', 'style': 'dim',
                               'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
@@ -521,7 +528,7 @@ class SendQueue:
         groups = {}
         for record in self.records.values():
             if (record['resource'] != rid or record.get('echoed') or record.get('command')
-                    or record['stage'] in SETTLED - {'rejected'}):
+                    or record['stage'] in ('cancelled', 'handled', 'supplied')):
                 continue
             word, icon, style = self.presentation(record)
             if word == 'sending' or word == 'choose':
@@ -564,13 +571,14 @@ class SendQueue:
         shown = clip(body, 4096)  # preserve existing queue-publication budget and exact full access in Details
         if shown != body:
             shown += '\n… more in Details'
-        row = {'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
+        row = {'type': 'item', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
                 'text': text, 'icon': icon, 'icon_style': style,
                 'columns': [time_text, who, preview], 'column_styles': ['dim', sender_style, None],
                 'column_hints': [None, hint, None], 'badges': [{'text': word, 'style': style, 'priority': 'status', 'icon': icon}],
                 'actions': actions, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
-                'expanded': False, 'children': [{'type': 'text', 'wrap': True, 'text': shown, 'actions': [details],
-                                               'menu': [dict(details, label='Details')]}]}
+                'expanded': False, 'children': [{'type': 'text', 'wrap': True, 'text': shown},
+                                               {'type': 'item', 'text': '', 'actions': [details],
+                                                'menu': [dict(details, label='Details')]}]}
         if choices:
             row['children'].append({'type': 'chips', 'chips': copy.deepcopy(choices)})
         if not hint:
@@ -685,7 +693,7 @@ class SendQueue:
                     {'type': 'text', 'style': 'dim', 'wrap': True,
                      'text': 'Independent earlier send report; it is not a native queue occurrence or a second delivery.'},
                     {'type': 'text', 'style': 'dim', 'text': 'Reported stage: ' + stage}, *detail]}]
-            row = {'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
+            row = {'type': 'item', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
                          'text': caption + ' · ' + preview,
                          'columns': [caption, preview, when(record.get('created_ms')) or '—'],
                          'column_styles': [style, None, 'dim'],

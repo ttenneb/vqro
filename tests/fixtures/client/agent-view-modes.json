@@ -10052,7 +10052,7 @@
             "group": "agent-output"
           },
           {
-            "type": "text",
+            "type": "item",
             "id": "send:d:00000000000000000000000000000001",
             "wrap": false,
             "focusable": true,
@@ -10147,7 +10147,7 @@
             "children": [
               {
                 "id": "native-item:57a96f439e983dfcae11a452:0",
-                "type": "text",
+                "type": "item",
                 "focusable": true,
                 "text": "kernel?: Owned follow-up",
                 "icon": "queued",
@@ -10176,7 +10176,11 @@
                   {
                     "type": "text",
                     "text": "Owned follow-up",
-                    "wrap": true,
+                    "wrap": true
+                  },
+                  {
+                    "type": "item",
+                    "text": "",
                     "actions": [
                       {
                         "text": "Details",
@@ -10221,7 +10225,7 @@
                 ],
                 "fallback": {
                   "id": "native-item:57a96f439e983dfcae11a452:0",
-                  "type": "text",
+                  "type": "item",
                   "focusable": true,
                   "text": "kernel?: Owned follow-up",
                   "icon": "queued",
@@ -10240,7 +10244,11 @@
                     {
                       "type": "text",
                       "text": "Owned follow-up",
-                      "wrap": true,
+                      "wrap": true
+                    },
+                    {
+                      "type": "item",
+                      "text": "",
                       "actions": [
                         {
                           "text": "Details",
@@ -10566,7 +10574,7 @@
             "children": [
               {
                 "id": "native-item:57a96f439e983dfcae11a452:0",
-                "type": "text",
+                "type": "item",
                 "focusable": true,
                 "text": "kernel?: Owned follow-up",
                 "icon": "queued",
@@ -10595,7 +10603,11 @@
                   {
                     "type": "text",
                     "text": "Owned follow-up",
-                    "wrap": true,
+                    "wrap": true
+                  },
+                  {
+                    "type": "item",
+                    "text": "",
                     "actions": [
                       {
                         "text": "Details",
@@ -10640,7 +10652,7 @@
                 ],
                 "fallback": {
                   "id": "native-item:57a96f439e983dfcae11a452:0",
-                  "type": "text",
+                  "type": "item",
                   "focusable": true,
                   "text": "kernel?: Owned follow-up",
                   "icon": "queued",
@@ -10659,7 +10671,11 @@
                     {
                       "type": "text",
                       "text": "Owned follow-up",
-                      "wrap": true,
+                      "wrap": true
+                    },
+                    {
+                      "type": "item",
+                      "text": "",
                       "actions": [
                         {
                           "text": "Details",
@@ -10697,7 +10713,7 @@
                 }
               },
               {
-                "type": "text",
+                "type": "item",
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
@@ -10812,7 +10828,11 @@
                   {
                     "type": "text",
                     "wrap": true,
-                    "text": "Owned local draft",
+                    "text": "Owned local draft"
+                  },
+                  {
+                    "type": "item",
+                    "text": "",
                     "actions": [
                       {
                         "text": "Details",
@@ -10875,7 +10895,7 @@
                   "column_hints"
                 ],
                 "fallback": {
-                  "type": "text",
+                  "type": "item",
                   "id": "send:d:00000000000000000000000000000001",
                   "wrap": false,
                   "focusable": true,
@@ -10975,7 +10995,11 @@
                     {
                       "type": "text",
                       "wrap": true,
-                      "text": "Owned local draft",
+                      "text": "Owned local draft"
+                    },
+                    {
+                      "type": "item",
+                      "text": "",
                       "actions": [
                         {
                           "text": "Details",
@@ -11325,7 +11349,7 @@
             "hint": "Queue not reported. See History.",
             "children": [
               {
-                "type": "text",
+                "type": "item",
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
@@ -11440,7 +11464,11 @@
                   {
                     "type": "text",
                     "wrap": true,
-                    "text": "Owned local draft",
+                    "text": "Owned local draft"
+                  },
+                  {
+                    "type": "item",
+                    "text": "",
                     "actions": [
                       {
                         "text": "Details",
@@ -11503,7 +11531,7 @@
                   "column_hints"
                 ],
                 "fallback": {
-                  "type": "text",
+                  "type": "item",
                   "id": "send:d:00000000000000000000000000000001",
                   "wrap": false,
                   "focusable": true,
@@ -11603,7 +11631,11 @@
                     {
                       "type": "text",
                       "wrap": true,
-                      "text": "Owned local draft",
+                      "text": "Owned local draft"
+                    },
+                    {
+                      "type": "item",
+                      "text": "",
                       "actions": [
                         {
                           "text": "Details",

@@ -49,11 +49,52 @@ class ConciseProducerContract(unittest.TestCase):
         self.assertEqual(len(row.get('columns', [])), 3)
         self.assertEqual(record, before, 'wording cannot change delivery evidence')
 
+    def test_interactive_send_row_and_its_one_details_control_are_not_passive_text(self):
+        row = self.local_row(self.admit('rejected'))
+        self.assertIn(row.get('type', 'item'), ('item',))
+        self.assertTrue(any(a.get('command') == 'agents.send_edit' for a in row['actions']))
+        controls = [r for r in row['children'] if any(a.get('text') == 'Details' for a in r.get('actions', []))]
+        self.assertEqual(len(controls), 1)
+        self.assertIn(controls[0].get('type', 'item'), ('item',))
+        self.assertTrue(all(not r.get('actions') for r in row['children'] if r.get('type') == 'text'))
+
+    def test_native_details_control_and_row_follow_the_same_item_grammar(self):
+        row = self.native_row('private native body')
+        self.assertIn(row.get('type', 'item'), ('item',))
+        controls = [r for r in row['children'] if any(a.get('text') == 'Details' for a in r.get('actions', []))]
+        self.assertEqual(len(controls), 1)
+        self.assertIn(controls[0].get('type', 'item'), ('item',))
+        self.assertTrue(all(not r.get('actions') for r in row['children'] if r.get('type') == 'text'))
+
+    def test_explicit_message_details_retains_mode_and_edit_safety_without_default_paragraphs(self):
+        record = self.admit('rejected')
+        row = self.local_row(record)
+        before = copy.deepcopy(record)
+        detail = next(a for a in row['menu'] if a.get('label') == 'Details')
+        result = self.core.handlers[detail['command']](detail['args'])
+        text = str(self.core.live[result['client']['popup']['view']])
+        self.assertIn('Send option:', text)
+        self.assertIn('Edit opens this row; sending again may duplicate an earlier attempt.', text)
+        self.assertNotIn('Edit opens', str(row.get('children', [])))
+        self.assertEqual(record, before)
+
     def test_dispatched_is_info_sending_not_native_waiting(self):
         row = self.local_row(self.admit('dispatched'))
         self.assertEqual(badge(row).get('text'), 'sending')
         self.assertEqual(row.get('icon_style'), 'info')
         self.assertNotIn('waiting', row.get('text', '').lower())
+
+    def test_unlinked_positive_receipts_stay_in_neutral_summary_until_exact_echo(self):
+        for stage in ('inserted', 'read', 'completed'):
+            with self.subTest(stage=stage):
+                self.agents.send_queue.records.clear()
+                record = self.admit(stage)
+                before = copy.deepcopy(record)
+                rows = self.agents.send_queue.status_rows('r2')
+                self.assertEqual([r['text'] for r in rows], ['1 with Pi'])
+                self.assertEqual(record, before)
+                record['echoed'] = True
+                self.assertEqual(self.agents.send_queue.status_rows('r2'), [])
 
     def test_positive_handoff_report_says_with_pi_never_read_or_done(self):
         record = self.admit('queued')
@@ -335,6 +376,12 @@ class ConciseCompactionContract(unittest.TestCase):
 
 
 class ConciseStartupContract(unittest.TestCase):
+    def test_first_hidden_system_block_is_counted_once_when_its_heading_is_created(self):
+        import test_agent_retry_notes as notes
+        case = notes.RetryNotes(); case.setUp()
+        rows = case.render([('a', notes.retry(1)), ('b', notes.retry(2))], system='hide')
+        self.assertEqual([badge['text'] for row in rows for badge in row.get('badges', [])], ['2 hidden'])
+
     def test_reported_actual_context_without_window_still_replaces_compaction_estimate(self):
         footer = pane.agent_transcript.facts_footer({'usage': {'context': {'used': 321}}}, 'Pi', 200)
         self.assertIn('ctx 321', footer['text'])
@@ -388,6 +435,8 @@ class ConciseRestoreContract(unittest.TestCase):
         self.assertTrue(any('Saved' in r.get('text', '') for r in card['items']))
         self.assertTrue(any(a.get('text') == 'Details' for r in card['items'] for a in r.get('actions', [])))
         self.assertFalse(any(r.get('expanded') for r in card['items']))
+        self.assertTrue(all(r.get('type', 'item') == 'item' for r in card['items'] if r.get('actions')),
+                        'Unpause/Close/Details must be visible through the ordinary item action path')
 
     def test_restore_strip_keeps_testing_diagnostics_out_of_default_text(self):
         case = self.fixture()
