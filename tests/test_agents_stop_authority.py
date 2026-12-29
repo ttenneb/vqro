@@ -234,6 +234,38 @@ class StopAuthorityTests(unittest.TestCase):
         self.assertEqual(choices, ['graceful'])
         self.assertFalse(self.native())
 
+    def selected_popup_cut(self, change, expected_kind):
+        self.shared_host()
+        self.core.resources.pop('r3')
+        self.core.resources['r2']['data']['agent']['caps']['agent.stop'] = {'covers': ['foreground']}
+        entered, changed = [], []
+        original_popup, original_fresh = self.agents.stop_popup, self.core.fresh
+        def popup(*args, **kwargs):
+            entered.append(True)
+            try:
+                return original_popup(*args, **kwargs)
+            finally:
+                entered.pop()
+        def fresh():
+            if entered and not changed:
+                change()
+                changed.append(True)
+            return original_fresh()
+        before = copy.deepcopy(self.core.live)
+        with mock.patch.object(self.agents, 'stop_popup', side_effect=popup), mock.patch.object(self.core, 'fresh', side_effect=fresh):
+            with self.assertRaises(VqroError) as caught:
+                self.command('stop', resource='r2')
+        self.assertEqual(caught.exception.kind, expected_kind)
+        self.assertEqual(changed, [True])
+        self.assertEqual(self.core.live, before)
+        self.assertFalse(self.native())
+
+    def test_selected_grant_revoked_at_popup_cut_cannot_offer_graceful(self):
+        self.selected_popup_cut(lambda: self.core.entries.pop('doc/agents/grants/stop-unit'), 'not_authorized')
+
+    def test_selected_identity_lost_at_popup_cut_cannot_offer_graceful(self):
+        self.selected_popup_cut(lambda: self.core.resources.pop('r2'), 'stale')
+
     def test_confirmed_host_kill_requires_stop_authority_for_collateral_peer(self):
         self.shared_host()
         self.refused(how='host_kill', confirm=True, host='r1', serves=['r2', 'r3'])

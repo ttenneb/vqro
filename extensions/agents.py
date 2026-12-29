@@ -2671,15 +2671,20 @@ class Agents:
         rid, name = r["id"], label(r.get("name") or "Agent")
         if host is not None:
             served_cut = self.served(host['id'])
-            affected = [r] + [self.ext.resources[other] for other in served_cut if other != rid]
+            collateral = [self.ext.resources[other] for other in served_cut if other != rid]
             try:
-                _stop_authorize(self.ext, affected)
-                if served_cut != self.served(host['id']):
-                    raise VqroError('host served agents changed while Stop was shown; nothing sent', 'stale')
+                _stop_authorize(self.ext, collateral)
             except VqroError as error:
                 if error.kind not in ('not_authorized', 'stale') or declared is None:
                     raise
-                host = None  # graceful consent never confers collateral host-kill rights
+                host = None  # only collateral denial may leave a graceful choice
+        # Selected-target refusal/staleness must NEVER enter the collateral fallback.
+        # This refresh can also change the served set; freeze the host choice afterwards.
+        _stop_authorize(self.ext, [r])
+        if host is not None and served_cut != self.served(host['id']):
+            if declared is None:
+                raise VqroError('host served agents changed while Stop was shown; nothing sent', 'stale')
+            host = None
         selection = ({'selected_resource': rid, 'expect_identity': expect_identity}
                      if expect_identity is not None else {})
         if declared is None and host is None:

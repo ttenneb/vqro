@@ -41,6 +41,12 @@ native-facts normalizer, and removes the host-kill choice if its served set chan
 product-map import test runs isolated Python on both platform layouts without checkout fallback; all three edge
 regressions remain explicit controls. The failed pin, quick and physical-root evidence are retained, never amended.
 
+A later protected R4 control found two genuine popup assertion REDs: revoking the selected target's grant or
+removing that selected identity during authorization still allowed a graceful popup because its denial entered the
+collateral-only fallback. The combined successor puts only other served endpoints in that fallback and validates
+the selected endpoint outside it before constructing any popup. The host set is checked after that fresh cut;
+selected denial is never suppressed and no atomic-after-read or unauthorized native-kill claim is made.
+
 Scope excludes gate representation/pair continuity, invalid grant-row repair, general downtime handover, Core,
 SDK and native runtime changes. The separately requested wording correction to D32/coordination§4 is doc-only:
 ordinary daily message sends are open, not protected by the coordination notice-permission gate.
