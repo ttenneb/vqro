@@ -3057,11 +3057,133 @@ class Restore:
             self.rekey_memberships()
             return self.unpause_restored(args)  # the SAME explicit human action, existing admission fences
 
+    def pane_gate_open(self, rid, epoch):
+        """A fresh single-truth observation, not a lease or an atomic UI guard."""
+        preview = mapping(self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': 'agent:' + rid}))
+        control = mapping(preview.get('expect')).get('control_epoch')
+        return (self.ext.epoch == epoch and isinstance(epoch, str) and isinstance(control, str)
+                and control.startswith(epoch + ':owner:') and len(control) > len(epoch + ':owner:')
+                and preview.get('targets') == [rid]
+                and mapping(mapping(preview.get('gates')).get(rid)).get('open') is True)
+
+    def rehold_pane(self, view, rid, marker):
+        """Compensate presentation only; a later resource/owner binding is never retargeted."""
+        cut = self.elsewhere_snapshot()
+        row = mapping(cut['entries'].get('view/' + view))
+        value = mapping(row.get('value'))
+        saved = mapping(cut['entries'].get(PREFIX + view))
+        record = mapping(saved.get('value'))
+        owner = mapping(cut['entries'].get('doc/principals/owner'))
+        if (owner.get('value') != self.ext.owner() or value.get('owner') != 'agents'
+                or value.get('kind') != 'panel' or value.get('resource') != rid or record.get('resource') != rid):
+            raise VqroError('Pane binding or owner changed; paused refresh unconfirmed; inspect, do not replay', 'conflict')
+        if value.get('publication_paused') is True:
+            return {'state': 'paused', 'view': view, 'resource': rid, 'native_dispatch': False, 'gate_changed': False}
+        if value.get('publication_paused') is not True:
+            result = self.ext.invoke('agents.bind', {'view': view, 'resource': None, 'expect': row['version'],
+                'preconditions': [{'key': PREFIX + view, 'expect': saved['version']},
+                                  {'key': 'doc/principals/owner', 'expect': owner['version']}]})
+            # UI provenance only. Never re-epoch/reclassify a historical native receipt.
+            if self.attempts.refresh(view) == marker:
+                retained = dict(marker, presentation_hold={'binding_version': result.get('version'),
+                    'resource': rid, 'core_epoch': cut['epoch'], 'reason': 'gate changed during pane handback'})
+                try:
+                    self.attempts.put(view, retained)
+                except VqroError:
+                    self.ext.notify('Pane is paused; retained UI-version evidence unconfirmed. Do not replay.', 'warn')
+        self.cards.add(view)
+        self.menu(view, True)
+        self.ext.publish(view, {'kind': 'panel', 'title': value.get('title') or 'Agent',
+            'items': [{'type': 'text', 'text': 'This agent pane is paused.', 'style': 'warn'},
+                      {'type': 'text', 'text': 'Gate closed or became unavailable during pane handback; no gate was opened.'},
+                      *copy.deepcopy(value.get('agent_notice') or []),
+                      {'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}],
+            'data': {'paused': True, 'reason': 'gate changed during pane handback'}})
+        return {'state': 'paused', 'view': view, 'resource': rid, 'native_dispatch': False, 'gate_changed': False}
+
+    def release_live_pane_hold(self, view, marker):
+        """Owner UI handback with a post-check/compensation, deliberately not atomic."""
+        if marker.get('confirmed_restore') is not True:
+            return None
+        cut = self.elsewhere_snapshot()
+        saved = mapping(cut['entries'].get(PREFIX + view))
+        record = mapping(saved.get('value'))
+        row = mapping(cut['entries'].get('view/' + view))
+        value = mapping(row.get('value'))
+        if is_tier1(record) or value.get('publication_paused') is not True:
+            return None  # Existing managed-terminal/ordinary Unpause behavior is separate.
+        rid = record.get('resource')
+        historical_hold = marker.get('epoch') != cut['epoch']
+        try:
+            opened = isinstance(rid, str) and bool(rid) and self.pane_gate_open(rid, cut['epoch'])
+        except VqroError:
+            if not historical_hold:
+                return None
+            raise
+        if not opened and not historical_hold:
+            return None  # Confirmed current-pass restart Unpause keeps its existing admission policy.
+        owner = mapping(cut['entries'].get('doc/principals/owner'))
+        caller = mapping(self.ext.caller())
+        native_resource = next((resource for resource in cut['resources'] if resource.get('id') == rid), {})
+        observed = session(native_resource)
+        recorded = mapping(record.get('session'))
+        native_file = mapping(observed.get('native')).get('file')
+        native_epoch = facts(native_resource).get('epoch')
+        ui_hold = mapping(marker.get('presentation_hold'))
+        captured = (ui_hold.get('binding_version') if ui_hold.get('resource') == rid else marker.get('binding_version'))
+        if (not opened or owner.get('value') != self.ext.owner()
+                or caller.get('principal') != owner.get('value') or caller.get('initiator') != owner.get('value')
+                or identity_record(record) or record.get('pause_reason') != 'restart' or record.get('account_unknown')
+                or marker.get('state') not in (None, 'resumed', 'unpaused')
+                or marker.get('resource') != rid or marker.get('session') != recorded.get('id')
+                or value.get('kind') != 'panel' or value.get('owner') != 'agents' or value.get('resource') != rid
+                or type(captured) is not int or captured != row.get('version')
+                or native_resource.get('kind') != 'agent' or native_resource.get('state') != 'live'
+                or native_resource.get('available') is not True or native_resource.get('stale') is not False
+                or facts(native_resource).get('lifecycle') != 'live'
+                or not isinstance(native_epoch, str) or not native_epoch
+                or not isinstance(observed.get('id'), str) or not observed['id'] or observed['id'] != recorded.get('id')
+                or not isinstance(native_file, str) or not native_file
+                or native_file != mapping(recorded.get('native')).get('file')
+                or self.ext.epoch != cut['epoch'] or self.attempts.refresh(view) != marker):
+            raise VqroError('Current live identity, owner, pane hold or OPEN gate is not proven; nothing released', 'unavailable')
+        if view in self.cards:
+            self.ext.publish(view, None)  # Relinquish our card before the agent publisher can acquire it.
+        release_error = None
+        try:
+            self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'expect': row['version'],
+                'notice_items': copy.deepcopy(value.get('agent_notice') or []),
+                'preconditions': [{'key': PREFIX + view, 'expect': saved['version']},
+                                  {'key': 'doc/principals/owner', 'expect': owner['version']}]})
+        except VqroError as error:
+            release_error = error
+        try:
+            still_open = self.pane_gate_open(rid, cut['epoch'])
+        except VqroError:
+            still_open = False
+        if not still_open:
+            try:
+                return self.rehold_pane(view, rid, marker)
+            except VqroError as error:
+                raise VqroError('Pane release may have applied; paused refresh unconfirmed. Inspect the pane; do not replay.',
+                    error.kind, data={'view': view, 'resource': rid, 'pane_release': 'possibly_applied',
+                                 'paused_refresh': 'unconfirmed', 'native_dispatch': False, 'gate_changed': False}) from error
+        if release_error is not None:
+            raise release_error  # Never repeat an uncertain binding write.
+        self.cards.discard(view)
+        self.menu(view, False)
+        return {'state': 'pane_hold_released', 'view': view, 'resource': rid,
+                'native_dispatch': False, 'gate_changed': False}
+
     def unpause(self, args):
         if not self.ext.owner() or mapping(self.ext.caller()).get('principal') != self.ext.owner():
             raise VqroError('Only the human workspace owner can unpause a restored agent — next: Ask the workspace owner', 'not_authorized')
         view = args.get('view') or mapping(args.get('context')).get('view')
         marker = mapping(self.attempts.refresh(str(view)))
+        with self.lock:
+            handback = self.release_live_pane_hold(str(view), marker)
+            if handback is not None:
+                return handback
         if marker.get('state') in ('blocked_elsewhere', 'retry_ready'):
             with self.lock:
                 if self.running or not self.coordination_ready():

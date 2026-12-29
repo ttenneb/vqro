@@ -2273,10 +2273,11 @@ class Agents:
         return {'resource': r['id'], 'requested': 'saved_history_view', 'outcome': result.get('outcome', 'unknown'),
                 'view_only': True, 'native_context': 'unchanged', 'send_fence': 'unchanged', 'result': result}
 
-    def write_binding(self, target, value, expected):
+    def write_binding(self, target, value, expected, *, preconditions=None):
         key = 'view/' + target
+        fences = {'preconditions': preconditions} if preconditions is not None else {}
         result = self.ext.apply([{'op': 'set', 'key': key, 'value': value, 'expect': expected}],
-                                'agents: bind presentation')
+                                'agents: bind presentation', **fences)
         version = next((row.get('version') for row in result.get('changes', []) if row['key'] == key),
                        self.ext.version(key))
         if version and self.ext.version(key) <= version:
@@ -2293,9 +2294,14 @@ class Agents:
         expected = args.get('expect', self.ext.version('view/' + target))
         if type(expected) is not int or expected != self.ext.version('view/' + target):
             raise VqroError('Agent view binding changed', 'conflict')
+        fences = {}
+        if 'preconditions' in args:
+            if not isinstance(args['preconditions'], list):
+                raise VqroError('Agent binding preconditions must be workspace version fences', 'invalid')
+            fences['preconditions'] = args['preconditions']
         if args.get('resource') is None:
             value = dict(entry, publication_paused=True)
-            version = self.write_binding(target, value, expected)
+            version = self.write_binding(target, value, expected, **fences)
             try:
                 self.publish(target, None)
             except VqroError as error:
@@ -2310,7 +2316,7 @@ class Agents:
             raise VqroError('Agent binding notices must be at most four items and 4 KiB', 'invalid')
         value = dict(entry, resource=resource['id'], agent_binding=True, publication_paused=False,
                      agent_notice=json.loads(json.dumps(notices)))
-        version = self.write_binding(target, value, expected)
+        version = self.write_binding(target, value, expected, **fences)
         self.published_aliases.pop(target, None)
         self.publish_panel(resource)
         return {'view': target, 'resource': resource['id'], 'bound': True, 'version': version}

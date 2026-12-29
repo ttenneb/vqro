@@ -78,7 +78,10 @@ The generic extension
 command `agents.bind {view,resource}` binds an existing agents-owned panel to a live agent without
 opening a tab, changing layouts, launching, sending input or opening gates. Optional `expect`
 compares the persisted view version and returns the committed `version`; a conflicting bind is
-never silently retried. Its view entry keeps
+never silently retried. Optional `preconditions:[{key,expect}]` forwards the standard read-only
+workspace version fences into that SAME binding transaction (for example, saved-record and owner
+versions alongside the view CAS); non-list input refuses. These are workspace fences, not an atomic
+coordination-domain gate guard. Its view entry keeps
 `agent_binding:true` and the new `resource`; live content follows that resource's normal item stream.
 `resource:null` suspends that view's agents publication and synchronously releases its live author;
 it does not close the endpoint. This lets another extension publish safely. Rebinding resumes
@@ -86,6 +89,18 @@ publication; the replacing author must release its own live content BEFORE that 
 Optional `notice_items` (at most four standard panel items / 4 KiB) adds per-bound-view notices
 without another publisher or stream; rebinding with an empty list removes them. Notices are
 preserved through refresh/restart and composed only into that view, not other agent aliases.
+For a confirmed historical software-agent restart hold, or an already-open current-pass hold,
+owner-only Unpause may release presentation without opening a gate, resuming or sending anything.
+It requires the exact current live resource/native session/file, known account identity, the captured
+paused binding, fresh authenticated owner and current-epoch OPEN scope; binding, saved record and
+owner versions fence the UI write. Testing notices and historical native epochs/receipts are preserved.
+After releasing it rechecks the gate: closed/unavailable restores the paused presentation through
+same-resource CAS, never overwriting a later resource/owner binding. This is NOT atomic: a concurrent
+pause can momentarily display the live pane. If compensation loses a CAS or authority, it reports
+paused refresh unconfirmed, preserves the later writer and never automatically replays. Only UI-version
+provenance is retained after a confirmed compensating hold. A successful handback reports
+`pane_hold_released`, not a native resume. Ordinary confirmed current-pass restart Unpause retains its
+existing messaging-admission policy; this UI-only recovery does not add permission to that path.
 Agent list rows and every resource-pinned dialog action carry `selected_resource` equal to their
 explicit `resource` argument, including downstream settings/model/account/customization choices,
 send modes, request answers, Stop confirmation and pane/child/tool dialogs. The producer stamps
