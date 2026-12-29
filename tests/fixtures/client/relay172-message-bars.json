@@ -1,0 +1,10 @@
+{
+  "kind": "panel",
+  "list_footer": false,
+  "items": [
+    {"id":"user","type":"message","title":"you · 12:34","body":"Please check the workspace.","style":"you"},
+    {"id":"agent","type":"message","title":"ui-owner · 12:35","body":"The layout is ready.","style":"agent"},
+    {"id":"sending","text":"you → ui-owner","icon":{"name":"sending","text":"◷"},"expanded":false,"children":[{"type":"text","text":"Check the panel"}]},
+    {"id":"queued","text":"you → qa","icon":{"name":"queued","text":"⋯"},"expanded":true,"children":[{"type":"text","text":"Review the layout"}]}
+  ]
+}

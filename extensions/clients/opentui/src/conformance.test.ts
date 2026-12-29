@@ -669,7 +669,7 @@ test("OpenTUI hello binds owner or configured principal before sends", async () 
   }
 });
 
-test("shipped Problems prefix binding dispatches on the focused panel and leaves Enter alone",async()=>{
+test("shipped Status prefix binding dispatches on the focused panel and leaves Enter alone",async()=>{
   mockRenderer();const {App,Screen}=await import("./app"),f=await fixture("problems-binding.json");
   for(const count of [0,1,2]){
     const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
@@ -680,10 +680,10 @@ test("shipped Problems prefix binding dispatches on the focused panel and leaves
     const leaf={view:"p",rect:{x:0,y:0,w:80,h:18},inner:{x:1,y:1,w:78,h:16},path:[]};a.leaves=[leaf];
     (screen as any).pane({drawText(){},fillRect(){}},leaf,0);const st=a.state("p");st.editing="draft";
     a.onKey({name:"g",sequence:"\u0007",ctrl:true} as any);
-    expect(a.prefixRows().some(r=>r.label==="Problems"&&r.key==="B")).toBe(true);
+    expect(a.prefixRows().some(r=>r.label==="Status"&&r.key==="B")).toBe(true);
     a.onKey({name:"b",sequence:"B",shift:true} as any);
     expect(a.overlay?.kind??null).toBe(count===0?null:count===1?"prefix":"popup");
-    a.overlay={kind:"prefix",sel:a.prefixRows().findIndex(r=>r.label==="Problems")};a.onKey({name:"return",sequence:"\r"} as any);
+    a.overlay={kind:"prefix",sel:a.prefixRows().findIndex(r=>r.label==="Status")};a.onKey({name:"return",sequence:"\r"} as any);
     expect((a.overlay as {kind:string}|null)?.kind??null).toBe(count===0?null:count===1?"prefix":"popup");
     expect(st.composers.get("draft")!.editor.string()).toBe("retained draft");
     a.overlay=null;st.editing=null;st.sel=0;a.onKey({name:"return",sequence:"\r"} as any);expect((a.overlay as {kind:string}|null)?.kind).toBe("palette");

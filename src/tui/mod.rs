@@ -1834,7 +1834,7 @@ impl App {
     fn toggle_watch(&mut self, key: &str, view: &str) -> Option<HashMap<String, bool>> {
         self.toggle_depth += 1;
         if self.toggle_depth > 1 { return None; }
-        Some(self.watched_rows(key, view).into_iter().filter(|r| r.item["on_toggle"].is_object() && r.has_children).map(|r| (r.id, r.expanded)).collect())
+        Some(self.watched_rows(key, view).into_iter().filter(|r| r.item["on_toggle"].is_object() && panel::disclosable(r)).map(|r| (r.id, r.expanded)).collect())
     }
 
     /// A panel's rows and, when a list row with a detail panel is selected, that detail's rows, for
@@ -3427,7 +3427,7 @@ impl App {
                             "last" => st.sel = panel::last(&rows),
                             "end" => { st.sel = rows.iter().rposition(|r| panel::selectable(&r.item) && !r.pinned && !r.bottom).unwrap_or(st.sel); st.follow_end = None; }
                             "next" | "prev" => if let Some(i) = panel::find_row(&rows, st.sel, action == "next", &args["match"]) { st.sel = i; },
-                            _ => if let Some(r) = rows.get(st.sel).filter(|r| r.has_children) { st.open.insert(r.id.clone(), !r.expanded); },
+                            _ => if let Some(r) = rows.get(st.sel).filter(|r| panel::disclosable(r)) { st.open.insert(r.id.clone(), !r.expanded); },
                         }
                     }
                     "activate" => { let (key, view) = (key.clone(), view.clone()); self.panel_key(&key, &view, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx.clone()); }
@@ -3985,8 +3985,28 @@ impl App {
             if let Some(hits) = self.hit.panels.get(key) {
                 let detail = hits.detail_area.is_some_and(|r| r.contains(pos));
                 let hits = if detail { hits.detail.as_deref() } else { Some(hits) };
-                if let Some(text) = hits.map(|h| &h.text) {
-                    if let Some(anchor) = text.position(pos, false) {
+                if let Some(hits) = hits {
+                    let text = &hits.text;
+                    // A closed parent's icon/indent is also a release-only body target. Reuse the
+                    // selection gesture, clamping its anchor to copyable text, never to a control.
+                    let anchor = text.position(pos, false).or_else(|| {
+                        let control = hits.expanders.iter().chain(&hits.toggles).chain(&hits.action_overflows).any(|(r, _)| r.contains(pos))
+                            || hits.actions.iter().chain(&hits.column_actions).chain(&hits.chips).chain(&hits.composers).any(|(r, _, _)| r.contains(pos))
+                            || hits.column_sorts.iter().any(|(r, _, _)| r.contains(pos))
+                            || hits.zooms.iter().chain(&hits.tiny_details).any(|r| r.contains(pos));
+                        if control { return None; }
+                        let i = hits.rows.iter().find(|(r, _)| r.contains(pos))?.1;
+                        let value = self.panel_value_for(key, view);
+                        let root = self.pstate.get(key).cloned().unwrap_or_default();
+                        let (value, state) = if detail {
+                            (Arc::new(panel::selected_detail(&value, &root)?.1), root.detail.as_deref()?)
+                        } else { (value, &root) };
+                        let rows = panel::rows(&value, state);
+                        let row = rows.get(i)?;
+                        if !panel::disclosable(row) || row.expanded || row.item["command"].is_string() { return None; }
+                        text.position(pos, true).filter(|anchor| text.lines[anchor.row].rect.y == pos.y)
+                    });
+                    if let Some(anchor) = anchor {
                         let now = self.input_now();
                         let count = match &self.last_panel_press {
                             Some((at, panel, clicked_view, was_detail, p, n)) if panel == key && clicked_view == view && *was_detail == detail
@@ -4269,11 +4289,16 @@ impl App {
         let (value,mut st)=if in_detail {let Some((id,v))=panel::selected_detail(&value,&container)else{return false};panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         let rows=panel::rows(&value,&st);
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
-        // Commandless foldable bodies and passive text are selection surfaces, not row activation targets.
-        // A row's own command still activates on click, even with children; controls and expanders keep their paths.
+        // A plain release opens a closed commandless parent, without changing selection/focus/scroll/editing.
+        // Open parents and passive folds stay selection surfaces; own commands and controls keep their paths.
         if button == MouseButton::Left
             && rows.get(i).is_some_and(|r| !r.item["command"].is_string()
                 && (r.has_children || panel::fold(&r.item).is_some() || panel::passive_text(&r.item))) {
+            if let Some(row) = rows.get(i).filter(|row| panel::disclosable(row) && !row.expanded) {
+                let root = self.pstate.entry(key.to_string()).or_default();
+                let state = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
+                state.open.insert(row.id.clone(), true);
+            }
             return true;
         }
         // While typing in the composer (agent panes autofocus it), a click on another row acts on that row without
@@ -6119,7 +6144,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn foldable_row_single_click_on_text_label_or_padding_does_nothing() {
+    async fn foldable_row_single_click_opens_closed_parents_but_not_passive_folds() {
         for item in foldable_click_items() { for target in ["text", "padding", "label"] {
             let mut app = foldable_click_app(item.clone());
             let lines = &app.hit.panels["p"].text.lines;
@@ -6130,7 +6155,11 @@ mod tests {
             panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
             panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), pos.x, pos.y);
             assert_eq!(app.pstate["p"].sel, before.sel, "{item}: a foldable body must not select its row");
-            assert_eq!(app.pstate["p"].open, before.open, "{item}: only the expander folds");
+            let mut expected = before.open.clone();
+            if item["has_children"] == true || item["children"].as_array().is_some_and(|children| !children.is_empty()) {
+                expected.insert("foldable".into(), true);
+            }
+            assert_eq!(app.pstate["p"].open, expected, "{item}: a plain release opens only a closed parent");
             assert!(!app.quit, "{item}: no row command");
             assert!(app.copied.is_empty(), "{item}: no copy on a single click");
             assert!(!app.panel_selections.contains_key("p"));
@@ -6149,7 +6178,11 @@ mod tests {
                 panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
                 panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), pos.x, pos.y);
                 assert_eq!(app.pstate["p"].sel, before.sel, "{item}: text selection is not row selection");
-                assert_eq!(app.pstate["p"].open, before.open);
+                let mut expected = before.open.clone();
+                if item["has_children"] == true || item["children"].as_array().is_some_and(|children| !children.is_empty()) {
+                    expected.insert("foldable".into(), true);
+                }
+                assert_eq!(app.pstate["p"].open, expected);
                 assert!(!app.quit);
                 if count == 2 {
                     assert_eq!(app.copied, b"\x1b]52;c;YWxwaGE=\x07", "only the word alpha is copied");
@@ -6166,6 +6199,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn relay172_header_group_has_visible_table_children_and_no_click_or_disclosure() {
+        for width in [80, 40] {
+            let (mut app, _) = app();
+            app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[
+                {"id":"h","type":"header","text":"Queue","expanded":false,
+                 "child_table":{"max_width":32,"columns":[{"width":10},{"width":"fill"}]},
+                 "children":[{"id":"one","text":"one","columns":["one","tail one"]},
+                    {"id":"two","text":"two","columns":["two","tail two"]}]}]}));
+            app.leaves = vec!["p".into()];
+            app.pstate.entry("p".into()).or_default().open.insert("h".into(), false);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 16)).unwrap();
+            app.hit.leaves = vec![("p".into(), Rect::new(0, 0, width, 16), Rect::new(1, 1, width - 2, 14))];
+            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, width, 16), true, &Palette::default(), &Icons::new(None, false)); }).unwrap();
+            let hits = &app.hit.panels["p"];
+            assert!(hits.expanders.is_empty());
+            assert!(hits.rows.iter().all(|(_, index)| *index != 0));
+            let text: Vec<_> = hits.text.lines.iter().map(|line| line.cells.iter().map(|(_, s)| s.as_str()).collect::<String>()).collect();
+            assert!(text.iter().any(|line| line.trim() == "Queue"));
+            assert!(text.iter().any(|line| line.contains("one") && line.contains("tail one")));
+            assert!(text.iter().any(|line| line.contains("two") && line.contains("tail two")));
+            let header = hits.text.lines.iter().find(|line| line.cells.iter().map(|(_, s)| s.as_str()).collect::<String>().trim() == "Queue").unwrap().rect;
+            let before = app.pstate["p"].clone();
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), header.x + 1, header.y);
+            assert!(app.panel_press.is_some(), "the header click must reach its text gesture, not miss the pane");
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), header.x + 1, header.y);
+            assert_eq!(app.pstate["p"].open, before.open);
+            assert_eq!(app.pstate["p"].sel, before.sel);
+        }
+    }
+
+    #[tokio::test]
+    async fn relay172_closed_parent_click_opens_only_on_release_and_drag_keeps_selection() {
+        for width in [80, 40] { for typed in [false, true] { for target in ["text", "padding", "icon"] { for drag in [false, true] {
+            let mut item = json!({"text":"alpha beta","icon":{"text":"◷"},"children":[{"text":"Child"}]});
+            if typed { item["type"] = json!("text"); }
+            let mut app = foldable_click_app(item);
+            app.ws.entries.get_mut("view/p").unwrap()["items"].as_array_mut().unwrap().push(json!({"id":"draft","type":"composer","text":"Message"}));
+            let draw = |app: &mut App| {
+                let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 32)).unwrap();
+                app.hit.leaves = vec![("p".into(), Rect::new(0, 0, width, 32), Rect::new(1, 1, width - 2, 30))];
+                terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, width, 32), true, &Palette::default(), &Icons::new(None, false)); }).unwrap();
+            };
+            app.invalidate_panel("p");
+            draw(&mut app);
+            let state = app.pstate.get_mut("p").unwrap();
+            state.manual_scroll = true;
+            state.editing = Some("draft".into());
+            let before = state.clone();
+            let hits = &app.hit.panels["p"];
+            let line = hits.text.lines.iter().find(|line| line.cells.iter().map(|(_, s)| s.as_str()).collect::<String>().contains("alpha beta")).unwrap();
+            let pos = Position::new(match target { "padding" => line.rect.right() - 1, "icon" => hits.expanders[0].0.x + 2, _ => line.rect.x + 1 }, line.rect.y);
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
+            assert!(app.panel_press.is_some(), "{width}/{typed}/{target}: press must reach the row, not miss its pane");
+            assert!(app.pstate["p"].open.is_empty(), "{width}/{typed}/{target}: not on press");
+            if drag { panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), pos.x.saturating_sub(4), pos.y); }
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), pos.x, pos.y);
+            assert_eq!(app.pstate["p"].open.get("foldable"), (!drag).then_some(&true), "{width}/{typed}/{target}/drag={drag}");
+            let after = &app.pstate["p"];
+            assert_eq!((after.sel, after.top, after.manual_scroll, &after.editing), (before.sel, before.top, before.manual_scroll, &before.editing));
+            if !drag {
+                draw(&mut app);
+                app.last_panel_press = None;
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), pos.x, pos.y);
+                assert_eq!(app.pstate["p"].open.get("foldable"), Some(&true), "opened body never closes");
+                let caret = app.hit.panels["p"].expanders[0].0;
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), caret.x, caret.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), caret.x, caret.y);
+                assert_eq!(app.pstate["p"].open.get("foldable"), Some(&false), "existing gutter closes");
+            }
+        }}}}
     }
 
     fn assert_caret_only_folds(items: Vec<Value>) {
@@ -6288,7 +6395,7 @@ mod tests {
                 let root = &app.pstate[key];
                 let st = if detail { root.detail.as_deref().unwrap() } else { root };
                 assert_eq!(st.sel, 0);
-                assert!(st.open.is_empty());
+                assert_eq!(st.open.get("foldable"), Some(&true), "closed parent opens; its next body click only selects text");
                 assert!(!app.quit);
                 if count == 1 { assert!(app.copied.is_empty()); }
                 else { assert_eq!(app.copied, b"\x1b]52;c;YWxwaGE=\x07"); }
@@ -8175,7 +8282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shipped_problems_prefix_binding_reaches_focused_panel_without_stealing_enter() {
+    async fn shipped_status_prefix_binding_reaches_focused_panel_without_stealing_enter() {
         let fixture:Value=serde_json::from_str(include_str!("../../tests/fixtures/client/problems-binding.json")).unwrap();
         for count in [0,1,2] {
             let (mut app,_)=app();
@@ -8188,10 +8295,10 @@ mod tests {
             app.leaves=vec!["p".into()];app.hit.leaves=vec![("p".into(),Rect::new(0,0,80,18),Rect::new(1,1,78,16))];
             app.pstate.get_mut("p").unwrap().editing=Some("draft".into());
             app.on_key(KeyEvent::new(KeyCode::Char('g'),KeyModifiers::CONTROL));
-            assert!(app.prefix_items().iter().any(|r|r.label=="Problems"&&r.key.as_deref()==Some("B")));
+            assert!(app.prefix_items().iter().any(|r|r.label=="Status"&&r.key.as_deref()==Some("B")));
             app.on_key(KeyEvent::new(KeyCode::Char('B'),KeyModifiers::NONE));
             assert!(match count{0=>app.overlay.is_none(),1=>matches!(app.overlay,Some(Overlay::Prefix{..})),_=>matches!(app.overlay,Some(Overlay::Popup{..}))},"prefix binding must dispatch from focused-panel context (count={count})");
-            let selected=app.prefix_items().iter().position(|r|r.label=="Problems").unwrap();
+            let selected=app.prefix_items().iter().position(|r|r.label=="Status").unwrap();
             app.overlay=Some(Overlay::Prefix{sel:selected});app.on_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
             assert!(match count{0=>app.overlay.is_none(),1=>matches!(app.overlay,Some(Overlay::Prefix{..})),_=>matches!(app.overlay,Some(Overlay::Popup{..}))},"prefix-menu Enter dispatch (count={count})");
             assert_eq!(app.pstate["p"].composers["draft"].editor.string(),"retained draft");assert!(app.command_submissions.is_empty());

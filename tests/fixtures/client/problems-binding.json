@@ -3,7 +3,7 @@
     "key": "B",
     "command": "client.panel",
     "args": {"action": "status"},
-    "label": "Problems",
+    "label": "Status",
     "scope": "prefix",
     "when": {"kind": "panel"},
     "owner": "keys",

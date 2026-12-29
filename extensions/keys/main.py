@@ -43,11 +43,11 @@ PICK_TAB = dict(pick="resource")  # choose a terminal; tabs.show activates its t
 
 COMMON_KEYS = {
     # B is free in every shipped profile. Keep ! for recovery and Enter for row activation.
-    "problems": b("B", "client.panel", "Problems", args={"action": "status"}, scope="prefix", when={"kind": "panel"}),
+    "problems": b("B", "client.panel", "Status", args={"action": "status"}, scope="prefix", when={"kind": "panel"}),
 }
 
 PROFILES = {
-    # vqro: the client's defaults, extensions' own keys and the common Problems shortcut.
+    # vqro: the client's defaults, extensions' own keys and the common Status shortcut.
     "vqro": {"label": "vqro (C-g)", "prefix": "C-g", "keys": dict(COMMON_KEYS)},
     # tmux's default prefix key table (`tmux list-keys -T prefix`), mapped onto vqro commands.
     # Gaps (no vqro command): l last window, ] paste (copy mode is scroll mode: select with the mouse), q display-panes (vqro's q quit stays),

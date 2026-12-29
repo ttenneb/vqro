@@ -2481,6 +2481,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   `requires: ["card"]` and a `fallback` (plain rows). The text client claims it and prints a card as its sender line
   and body (no background); the TUI and the OpenTUI client draw the background. For nested rows, the TUI fills
   from the row's indent, leaving the indent columns on the pane background; OpenTUI still fills the whole row.
+  The Rust TUI renders all message variants with only the left `┃ ` margin on header/body/fold lines, in the
+  existing row style: no horizontal strokes, corners or closing row. Card fill/padding remains; `frame` does not
+  restore box strokes. OpenTUI's paused renderer is unchanged.
   Shared model:
   `message_look(item, features)`; conformance: `panels.json` (`looks`).
 - **`fold: N`** (feature `fold`) on a text row (wrapped or markdown) or a message: the client shows the first N
@@ -2528,6 +2531,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   child title row, without moving its caret or status dot. The same whole-condition fit rule applies to both
   placements; a condition that cannot fit remains inline rather than disappearing. Its glyph resolves through the active icon set
   (`blocked` / `error`, fallback `⚠` / `✗`) and semantic palette; no producer colour or glyph is required.
+  In the Rust TUI, an item's own `icon` resolves through the same icon set instead, with `icon_style` then `style`
+  for its glyph ink; only an absent icon uses the severity glyph fallback. An own icon without a style uses
+  neutral ink, not invented warning/error ink.
   For Stack input qualification, a lifted optional condition is represented by the painted title control,
   not a missing body row. Inline warning/error context, explicit `essential:true` requirements and the
   complete composer surface remain protected; lifting alone must not pause typing.
@@ -2540,15 +2546,15 @@ New row types, components and view kinds are progressive enhancements: every cli
   Append ` +N` only if it also fits B; otherwise omit the count. Never ellipsize/truncate a condition to lift it,
   and never replace a fitting condition merely to make the count fit. Clicking it or invoking pane-scoped
   `client.panel {action:"status"}` runs the one item's action; several
-  items open a small client-local Problems panel, with each headline, action button and collapsed Details.
-  Esc closes that panel. The bundled keys extension provides **prefix B → Problems** on panel panes in every
+  items open a small client-local Status panel, with each headline, action button and collapsed Details.
+  Esc closes that panel. The bundled keys extension provides **prefix B → Status** on panel panes in every
   profile, including the prefix-menu entry; plain Enter remains row activation. With no status-presence field in
   `when`, the shortcut is also visible on empty panels and does nothing there. This binding is extension policy,
   not a client/core default. Actions retain the originating pane context, not a new core view's identity.
   The text client puts all status items and their numbered `do` actions in its heading/status area.
   No core API, transaction or persisted view is added. Unsupported clients ignore the hint and show the ordinary
   inline item with its ordinary action and children; do not publish a duplicate inline copy. A single item with
-  no declared action opens Problems with its Details already expanded (if present); no command is executed.
+  no declared action opens Status with its Details already expanded (if present); no command is executed.
   Do not put the entire panel behind `requires:["status_chip@1"]` merely to use the hint.
 - **Panel `title_right`** (and `title_right_style`, a semantic style): a short status at the right end of the
   pane's frame, e.g. an agent's "● idle".
@@ -2806,14 +2812,20 @@ The Rust TUI supports mouse text selection in every panel, including sidebar pan
 popups (client behaviour, not a new extension feature). Press-drag-release selects the visible rendered text,
 with a reverse highlight; release copies it through the same OSC 52 path and status notice as terminal selection
 when `doc/settings/tui.copy_on_select` is on (default). A double click selects a word, a triple click a line
-(joined across plain-text wraps). In the Rust TUI, a single left click on the text, label or padding of a
-**foldable row without its own `command`** (a row with children, including lazy parents, or a text/message row
-with `fold: N`) does nothing: no row selection, activation, folding or copy. The same applies to **passive text
-rows** (`type: "text"` with no own `command` and no nonempty `actions`), including read-only log text. A row with
-its own `command` keeps click = select + run even when it has children (for example sidebar workspaces, tabs,
-panes and agents). Inline `actions` and `menu` entries do not count as the row's own command. Only a foldable
-row's existing expander hit area toggles it: the ▸/▾ caret,
-inline-fold marker, or non-inline "▸ M more lines" / "▾ less" line. An expander click changes only open state:
+(joined across plain-text wraps). In the Rust TUI, a plain left press-and-release anywhere on a **closed row
+with children and no own `command`** (including lazy parents) opens it without row selection, focus, scroll-mode
+or editing changes; dragging still selects text and never opens it. A closed panel disclosure paints a blank
+two-cell gutter; an open one paints ▾ in the same hit area. An opened parent's body stays a selection surface:
+it closes only through that disclosure target or the keyboard. Stack layout header triangles are unchanged.
+**Passive text/message folds** (`fold: N` without children) and **passive text rows** (`type: "text"` with no own
+`command` and no nonempty `actions`), including read-only log text, keep body clicks inert: no row selection,
+activation, folding or copy. A row with its own `command` keeps click = select + run even when it has children
+(for example sidebar workspaces, tabs, panes and agents). Inline `actions` and `menu` entries do not count as the
+row's own command. The existing disclosure targets still toggle: the two-cell gutter (blank when closed, ▾ when
+open), inline-fold marker, or the unchanged non-inline "▸ M more lines" / "▾ less" line. A `type:"header"` with
+children is a structural group: always open regardless of `expanded` or saved open state, with no disclosure or
+click/keyboard toggle; its children retain their existing depth (no extra indent) and `child_table` layout.
+An expander click changes only open state:
 no row selection, list/detail focus change, activation, scroll-mode change or editing change. Inline buttons, chips and cell actions keep
 their ordinary click behaviour. Double-clicking a commandless foldable or passive text row selects/copies only
 the word without selecting or highlighting the row; triple-click line selection and drag-select/copy are

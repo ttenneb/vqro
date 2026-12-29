@@ -454,12 +454,15 @@ pub fn status_panel(items: &[Value]) -> Value {
             rows.push(serde_json::json!({"id":format!("{id}/details"),"text":"Details","children":children,"expanded":items.len()==1&&status_action(item).is_none()}));
         }
     }
-    serde_json::json!({"kind":"panel","title":"Problems","items":rows})
+    serde_json::json!({"kind":"panel","title":"Status","items":rows})
 }
 
 pub fn kind(item: &Value) -> &str {
     item["type"].as_str().unwrap_or("item")
 }
+
+/// Child presence is model data; a structural header is not a disclosure control.
+pub fn disclosable(row: &Flat) -> bool { row.has_children && kind(&row.item) != "header" }
 
 /// A `message` row's look for a client rendering `features`: (on the card background, frame drawn). `look: "card"`
 /// (feature `card`) sets the block on the palette's `card` role with a padding line above and below, and drops the
@@ -936,8 +939,9 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
         // A lazy row (feature `lazy_children`) has children its panel sends only while it is open: it can open
         // before they arrive (`has_children: true`), and opening or closing it runs its `on_toggle`.
         let has_children = !children.is_empty() || (item["has_children"] == true && features.contains(&"lazy_children"));
-        // Filtering (text or facets) opens everything that matched below.
-        let expanded = has_children && (narrowed || st.open.get(&id).copied().unwrap_or(item["expanded"] == true));
+        // Headers are structural groups, never disclosures. Filtering opens other matching parents.
+        let header = kind(&item) == "header";
+        let expanded = has_children && (header || narrowed || st.open.get(&id).copied().unwrap_or(item["expanded"] == true));
         let mut row = item.clone();
         if let Some(o) = row.as_object_mut() {
             o.remove("children");
@@ -1267,7 +1271,7 @@ pub fn activate(rows: &[Flat], st: &mut State, i: usize) -> Option<Value> {
     if r.item["command"].is_string() {
         return Some(r.item.clone());
     }
-    if r.has_children {
+    if disclosable(r) {
         st.open.insert(r.id.clone(), !r.expanded);
     } else if fold(&r.item).is_some() {
         let open = unfolded(r, st);
@@ -1279,6 +1283,7 @@ pub fn activate(rows: &[Flat], st: &mut State, i: usize) -> Option<Value> {
 /// ←: close an open row, else go to its parent. →: open a closed row, else go to its first child.
 pub fn left(rows: &[Flat], st: &mut State) {
     let Some(r) = rows.get(st.sel) else { return };
+    if kind(&r.item) == "header" { return; }
     if r.has_children && r.expanded {
         st.open.insert(r.id.clone(), false);
     } else if fold(&r.item).is_some() && unfolded(r, st) {
@@ -1290,6 +1295,7 @@ pub fn left(rows: &[Flat], st: &mut State) {
 
 pub fn right(rows: &[Flat], st: &mut State) {
     let Some(r) = rows.get(st.sel) else { return };
+    if kind(&r.item) == "header" { return; }
     if r.has_children && !r.expanded {
         st.open.insert(r.id.clone(), true);
     } else if fold(&r.item).is_some() && !unfolded(r, st) {
@@ -1303,6 +1309,29 @@ pub fn right(rows: &[Flat], st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay172_header_children_are_structural_not_disclosable() {
+        for expanded in [false, true] { for saved in [false, true] {
+            let value = serde_json::json!({"items":[{"id":"h","type":"header","text":"Queue","expanded":expanded,
+                "child_table":{"columns":[{"width":10},{"width":"fill"}]},
+                "children":[{"id":"one","text":"one","columns":["one","tail one"]},
+                    {"id":"two","text":"two","columns":["two","tail two"]}]}]});
+            let mut state = State::default();
+            state.open.insert("h".into(), saved);
+            let rows = rows(&value, &state);
+            assert_eq!(rows.len(), 3);
+            assert!(rows[0].expanded && rows[0].has_children && !disclosable(&rows[0]));
+            assert!(rows.iter().all(|row| row.depth == 0));
+            assert!(rows[1..].iter().all(|row| row.parent == Some(0)));
+            assert!(rows[0].item["child_table"].is_object());
+            let before = state.open.clone();
+            assert!(activate(&rows, &mut state, 0).is_none());
+            right(&rows, &mut state);
+            left(&rows, &mut state);
+            assert_eq!(state.open, before);
+        }}
+    }
 
     #[test]
     fn table_cells_draw_on_one_line() {

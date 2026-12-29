@@ -1,0 +1,75 @@
+{
+  "fallback": {
+    "sending": "◷",
+    "queued": "⋯",
+    "paused": "‖",
+    "unconfirmed": "◌"
+  },
+  "sets": [
+    {
+      "name": "default",
+      "width": 1,
+      "glyphs": {}
+    },
+    {
+      "name": "material",
+      "width": 1,
+      "glyphs": {
+        "sending": "󰅐",
+        "queued": "󰇘",
+        "paused": "󰏤",
+        "unconfirmed": "󰄰"
+      }
+    },
+    {
+      "name": "material-wide",
+      "width": 2,
+      "glyphs": {
+        "sending": "󰅐",
+        "queued": "󰇘",
+        "paused": "󰏤",
+        "unconfirmed": "󰄰"
+      }
+    },
+    {
+      "name": "codicons",
+      "width": 1,
+      "glyphs": {
+        "sending": "",
+        "queued": "",
+        "paused": "",
+        "unconfirmed": ""
+      }
+    },
+    {
+      "name": "unicode",
+      "width": 1,
+      "glyphs": {
+        "sending": "◷",
+        "queued": "⋯",
+        "paused": "‖",
+        "unconfirmed": "◌"
+      }
+    },
+    {
+      "name": "ascii",
+      "width": 1,
+      "glyphs": {
+        "sending": "~",
+        "queued": ".",
+        "paused": "=",
+        "unconfirmed": "?"
+      }
+    },
+    {
+      "name": "emoji",
+      "width": 2,
+      "glyphs": {
+        "sending": "🕒",
+        "queued": "📨",
+        "paused": "💤",
+        "unconfirmed": "❔"
+      }
+    }
+  ]
+}

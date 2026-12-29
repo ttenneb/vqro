@@ -197,6 +197,29 @@ mod tests {
     }
 
     #[test]
+    fn message_state_catalogue_uses_client_cell_widths_in_every_set() {
+        let data: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/icon-states.json")).unwrap();
+        let sets = data["sets"].as_array().unwrap();
+        let material = &sets.iter().find(|set| set["name"] == "material").unwrap()["glyphs"];
+        for set in sets {
+            for nerd in [false, true] {
+                let icons = Icons::new(Some(set), nerd);
+                for (name, fallback) in data["fallback"].as_object().unwrap() {
+                    let icon = json!({"name":name,"text":fallback,"nerd":material[name]});
+                    let expected = set["glyphs"].get(name).unwrap_or(if nerd { &material[name] } else { fallback }).as_str().unwrap();
+                    assert_eq!(icons.resolve(&icon), Some(expected), "{} {name} nerd={nerd}", set["name"]);
+                    let glyph_width = if set["name"] == "emoji" { 2 } else { 1 };
+                    assert_eq!(width(expected), glyph_width, "{} {name}: Western cell width", set["name"]);
+                    let (cell, cells) = icons.cell(expected);
+                    assert_eq!(cells, (set["width"].as_u64().unwrap() as u16).max(glyph_width));
+                    assert_eq!(width(&cell), cells);
+                }
+            }
+        }
+        for fallback in ["◷", "⋯", "‖", "◌"] { assert_eq!(width(fallback), 1, "ambiguous fallback {fallback}"); }
+    }
+
+    #[test]
     fn inline_labels() {
         let icons = set(json!({"glyphs": {"settings": "🔧"}}));
         assert_eq!(icons.label(&json!({"name": "settings", "text": "⚙"}), "settings"), "🔧 settings");

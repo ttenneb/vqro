@@ -44,6 +44,30 @@ fn fixture() -> Value {
 }
 
 #[tokio::test]
+async fn relay172_status_item_keeps_its_own_sending_glyph_and_ink_in_frame_and_stack() {
+    for width in [80, 40] { for stack in [false, true] { for icon_style in [None, Some("dim")] {
+        let root = if stack { json!({"presentation":"stack","id":"s","title":"Stack","tabs":[
+            {"id":"a","title":"First","size":{"cells":6},"node":{"view":"p"}}]}) } else { json!({"view":"p"}) };
+        let mut app = setup(root);
+        let mut item = json!({"id":"pending","text":"2 with Pi","short":"2 with Pi","display_hint":"status",
+            "icon":{"name":"sending","text":"◷"},"style":"muted"});
+        if let Some(style) = icon_style { item["icon_style"] = json!(style); }
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","title":"Panel","items":[item,{"text":"Body"}]}));
+        let buf = paint(&mut app, width, 16);
+        let (rect, _, action) = app.hit.title_actions.iter().find(|(_, _, action)| action["args"]["action"] == "status")
+            .unwrap_or_else(|| panic!("missing status control: width={width} stack={stack}"));
+        assert_eq!(action["_status_glyph"], "◷");
+        let style = icon_style.unwrap_or("muted");
+        assert_eq!(action["_status_style"], style);
+        assert_eq!(buf[(rect.x + 1, rect.y)].symbol(), "◷");
+        assert_eq!(buf[(rect.x + 1, rect.y)].fg, Palette::default().style(Some(style)).fg.unwrap());
+        let label: String = (rect.x..rect.right()).map(|x| buf[(x, rect.y)].symbol()).collect();
+        assert!(label.contains("◷ 2 with Pi"), "{label}");
+        assert!(!label.contains(['⚠', '✗', '✋']), "not a blocked/error control: {label}");
+    }}}
+}
+
+#[tokio::test]
 async fn updating_one_stack_child_does_not_rewrap_its_unchanged_sibling() {
     use crate::ui_model::panel_body::{large_fixture, WRAP_PROBE};
     let _fixture = large_fixture();

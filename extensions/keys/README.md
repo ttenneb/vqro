@@ -11,8 +11,8 @@ cp extensions/keys/manifest.json extensions/manifests/keys.json
 
 Quick's `test_extension_install_map.py` regenerates both artifacts privately and rejects drift, including hand-edited-copy negative controls.
 
-Every shipped profile contributes **prefix B → Problems** on panel panes. It opens the pane's one status action,
-or its Problems list when several conditions exist. It is listed in the prefix menu even on panels with no status
+Every shipped profile contributes **prefix B → Status** on panel panes. It opens the pane's one status action,
+or its Status list when several conditions exist. It is listed in the prefix menu even on panels with no status
 items (a harmless no-op): the current `when` context has no generic status-presence field. Plain Enter still
 activates the selected row, and the built-in recovery `!` binding is not replaced by this shortcut. The binding
 is owned by this extension and disappears when it is disabled.

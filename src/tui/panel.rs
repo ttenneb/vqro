@@ -100,11 +100,14 @@ pub(super) const SIZE_DETAILS_VIEW: &str = "@size-details";
 pub(super) fn status_control(items: &[Value], width: usize, narrow: bool, icons: &Icons) -> Option<Value> {
     let mut item=items.first()?.clone();let original=item.clone();
     let error=item["style"]=="error";
-    let icon=serde_json::json!({"name":if error{"error"}else{"blocked"},"text":if error{"✗"}else{"⚠"}});
-    let glyph=icons.resolve(&icon).unwrap_or("!");
+    let fallback=serde_json::json!({"name":if error{"error"}else{"blocked"},"text":if error{"✗"}else{"⚠"}});
+    let own_icon=original.get("icon").filter(|icon| !icon.is_null());
+    let glyph=icons.resolve(own_icon.unwrap_or(&fallback))?;
+    let glyph_style=original["icon_style"].as_str().or(original["style"].as_str())
+        .or_else(|| own_icon.is_none().then_some(if error {"error"} else {"warn"}));
     if narrow {if let Some(short)=item["short"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=16){item["text"]=serde_json::json!(short);}}
     let text=status_label(&item,items.len()-1,width,glyph).or_else(||status_label(&original,items.len()-1,width,glyph))?;
-    Some(serde_json::json!({"text":text,"style":"control","_status_glyph":glyph,"_status_style":if error{"error"}else{"warn"},"command":"client.panel","args":{"action":"status"}}))
+    Some(serde_json::json!({"text":text,"style":"control","_status_glyph":glyph,"_status_style":glyph_style,"command":"client.panel","args":{"action":"status"}}))
 }
 pub(super) fn size_details() -> Value {
     serde_json::json!({"kind":"panel","title":"Pane details","items":[
@@ -420,8 +423,8 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
 }
 
 fn block_height(r:&Flat,width:u16,open:bool)->u16{
-    let total=body_len(r,block_width(r,width));let shown=match(fold(&r.item),open){(Some(n),false)=>n.min(total),_=>total};let(card,frame)=message_look(&r.item,SUPPORTED);let message=kind(&r.item)=="message";
-    shown.saturating_add(2*usize::from(card)).saturating_add(usize::from(message)).saturating_add(usize::from(message&&frame)).saturating_add(usize::from(!inline_fold(&r.item)&&fold_label(&r.item,total,open).is_some())).clamp(1,u16::MAX as usize) as u16
+    let total=body_len(r,block_width(r,width));let shown=match(fold(&r.item),open){(Some(n),false)=>n.min(total),_=>total};let(card,_)=message_look(&r.item,SUPPORTED);let message=kind(&r.item)=="message";
+    shown.saturating_add(2*usize::from(card)).saturating_add(usize::from(message)).saturating_add(usize::from(!inline_fold(&r.item)&&fold_label(&r.item,total,open).is_some())).clamp(1,u16::MAX as usize) as u16
 }
 
 #[cfg(test)]
@@ -440,14 +443,14 @@ fn body_len(r: &Flat, width: u16) -> usize {
 
 fn block_width(r: &Flat, width: u16) -> u16 {
     let message = kind(&r.item) == "message";
-    let (card, frame) = message_look(&r.item, SUPPORTED);
-    if message { width.saturating_sub((r.depth.saturating_mul(2).min(u16::MAX as usize) as u16).saturating_add(if frame { 2 } else { 0 }).saturating_add(if card { 2 } else { 0 })) }
+    let (card, _) = message_look(&r.item, SUPPORTED);
+    if message { width.saturating_sub((r.depth.saturating_mul(2).min(u16::MAX as usize) as u16).saturating_add(2).saturating_add(if card { 2 } else { 0 })) }
         else { text_layout(r, width).width }.max(1)
 }
 
-/// Every line a text row (with `fold`) or message block draws, as (text, style tag, kind): the frame of a message
-/// ("top", "side", "bottom"), or its unframed "title" on a card, its body, the fold line ("fold"), and a card's
-/// padding lines ("pad"). Tags: markdown's, or "" plain.
+/// Every line a text row (with `fold`) or message block draws, as (text, style tag, kind): a message's
+/// left-bar header ("title") and body ("side"), ordinary text, fold line ("fold"), and card padding ("pad").
+/// Tags: markdown's, or "" plain. Message boxes have no horizontal or closing row.
 #[cfg(test)]
 fn block_lines(r: &Flat, width: u16, open: bool) -> Vec<(crate::ui_model::markdown::Line, &'static str)> {
     block_lines_window(r, width, open, 0, usize::MAX)
@@ -456,8 +459,7 @@ fn block_lines(r: &Flat, width: u16, open: bool) -> Vec<(crate::ui_model::markdo
 fn block_lines_window(r: &Flat, width: u16, open: bool, skip: usize, count: usize) -> Vec<(crate::ui_model::markdown::Line, &'static str)> {
     let item = &r.item;
     let message = kind(item) == "message";
-    let (card, frame) = message_look(item, SUPPORTED);
-    let framed = message && frame;
+    let (card, _) = message_look(item, SUPPORTED);
     let inner = block_width(r, width);
     let body = body_lines(r, inner);
     let total = body.len();
@@ -467,13 +469,12 @@ fn block_lines_window(r: &Flat, width: u16, open: bool, skip: usize, count: usiz
     let mut head: Vec<(crate::ui_model::markdown::Line, &'static str)> = Vec::new();
     let mut tail = Vec::new();
     if card { head.push((Vec::new(), "pad")); }
-    if message { head.push((vec![(item["title"].as_str().or(item["text"].as_str()).unwrap_or("").to_string(), "")], if framed { "top" } else { "title" })); }
+    if message { head.push((vec![(item["title"].as_str().or(item["text"].as_str()).unwrap_or("").to_string(), "")], "title")); }
     if let Some(l) = label { tail.push((vec![(l, "")], "fold")); }
-    if framed { tail.push((Vec::new(), "bottom")); }
     if card { tail.push((Vec::new(), "pad")); }
     let body_start = head.len();
     head.iter().map(|(line, part)| (line, *part))
-        .chain(body.iter().take(shown).map(|line| (line, if framed { "side" } else { "" })))
+        .chain(body.iter().take(shown).map(|line| (line, if message { "side" } else { "" })))
         .chain(tail.iter().map(|(line, part)| (line, *part)))
         .enumerate().skip(skip).take(count).map(|(i, (line, part))| {
             let mut line = line.clone();
@@ -1466,8 +1467,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     let item = &r.item;
     let indent = (r.depth * 2) as u16;
     let message = kind(item) == "message";
-    // A card (feature `card`) fills the row's width from its indent with the palette's `card` and keeps one
-    // column clear on each side; its frame, if kept, is drawn inside.
+    // Card fill and padding remain declared data; messages use only a left bar inside them.
     let (card, framed) = message_look(item, SUPPORTED);
     let pad = if card { 1 } else { 0 };
     let marker = text_layout(r, row.width).marker;
@@ -1477,7 +1477,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     let frame = if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("heading")) };
     let base = if message || item["format"] == "markdown" { Style::new().fg(pal.text) } else if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("muted")) };
     if selectable(item) { hits.rows.push((row, i)); }
-    let body_width = row.width.saturating_sub(indent + if framed { 2 } else { 0 } + 2 * pad + marker).max(1);
+    let body_width = row.width.saturating_sub(indent + if message { 2 } else { 0 } + 2 * pad + marker).max(1);
     let joins = if item["format"] != "markdown" && (message || item["wrap"] == true) {
         Some(r.body.joins(item, body_width))
     } else { None };
@@ -1486,35 +1486,24 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
         let y = row.y + dy as u16;
         let mut x = x0;
         if card { buf.set_style(Rect { x: row.x + indent, y, width: row.width.saturating_sub(indent), height: 1 }, Style::new().bg(pal.card)); }
-        let pre = |s: &str, x: &mut u16, buf: &mut Buffer| { buf.set_string(*x, y, s, frame); *x += icons::width(s); };
+        let pre = |s: &str, x: &mut u16, buf: &mut Buffer| { buf.set_string(*x, y, s, frame); *x = x.saturating_add(icons::width(s)); };
         match part {
             "pad" => continue,
             "title" => {
-                // An unframed card's sender line: bold, in the row's style (plain text when it has none).
+                pre("┃ ", &mut x, buf);
                 let title = line.first().map(|s| s.0.as_str()).unwrap_or("");
-                let own = if item["style"].is_string() { text_style(item, pal) } else { Style::new().fg(pal.text) };
+                let own = if framed { frame } else if item["style"].is_string() { text_style(item, pal) } else { Style::new().fg(pal.text) };
                 let style = if selected { pal.selected() } else { own.add_modifier(Modifier::BOLD) };
-                buf.set_string(x, y, truncate(title, w as usize), style);
-                if item["spinner"] == true { hits.record_spinner(buf, row, x, y); }
-                hits.text.capture(buf, Rect::new(x, y, w, 1), "\n");
+                let title_x = x.min(right);
+                let room = right.saturating_sub(title_x);
+                buf.set_string(title_x, y, truncate(title, room as usize), style);
+                if item["spinner"] == true { hits.record_spinner(buf, row, title_x, y); }
+                hits.text.capture(buf, Rect::new(title_x, y, room, 1), "\n");
                 continue;
             }
-            "top" => {
-                let title = line.first().map(|s| s.0.as_str()).unwrap_or("");
-                let t = truncate(&format!("┏━ {title} "), w as usize);
-                let style = if selected { pal.selected() } else { frame.add_modifier(Modifier::BOLD) };
-                buf.set_string(x, y, &t, style);
-                if item["spinner"] == true { hits.record_spinner(buf, row, x.saturating_add(3), y); }
-                let used = icons::width(&t);
-                if used < w { buf.set_string(x + used, y, "━".repeat((w - used) as usize), frame); }
-                let title_width = if icons::width(title).saturating_add(4) > w { w.saturating_sub(3) } else { icons::width(title) };
-                hits.text.capture(buf, Rect::new((x + 3).min(right), y, title_width, 1), "\n");
-                continue;
-            }
-            "bottom" => { buf.set_string(x, y, format!("┗{}", "━".repeat(w.saturating_sub(1) as usize)), frame); continue; }
             "side" => pre("┃ ", &mut x, buf),
             "fold" => {
-                if message && framed { pre("┃ ", &mut x, buf); }
+                if message { pre("┃ ", &mut x, buf); }
                 let label = line.first().map(|s| s.0.as_str()).unwrap_or("");
                 let style = pal.style(Some("control"));
                 let style = if selected && !message { style.patch(pal.selected()) } else { style };
@@ -1635,6 +1624,7 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
     // Genuinely one-line bodies keep their original span-only selection.
     if selected && kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) && body_lines(r, text.width).len() > 1 { buf.set_style(row, pal.selected()); }
     draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    if disclosable(r) && hits.rows.last().is_none_or(|(_, index)| *index != i) { hits.rows.push((row, i)); }
     let item = &r.item;
     let kind = kind(item);
     if text.marker > 0 && skip == 0 && row.height > 0 {
@@ -1642,7 +1632,7 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
         let style = pal.style(Some("control"));
         let style = if selected { style.patch(pal.selected()) } else { style };
         let expanded = if inline_fold(item) { open } else { r.expanded };
-        buf.set_string(x, row.y, if expanded { "▾" } else { "▸" }, style);
+        buf.set_string(x, row.y, if expanded { "▾" } else { " " }, style);
         if text.marker > 1 { buf.set_string(x + 1, row.y, " ", style); }
         hits.expanders.push((Rect::new(x, row.y, text.marker, 1), i));
     }
@@ -1795,10 +1785,10 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             buf.set_string(row.x, y, " ".repeat(w), base);
             let mut x = row.x + indent;
             let plain_cells=matches!(k,"text"|"header");
-            let expander=r.has_children&&k!="header";
+            let expander=disclosable(r);
             if expander {
                 // Text disclosure paint/hits are recorded by draw_row after the cells.
-                if k!="text" {buf.set_string(x, y, if r.expanded { "▾ " } else { "▸ " }, ink(pal.style(Some("control"))));
+                if k!="text" {buf.set_string(x, y, if r.expanded { "▾ " } else { "  " }, ink(pal.style(Some("control"))));
                     hits.expanders.push((Rect { x, y, width: 2, height: 1 }, i));}
             } else if r.depth > 0 && !plain_cells {
                 buf.set_string(x, y, "  ", base);
@@ -1978,7 +1968,7 @@ mod tests {
                 (0..area.width).map(|x| buf[(x, y)].symbol()).collect()
             }).collect();
             let caption = lines.iter().find(|line| line.contains("18:38")).expect("reported time must be painted");
-            assert_eq!(caption.trim(), "18:38", "no dangling sender separator at {width} columns");
+            assert_eq!(caption.trim(), "┃ 18:38", "time-only caption with its left bar at {width} columns");
             let screen = lines.join("\n");
             assert!(screen.contains("Unattributed native message"));
             assert!(screen.contains("Sender details"));
@@ -2618,6 +2608,90 @@ mod tests {
     }
 
     #[test]
+    fn relay172_status_icons_resolve_names_and_use_severity_only_without_an_icon() {
+        let set = json!({"width":1,"glyphs":{"sending":"~","blocked":"b","error":"e"}});
+        let icons = Icons::new(Some(&set), false);
+        let normal = json!({"text":"2 with Pi","icon":{"name":"sending"},"style":"muted"});
+        let action = status_control(&[normal], 30, false, &icons).unwrap();
+        assert_eq!(action["_status_glyph"], "~");
+        assert_eq!(action["_status_style"], "muted");
+        for (item, glyph, style) in [(json!({"text":"Warning"}), "b", "warn"),
+            (json!({"text":"Failure","style":"error"}), "e", "error")] {
+            let action = status_control(&[item], 30, false, &icons).unwrap();
+            assert_eq!(action["_status_glyph"], glyph);
+            assert_eq!(action["_status_style"], style);
+        }
+        let neutral = status_control(&[json!({"text":"Report","icon":"◌"})], 30, false, &icons).unwrap();
+        assert!(neutral["_status_style"].is_null(), "an own icon without a style must not invent warning ink");
+        assert!(status_control(&[json!({"text":"Report","icon":{"name":"unknown"}})], 30, false, &icons).is_none(), "unresolved own icons use inline fallback, never a false blocked glyph");
+    }
+
+    #[test]
+    fn relay172_disclosures_and_message_bars_at_80_and_40() {
+        let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/relay172-message-bars.json")).unwrap();
+        for width in [80, 40] {
+            let value = Arc::new(fixture.clone());
+            let mut state = State::default();
+            let rows = super::rows(&value, &state);
+            let icons = Icons::new(None, false);
+            assert_eq!(row_lines(&rows[0], &state, width, &icons), 2);
+            assert_eq!(row_lines(&rows[1], &state, width, &icons), 2);
+            // On base064a0a79e each default message also had a closing box row: 6 versus 4 here.
+            assert_eq!(height(&value, &state, width, &icons), 7);
+            let area = Rect::new(0, 0, width, 12);
+            let mut buf = Buffer::empty(area);
+            let pal = Palette::default();
+            let hits = render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
+            for (y, text) in [(0, "┃ you · 12:34"), (1, "┃ Please check the workspace."),
+                (2, "┃ ui-owner · 12:35"), (3, "┃ The layout is ready."),
+                (4, "  ◷ you → ui-owner"), (5, "▾ ⋯ you → qa"), (6, "  Review the layout")] {
+                assert_eq!(buffer_line(&buf, area, y).trim_end(), text, "width={width}");
+            }
+            assert_eq!(hits.expanders, vec![(Rect::new(0, 4, 2, 1), 2), (Rect::new(0, 5, 2, 1), 3)]);
+            assert_eq!(buf[(0, 0)].fg, pal.style(Some("you")).fg.unwrap());
+            assert_eq!(buf[(0, 2)].fg, pal.style(Some("agent")).fg.unwrap());
+            assert!(hits.text.lines.iter().filter(|line| line.rect.y < 4).all(|line| line.cells.iter().all(|(x, _)| *x >= 2)));
+            assert!((0..area.height).all(|y| !buffer_line(&buf, area, y).contains(['┏', '┗', '━', '▸'])));
+        }
+    }
+
+    #[test]
+    fn relay172_message_cards_keep_padding_fill_dim_ink_and_exact_windows() {
+        for width in [80, 40] { for card in [false, true] { for frame in [false, true] {
+            let item = json!({"id":"m","type":"message","title":"claimed · 12:34","body":"alpha beta\nsecond line\nlast line",
+                "look":if card {"card"} else {"plain"},"frame":frame,"style":"dim","fold":1});
+            let value = Arc::new(json!({"list_footer":false,"items":[item]}));
+            let mut state = State::default();
+            let rows = super::rows(&value, &state);
+            for open in [false, true] {
+                state.open.insert("m".into(), open);
+                let expected = 1 + if open {3} else {1} + 1 + 2 * u16::from(card);
+                assert_eq!(row_lines(&rows[0], &state, width, &Icons::default()), expected);
+                let all = block_lines(&rows[0], width, open);
+                assert_eq!(all.len(), expected as usize);
+                for skip in 0..all.len() { assert_eq!(block_lines_window(&rows[0], width, open, skip, 2), all[skip..all.len().min(skip + 2)]); }
+                let area = Rect::new(0, 0, width, 12);
+                let mut buf = Buffer::empty(area);
+                let pal = Palette::default();
+                let hits = render(&mut buf, area, &value, &mut state, false, &pal, &Icons::default(), None);
+                let x = u16::from(card); let y = u16::from(card);
+                assert_eq!(buf[(x, y)].symbol(), "┃");
+                assert_eq!(buf[(x, y)].fg, pal.style(Some("dim")).fg.unwrap());
+                assert_eq!(buf[(x, y + 1)].symbol(), "┃");
+                if card {
+                    assert!(buffer_line(&buf, area, 0).trim().is_empty());
+                    assert_eq!(buf[(0, 0)].bg, pal.card);
+                    assert_eq!(buf[(0, expected - 1)].bg, pal.card);
+                    assert!(buffer_line(&buf, area, expected - 1).trim().is_empty());
+                }
+                let footer = hits.expanders[0].0;
+                assert!(buffer_line(&buf, area, footer.y).contains(if open {"▾ less"} else {"▸ 2 more lines"}), "separate fold label stays unchanged");
+                assert!((0..area.height).all(|y| !buffer_line(&buf, area, y).contains(['┏', '┗', '━'])));
+            }
+        }}}
+    }
+
+    #[test]
     fn text_parents_reserve_marker_width_for_height_paint_and_copy() {
         for markdown in [false, true] { for expanded in [false, true] {
             let value = Arc::new(json!({"items":[{"type":"text","id":"parent","text":"abcd efgh ijkl","wrap":true,
@@ -2627,9 +2701,9 @@ mod tests {
             let pal = Palette::default();
             let mut st = State::default();
             let hits = render(&mut buf, area, &value, &mut st, false, &pal, &Icons::default(), None);
-            assert_eq!(buf[(0, 0)].symbol(), if expanded {"▾"} else {"▸"});
+            assert_eq!(buf[(0, 0)].symbol(), if expanded {"▾"} else {" "});
             assert_eq!(buf[(0, 0)].fg, pal.style(Some("control")).fg.unwrap());
-            assert_eq!(buffer_line(&buf, area, 0).trim_end(), format!("{} abcd efgh", if expanded {"▾"} else {"▸"}));
+            assert_eq!(buffer_line(&buf, area, 0).trim_end(), format!("{} abcd efgh", if expanded {"▾"} else {" "}));
             assert_eq!(buffer_line(&buf, area, 1).trim_end(), "  ijkl");
             assert_eq!(row_lines(&super::rows(&value, &st)[0], &st, area.width, &Icons::default()), 2, "height must use width minus the two-cell marker");
             assert_eq!(hits.expanders[0], (Rect::new(0, 0, 2, 1), 0));
@@ -2648,7 +2722,7 @@ mod tests {
             let mut buf = Buffer::empty(area);
             let mut st = State::default();
             let hits = render(&mut buf, area, &value, &mut st, false, &Palette::default(), &Icons::default(), None);
-            assert_eq!(buffer_line(&buf, area, 0).trim_end(), format!("{} abcdefghijkl", if open {"▾"} else {"▸"}));
+            assert_eq!(buffer_line(&buf, area, 0).trim_end(), format!("{} abcdefghijkl", if open {"▾"} else {" "}));
             assert_eq!(buffer_line(&buf, area, 1).trim_end(), if open {"  MNOPQRSTUVWX"} else {"  MNOPQRSTUVW…"});
             assert_eq!(hits.rows[0].0.height, if open {3} else {2});
             assert_eq!(hits.expanders, vec![(Rect::new(0, 0, 2, 1), 0)]);
@@ -3390,11 +3464,11 @@ mod tests {
             let row = Rect::new(2, 1, 20, 1);
             let mut selected = Buffer::empty(area);
             draw_row(&mut selected, row, &r, true, 0, 0, 0, &mut Hits::default(), &pal, &icons, None, false);
-            // Pre-e64a05c3 one-line paint: only text spans and an optional marker are selected.
+            // Pre-e64a05c3 selection semantics, with relay172's blank closed disclosure gutter.
             // Trailing blank cells are untouched, for both explicit selection colours and reverse fallback.
             let mut before_card_fill = Buffer::empty(area);
             let marker = if variant == "plain" { 0 } else { 2 };
-            if marker > 0 { before_card_fill.set_string(row.x, row.y, "▸ ", pal.style(Some("control")).patch(pal.selected())); }
+            if marker > 0 { before_card_fill.set_string(row.x, row.y, "  ", pal.style(Some("control")).patch(pal.selected())); }
             let style = if markdown { pal.selected().add_modifier(Modifier::BOLD) }
                 else if variant == "inline" { pal.style(Some("muted")).patch(pal.selected()) }
                 else { pal.selected() };

@@ -37,12 +37,17 @@ NAMES = {
     "working": "an agent at work (sidebar)",
     "done": "an agent that finished (sidebar)",
     "error": "an agent that failed (sidebar)",
+    "sending": "sending",
+    "queued": "queued",
+    "paused": "paused",
+    "unconfirmed": "unconfirmed",
     "add": "add something: a tab, a workspace (tab bar, sidebar)",
     "filter": "filter a list (sidebar toolbar)",
     "refresh": "refresh derived state, e.g. git (sidebar view)",
 }
 # The names a preview shows, in order.
-PREVIEW = ["repo", "worktree", "folder", "terminal", "agent", "working", "blocked", "done", "error", "settings"]
+PREVIEW = ["repo", "worktree", "folder", "terminal", "agent", "working", "blocked", "done", "error", "settings",
+           "sending", "queued", "paused", "unconfirmed"]
 
 MATERIAL = {
     "repo": "\U000f0ccf",      # nf-md-source_repository
@@ -56,6 +61,10 @@ MATERIAL = {
     "working": "\U000f051f",   # nf-md-timer_sand
     "done": "\U000f05e0",      # nf-md-check_circle
     "error": "\U000f0159",     # nf-md-close_circle
+    "sending": "\U000f0150",   # nf-md-clock_outline
+    "queued": "\U000f01d8",    # nf-md-dots_horizontal
+    "paused": "\U000f03e4",    # nf-md-pause
+    "unconfirmed": "\U000f0130",  # nf-md-checkbox_blank_circle_outline
     "add": "\U000f0416",       # nf-md-plus_box
     "filter": "\U000f0232",    # nf-md-filter
     "refresh": "\U000f0450",   # nf-md-refresh
@@ -90,6 +99,10 @@ SETS = [
             "working": "",   # nf-cod-loading
             "done": "",      # nf-cod-pass
             "error": "",     # nf-cod-error
+            "sending": "\ueb7c",  # nf-cod-watch
+            "queued": "\uea7c",   # nf-cod-ellipsis
+            "paused": "\uead1",   # nf-cod-debug_pause
+            "unconfirmed": "\ueabc",  # nf-cod-circle
             "add": "",       # nf-cod-add
             "filter": "",    # nf-cod-filter
             "refresh": "",   # nf-cod-refresh
@@ -111,6 +124,10 @@ SETS = [
             "working": "◐",   # CIRCLE WITH LEFT HALF BLACK
             "done": "✓",      # CHECK MARK
             "error": "✗",     # BALLOT X
+            "sending": "◷",   # WHITE CIRCLE WITH UPPER RIGHT QUADRANT
+            "queued": "⋯",    # MIDLINE HORIZONTAL ELLIPSIS
+            "paused": "‖",    # DOUBLE VERTICAL LINE
+            "unconfirmed": "◌",  # DOTTED CIRCLE
             "add": "+",            # PLUS SIGN
             "filter": "/",         # SOLIDUS
             "refresh": "↻",   # CLOCKWISE OPEN CIRCLE ARROW
@@ -123,6 +140,7 @@ SETS = [
             "repo": "#", "worktree": "&", "folder": "/", "terminal": ">", "agent": "@", "settings": "=",
             "sidebar": "|", "blocked": "?", "working": "*", "done": "v", "error": "x", "add": "+",
             "filter": "/", "refresh": "~",
+            "sending": "~", "queued": ".", "paused": "=", "unconfirmed": "?",
         },
         "description": "works in every terminal and font",
         "credit": "ASCII",
@@ -140,6 +158,10 @@ SETS = [
             "working": "⏳",       # HOURGLASS WITH FLOWING SAND
             "done": "✅",          # WHITE HEAVY CHECK MARK
             "error": "❌",         # CROSS MARK
+            "sending": "🕒",        # CLOCK FACE THREE OCLOCK
+            "queued": "📨",         # INCOMING ENVELOPE
+            "paused": "💤",         # SLEEPING SYMBOL
+            "unconfirmed": "❔",    # WHITE QUESTION MARK ORNAMENT
             "add": "➕",           # HEAVY PLUS SIGN
             "filter": "\U0001f50d",    # LEFT-POINTING MAGNIFYING GLASS
             "refresh": "\U0001f504",   # ANTICLOCKWISE DOWNWARDS AND UPWARDS OPEN CIRCLE ARROWS

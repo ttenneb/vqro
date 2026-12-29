@@ -44,6 +44,7 @@ fn status_chip_lifts_only_for_capable_clients() {
         assert_eq!(json!(panel::rows_for(p, &panel::State::default(), features).iter().map(|r| &r.id).collect::<Vec<_>>()), f[key]);
     }
     let popup = panel::status_panel(&panel::status_items(p, &panel::State::default()));
+    assert_eq!(popup["title"], "Status");
     let rendered = panel::rows(&popup, &panel::State::default());
     assert!(rendered.iter().any(|r|r.item["text"]=="[Open testing]"));
     assert!(rendered.iter().filter(|r|r.item["text"]=="Details").all(|r|r.has_children&&!r.expanded));
