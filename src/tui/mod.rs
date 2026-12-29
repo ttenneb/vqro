@@ -7834,7 +7834,7 @@ mod tests {
                 let buf = draw_test_panel(&mut app);
                 let hits = &app.hit.panels["p"];
                 let marker = hits.expanders.first().expect("text parents have an expander hit").0;
-                assert_eq!(buf[(marker.x, marker.y)].symbol(), if expanded {"▾"} else {"▸"});
+                assert_eq!(buf[(marker.x, marker.y)].symbol(), if expanded {"▾"} else {" "});
                 assert_eq!(panel::rows(&app.panel_value("p"), &app.pstate["p"])[0].expanded, expanded);
                 app.panel_click("p", "p", Position::new(marker.x, marker.y), MouseButton::Left, json!({}));
                 assert!(!app.message.contains("unknown"), "expander must not activate the row command");
@@ -7852,7 +7852,7 @@ mod tests {
                 let buf = draw_test_panel(&mut app);
                 let row = app.hit.panels["p"].rows[0].0;
                 assert_eq!(row.height, if expanded {if markdown {5} else {3}} else {1});
-                assert_eq!(buf[(row.x, row.y)].symbol(), if expanded {"▾"} else {"▸"});
+                assert_eq!(buf[(row.x, row.y)].symbol(), if expanded {"▾"} else {" "});
                 assert_eq!(panel::unfolded(&panel::rows(&app.panel_value("p"), &app.pstate["p"])[0], &app.pstate["p"]), expanded);
                 if expanded { app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({})); }
                 else { app.panel_click("p", "p", Position::new(row.x, row.y), MouseButton::Left, json!({})); }
@@ -7861,7 +7861,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn message_blocks_are_framed_and_long_text_folds() {
+    async fn message_blocks_use_left_bars_and_long_text_folds() {
         let (mut app, _) = app();
         app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
             {"type":"text","text":"Pi · 21:08","style":"bold"},
@@ -7878,7 +7878,8 @@ mod tests {
         };
         let screen = draw(&mut app);
         let has = |s: &[String], t: &str| s.iter().any(|l| l.contains(t));
-        assert!(has(&screen, "┏━ Message from coord · 21:11 · follow-up") && has(&screen, "┃ d") && !has(&screen, "┃ e") && has(&screen, "┃ ▸ 2 more lines") && has(&screen, "┗━"), "{screen:#?}");
+        assert!(has(&screen, "┃ Message from coord · 21:11 · follow-up") && has(&screen, "┃ d") && !has(&screen, "┃ e") && has(&screen, "┃ ▸ 2 more lines"), "{screen:#?}");
+        assert!(!screen.iter().any(|l| l.contains("┏━") || l.contains("┗━")), "no message box strokes: {screen:#?}");
         assert!(has(&screen, "two") && !has(&screen, "three") && has(&screen, "▸ 2 more lines"), "the text row shows 2 lines and its fold line");
         // A click on a fold line unfolds that row; again folds it.
         let y = screen.iter().position(|l| l.contains("┃ ▸ 2 more lines")).unwrap() as u16;
@@ -7895,7 +7896,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn card_messages_fill_the_width_with_padding_and_keep_a_frame_only_when_asked() {
+    async fn card_messages_fill_the_width_with_padding_and_left_bars() {
         let (mut app, _) = app();
         app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
             {"type":"message","id":"u","text":"User · 16:42","body":"hello","look":"card"},
@@ -7911,18 +7912,19 @@ mod tests {
             text = (0..20).map(|y| (0..40).map(|x| b[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>();
             bg = (0..20).map(|y| (1..39).all(|x| b[(x, y)].bg == pal.card)).collect::<Vec<_>>(); }).unwrap();
         let at = |t: &str| text.iter().position(|l| l.contains(t)).unwrap_or_else(|| panic!("{t} not drawn: {text:#?}"));
-        // Your message: a padding line, the bold sender line and body one column in, a padding line; no frame.
+        // Your message: padding above/below and one clear column before its sender/body bars; no box.
         let u = at("User · 16:42");
         assert!(bg[u - 1] && bg[u] && bg[u + 1] && bg[u + 2], "the card spans the pane's width with padding: {text:#?}");
-        assert!(text[u].starts_with("│ User · 16:42") && text[u + 1].starts_with("│ hello"), "one clear column: {text:#?}");
-        assert!(!text[u - 1..=u + 2].iter().any(|l| l.contains('┏') || l.contains('┃')), "no frame: {text:#?}");
+        assert!(text[u].starts_with("│ ┃ User · 16:42") && text[u + 1].starts_with("│ ┃ hello"), "one clear column before the bar: {text:#?}");
+        assert!(!text[u - 1..=u + 2].iter().any(|l| l.contains("┏━") || l.contains("┗━")), "no box: {text:#?}");
         // The agent's reply stays plain.
         assert!(!bg[at("Pi · 16:42")]);
-        // Another agent's message keeps its frame on the card.
+        // An explicit frame hint still gets bars, full card fill and padding, never a closing-box row.
         let o = at("coord · 16:43");
-        assert!(text[o].contains("┏━ coord · 16:43") && bg[o] && bg[o - 1] && text[o + 1].contains("┃ from another agent") && text[o + 2].contains("┗━") && bg[o + 3], "{text:#?}");
-        // Without `look`, today's framed block on the plain background.
-        let f = at("┏━ framed");
+        assert!(text[o].contains("┃ coord · 16:43") && bg[o] && bg[o - 1] && text[o + 1].contains("┃ from another agent") && bg[o + 1] && bg[o + 2], "{text:#?}");
+        assert!(!text.iter().any(|l| l.contains("┏━") || l.contains("┗━")), "no message box strokes: {text:#?}");
+        // Without `look`, today's bar block stays on the plain background.
+        let f = at("┃ framed");
         assert!(!bg[f] && !bg[f + 1], "{text:#?}");
         // A nested card fills from its indent: the two indent columns keep the pane's background.
         app.load(&json!({"epoch":"e","seq":2,"entries":{"view/p":{"value":{"kind":"panel","items":[
@@ -7933,7 +7935,7 @@ mod tests {
             cells = (0..20).map(|y| ((0..40).map(|x| b[(x, y)].symbol().to_string()).collect::<String>(), (0..40).map(|x| b[(x, y)].bg == pal.card).collect::<Vec<_>>())).collect::<Vec<_>>(); }).unwrap();
         let n = cells.iter().position(|(l, _)| l.contains("nested · 16:44")).unwrap_or_else(|| panic!("{cells:#?}"));
         assert!(!cells[n].1[1] && !cells[n].1[2] && cells[n].1[3] && cells[n].1[38], "fill starts at the indent: {:?}", cells[n]);
-        assert!(cells[n].0.starts_with("│   nested"), "{:?}", cells[n].0);
+        assert!(cells[n].0.starts_with("│   ┃ nested"), "{:?}", cells[n].0);
     }
 
     #[tokio::test]
