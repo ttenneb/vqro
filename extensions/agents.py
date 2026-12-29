@@ -790,7 +790,7 @@ def _stop_refuse(ext, resource):
     # agent gets no identity-borrowing recipe. Deliberate owner borrowing is outside AS6.
     if (isinstance(caller, dict) and caller.get('principal') == 'undeclared'
             and caller.get('actor') == 'undeclared' and caller.get('initiator') in (None, 'undeclared')
-            and isinstance(caller.get('actual_author'), str) and caller['actual_author'].startswith('client:')):
+            and isinstance(caller.get('author'), str) and caller['author'].startswith('client:')):
         next_step = _stop_owner_command(resource['id'])
     raise VqroError(name + ' was started by someone else — next: ' + next_step, 'not_authorized')
 
