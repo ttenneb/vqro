@@ -261,6 +261,23 @@ def preview_body(block):
     return preview_parts(block)[0]
 
 
+def native_turn_failed(value):
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    return value.get('final') is True and native.get('stopReason') == 'error'
+
+
+def failed_turn_words(value):
+    native = value.get('native') if isinstance(value.get('native'), dict) else {}
+    raw = native.get('errorMessage')
+    if not isinstance(raw, str) or not raw.strip():
+        return 'reason not reported'
+    words = plain(raw).split()[:6]
+    # Keep identifiers/URLs/key-shaped diagnostics behind the explicit Copy details action.
+    if any(len(word) > 24 or not word.strip(".,;!?()'").replace("'", '').isalpha() for word in words):
+        return 'reason in Details'
+    return ' '.join(words) + ('…' if len(plain(raw).split()) > 6 else '')
+
+
 def record_reply_notes(value):
     """A native-record cut belongs to its assistant body, including an empty prefix."""
     native = value.get('native') if isinstance(value.get('native'), dict) else {}
@@ -607,8 +624,26 @@ def transform_names(names):
     return "extensions (unknown which)"
 
 
+def sender_presentation(value, names, eid=None):
+    """Existing qualified name lookup, with display-only uncertainty; never identity authority."""
+    label, style, key = names.sender(value, eid)
+    if value.get('role') != 'user':
+        return label, style, 'matched'
+    if key == 'you' and label == 'You':
+        return label, style, 'matched'
+    if label.startswith('Message from ') and style == 'other_agent':
+        return label[len('Message from '):], style, 'matched'
+    origin = value.get('origin') if isinstance(value.get('origin'), dict) else {}
+    claim = origin.get('sender') if isinstance(origin.get('sender'), str) else None
+    quoted = value.get('quoted') if isinstance(value.get('quoted'), dict) else {}
+    claim = claim or quoted.get('label')
+    if isinstance(claim, str) and claim.strip():
+        return clip(plain(claim), 256) + '?', 'plain', 'claimed'
+    return 'unknown sender?', 'plain', 'unknown'
+
+
 def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",)):
-    sender, style, _ = names.sender(value, eid)
+    sender, style, verification = sender_presentation(value, names, eid)
     head = [sender] if sender else []
     matched = names.attribution.get(eid) or {}
     at = value.get('at_ms') or matched.get('dispatched_ms') or matched.get('created_ms')
@@ -629,10 +664,11 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     whole = copyable(value.get('_source_text', text_of(value)))
     caption = ' · '.join(head)
     rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": caption, "style": style or "bold",
+             **({'sender': {'verification': verification}} if value.get('role') == 'user' else {}),
              **({"copy": whole} if whole else {})}]
     quoted = value.get("quoted")
-    if isinstance(quoted, dict) and quoted.get("label"):
-        rows.append({"type": "text", "style": "dim", "text": "quoting " + clip(plain(str(quoted["label"])), 256) + " (claimed)"})
+    if isinstance(quoted, dict) and quoted.get("label") and verification == 'matched':
+        rows.append({"type": "text", "style": "dim", "text": "quoting " + clip(plain(str(quoted["label"])), 256) + "?"})
     # The main message text is the conversation itself: the palette's normal foreground ("plain"), not the `muted`
     # that unstyled text rows get (the human's relay-42). Thinking and system text stay dim.
     body_style = "dim" if value.get("role") in ("thought", "system") else "plain"
@@ -770,7 +806,9 @@ def framed(eid, value, plain_rows, own=False, fold=OTHER_FOLD):
     return [{"type": "message", "id": head["id"], "text": title, "title": title, "body": body, "look": "card",
              **({"format": "markdown"} if markdown else {}), **({"fold": fold} if fold else {}), "focusable": True,
              **({} if own else {"frame": True}),
-             **({"copy": head["copy"]} if head.get("copy") else {}), **({"style": head["style"]} if head.get("style") not in (None, "bold") else {}),
+             **({"copy": head["copy"]} if head.get("copy") else {}),
+             **({'sender': head['sender']} if isinstance(head.get('sender'), dict) else {}),
+             **({"style": head["style"]} if head.get("style") not in (None, "bold") else {}),
              "requires": ["message", "card"] + (["fold"] if fold else []) if own else ["message", "fold"],
              "fallback": plain_rows}]
 
@@ -1682,7 +1720,7 @@ def home_short(path):
     return path
 
 
-def facts_footer(facts, name):
+def facts_footer(facts, name, compaction_estimate=None):
     """One line of the agent's own facts (agent-v0 "Optional view facts"): folder, name, model, context, tokens, cost.
     Only what the agent reports; an absent fact is left out, never guessed or derived."""
     session = facts.get("session") if isinstance(facts.get("session"), dict) else {}
@@ -1698,6 +1736,10 @@ def facts_footer(facts, name):
     used, window = context.get("used"), context.get("window")
     if type(used) is int and type(window) is int and window > 0:
         parts.append(f"ctx {100 * used // window}% {amount(used)}/{amount(window)}")
+    elif type(used) is int and used >= 0:
+        parts.append(f'ctx {amount(used)}')
+    elif type(compaction_estimate) is int and 0 <= compaction_estimate < 2 ** 53:
+        parts.append(f'ctx ~{amount(compaction_estimate)}')  # Pi's reported estimate, never derived from the summary
     elif type(window) is int:
         parts.append(f"ctx ?/{amount(window)}")  # occupancy unknown, never derived
     tokens = usage.get("tokens") if isinstance(usage.get("tokens"), dict) else {}
@@ -2050,74 +2092,28 @@ def startup_table(value, category, title="Start-up", bounded=True):
 
 
 def startup_rows(value, resource=None, pager=None):
-    """One plain identity line, then independently collapsed native inventory tables (relay-44)."""
+    """One identity line; every native inventory remains reachable through its existing table command."""
     facts = startup_facts(value)
     if facts is None:
         return []
 
     def action(category):
-        return {"command": "agents.startup", "args": {"category": category,
-                **({"resource": resource, "selected_resource": resource} if resource else {})}}
+        return {'command': 'agents.startup', 'args': {'category': category,
+                **({'resource': resource, 'selected_resource': resource} if resource else {})}}
 
-    identity = " · ".join(part for part in (facts["identity"], facts["model"], startup_path_short(facts["cwd"])) if part) or "Start-up details"
-    result = [{"id": "startup:identity", "type": "text", "text": clip(identity, 512), "style": "plain", "focusable": True,
-               **action("identity"), "menu": [{"label": "Full start-up details and sources…", **action("identity")}]}]
+    identity = ' · '.join(part for part in (facts['identity'], facts['model'], startup_path_short(facts['cwd'])) if part) or 'Start-up'
+    menu = [{'label': 'Details', **action('identity')}]
+    counts = []
     for category in STARTUP_CATEGORIES:
-        if category not in ("skills", "commands", "extensions") and category not in facts["inventories"] and category not in facts["incomplete"]:
+        if category not in ('skills', 'commands', 'extensions') and category not in facts['inventories'] and category not in facts['incomplete']:
             continue
         title, count = startup_category(facts, category)
-        panel = startup_table(value, category, bounded=pager is None)
-        inline = []
-        # Source-derived identities, never ordinals: different facts sharing a name/path remain distinct.
-        # Fully identical duplicates have no native identity; a cardinality change invalidates their anchors
-        # explicitly instead of guessing which indistinguishable occurrence survived. Popup IDs stay unchanged.
-        entries = facts["inventories"].get(category, [])
-        fingerprints = [hashlib.sha256(json.dumps([category, facts["sources"].get(category), entry],
-                        sort_keys=True, ensure_ascii=False).encode()).hexdigest() for entry in entries] if pager else []
-        counts, occurrences = Counter(fingerprints), Counter()
-        stable_ids = []
-        for fingerprint in fingerprints:
-            stable_ids.append(f"startup:{category}:{fingerprint}:{counts[fingerprint]}:{occurrences[fingerprint]}")
-            occurrences[fingerprint] += 1
-        for item in panel["items"]:
-            compact = {key: part for key, part in item.items() if key not in ("detail_panel", "menu")}
-            if item.get("columns"):
-                if pager is not None:
-                    compact["id"] = stable_ids[int(item["id"].rsplit(":", 1)[-1])]
-                compact["menu"] = [{"label": "Details in table…", **action(category)},
-                                   {"label": "Copy full path or name", "command": "client.copy"}]
-            inline.append(compact)
-        result.append({"id": "startup:" + category, "text": title + " · " + count, "style": "heading",
-                       "children": [{"id": "startup:header:" + category, "text": "Name · From · Notes",
-                                     "columns": ["Name", "From", "Notes"], "table_header": True,
-                                     "style": "heading", "focusable": False}] + inline,
-                       "child_table": {"columns": STARTUP_COLUMNS, "max_width": 112},
-                       **inline_table(**action(category)),
-                       "menu": [{"label": title + " as a table…", **action(category)}],
-                       "expanded": DEFAULT_STARTUP_EXPANDED})
-    # Keep every category's heading/action available. Full detail has its own popup
-    # allocation. Reserve equal space for each enhancement and its plain-row fallback.
-    allocation = STARTUP_INLINE_BYTES // len(result)
-    bounded = []
-    for row in result:
-        if "child_table" not in row:
-            bounded.append(budget_row(row, allocation))
-            continue
-        room = (allocation - 512) // 2
-        if pager is not None:
-            header, *children = row["children"]
-            items = [child for child in children if child.get("columns")]
-            notices = [child for child in children if not child.get("columns")]
-            base = dict(row, children=[header] + notices)
-            available = max(256, room - len(json.dumps(base, ensure_ascii=False).encode()) - 16)
-            row = dict(row, children=[header] + notices + pager.window(row["id"], items, available, "entries"))
-        enhanced = budget_row(row, room)
-        fallback = {key: part for key, part in enhanced.items() if key != "child_table"}
-        fallback["children"] = [{key: part for key, part in child.items()
-                                 if key not in ("columns", "column_styles", "column_sort", "table_header")}
-                                for child in enhanced.get("children", [])]
-        bounded.append(dict(enhanced, requires=["child_table"], fallback=fallback))
-    return bounded
+        menu.append({'label': title + ' · ' + count, **action(category)})
+        if category in ('skills', 'commands') and category in facts['inventories']:
+            counts.append(count + (' skills' if category == 'skills' else ' cmds'))
+    return [{'id': 'startup:identity', 'type': 'text', 'text': clip(identity, 512), 'style': 'plain',
+             'focusable': True, **action('identity'), 'menu': menu,
+             'actions': [{'text': ' · '.join(counts) if counts else 'Details', **action('identity')}]}]
 
 
 def budget_row(row, allocation):
@@ -2217,7 +2213,7 @@ def activity_label(items, entities):
             continue
         native = value.get('native')
         if isinstance(native, dict) and native.get('kind') == 'compaction' and native.get('type') in ('compaction_start', 'auto_compaction_start'):
-            return 'Compacting…'
+            return 'Compacting'
     return 'Working'
 
 
@@ -2295,27 +2291,14 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             basis = names.match_basis(value, eid)
             if isinstance(value.get("origin"), dict) or quiet_origin or basis:
                 metadata = {field: value[field] for field in ("origin", "quoted", "delivery", "submission_id") if field in value}
-                resource = names.resources.get(names.agent) or {}
-                status = resource.get('status') if isinstance(resource, dict) else None
-                native_pane = 'the Pi pane' if isinstance(status, dict) and status.get('app') == 'pi' else 'the agent pane'
-                children = ([{'type': 'text', 'style': 'dim', 'wrap': True,
-                              'text': 'Sender not recorded (typed in ' + native_pane + ' or from before vqro recorded senders).'}]
-                            if quiet_origin else [])
                 if basis:
-                    children.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': basis})
-                metadata_lines = json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2).split('\n') if metadata else []
-                for line in metadata_lines:
-                    safe = sender_text(line)
-                    children.extend({'type': 'text', 'style': 'dim', 'wrap': True, 'text': safe[start:start + 512]}
-                                    for start in range(0, max(1, len(safe)), 512))
-                # Keep the latest body/fold last: the recursive oldest/newest budget must not prefer metadata
-                # over a large message's tail. A one-row card still gets its details immediately underneath.
+                    metadata['display_match_basis'] = basis
                 if value.get('_native_preface'):
-                    children.append({'text': 'Original preface sent to the agent', 'expanded': False, 'children': [
-                        {'type': 'text', 'style': 'dim', 'wrap': True, 'text': value['_native_preface'],
-                         'copy': value['_native_preface']}]})
-                rendered.insert(1, {"id": "sender:" + eid, "text": "Sender details", "style": "dim", "expanded": False,
-                                    "children": children})
+                    metadata['original_preface'] = value['_native_preface']
+                if metadata and rendered:
+                    text = copyable(json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2))
+                    rendered[0].setdefault('menu', []).append({'label': 'Copy details', 'command': 'client.copy',
+                                                             'args': {'text': text}})
             return rendered
         return framed(eid, value, body) if other else body
 
@@ -2387,6 +2370,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if not items and not active and not reported_wait:
             return
         result, hidden, retries = [], {}, []
+        hidden_total, hidden_badge = 0, None
         thoughts = next((thinking[eid] for _, kind, eid, _ in items if kind == "message" and eid in thinking), [])
         tools = next((runs[eid] for _, kind, eid, _ in items if kind == "tool" and eid in runs), [])
         thought_by_id, tool_by_id = dict(thoughts), dict(tools)
@@ -2396,8 +2380,15 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         started = False
 
         def flush_hidden():
+            nonlocal hidden_total, hidden_badge
             if hidden:
-                result.append({"type": "text", "style": "dim", "text": "· hidden: " + ", ".join(f"{n} {k}" for k, n in hidden.items())})
+                hidden_total += sum(hidden.values())
+                begin()
+                header = next(row for row in result if row.get('id') == 'turn:' + boundary)
+                if hidden_badge is None:
+                    hidden_badge = {'text': '', 'style': 'muted'}
+                    header.setdefault('badges', []).append(hidden_badge)
+                hidden_badge['text'] = f'{hidden_total} hidden'
                 hidden.clear()
 
         def begin():
@@ -2518,6 +2509,17 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         header = next((row for row in result if row.get("id") == "turn:" + boundary), None)
         if reported_wait and header is not None:
             header["text"] += " · Waiting"
+        assistants = [value for _, kind, _, value in items if kind == 'message' and value.get('role') == 'assistant']
+        failed = assistants[-1] if assistants and native_turn_failed(assistants[-1]) else None
+        if failed is not None and not active and not reported_wait:
+            begin()
+            header = next(row for row in result if row.get('id') == 'turn:' + boundary)
+            header.update(text='turn failed · ' + failed_turn_words(failed), icon='error', icon_style='error',
+                          style='error', expanded=False)
+            raw = failed.get('native', {}).get('errorMessage')
+            if isinstance(raw, str) and raw:
+                header.setdefault('menu', []).append({'label': 'Copy details', 'command': 'client.copy',
+                                                     'args': {'text': copyable(raw)}})
         # Phase labels keep one palette style in active and finished publications.
         # Activity belongs only to the separate bottom tail, never these phase labels.
         for row in result:

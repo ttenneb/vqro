@@ -53,13 +53,11 @@ class CompactStartup(unittest.TestCase):
         self.assertNotIn('children', identity)
         self.assertNotIn('expanded', identity)
         self.assertEqual(identity['style'], 'plain')
-        categories = {row['id']: row for row in rows[1:]}
+        self.assertEqual(len(rows), 1, 'catalogs do not create normal default rows')
+        categories = {a['args']['category']: a for a in identity['menu']}
         for field, title in (('skills', 'Skills · 1'), ('commands', 'Extension commands · 1'), ('extensions', 'Extensions · 2')):
-            row = categories['startup:' + field]
-            self.assertIn(title, row['text'])
-            self.assertFalse(row['expanded'])
-            self.assertEqual([c['label'] for c in row['child_table']['columns']], ['Name', 'From', 'Notes'])
-            action = next(a for a in row['actions'] if a['text'] == 'Table')
+            action = categories[field]
+            self.assertIn(title, action['label'])
             self.assertEqual(action['command'], 'agents.startup')
             self.assertEqual(action['args'], {'resource': 'r2', 'selected_resource': 'r2', 'category': field})
 
@@ -72,21 +70,20 @@ class CompactStartup(unittest.TestCase):
         self.assertEqual(identity['command'], 'agents.startup')
         self.assertEqual(identity['args']['category'], 'identity')
 
-    def test_child_table_is_scoped_with_complete_plain_fallback(self):
+    def test_identity_is_feature_free_and_catalog_commands_survive_older_clients(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'extensions' / 'clients'))
         import vqro_client_model as client
-        category = next(row for row in self.rows() if row['id'] == 'startup:skills')
-        self.assertEqual(category['requires'], ['child_table'])
-        fallback = category['fallback']
-        self.assertNotIn('child_table', fallback)
-        self.assertNotIn('requires', fallback)
-        self.assertEqual(fallback['id'], category['id'])
-        self.assertEqual(fallback['actions'], category['actions'])
-        drawn = client.rows({'items': [category]}, open={'startup:skills': True}, features=set(client.BASE_FEATURES) - {'child_table'})
+        identity = self.rows()[0]
+        self.assertNotIn('requires', identity)
+        self.assertNotIn('child_table', identity)
+        drawn = client.rows({'items': [identity]}, open={'startup:skills': True}, features=set(client.BASE_FEATURES) - {'child_table'})
+        self.assertEqual(len(drawn), 1)
         shown = encoded(drawn)
-        self.assertIn('review', shown)
-        self.assertIn('/fixture/skills/review/SKILL.md', shown)
         self.assertNotIn('unsupported', shown.lower())
+        self.assertTrue(any(a.get('args', {}).get('category') == 'skills' for a in identity['menu']))
+        table = encoded(self.table('skills'))
+        self.assertIn('review', table)
+        self.assertIn('/fixture/skills/review/SKILL.md', table)
 
     def test_all_existing_fields_sources_and_testing_facts_remain_reachable(self):
         expected = {
@@ -132,22 +129,22 @@ class CompactStartup(unittest.TestCase):
                                 ({'skills': [], 'commands': [], 'extensions': []}, {'skills': '0', 'commands': '0', 'extensions': '0'}),
                                 ({'skills': [], 'incomplete': ['skills']}, {'skills': 'unknown', 'commands': 'unknown', 'extensions': 'unknown'})):
             with self.subTest(facts=facts):
-                rows = {r['id']: r for r in self.rows(facts)}
+                actions = {a['args']['category']: a for a in self.rows(facts)[0]['menu']}
                 for field, count in expected.items():
-                    self.assertIn(' · ' + count, rows['startup:' + field]['text'])
-        partial = next(r for r in self.rows() if r['id'] == 'startup:extensions')
-        self.assertIn('partial', partial['text'])
+                    self.assertIn(' · ' + count, actions[field]['label'])
+        partial = next(a for a in self.rows()[0]['menu'] if a['args']['category'] == 'extensions')
+        self.assertIn('partial', partial['label'])
 
     def test_category_expansion_is_existing_client_state_not_a_saved_setting(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'extensions' / 'clients'))
         import vqro_client_model as client
         content = {'items': self.rows()}
         first = client.rows(content)
-        category = next(r for r in first if r['item'].get('id') == 'startup:skills')
-        self.assertFalse(category['expanded'])
-        opened = client.rows(content, open={'startup:skills': True})
-        self.assertTrue(next(r for r in opened if r['item'].get('id') == 'startup:skills')['expanded'])
-        self.assertFalse(next(r for r in client.rows(content) if r['item'].get('id') == 'startup:skills')['expanded'])
+        self.assertEqual([r['item']['id'] for r in first], ['startup:identity'])
+        opened = client.rows(content, open={'startup:skills': True, 'startup:identity': True})
+        self.assertEqual([r['item']['id'] for r in opened], ['startup:identity'],
+                         'old local expansion state cannot resurrect inline catalog bodies')
+        self.assertEqual(client.rows(content), first)
 
     def test_every_existing_visible_fact_survives_new_table_budget_omissions(self):
         facts = {'skills_scope': 'available', 'skills': [
@@ -191,7 +188,8 @@ class CompactStartup(unittest.TestCase):
         self.assertLessEqual(len(encoded(rows).encode()), transcript.BUDGET)
         self.assertIn('NEWEST MESSAGE', encoded(rows))
         for category in ('skills', 'commands', 'extensions'):
-            self.assertTrue(any(row.get('id') == 'startup:' + category for row in rows), 'budget never removes a category access point')
+            self.assertTrue(any(a.get('args', {}).get('category') == category for row in rows for a in row.get('menu', [])),
+                            'budget never removes a category access point')
         for category in ('skills', 'extensions'):
             panel = self.table(category, huge)
             self.assertLessEqual(len(encoded(panel).encode()), transcript.BUDGET)

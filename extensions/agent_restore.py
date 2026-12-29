@@ -1313,7 +1313,8 @@ class Restore:
         # Native recovery remains the existing owner-only, Cancel-first preview.
         return self.ext.invoke('agents.restart_paused', target)
 
-    def card(self, view, rec, reason):
+    def _diagnostic_card(self, view, rec, reason):
+        """Existing recovery facts/actions, kept intact behind the concise card's Details popup."""
         native = rec.get('session') or {}
         account = rec.get('account')
         items = [{'type': 'text', 'wrap': True, 'text': label(rec.get('title') or 'Agent', 512), 'style': 'bold'},
@@ -1353,19 +1354,66 @@ class Restore:
         return {'kind': 'panel', 'title': label(rec.get('title') or 'Agent', 512), 'items': items,
                 'data': {'paused': True, 'reason': 'restart'}}
 
+    def card(self, view, rec, reason):
+        diagnostic = self._diagnostic_card(view, rec, reason)
+        controls = [dict(row, label=row['text']) for row in diagnostic['items'] if row.get('command')]
+        primary = [dict(row) for row in controls if row['command'] in
+                   ('agent-restore.unpause', 'agent-restore.restart_paused', 'agent-restore.close')]
+        for row in primary:
+            if row['command'] == 'agent-restore.restart_paused':
+                row['text'] = 'Restart…'
+        model = model_observation(rec.get('model') or mapping(rec.get('session')).get('model'))
+        saved = model.get('label') or model.get('id') or 'model unknown'
+        prefix = 'Saved · ' + {'pi': 'Pi', 'codex': 'Codex', 'claude-code': 'Claude'}.get(rec.get('runtime'), label(rec.get('runtime') or 'Agent', 64))
+        account = rec.get('account')
+        tail = ' · '.join(part for part in (model.get('effort'), label(account, 128) if isinstance(account, str) else
+                                           'shared login' if account is None else None) if part)
+        text = ' · '.join(part for part in (prefix, saved + '?', tail) if part)
+        fallback = {'type': 'text', 'text': text, 'wrap': False}
+        saved_row = {'type': 'text', 'text': text, 'wrap': False, 'columns': [prefix, saved, tail],
+                     'column_styles': ['dim', None, 'dim'],
+                     'column_hints': [None, 'Model not observed; may be stale.', None],
+                     'requires': ['column_hints'], 'fallback': fallback}
+        details = {'text': 'Details', 'command': 'agent-restore.details', 'args': {'view': view}}
+        return {'kind': 'panel', 'title': diagnostic['title'], 'title_right': 'paused', 'title_right_style': 'warn',
+                'columns': [{}, {'width': 'fill', 'min_width': 12}, {}],
+                'items': [{'type': 'text', 'text': 'After vqro restarted', 'icon': 'paused', 'icon_style': 'warn',
+                           'actions': primary, 'menu': controls}, saved_row,
+                          {'type': 'text', 'text': '', 'actions': [details], 'menu': [dict(details, label='Details')]}],
+                'data': {'paused': True, 'reason': 'restart', 'recovery_reason': reason}}
+
+    def details(self, args):
+        """Read current saved diagnostics only; this command cannot unpause, restart or restore."""
+        view = args.get('view')
+        if not isinstance(view, str) or not view:
+            raise VqroError('A saved agent view is required', 'invalid')
+        rec = mapping(self.ext.value(PREFIX + view))
+        if not rec:
+            raise VqroError('Saved agent details are not available', 'unavailable')
+        current = mapping(self.ext.live.get(view))
+        reason = mapping(current.get('data')).get('recovery_reason') or rec.get('pause_reason') or 'restart'
+        panel = self._diagnostic_card(view, rec, str(reason))
+        def flattened(rows):
+            result = []
+            for row in rows:
+                row = dict(row)
+                children = row.pop('children', [])
+                row.pop('expanded', None)
+                result.append(row)
+                result.extend(flattened(children))
+            return result
+        self.ext.publish('agent-restore.details', {'title': 'Recovery details', 'items': flattened(panel['items'])})
+        return {'client': {'popup': {'view': 'agent-restore.details'}}}
+
     def notice_items(self, view, claim=None):
         if claim is None:
             rid = mapping(self.ext.value(PREFIX + view)).get('resource')
             claim = self.restored_claims().get(rid) or {}
-        text = ('Restored after restart. Unpause available restored reports, parent first; other pauses stay closed.'
-                if claim.get('linked') else 'Restored after restart. Unpause subagents separately for now.')
-        if claim.get('reason'):
-            text += ' Reporting membership not linked: ' + label(claim['reason'], 128) + '.'
-        record = mapping(self.ext.value(PREFIX + view))
-        if record.get('runtime') == 'pi' and 'testing_enabled' not in record:
-            text += ' testing hooks not restored: original setting unknown.'
+        details = {'label': 'Details', 'command': 'agent-restore.details', 'args': {'view': view}}
         return [{'type': 'chips', 'id': 'restart-unpause', 'pin': 'bottom', 'style': 'warn',
-                 'text': text,
+                 'text': 'Restored after restart',
+                 'hint': 'Available reports unpause together.' if claim.get('linked') else 'Subagents unpause separately.',
+                 'menu': [details],
                  'chips': [{'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}]
 
     def menu(self, view, present):
@@ -3405,6 +3453,7 @@ def main():
                                   ('configure', 'Choose adopted agent restart settings', policy.configure),
                                   ('elsewhere', 'Switch to or ask to stop a conflicting writer', policy.elsewhere_action),
                                   ('restart_paused', 'Restart this paused saved Pi as owner…', policy.restart_paused),
+                                  ('details', 'Show saved recovery details', policy.details),
                                   ('close', 'Close paused agent', policy.close)]:
         ext.command('agent-restore.' + name, title)(handler)
     ext.on_event(policy.reconcile)

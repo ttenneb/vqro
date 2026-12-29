@@ -6,14 +6,17 @@
     {
       "type": "message",
       "id": "m:question",
-      "text": "",
-      "title": "",
+      "text": "unknown sender?",
+      "title": "unknown sender?",
       "body": "Please inspect",
       "look": "card",
       "fold": 40,
       "focusable": true,
       "copy": "Please inspect",
-      "style": "you",
+      "sender": {
+        "verification": "unknown"
+      },
+      "style": "plain",
       "requires": [
         "message",
         "card",
@@ -24,8 +27,11 @@
           "type": "text",
           "focusable": true,
           "id": "m:question",
-          "text": "",
-          "style": "you",
+          "text": "unknown sender?",
+          "style": "plain",
+          "sender": {
+            "verification": "unknown"
+          },
           "copy": "Please inspect"
         },
         {
@@ -34,22 +40,6 @@
           "focusable": true,
           "text": "Please inspect",
           "style": "plain"
-        }
-      ],
-      "group": "agent-output",
-      "compact": "omit"
-    },
-    {
-      "id": "sender:question",
-      "text": "Sender details",
-      "style": "dim",
-      "expanded": false,
-      "children": [
-        {
-          "type": "text",
-          "style": "dim",
-          "wrap": true,
-          "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
         }
       ],
       "group": "agent-output"
@@ -67,6 +57,12 @@
       "text": "Pi",
       "style": "agent",
       "compact": "omit",
+      "badges": [
+        {
+          "text": "1 hidden",
+          "style": "muted"
+        }
+      ],
       "group": "agent-output"
     },
     {
@@ -282,12 +278,6 @@
     },
     {
       "type": "text",
-      "style": "dim",
-      "text": "· hidden: 1 thinking",
-      "group": "agent-output"
-    },
-    {
-      "type": "text",
       "text": "",
       "group": "agent-output",
       "compact": "omit"
@@ -310,6 +300,36 @@
       "fold_style": "inline",
       "expanded": true,
       "group": "agent-output"
+    },
+    {
+      "id": "send-native-queue",
+      "pin": "bottom",
+      "style": "dim",
+      "text": "Queue unknown",
+      "hint": "Queue not reported. See History.",
+      "expanded": false,
+      "children": [],
+      "actions": [
+        {
+          "text": "History",
+          "command": "agents.send_queue",
+          "args": {
+            "resource": "r2",
+            "all": true
+          }
+        }
+      ],
+      "menu": [
+        {
+          "text": "History",
+          "command": "agents.send_queue",
+          "args": {
+            "resource": "r2",
+            "all": true
+          },
+          "label": "History"
+        }
+      ]
     },
     {
       "type": "composer",

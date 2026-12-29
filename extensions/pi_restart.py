@@ -729,8 +729,12 @@ class PiRestarts:
         if partial_setup:
             result.update(setup_confirmed=False, setup_notice=answer.get('notice'))
         result.setdefault('notice', NOTICE)
-        from pi_testing import restore_notice
+        from pi_testing import restore_notice, testing_enabled
         testing_notice = restore_notice(self.ext, plan['record'], plan.get('params'))
+        try:
+            pane_testing_on = testing_enabled(self.ext)
+        except VqroError:
+            pane_testing_on = None  # presentation uncertainty never changes an observed restart outcome
         if testing_notice and testing_notice not in result['notice']:
             result['notice'] += ' ' + testing_notice + '.'
         notice_error = None
@@ -767,7 +771,7 @@ class PiRestarts:
                            'style': 'dim', 'expanded': False,
                            'children': [{'type': 'text', 'style': 'dim', 'wrap': True,
                                          'text': testing_notice + ' — next: ask the workspace owner to choose testing before the next restart.'}]}]
-                         if testing_notice else [])
+                         if testing_notice and pane_testing_on is not False else [])
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=successor_notices(binding['value'].get('agent_notice'), testing_items))
         if result.get('binding_attempted') and not result.get('bound'):

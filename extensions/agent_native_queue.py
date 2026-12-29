@@ -3,12 +3,13 @@
 The generated row keys are disposable presentation keys, never native item identities.
 Nothing here edits, advances, or replays a delivery.
 """
+import copy
 import hashlib
 import json
 import time
 
 from vqro_display import plain, sender_text
-from agent_transcript import when
+from agent_transcript import Names, sender_label, when
 import agent_send_attribution as attribution
 
 MAX_ITEMS = 32
@@ -60,7 +61,7 @@ def matches(resource, facts, records, observation=None):
     return attribution.mutual(attribution.candidates(items, eligible))
 
 
-def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_items=PAGE_ITEMS):
+def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_items=PAGE_ITEMS, resources=None):
     matched = matched or {}
     name = sender_text(bounded(str(resource.get('name') or resource['id']), 80))
     queue = facts.get('queue')
@@ -73,20 +74,10 @@ def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_
         return []
     stale = (resource.get('available') is False or resource.get('stale') is True
              or facts.get('lifecycle') == 'ended')
-    if queue is None and not queue_incomplete and not stale:
-        # Input invalidates queue knowledge; an idle settlement need not emit a
-        # queue_update. The caller hides this ordinary absence without local
-        # context. Never turn it into an empty queue fact or a recovery action.
-        return [{'id': 'send-native-queue', 'pin': 'bottom', 'style': 'dim', 'wrap': True,
-                 '_unobserved': name, 'text': f"{name}'s queue isn't visible right now", 'expanded': True,
-                 'children': [{'id': 'native-queue-observation-details', 'text': 'Details', 'expanded': False,
-                               'children': [{'type': 'text', 'style': 'dim', 'wrap': True,
-                                             'text': 'A current native queue observation is unavailable; this does not mean the queue is empty.'}]}]}]
     if queue_incomplete or stale or not isinstance(queue, list) or len(queue) > MAX_ITEMS:
-        return [{'id': 'send-native-queue', 'pin': 'bottom', 'text': f'Queue · {name} details unavailable',
-                 'expanded': False, 'children': [{'text': 'Details', 'expanded': False, 'children': [
-                     {'type': 'text', 'style': 'dim', 'wrap': True,
-                      'text': 'A current bounded native queue observation is unavailable; this does not mean the queue is empty.'}]}]}]
+        return [{'id': 'send-native-queue', 'pin': 'bottom', 'style': 'dim', '_unobserved': name,
+                 'text': 'Queue unknown', 'hint': 'Queue not reported. See History.', 'expanded': False,
+                 'children': []}]
     if not queue:
         return []
     observations = []
@@ -98,48 +89,74 @@ def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_
     # Snapshot-scoped display keys preserve duplicate occurrences, not occurrence identity or linkage.
     epoch = bounded(facts['epoch'], 128) if isinstance(facts.get('epoch'), str) else None
     stamp = hashlib.sha256(json.dumps([epoch, observations], ensure_ascii=False).encode()).hexdigest()[:24]
+    names = Names(resources or {}, resource['id'], owner)
+    details = {'text': 'Details', 'command': 'agents.send_queue',
+               'args': {'resource': resource['id'], 'native_details': True}}
     items = []
     for index, (mode, preview) in enumerate(observations):
         body = preview
         first, separator, rest = preview.partition('\n')
-        if first.startswith('Message from ') and first[len('Message from '):]:
+        claim = plain(first[len('Message from '):]).strip() if first.startswith('Message from ') else ''
+        if claim:
             body = rest.lstrip('\n') if separator else ''
         record = matched.get(index)
-        at = 'earlier'
+        who, role, hint, at = 'unknown sender', 'dim', 'Sender not reported.', ''
         if record:
             principal = record.get('principal')
-            sender = ('From you' if principal and principal == owner else
-                      'From ' + sender_text(principal) if principal and principal != 'undeclared' else
-                      'From this pane')
-            at = when(record.get('dispatched_ms') or record.get('created_ms')) or 'earlier'
-        else:
-            sender = 'From this pane'
-        label = {'boundary': 'waiting for the next tool break', 'settle': 'waiting for ' + name}.get(mode,
-                    'waiting in ' + name)
-        short = plain(body).replace('\n', ' ').replace('\t', ' ') or 'Preview not reported'
-        details = [{'type': 'text', 'style': 'dim', 'wrap': True,
-                    'text': 'Sender wording is reported native text, not authenticated attribution. Native scheduling belongs to the runtime.'},
-                   {'type': 'text', 'style': 'dim', 'wrap': True, 'text': 'Reported mode: ' + (sender_text(mode) or 'unknown')},
-                   {'type': 'text', 'style': 'dim', 'wrap': True,
-                    'text': 'Bounded native preview: ' + (plain(preview) or 'not reported')},
-                   {'type': 'text', 'style': 'dim', 'wrap': True,
-                    'text': 'Native item identity, queued-at time and attachments are not reported here. This observation is independent of earlier send reports.'}]
-        if record:
-            details[0]['text'] = 'Sender and send time come from the matched vqro submission. This does not prove insertion.'
-            details[-1]['text'] = 'Matched submission: ' + record['delivery']
-        text = ' · '.join(part for part in (sender, at, label, short) if part)
-        items.append({'id': f'native-item:{stamp}:{index}', 'type': 'text', 'focusable': True,
-                      'text': text, 'wrap': False, 'expanded': False,
-                      'children': [{'type': 'text', 'style': 'dim', 'text': f"In {name}'s queue · " + short, 'wrap': False},
-                                   {'text': 'Details', 'expanded': False, 'children': details}]})
+            if principal and principal == owner:
+                who, role, hint = 'you', 'you', None
+            elif principal and principal not in ('undeclared', 'owner-unset'):
+                holder = names.by_principal(principal)
+                label = sender_label(holder[1], holder[0]) if holder else None
+                if label:
+                    who, role, hint = label, 'other_agent', None
+            at = when(record.get('dispatched_ms') or record.get('created_ms')) or ''
+        if hint and claim:
+            who, hint = claim, 'Name from text; not verified.'
+        elif claim and claim.casefold() not in (who.casefold(), 'you'):
+            # A different inner textual claim does not change the outer matched sender.
+            who += ' · quoting ' + claim
+            hint = 'Quoted name not verified.'
+        short = plain(body).replace('\n', ' ').replace('\t', ' ') or '(empty)'
+        marked = who + ('?' if hint else '')
+        text = ' '.join(part for part in (at, marked + ':', short) if part)
+        state = {'boundary': 'after tool', 'settle': 'after turn'}.get(mode, 'queued')
+        row = {'id': f'native-item:{stamp}:{index}', 'type': 'text', 'focusable': True,
+               'text': text, 'icon': 'queued', 'icon_style': 'muted', 'wrap': False, 'expanded': False,
+               'columns': [at, who, short], 'column_styles': ['dim', role, None],
+               'badges': [{'text': state, 'style': 'muted', 'priority': 'status', 'icon': 'queued'}],
+               'children': [{'type': 'text', 'text': plain(body) or '(empty)', 'wrap': True,
+                             'actions': [dict(details)], 'menu': [dict(details, label='Details')]}],
+               'menu': [dict(details, label='Details')]}
+        if hint:
+            fallback = copy.deepcopy(row)
+            for key in ('columns', 'column_styles'):
+                fallback.pop(key, None)
+            row.update(column_hints=[None, hint, None], requires=['column_hints'], fallback=fallback)
+        items.append(row)
     key = 'send-native-queue'
     if max_items is None:
-        children = items  # The combined pane applies its own five-line fold after merging local rows.
+        children = items
     else:
         state = pager.state.setdefault(key, {'anchor': None})
         if state.get('snapshot') != stamp:
             state.update(snapshot=stamp, anchor=items[min(max_items, len(items)) - 1]['id'])
         children = pager.window(key, items, PAGE_BYTES, 'items', max_items=max_items)
-    return [{'id': key, 'pin': 'bottom', 'text': f'Queue · {name} reports {len(queue)}', 'expanded': True,
+    return [{'id': key, 'pin': 'bottom', 'text': f'Queue {len(queue)}', 'expanded': False,
              **({'menu': [{'label': "Clear agent's queue", 'command': 'agents.clear_queue',
                           'args': {'resource': resource['id']}}]} if can_clear else {}), 'children': children}]
+
+
+def details(resource, facts):
+    """Read-only CURRENT queue diagnostics; no occurrence selector, mutation or replay authority."""
+    queue = facts.get('queue')
+    items = [{'type': 'text', 'style': 'dim',
+              'text': 'Current reported queue snapshot; previews are bounded and do not prove delivery.'}]
+    if not isinstance(queue, list) or len(queue) > MAX_ITEMS or 'queue' in (facts.get('incomplete') or []):
+        items.append({'type': 'text', 'text': 'Queue not reported.'})
+    else:
+        for index, item in enumerate(queue):
+            item = item if isinstance(item, dict) else {}
+            items.extend([{'type': 'text', 'style': 'dim', 'text': f"{index + 1} · mode: " + sender_text(str(item.get('mode') or 'unknown'))},
+                          {'type': 'text', 'wrap': True, 'text': bounded(str(item.get('preview') or ''), PREVIEW_BYTES)}])
+    return {'title': 'Queue details · ' + sender_text(str(resource.get('name') or resource['id'])), 'items': items}

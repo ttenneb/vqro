@@ -11,7 +11,7 @@ import uuid
 from vqro_display import plain, sender_text
 from vqro_ext import VqroError
 from agent_wording import QUEUE_PREVIEW_PREFIX, delivery_label, queue_mode_words, send_words
-from agent_transcript import TablePager, clip, when, complete_user_text
+from agent_transcript import Names, TablePager, clip, when, complete_user_text, sender_label
 import agent_send_attribution as attribution
 
 MAX_ENTRIES = 32
@@ -24,6 +24,7 @@ COMMAND_PIN_NS = 600 * 1_000_000_000
 # never truncating a plain state word, never wider than it needs, so the message keeps the room.
 QUEUE_COLUMNS = [{'width': 16, 'sortable': True}, {'width': 'fill', 'min_width': 8, 'sortable': True},
                  {'width': 7, 'priority': 1, 'sortable': True}]
+CONCISE_COLUMNS = [{'width': 5, 'priority': 1, 'min_width': 5}, {}, {'width': 'fill', 'min_width': 12}]
 RETENTION_NOTE = (f'vqro keeps delivery status for the last {MAX_ENTRIES} messages per agent; older ones leave this list. '
                   f'Nothing was resent. Active sends and waiting choices remain tracked; total reporting memory is bounded at '
                   f'{MAX_BYTES // 1024} KiB across agents. Restart clears this live history.')
@@ -40,6 +41,8 @@ CAPTIONS = {'recorded': 'Queued', 'dispatched': 'Sending', 'running': 'Running',
             'rejected': 'Failed', 'choosing': 'Waiting', 'cancelled': 'Cancelled'}
 def queue_columns(rows):
     """QUEUE_COLUMNS with State as wide as its widest shown caption (at least the "State" label)."""
+    if any(any(b.get('priority') == 'status' for b in row.get('badges', [])) for row in rows):
+        return copy.deepcopy(CONCISE_COLUMNS)
     captions = [row['columns'][0] for row in rows if isinstance(row.get('columns'), list) and row['columns']]
     columns = copy.deepcopy(QUEUE_COLUMNS)
     columns[0]['width'] = max([len('State'), *map(len, captions)])
@@ -299,14 +302,12 @@ class SendQueue:
                               'text': 'Queued at ' + when(record['created_ms']) + ' (local time).'})
         actions, choices = self.row_actions(record, modes)
         return {'title': 'Message to ' + name + ' · ' + caption + '  ' + (when(record.get('created_ms')) or '—'),
-                'items': [{'id': 'send:' + record.get('row_id', delivery), 'type': 'text', 'wrap': False,
-                           'text': clip(plain(record['text']).replace('\n', ' '), 300)},
+                'items': [{'id': 'send:' + record.get('row_id', delivery), 'type': 'text', 'wrap': True,
+                           'text': plain(record['text'])},
                           {'type': 'text', 'wrap': True, 'text': wording['summary']},
                           *([{'type': 'chips', 'chips': actions}] if actions else []),
                           *([{'type': 'chips', 'text': 'Send option', 'chips': choices}] if choices else []),
-                          {'text': 'Details', 'expanded': False, 'children': [
-                              {'type': 'text', 'wrap': True, 'text': plain(record['text'])},
-                              {'text': 'Technical details', 'expanded': False, 'children': technical}]},
+                          *technical,
                           {'text': 'All messages', 'command': 'agents.send_queue',
                            'args': {'resource': rid, 'all': True}}]}
 
@@ -493,29 +494,93 @@ class SendQueue:
     def export(self, rid):
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]
 
+    def runtime_label(self, rid):
+        resource = (self.resources() if self.resources else {}).get(rid, {})
+        return 'Pi' if (resource.get('status') or {}).get('app') == 'pi' or resource.get('name') == 'Pi' else 'agent'
+
+    def presentation(self, record):
+        """Display states only; neither a native occurrence nor new delivery evidence."""
+        stage = record['stage']
+        if stage == 'rejected':
+            return 'not sent', 'error', 'error'
+        if stage == 'cancelled':
+            return 'not sent', 'error', 'dim'
+        if stage == 'supplied':
+            return 'provided', 'sending', 'muted'
+        if self.earlier_report(record):
+            return 'with ' + self.runtime_label(record['resource']), 'sending', 'muted'
+        if stage == 'unknown':
+            return 'unconfirmed', 'unconfirmed', 'warn'
+        if stage == 'choosing':
+            return 'choose', 'blocked', 'warn'  # an actual pending human choice, not a send warning
+        return 'sending', 'sending', 'info' if stage in ('dispatched', 'running') else 'dim'
+
     def status_rows(self, rid):
-        """One ordinary status item per unresolved condition; old clients keep it inline."""
-        rows = []
+        """Per-send handoff/unknown reports; an aggregate native count never supplies waiting evidence."""
         action = {'text': 'Open queue', 'label': 'Open queue', 'style': 'control', 'command': 'agents.send_queue', 'args': {'resource': rid}}
-        for stage, words, short, style in (
-                ('unknown', 'not confirmed', 'Send unconfirmed', 'warn'),
-                ('rejected', 'failed', '⚠ Send failed', 'error')):
-            matching = [record for record in self.records.values()
-                        if record['resource'] == rid and not record.get('echoed') and not record.get('command') and record['stage'] == stage]
+        groups = {}
+        for record in self.records.values():
+            if (record['resource'] != rid or record.get('echoed') or record.get('command')
+                    or record['stage'] in SETTLED - {'rejected'}):
+                continue
+            word, icon, style = self.presentation(record)
+            if word == 'sending' or word == 'choose':
+                continue
+            groups.setdefault((word, icon, style), []).append(record)
+        rows = []
+        for (word, icon, style), matching in groups.items():
             count = len(matching)
-            if count:
-                headline = f'{count} send' + ('s' if count != 1 else '') + ' ' + words
-                if stage == 'rejected' and count == 1 and matching[0].get('error_kind') == 'starting':
-                    headline = matching[0]['error']
-                    short = 'Not sent'
-                rows.append({'id': f'agents:{rid}:send-{stage}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
-                             'text': headline,
-                             'short': short, 'style': style, 'command': action['command'], 'args': action['args'],
-                             'actions': [dict(action)], 'expanded': False,
-                             'children': [{'text': 'Details', 'expanded': False, 'children': [
-                                 {'type': 'text', 'style': 'dim', 'text': 'No message was automatically sent again.'},
-                                 {'type': 'chips', 'chips': [dict(action)]}]}]})
+            text = f'{count} {word}'
+            if word == 'not sent' and count == 1 and matching[0].get('error_kind') == 'starting':
+                text = matching[0].get('error') or text  # preserve actionable refusal/— next: text
+            rows.append({'id': f'agents:{rid}:send-{icon}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
+                         'text': text, 'short': 'Not sent' if word == 'not sent' and count == 1 and matching[0].get('error_kind') == 'starting' else text,
+                         'style': style, 'icon': icon, 'icon_style': style,
+                         'command': action['command'], 'args': action['args'], 'actions': [dict(action)],
+                         'expanded': False})
         return rows
+
+    def message_row(self, record, modes, owner=None, names=None):
+        """One stable line and one bounded body; complete diagnostics remain in the existing popup."""
+        rid, delivery = record['resource'], record['delivery']
+        principal = record.get('principal')
+        who, sender_style, hint = 'unknown sender', 'dim', 'Sender not reported.'
+        if principal and principal == owner:
+            who, sender_style, hint = 'you', 'you', None
+        elif principal and principal not in ('undeclared', 'owner-unset'):
+            holder = (names or Names(self.resources() if self.resources else {}, rid, owner)).by_principal(principal)
+            label = sender_label(holder[1], holder[0]) if holder else None
+            if label:
+                who, sender_style, hint = label, 'other_agent', None
+        word, icon, style = self.presentation(record)
+        time_text = when(record.get('created_ms')) or ''
+        preview = plain(record['text']).replace('\n', ' ').replace('\t', ' ')
+        preview = clip(preview, 300)
+        marked = who + ('?' if hint else '')
+        text = ' '.join(part for part in (time_text, marked + ':', preview) if part)
+        actions, choices = self.row_actions(record, modes)
+        details = {'text': 'Details', 'command': 'agents.send_queue', 'args': {'resource': rid, 'delivery': delivery}}
+        body = plain(record['text'])
+        shown = clip(body, 4096)  # preserve existing queue-publication budget and exact full access in Details
+        if shown != body:
+            shown += '\n… more in Details'
+        row = {'type': 'text', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
+                'text': text, 'icon': icon, 'icon_style': style,
+                'columns': [time_text, who, preview], 'column_styles': ['dim', sender_style, None],
+                'column_hints': [None, hint, None], 'badges': [{'text': word, 'style': style, 'priority': 'status', 'icon': icon}],
+                'actions': actions, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
+                'expanded': False, 'children': [{'type': 'text', 'wrap': True, 'text': shown, 'actions': [details],
+                                               'menu': [dict(details, label='Details')]}]}
+        if choices:
+            row['children'].append({'type': 'chips', 'chips': copy.deepcopy(choices)})
+        if not hint:
+            row.pop('column_hints', None)
+        if hint:
+            fallback = copy.deepcopy(row)
+            for key in ('columns', 'column_styles', 'column_hints'):
+                fallback.pop(key, None)
+            row.update(requires=['column_hints'], fallback=fallback)
+        return row
 
     @staticmethod
     def earlier_report(record):
@@ -530,6 +595,7 @@ class SendQueue:
                    and not (section == 'pinned' and r['delivery'] in matched_deliveries)
                    and not (r.get('command_cleared') and not self.command_settled(r))]
         rows, reports = [], []
+        names = Names(self.resources() if self.resources else {}, rid, owner)
         if section in ('all', 'settled'):
             gap = self.gap_row(rid)
             if gap:
@@ -553,6 +619,10 @@ class SendQueue:
             if earlier and stage == 'queued':
                 caption = 'Accepted'  # a retained ACK report, not another native waiting item
             command = record.get('command')
+            if not command:
+                row = self.message_row(record, modes, owner, names)
+                (reports if earlier and section == 'pinned' else rows).append(row)
+                continue
             no_change = self.no_change(record)
             if command:
                 caption = ('Not sent' if stage == 'rejected' and record.get('error_kind') == 'starting' else

@@ -6,14 +6,17 @@
     {
       "type": "message",
       "id": "m:u",
-      "text": "",
-      "title": "",
+      "text": "unknown sender?",
+      "title": "unknown sender?",
       "body": "Inspect",
       "look": "card",
       "fold": 40,
       "focusable": true,
       "copy": "Inspect",
-      "style": "you",
+      "sender": {
+        "verification": "unknown"
+      },
+      "style": "plain",
       "requires": [
         "message",
         "card",
@@ -24,8 +27,11 @@
           "type": "text",
           "focusable": true,
           "id": "m:u",
-          "text": "",
-          "style": "you",
+          "text": "unknown sender?",
+          "style": "plain",
+          "sender": {
+            "verification": "unknown"
+          },
           "copy": "Inspect"
         },
         {
@@ -34,22 +40,6 @@
           "focusable": true,
           "text": "Inspect",
           "style": "plain"
-        }
-      ],
-      "group": "agent-output",
-      "compact": "omit"
-    },
-    {
-      "id": "sender:u",
-      "text": "Sender details",
-      "style": "dim",
-      "expanded": false,
-      "children": [
-        {
-          "type": "text",
-          "style": "dim",
-          "wrap": true,
-          "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
         }
       ],
       "group": "agent-output"
@@ -134,6 +124,36 @@
       "spinner": true,
       "compact": "omit",
       "group": "agent-output"
+    },
+    {
+      "id": "send-native-queue",
+      "pin": "bottom",
+      "style": "dim",
+      "text": "Queue unknown",
+      "hint": "Queue not reported. See History.",
+      "expanded": false,
+      "children": [],
+      "actions": [
+        {
+          "text": "History",
+          "command": "agents.send_queue",
+          "args": {
+            "resource": "r2",
+            "all": true
+          }
+        }
+      ],
+      "menu": [
+        {
+          "text": "History",
+          "command": "agents.send_queue",
+          "args": {
+            "resource": "r2",
+            "all": true
+          },
+          "label": "History"
+        }
+      ]
     },
     {
       "type": "composer",

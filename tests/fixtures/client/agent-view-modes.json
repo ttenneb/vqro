@@ -10,14 +10,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -28,8 +31,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -38,22 +44,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -346,6 +336,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -458,14 +478,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -476,8 +499,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -486,22 +512,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -853,6 +863,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -965,14 +1005,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -983,8 +1026,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -993,22 +1039,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -1026,12 +1056,12 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
-            "style": "dim",
-            "text": "· hidden: 1 thinking",
+            "badges": [
+              {
+                "text": "1 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -1218,6 +1248,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -1329,14 +1389,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -1347,8 +1410,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -1357,22 +1423,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -1818,6 +1868,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -1929,14 +2009,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -1947,8 +2030,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -1957,22 +2043,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -2477,6 +2547,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -2588,14 +2688,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -2606,8 +2709,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -2616,22 +2722,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -2649,6 +2739,12 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
+            "badges": [
+              {
+                "text": "1 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -2966,12 +3062,6 @@
           },
           {
             "type": "text",
-            "style": "dim",
-            "text": "· hidden: 1 thinking",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
             "text": "",
             "group": "agent-output",
             "compact": "omit"
@@ -2994,6 +3084,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -3104,14 +3224,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -3122,8 +3245,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -3132,22 +3258,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -3165,12 +3275,12 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
-            "style": "dim",
-            "text": "· hidden: 2 tools",
+            "badges": [
+              {
+                "text": "2 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -3288,6 +3398,36 @@
             "group": "agent-output"
           },
           {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
+          },
+          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -3396,14 +3536,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -3414,8 +3557,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -3424,22 +3570,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -3457,6 +3587,12 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
+            "badges": [
+              {
+                "text": "2 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -3609,12 +3745,6 @@
           },
           {
             "type": "text",
-            "style": "dim",
-            "text": "· hidden: 2 tools",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
             "text": "",
             "group": "agent-output",
             "compact": "omit"
@@ -3637,6 +3767,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -3747,14 +3907,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -3765,8 +3928,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -3775,22 +3941,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -3808,19 +3958,13 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
+            "badges": [
+              {
+                "text": "3 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
-          },
-          {
-            "type": "text",
-            "style": "dim",
-            "text": "· hidden: 1 thinking, 2 tools",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
-            "text": "",
-            "group": "agent-output",
-            "compact": "omit"
           },
           {
             "id": "m:reply",
@@ -3840,6 +3984,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -3948,14 +4122,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -3966,8 +4143,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -3976,22 +4156,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -4437,6 +4601,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -4548,14 +4742,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -4566,8 +4763,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -4576,22 +4776,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -5098,6 +5282,36 @@
             "group": "agent-output"
           },
           {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
+          },
+          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -5207,14 +5421,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -5225,8 +5442,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -5235,22 +5455,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -5268,6 +5472,12 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
+            "badges": [
+              {
+                "text": "1 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -5585,12 +5795,6 @@
           },
           {
             "type": "text",
-            "style": "dim",
-            "text": "· hidden: 1 thinking",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
             "text": "",
             "group": "agent-output",
             "compact": "omit"
@@ -5613,6 +5817,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -5723,14 +5957,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -5741,8 +5978,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -5751,22 +5991,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -6059,6 +6283,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -6171,14 +6425,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -6189,8 +6446,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -6199,22 +6459,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -6568,6 +6812,36 @@
             "group": "agent-output"
           },
           {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
+          },
+          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -6678,14 +6952,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -6696,8 +6973,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -6706,22 +6986,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -6739,12 +7003,12 @@
             "text": "Pi",
             "style": "agent",
             "compact": "omit",
-            "group": "agent-output"
-          },
-          {
-            "type": "text",
-            "style": "dim",
-            "text": "· hidden: 1 thinking",
+            "badges": [
+              {
+                "text": "1 hidden",
+                "style": "muted"
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -6931,6 +7195,36 @@
             "fold_style": "inline",
             "expanded": true,
             "group": "agent-output"
+          },
+          {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
           },
           {
             "type": "composer",
@@ -7095,6 +7389,36 @@
             "group": "agent-output"
           },
           {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
+          },
+          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -7257,6 +7581,36 @@
             "group": "agent-output"
           },
           {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
+          },
+          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -7366,14 +7720,17 @@
           {
             "type": "message",
             "id": "m:question",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -7384,8 +7741,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:question",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -7394,22 +7754,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:question",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -9289,6 +9633,36 @@
             "group": "agent-output"
           },
           {
+            "id": "send-native-queue",
+            "pin": "bottom",
+            "style": "dim",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
+            "expanded": false,
+            "children": [],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
+              }
+            ],
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ]
+          },
+          {
             "type": "composer",
             "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
             "pin": "bottom",
@@ -9403,14 +9777,17 @@
           {
             "type": "message",
             "id": "m:u",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -9421,8 +9798,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:u",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -9431,22 +9811,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:u",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -9612,63 +9976,184 @@
           },
           {
             "id": "send-queue",
+            "type": "header",
+            "focusable": false,
             "pin": "bottom",
             "expanded": true,
-            "text": "Queue · 1",
+            "text": "Queue 1",
             "children": [
               {
                 "id": "native-item:57a96f439e983dfcae11a452:0",
                 "type": "text",
                 "focusable": true,
-                "text": "From this pane · earlier · waiting for Pi · Owned follow-up",
+                "text": "kernel?: Owned follow-up",
+                "icon": "queued",
+                "icon_style": "muted",
                 "wrap": false,
                 "expanded": false,
+                "columns": [
+                  "",
+                  "kernel",
+                  "Owned follow-up"
+                ],
+                "column_styles": [
+                  "dim",
+                  "dim",
+                  null
+                ],
+                "badges": [
+                  {
+                    "text": "after turn",
+                    "style": "muted",
+                    "priority": "status",
+                    "icon": "queued"
+                  }
+                ],
                 "children": [
                   {
                     "type": "text",
-                    "style": "dim",
-                    "text": "In Pi's queue · Owned follow-up",
-                    "wrap": false
-                  },
-                  {
-                    "text": "Details",
-                    "expanded": false,
-                    "children": [
+                    "text": "Owned follow-up",
+                    "wrap": true,
+                    "actions": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Sender wording is reported native text, not authenticated attribution. Native scheduling belongs to the runtime."
-                      },
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "native_details": true
+                        }
+                      }
+                    ],
+                    "menu": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Reported mode: settle"
-                      },
-                      {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Bounded native preview: Message from kernel\n\nOwned follow-up"
-                      },
-                      {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Native item identity, queued-at time and attachments are not reported here. This observation is independent of earlier send reports."
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "native_details": true
+                        },
+                        "label": "Details"
                       }
                     ]
                   }
-                ]
+                ],
+                "menu": [
+                  {
+                    "text": "Details",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "native_details": true
+                    },
+                    "label": "Details"
+                  }
+                ],
+                "column_hints": [
+                  null,
+                  "Name from text; not verified.",
+                  null
+                ],
+                "requires": [
+                  "column_hints"
+                ],
+                "fallback": {
+                  "id": "native-item:57a96f439e983dfcae11a452:0",
+                  "type": "text",
+                  "focusable": true,
+                  "text": "kernel?: Owned follow-up",
+                  "icon": "queued",
+                  "icon_style": "muted",
+                  "wrap": false,
+                  "expanded": false,
+                  "badges": [
+                    {
+                      "text": "after turn",
+                      "style": "muted",
+                      "priority": "status",
+                      "icon": "queued"
+                    }
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "Owned follow-up",
+                      "wrap": true,
+                      "actions": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    }
+                  ],
+                  "menu": [
+                    {
+                      "text": "Details",
+                      "command": "agents.send_queue",
+                      "args": {
+                        "resource": "r2",
+                        "native_details": true
+                      },
+                      "label": "Details"
+                    }
+                  ]
+                }
               }
             ],
+            "child_table": {
+              "columns": [
+                {
+                  "width": 5,
+                  "priority": 1,
+                  "min_width": 5
+                },
+                {},
+                {
+                  "width": "fill",
+                  "min_width": 12
+                }
+              ]
+            },
             "menu": [
               {
                 "label": "Clear agent's queue",
                 "command": "agents.clear_queue",
                 "args": {
                   "resource": "r2"
+                }
+              },
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
                 }
               }
             ]
@@ -9782,14 +10267,17 @@
           {
             "type": "message",
             "id": "m:u",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -9800,8 +10288,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:u",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -9810,22 +10301,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:u",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -9913,78 +10388,175 @@
           },
           {
             "id": "send-queue",
+            "type": "header",
+            "focusable": false,
             "pin": "bottom",
             "expanded": true,
-            "text": "Queue · 2",
+            "text": "Queue 2",
             "children": [
               {
                 "id": "native-item:57a96f439e983dfcae11a452:0",
                 "type": "text",
                 "focusable": true,
-                "text": "From this pane · earlier · waiting for Pi · Owned follow-up",
+                "text": "kernel?: Owned follow-up",
+                "icon": "queued",
+                "icon_style": "muted",
                 "wrap": false,
                 "expanded": false,
+                "columns": [
+                  "",
+                  "kernel",
+                  "Owned follow-up"
+                ],
+                "column_styles": [
+                  "dim",
+                  "dim",
+                  null
+                ],
+                "badges": [
+                  {
+                    "text": "after turn",
+                    "style": "muted",
+                    "priority": "status",
+                    "icon": "queued"
+                  }
+                ],
                 "children": [
                   {
                     "type": "text",
-                    "style": "dim",
-                    "text": "In Pi's queue · Owned follow-up",
-                    "wrap": false
-                  },
-                  {
-                    "text": "Details",
-                    "expanded": false,
-                    "children": [
+                    "text": "Owned follow-up",
+                    "wrap": true,
+                    "actions": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Sender wording is reported native text, not authenticated attribution. Native scheduling belongs to the runtime."
-                      },
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "native_details": true
+                        }
+                      }
+                    ],
+                    "menu": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Reported mode: settle"
-                      },
-                      {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Bounded native preview: Message from kernel\n\nOwned follow-up"
-                      },
-                      {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Native item identity, queued-at time and attachments are not reported here. This observation is independent of earlier send reports."
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "native_details": true
+                        },
+                        "label": "Details"
                       }
                     ]
                   }
-                ]
+                ],
+                "menu": [
+                  {
+                    "text": "Details",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "native_details": true
+                    },
+                    "label": "Details"
+                  }
+                ],
+                "column_hints": [
+                  null,
+                  "Name from text; not verified.",
+                  null
+                ],
+                "requires": [
+                  "column_hints"
+                ],
+                "fallback": {
+                  "id": "native-item:57a96f439e983dfcae11a452:0",
+                  "type": "text",
+                  "focusable": true,
+                  "text": "kernel?: Owned follow-up",
+                  "icon": "queued",
+                  "icon_style": "muted",
+                  "wrap": false,
+                  "expanded": false,
+                  "badges": [
+                    {
+                      "text": "after turn",
+                      "style": "muted",
+                      "priority": "status",
+                      "icon": "queued"
+                    }
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "Owned follow-up",
+                      "wrap": true,
+                      "actions": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "native_details": true
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    }
+                  ],
+                  "menu": [
+                    {
+                      "text": "Details",
+                      "command": "agents.send_queue",
+                      "args": {
+                        "resource": "r2",
+                        "native_details": true
+                      },
+                      "label": "Details"
+                    }
+                  ]
+                }
               },
               {
                 "type": "text",
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
-                "text": "From this pane · Waiting in vqro · Owned local draft",
+                "text": "unknown sender?: Owned local draft",
+                "icon": "blocked",
+                "icon_style": "warn",
                 "columns": [
-                  "Waiting",
-                  "in vqro · Owned local draft",
-                  "—"
+                  "",
+                  "unknown sender",
+                  "Owned local draft"
                 ],
                 "column_styles": [
                   "dim",
+                  "dim",
+                  null
+                ],
+                "column_hints": [
                   null,
-                  "dim"
+                  "Sender not reported.",
+                  null
                 ],
-                "column_sort": [
-                  "Waiting",
-                  "Owned local draft",
-                  0
+                "badges": [
+                  {
+                    "text": "choose",
+                    "style": "warn",
+                    "priority": "status",
+                    "icon": "blocked"
+                  }
                 ],
-                "style": "dim",
                 "actions": [
                   {
                     "text": "Edit",
@@ -10054,57 +10626,47 @@
                       "mode": "settle",
                       "caps_rev": null
                     }
+                  },
+                  {
+                    "label": "Details",
+                    "text": "Details",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "delivery": "d:00000000000000000000000000000001"
+                    }
                   }
                 ],
                 "expanded": false,
                 "children": [
                   {
                     "type": "text",
-                    "style": "dim",
                     "wrap": true,
-                    "text": "Choose a send option."
-                  },
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "Edit opens this locally held message."
-                  },
-                  {
-                    "text": "Message preview",
-                    "expanded": false,
-                    "children": [
+                    "text": "Owned local draft",
+                    "actions": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Owned local draft"
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
+                        }
                       }
-                    ]
-                  },
-                  {
-                    "text": "Full message…",
-                    "command": "agents.send_queue",
-                    "args": {
-                      "resource": "r2",
-                      "delivery": "d:00000000000000000000000000000001"
-                    }
-                  },
-                  {
-                    "text": "Technical details",
-                    "expanded": false,
-                    "children": [
+                    ],
+                    "menu": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "stage=choosing"
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
+                        },
+                        "label": "Details"
                       }
                     ]
                   },
                   {
                     "type": "chips",
-                    "text": "Send option",
                     "chips": [
                       {
                         "text": "Prompt",
@@ -10137,42 +10699,213 @@
                         }
                       }
                     ]
-                  },
-                  {
-                    "id": "send-controls:d:00000000000000000000000000000001",
-                    "type": "chips",
-                    "text": "Message controls",
-                    "requires_absent": [
-                      "actions"
-                    ],
-                    "chips": [
-                      {
-                        "text": "Edit",
-                        "command": "agents.send_edit",
-                        "args": {
-                          "resource": "r2",
-                          "delivery": "d:00000000000000000000000000000001"
-                        }
-                      },
-                      {
-                        "text": "Cancel",
-                        "command": "agents.send_cancel",
-                        "args": {
-                          "resource": "r2",
-                          "delivery": "d:00000000000000000000000000000001"
-                        }
-                      }
-                    ]
                   }
-                ]
+                ],
+                "requires": [
+                  "column_hints"
+                ],
+                "fallback": {
+                  "type": "text",
+                  "id": "send:d:00000000000000000000000000000001",
+                  "wrap": false,
+                  "focusable": true,
+                  "text": "unknown sender?: Owned local draft",
+                  "icon": "blocked",
+                  "icon_style": "warn",
+                  "badges": [
+                    {
+                      "text": "choose",
+                      "style": "warn",
+                      "priority": "status",
+                      "icon": "blocked"
+                    }
+                  ],
+                  "actions": [
+                    {
+                      "text": "Edit",
+                      "command": "agents.send_edit",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    },
+                    {
+                      "text": "Cancel",
+                      "command": "agents.send_cancel",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    }
+                  ],
+                  "menu": [
+                    {
+                      "label": "Edit",
+                      "text": "Edit",
+                      "command": "agents.send_edit",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    },
+                    {
+                      "label": "Cancel",
+                      "text": "Cancel",
+                      "command": "agents.send_cancel",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    },
+                    {
+                      "label": "Prompt",
+                      "text": "Prompt",
+                      "command": "agents.send_choose",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001",
+                        "mode": "start",
+                        "caps_rev": null
+                      }
+                    },
+                    {
+                      "label": "Steer (timing unknown)",
+                      "text": "Steer (timing unknown)",
+                      "command": "agents.send_choose",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001",
+                        "mode": "boundary",
+                        "caps_rev": null
+                      }
+                    },
+                    {
+                      "label": "Queue (timing unknown)",
+                      "text": "Queue (timing unknown)",
+                      "command": "agents.send_choose",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001",
+                        "mode": "settle",
+                        "caps_rev": null
+                      }
+                    },
+                    {
+                      "label": "Details",
+                      "text": "Details",
+                      "command": "agents.send_queue",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    }
+                  ],
+                  "expanded": false,
+                  "children": [
+                    {
+                      "type": "text",
+                      "wrap": true,
+                      "text": "Owned local draft",
+                      "actions": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "chips",
+                      "chips": [
+                        {
+                          "text": "Prompt",
+                          "command": "agents.send_choose",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001",
+                            "mode": "start",
+                            "caps_rev": null
+                          }
+                        },
+                        {
+                          "text": "Steer (timing unknown)",
+                          "command": "agents.send_choose",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001",
+                            "mode": "boundary",
+                            "caps_rev": null
+                          }
+                        },
+                        {
+                          "text": "Queue (timing unknown)",
+                          "command": "agents.send_choose",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001",
+                            "mode": "settle",
+                            "caps_rev": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
               }
             ],
+            "child_table": {
+              "columns": [
+                {
+                  "width": 5,
+                  "priority": 1,
+                  "min_width": 5
+                },
+                {},
+                {
+                  "width": "fill",
+                  "min_width": 12
+                }
+              ]
+            },
             "menu": [
               {
                 "label": "Clear agent's queue",
                 "command": "agents.clear_queue",
                 "args": {
                   "resource": "r2"
+                }
+              },
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
                 }
               }
             ]
@@ -10286,14 +11019,17 @@
           {
             "type": "message",
             "id": "m:u",
-            "text": "",
-            "title": "",
+            "text": "unknown sender?",
+            "title": "unknown sender?",
             "body": "Inspect",
             "look": "card",
             "fold": 40,
             "focusable": true,
             "copy": "Inspect",
-            "style": "you",
+            "sender": {
+              "verification": "unknown"
+            },
+            "style": "plain",
             "requires": [
               "message",
               "card",
@@ -10304,8 +11040,11 @@
                 "type": "text",
                 "focusable": true,
                 "id": "m:u",
-                "text": "",
-                "style": "you",
+                "text": "unknown sender?",
+                "style": "plain",
+                "sender": {
+                  "verification": "unknown"
+                },
                 "copy": "Inspect"
               },
               {
@@ -10314,22 +11053,6 @@
                 "focusable": true,
                 "text": "Inspect",
                 "style": "plain"
-              }
-            ],
-            "group": "agent-output",
-            "compact": "omit"
-          },
-          {
-            "id": "sender:u",
-            "text": "Sender details",
-            "style": "dim",
-            "expanded": false,
-            "children": [
-              {
-                "type": "text",
-                "style": "dim",
-                "wrap": true,
-                "text": "Sender not recorded (typed in the agent pane or from before vqro recorded senders)."
               }
             ],
             "group": "agent-output"
@@ -10417,54 +11140,44 @@
           },
           {
             "id": "send-queue",
+            "type": "header",
+            "focusable": false,
             "pin": "bottom",
             "expanded": true,
-            "text": "Queue · 1 local only",
+            "text": "Queue unknown",
+            "hint": "Queue not reported. See History.",
             "children": [
-              {
-                "id": "send-native-queue",
-                "style": "dim",
-                "wrap": true,
-                "text": "Pi's queue isn't visible right now",
-                "expanded": true,
-                "children": [
-                  {
-                    "id": "native-queue-observation-details",
-                    "text": "Details",
-                    "expanded": false,
-                    "children": [
-                      {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "A current native queue observation is unavailable; this does not mean the queue is empty."
-                      }
-                    ]
-                  }
-                ]
-              },
               {
                 "type": "text",
                 "id": "send:d:00000000000000000000000000000001",
                 "wrap": false,
                 "focusable": true,
-                "text": "From this pane · Waiting in vqro · Owned local draft",
+                "text": "unknown sender?: Owned local draft",
+                "icon": "blocked",
+                "icon_style": "warn",
                 "columns": [
-                  "Waiting",
-                  "in vqro · Owned local draft",
-                  "—"
+                  "",
+                  "unknown sender",
+                  "Owned local draft"
                 ],
                 "column_styles": [
                   "dim",
+                  "dim",
+                  null
+                ],
+                "column_hints": [
                   null,
-                  "dim"
+                  "Sender not reported.",
+                  null
                 ],
-                "column_sort": [
-                  "Waiting",
-                  "Owned local draft",
-                  0
+                "badges": [
+                  {
+                    "text": "choose",
+                    "style": "warn",
+                    "priority": "status",
+                    "icon": "blocked"
+                  }
                 ],
-                "style": "dim",
                 "actions": [
                   {
                     "text": "Edit",
@@ -10534,57 +11247,47 @@
                       "mode": "settle",
                       "caps_rev": null
                     }
+                  },
+                  {
+                    "label": "Details",
+                    "text": "Details",
+                    "command": "agents.send_queue",
+                    "args": {
+                      "resource": "r2",
+                      "delivery": "d:00000000000000000000000000000001"
+                    }
                   }
                 ],
                 "expanded": false,
                 "children": [
                   {
                     "type": "text",
-                    "style": "dim",
                     "wrap": true,
-                    "text": "Choose a send option."
-                  },
-                  {
-                    "type": "text",
-                    "style": "dim",
-                    "wrap": true,
-                    "text": "Edit opens this locally held message."
-                  },
-                  {
-                    "text": "Message preview",
-                    "expanded": false,
-                    "children": [
+                    "text": "Owned local draft",
+                    "actions": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "Owned local draft"
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
+                        }
                       }
-                    ]
-                  },
-                  {
-                    "text": "Full message…",
-                    "command": "agents.send_queue",
-                    "args": {
-                      "resource": "r2",
-                      "delivery": "d:00000000000000000000000000000001"
-                    }
-                  },
-                  {
-                    "text": "Technical details",
-                    "expanded": false,
-                    "children": [
+                    ],
+                    "menu": [
                       {
-                        "type": "text",
-                        "style": "dim",
-                        "wrap": true,
-                        "text": "stage=choosing"
+                        "text": "Details",
+                        "command": "agents.send_queue",
+                        "args": {
+                          "resource": "r2",
+                          "delivery": "d:00000000000000000000000000000001"
+                        },
+                        "label": "Details"
                       }
                     ]
                   },
                   {
                     "type": "chips",
-                    "text": "Send option",
                     "chips": [
                       {
                         "text": "Prompt",
@@ -10617,34 +11320,216 @@
                         }
                       }
                     ]
-                  },
-                  {
-                    "id": "send-controls:d:00000000000000000000000000000001",
-                    "type": "chips",
-                    "text": "Message controls",
-                    "requires_absent": [
-                      "actions"
-                    ],
-                    "chips": [
-                      {
-                        "text": "Edit",
-                        "command": "agents.send_edit",
-                        "args": {
-                          "resource": "r2",
-                          "delivery": "d:00000000000000000000000000000001"
-                        }
-                      },
-                      {
-                        "text": "Cancel",
-                        "command": "agents.send_cancel",
-                        "args": {
-                          "resource": "r2",
-                          "delivery": "d:00000000000000000000000000000001"
-                        }
-                      }
-                    ]
                   }
-                ]
+                ],
+                "requires": [
+                  "column_hints"
+                ],
+                "fallback": {
+                  "type": "text",
+                  "id": "send:d:00000000000000000000000000000001",
+                  "wrap": false,
+                  "focusable": true,
+                  "text": "unknown sender?: Owned local draft",
+                  "icon": "blocked",
+                  "icon_style": "warn",
+                  "badges": [
+                    {
+                      "text": "choose",
+                      "style": "warn",
+                      "priority": "status",
+                      "icon": "blocked"
+                    }
+                  ],
+                  "actions": [
+                    {
+                      "text": "Edit",
+                      "command": "agents.send_edit",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    },
+                    {
+                      "text": "Cancel",
+                      "command": "agents.send_cancel",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    }
+                  ],
+                  "menu": [
+                    {
+                      "label": "Edit",
+                      "text": "Edit",
+                      "command": "agents.send_edit",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    },
+                    {
+                      "label": "Cancel",
+                      "text": "Cancel",
+                      "command": "agents.send_cancel",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    },
+                    {
+                      "label": "Prompt",
+                      "text": "Prompt",
+                      "command": "agents.send_choose",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001",
+                        "mode": "start",
+                        "caps_rev": null
+                      }
+                    },
+                    {
+                      "label": "Steer (timing unknown)",
+                      "text": "Steer (timing unknown)",
+                      "command": "agents.send_choose",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001",
+                        "mode": "boundary",
+                        "caps_rev": null
+                      }
+                    },
+                    {
+                      "label": "Queue (timing unknown)",
+                      "text": "Queue (timing unknown)",
+                      "command": "agents.send_choose",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001",
+                        "mode": "settle",
+                        "caps_rev": null
+                      }
+                    },
+                    {
+                      "label": "Details",
+                      "text": "Details",
+                      "command": "agents.send_queue",
+                      "args": {
+                        "resource": "r2",
+                        "delivery": "d:00000000000000000000000000000001"
+                      }
+                    }
+                  ],
+                  "expanded": false,
+                  "children": [
+                    {
+                      "type": "text",
+                      "wrap": true,
+                      "text": "Owned local draft",
+                      "actions": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          }
+                        }
+                      ],
+                      "menu": [
+                        {
+                          "text": "Details",
+                          "command": "agents.send_queue",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001"
+                          },
+                          "label": "Details"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "chips",
+                      "chips": [
+                        {
+                          "text": "Prompt",
+                          "command": "agents.send_choose",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001",
+                            "mode": "start",
+                            "caps_rev": null
+                          }
+                        },
+                        {
+                          "text": "Steer (timing unknown)",
+                          "command": "agents.send_choose",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001",
+                            "mode": "boundary",
+                            "caps_rev": null
+                          }
+                        },
+                        {
+                          "text": "Queue (timing unknown)",
+                          "command": "agents.send_choose",
+                          "args": {
+                            "resource": "r2",
+                            "delivery": "d:00000000000000000000000000000001",
+                            "mode": "settle",
+                            "caps_rev": null
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "child_table": {
+              "columns": [
+                {
+                  "width": 5,
+                  "priority": 1,
+                  "min_width": 5
+                },
+                {},
+                {
+                  "width": "fill",
+                  "min_width": 12
+                }
+              ]
+            },
+            "menu": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              },
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                },
+                "label": "History"
+              }
+            ],
+            "actions": [
+              {
+                "text": "History",
+                "command": "agents.send_queue",
+                "args": {
+                  "resource": "r2",
+                  "all": true
+                }
               }
             ]
           },

@@ -32,8 +32,8 @@ class RecoveryCard(unittest.TestCase):
         return live, saved
 
     def actions(self):
-        return [row for row in self.policy.card(self.view, self.record, 'No confirmed restored runtime')['items']
-                if row.get('command')]
+        return [action for row in self.policy.card(self.view, self.record, 'No confirmed restored runtime')['items']
+                for action in row.get('menu', []) if action.get('command')]
 
     def test_unimplemented_fresh_has_no_action_or_registration(self):
         self.assertNotIn('agent-restore.fresh', [row['command'] for row in self.actions()])
@@ -79,8 +79,15 @@ class RecoveryCard(unittest.TestCase):
         for reason in ('Session already reserved by another pane', 'Account binding unknown after a switch',
                        'Native session reference was not observed', 'Native resume was not confirmed'):
             card = self.policy.card(self.view, self.record, reason)
-            detail = next(row for row in card['items'] if row.get('text') == 'Recovery details')['children'][0]['text']
+            self.ext.live[self.view] = card
+            popup = self.policy.details({'view': self.view})
+            published_view, content = self.ext.published[-1]
+            self.assertEqual(published_view, popup['client']['popup']['view'])
+            detail = str(content['items'])
+            self.assertIn(reason, detail)
             self.assertIn('— next: Close this card', detail)
+            self.assertFalse(any(row.get('children') for row in content['items']),
+                             'the one Details popup has no nested technical tree')
 
     def test_non_owner_and_borrowed_initiator_refuse_before_any_effect(self):
         self.held_rescue()

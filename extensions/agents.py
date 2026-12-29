@@ -34,7 +34,7 @@ from coordination_policy import OWNER as _STOP_OWNER, Policy as _StopPolicy, Pol
 import agent_model_settings
 import agent_session
 import agent_saved_session
-from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES, queue_columns
+from agent_send_queue import SendQueue, RETENTION_NOTE, CAPTIONS, DISMISS_STATES, DISMISS_DEFAULT_STATES, MAX_ENTRIES, CONCISE_COLUMNS, queue_columns
 import agent_native_queue
 from coordination_store import OperationalStore
 import vqro_send_timing
@@ -1895,6 +1895,48 @@ class Agents:
             self.published_startup[(r["id"], category)] = content
         return {"client": {"popup": {"view": target, "width": 120}}}
 
+    def compaction_presentation(self, r):
+        """Current applied native observations only; retained command phases are never activity authority."""
+        empty = {'active': False, 'delivery': None, 'before': None, 'after': None}
+        c = self.conversations.get(r['id'])
+        if c is None or r.get('stale') or agent_facts(r).get('lifecycle') != 'live':
+            return empty
+        with c.lock:
+            if not self.stream_current(c, r):
+                return empty
+            notices = [value for (kind, _), (_, value) in c.view.entities.items()
+                       if kind == 'notice' and isinstance(value, dict) and isinstance(value.get('native'), dict)
+                       and value.get('historical') is not True and value.get('display_hint') == 'status'
+                       and value['native'].get('kind') == 'compaction']
+            if len(notices) > 1:
+                return empty  # No native ordering witness between independent notices.
+            latest = notices[0] if notices else {}
+            active = (latest.get('native', {}).get('type') in ('compaction_start', 'auto_compaction_start')
+                      and agent_facts(r).get('state') == 'running')
+            result = dict(empty, active=active)
+            if active or notices:
+                # Native notices have no operation link to a retained command result. Do not
+                # guess ordering/ownership or resurrect its estimate after another native compact.
+                return result
+            for record in reversed(list(self.send_queue.records.values())):
+                if record['resource'] != r['id'] or record.get('command') != 'compact' or not self.send_queue.matches(record, r):
+                    continue
+                # A newer pending/unknown compact cannot revive an older successful estimate.
+                if not self.send_queue.command_ok(record):
+                    return result
+                control = c.view.entities.get(('_control', record.get('operation')), (None, None))[1]
+                if (not isinstance(control, dict) or control.get('command') != 'compact'
+                        or control.get('source_epoch') != agent_facts(r).get('epoch')
+                        or control.get('native_success') is not True or control.get('value_evidence') == 'unknown'):
+                    return result
+                native = control.get('native') if isinstance(control.get('native'), dict) else {}
+                report = native.get('result') if not native.get('incomplete') and isinstance(native.get('result'), dict) else {}
+                def count(key):
+                    value = report.get(key)
+                    return value if type(value) is int and 0 <= value < 2 ** 53 else None
+                return dict(result, delivery=record['delivery'], before=count('tokensBefore'), after=count('estimatedTokensAfter'))
+        return empty
+
     def frame(self, r):
         """The pane's frame: name · folder as the title, the live state at its right end (feature-free fallback: the
         plain title). Only what the agent reports; nothing guessed."""
@@ -1918,6 +1960,8 @@ class Agents:
             style = "ok"
         else:
             style = "accent" if state in ("running", "working") else "dim"
+        if not waiting and self.compaction_presentation(r)['active']:
+            state, style = 'Compacting', 'accent'
         transform = agent_facts(r).get("input_transform")
         note = []
         if isinstance(transform, dict) and transform.get("state") == "may":
@@ -1971,7 +2015,7 @@ class Agents:
             pager.queue_observation = {}
         matched = agent_native_queue.matches(r, agent_facts(r), self.send_queue.records.values(), pager.queue_observation)
         native = agent_native_queue.rows(r, agent_facts(r), pager, can_clear=self.supported(r, 'clear_queue'),
-                                         matched=matched, owner=self.ext.owner(), max_items=None)
+                                         matched=matched, owner=self.ext.owner(), max_items=None, resources=self.ext.resources)
         native_visible = any(child.get('id', '').startswith('native-item:')
                              for group in native for child in group.get('children', []))
         groups = self.send_queue.rows(rid, self.modes(r), section='pinned', pager=pager,
@@ -1982,61 +2026,45 @@ class Agents:
         self.schedule_queue_retirement()
         statuses = self.send_queue.status_rows(rid)
         unobserved_name = native[0].pop('_unobserved', None) if native else None
-        if unobserved_name is not None and not groups and not statuses:
-            # An ordinary unknown queue without local context is not useful,
-            # even while busy. Hide presentation only; the fact stays unknown.
-            native = []
-        # Native occurrences and earlier local reports stay independent, including identical text/ACKs.
-        # Put the one speculative history link under the native header, not beyond the pinned pager.
-        if native:
-            reports = [row for row in groups if row.get('id') == 'send-reports']
-            if unobserved_name is not None:
-                if reports:
-                    # One plain callout, not a second row or guessed native
-                    # association. The retained history link stays in Details.
-                    native[0]['text'] = f'{unobserved_name} queue not visible · ' + reports[0]['text']
-                    details = native[0]['children'][0]
-                    details['children'] = reports + details['children']
-            else:
-                native[0]['children'] = reports + native[0]['children']
-                if reports:
-                    native[0]['expanded'] = True
-            groups = [row for row in groups if row.get('id') != 'send-reports']
+        # Reports are History, never a second count or native occurrence. The header has one hint.
+        had_reports = any(row.get('id') == 'send-reports' for row in groups)
+        groups = [row for row in groups if row.get('id') != 'send-reports']
+        history = {'text': 'History', 'command': 'agents.send_queue', 'args': {'resource': rid, 'all': True}}
+        if native and unobserved_name is not None:
+            native[0]['actions'] = [dict(history)]
+            native[0]['menu'] = [dict(history, label='History')]
+        compact_ids = {'send:' + record.get('row_id', record['delivery']) for record in self.send_queue.records.values()
+                       if record['resource'] == rid and record.get('command') == 'compact'}
         local = next((row for row in groups if row.get('id') == 'send-queue'), None)
+        if local and not any(child.get('id', '').startswith('send:') and child.get('id') not in compact_ids
+                             for child in local.get('children', [])):
+            groups = [row for row in groups if row is not local]
+            local = None  # /compact alone is activity, not an empty Queue 0 wrapper.
         if native_visible or local:
             # One table of independent observed/local entries, not deduplicated
             # work. Earlier positive reports are outside this waiting count.
             local_count = local.pop('_waiting_count', 0) if local else 0
             count = local_count + (len(agent_facts(r)['queue']) if native_visible else 0)
             local_only = bool(local and not isinstance(agent_facts(r).get('queue'), list))
-            if native and not native_visible and unobserved_name is None:
+            if native and not native_visible:
                 local_only = True  # stale/incomplete/over-cap is not a usable total
             children, menus, actions = [], [], []
             if native:
                 if native_visible:
                     children.extend(native[0]['children'])
-                else:
-                    hint = dict(native[0])
-                    hint['text'] = hint['text'].removeprefix('Queue · ')
-                    hint.pop('pin', None)
-                    children.append(hint)
                 menus.extend(native[0].get('menu', []))
             if local:
                 for child in local['children']:
-                    if child.get('table_header'):
+                    if child.get('table_header') or child.get('id') in compact_ids:
                         continue
                     children.append(child)
                 menus.extend(local.get('menu', []))
                 actions.extend(local.get('actions', []))
-            children.extend(row for row in groups if row is not local and row.get('id') == 'send-reports')
-            # Reporting gaps are hints, never waiting items or part of the five
-            # item lines/fold. A gap alone must not create this Queue group.
-            gap = self.send_queue.gap_row(rid)
-            if gap:
-                children.append(gap)
-            hint_ids = ('send-reports', 'send-native-queue', 'send-gap')
-            hints = [row for row in children if row.get('id') in hint_ids]
-            children = [row for row in children if row.get('id') not in hint_ids]
+            # Older-untracked counters stay in History. Presentation never evicts or clears records.
+            children = [row for row in children if row.get('id') not in ('send-reports', 'send-native-queue', 'send-gap')]
+            count = (len(agent_facts(r)['queue']) if native_visible else 0) + sum(
+                row.get('id', '').startswith('send:') for row in children)
+            known_queue = isinstance(agent_facts(r).get('queue'), list) and not local_only
             if len(children) > 5:
                 older, children = children[:-5], children[-5:]
                 # Keep the fold bounded: older local lines open the existing full-message view,
@@ -2053,12 +2081,31 @@ class Agents:
                     folded.append(row)
                 children.append({'id': 'send-queue-more', 'text': f'{len(older)} more queued',
                                  'style': 'dim', 'expanded': False, 'children': folded})
-            combined = {'id': 'send-queue', 'pin': 'bottom', 'expanded': True,
-                        'text': f'Queue · {count}' + (' local only' if local_only else ''),
-                        'children': hints + children,
-                        **({'menu': menus} if menus else {}), **({'actions': actions} if actions else {})}
+            combined = {'id': 'send-queue', 'type': 'header', 'focusable': False, 'pin': 'bottom', 'expanded': True,
+                        'text': f'Queue {count}' if known_queue else 'Queue unknown',
+                        **({'hint': 'Queue not reported. See History.'} if not known_queue else
+                           {'hint': 'Some may repeat your earlier sends.'} if had_reports else {}),
+                        'children': children, 'child_table': {'columns': copy.deepcopy(CONCISE_COLUMNS)},
+                        'menu': menus + [dict(history, label='History')], 'actions': actions + [dict(history)]}
             groups = [row for row in groups if row is not local and row.get('id') != 'send-reports']
             native = [combined]
+        # /compact is activity and one settled report, never a queued message or a timer's No answer row.
+        feedback = [row for row in feedback if row.get('id') not in compact_ids or any(
+            record.get('command') == 'compact' and self.send_queue.command_settled(record)
+            and record.get('stage') != 'unknown' and row.get('id') == 'send:' + record.get('row_id', record['delivery'])
+            for record in self.send_queue.records.values())]
+        compaction = self.compaction_presentation(r)
+        for row in feedback:
+            if compaction['delivery'] and row.get('id') == 'send:' + compaction['delivery']:
+                text = 'Compacted'
+                if compaction['before'] is not None and compaction['after'] is not None:
+                    text += ' · ' + agent_transcript.amount(compaction['before']) + ' → ~' + agent_transcript.amount(compaction['after'])
+                detail = {'text': 'Details', 'command': 'agents.send_queue',
+                          'args': {'resource': rid, 'delivery': compaction['delivery']}}
+                row.update(text=text, icon='done', icon_style='ok', style='dim', expanded=False, children=[], actions=[detail])
+                row['menu'] = row.get('menu', []) + [dict(detail, label='Details')]
+                for key in ('columns', 'column_styles', 'column_sort'):
+                    row.pop(key, None)
         rows = feedback + statuses + native + groups
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
@@ -3232,6 +3279,10 @@ class Agents:
         self.ext.fresh()
         r = self.agent(args, inspect=True)
         with self.lock:
+            if args.get('native_details') is True:
+                target = 'agents-native-queue-details-' + r['id']
+                self.publish(target, selected_panel(agent_native_queue.details(r, agent_facts(r))))
+                return {'client': {'popup': {'view': target}}}
             delivery = args.get('delivery')
             if 'delivery' not in args and not args.get('all'):
                 candidates = [record for record in self.send_queue.records.values()
@@ -4077,7 +4128,8 @@ class Agents:
             # The agent's own item stream: the conversation is drawn here (agent pane, K3 phase 2).
             content = {"title": title, "follow": True, "search": True,
                        "items": [*conversation, *bottom,
-                dict(agent_transcript.facts_footer(agent_facts(r), plain(str(r.get("name") or r["id"]))), compact="omit")]}
+                dict(agent_transcript.facts_footer(agent_facts(r), plain(str(r.get("name") or r["id"])),
+                                                  self.compaction_presentation(r)['after']), compact="omit")]}
         elif sources:
             # Keep controls/warnings here, but never copy a provider's transcript into another
             # publication. Generic client composition enforces read-only source rows.

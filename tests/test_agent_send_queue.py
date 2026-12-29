@@ -37,6 +37,11 @@ class SendQueueTests(unittest.TestCase):
         history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
         return pinned + [row for row in history if row.get('id') in handed_off]
 
+    def details(self, row):
+        action = next(a for a in row.get('menu', []) if a.get('label') == 'Details')
+        result = self.core.handlers[action['command']](action['args'])
+        return self.core.live[result['client']['popup']['view']]
+
     def test_relay126_immediately_observed_command_is_done_without_waiting_for_an_operation(self):
         self.resource['data']['agent']['commands'] = [{'name': 'get_state'}]
         original = self.core.call
@@ -68,7 +73,8 @@ class SendQueueTests(unittest.TestCase):
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
             outcome='unknown', error={'message': 'exact compact diagnostic'})}))
         before = copy.deepcopy(record)
-        row = self.queue()[0]
+        self.assertEqual(self.queue(), [], 'unknown /compact is History-only, never an automatic No answer row')
+        row = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))[0]
         self.assertTrue(row['columns'][1].endswith("/compact: no progress — don't resend"))
         self.assertEqual(row['columns'][1].count('/compact:'), 1, 'do not duplicate the command prefix')
         self.assertFalse(row['expanded'])
@@ -87,9 +93,9 @@ class SendQueueTests(unittest.TestCase):
         record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
         self.assertEqual(record['stage'], 'running')
-        self.assertEqual(len(self.queue()), 1)
-        self.assertIn('Compacting…', self.queue()[0]['text'])
-        self.assertFalse(self.queue()[0]['expanded'])
+        self.assertEqual(self.queue(), [], '/compact is native activity, not a queued message')
+        self.assertNotIn('Compacting', self.agents.frame(self.resource)['title_right'],
+                         'a retained command phase alone is not current typed native compaction evidence')
 
     def test_relay126_success_is_one_retained_settled_line_not_missing_or_sending(self):
         record = self.command_record()
@@ -99,8 +105,9 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(record['stage'], 'handled')
         self.assertEqual(len(self.queue()), 1, 'one command result remains visible without requiring another popup')
         self.assertIn('Compacted', self.queue()[0]['text'])
-        self.assertEqual(self.queue()[0]['children'][0]['text'], 'Details')
-        self.assertFalse(self.queue()[0]['children'][0]['expanded'])
+        self.assertFalse(self.queue()[0]['children'])
+        self.assertEqual(self.queue()[0]['actions'][0]['text'], 'Details')
+        self.assertFalse(self.queue()[0]['expanded'])
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
         self.assertEqual(record['stage'], 'handled', 'late progress cannot reopen a settled result')
         self.assertEqual(len(self.queue()), 1)
@@ -161,8 +168,10 @@ class SendQueueTests(unittest.TestCase):
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
             outcome='unknown', error={'message': 'Native connection failed before result'})}))
         self.assertEqual(record['stage'], 'unknown')
-        self.assertIn("/compact: no progress — don't resend", self.queue()[0]['text'])
-        self.assertNotIn('Compacted', self.queue()[0]['text'])
+        self.assertEqual(self.queue(), [])
+        history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
+        self.assertIn("/compact: no progress — don't resend", history[0]['text'])
+        self.assertNotIn('Compacted', history[0]['text'])
 
     def test_relay126_previously_running_command_becomes_unconfirmed_after_stream_loss(self):
         record = self.command_record()
@@ -180,7 +189,8 @@ class SendQueueTests(unittest.TestCase):
     def test_relay126_command_details_never_use_message_delivery_or_edit_hints(self):
         record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(phase='running')}))
-        row = self.queue()[0]
+        self.assertEqual(self.queue(), [], 'pending compact does not manufacture a queue item')
+        row = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))[0]
         shown = str(row['children'])
         self.assertIn('Pi is compacting the conversation.', shown)
         self.assertNotIn('waiting for delivery', shown.lower())
@@ -213,14 +223,15 @@ class SendQueueTests(unittest.TestCase):
         record = self.command_record()
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(
             outcome='unknown', reporting_deadline=True, error={'message': 'No answer from Pi yet.'})}))
-        row = self.queue()[0]
+        self.assertEqual(self.queue(), [], 'a reporting deadline alone does not make an automatic warning')
+        row = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))[0]
         self.assertEqual(record['stage'], 'unknown')
         self.assertIn("/compact: no progress — don't resend", row['text'])
         self.assertIn('Pi has not confirmed the result. It may still be running.', str(row['children']))
         self.assertNotIn('Compacting', row['text'])
         self.assertEqual([action['text'] for action in row['actions']], ['Dismiss'],
                          'local Dismiss is not a resend or native cancellation')
-        self.assertEqual(len(self.queue()), 1)
+        self.assertEqual(len(self.queue()), 0)
         self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
         self.assertEqual(record['stage'], 'handled')
         self.assertIn('Compacted', self.queue()[0]['text'])
@@ -239,7 +250,7 @@ class SendQueueTests(unittest.TestCase):
         self.assertFalse(any(row.get('id') == 'send-queue' for row in self.core.live['agents-r2']['items']))
         row = self.queue()[0]
         self.assertNotIn('pin', row)
-        self.assertFalse(row['actions'])
+        self.assertTrue(all(a.get('text') == 'Details' and a.get('command') == 'agents.send_queue' for a in row['actions']))
         self.assertFalse(row.get('spinner'))
 
     def test_relay126_next_submit_retires_only_ok_result_from_the_same_pane(self):
@@ -442,7 +453,7 @@ class SendQueueTests(unittest.TestCase):
         self.agents.send_failure(record, VqroError('unconfirmed startup response', 'starting'))
         self.assertEqual(record['stage'], 'unknown')
         self.assertNotIn('error_kind', record)
-        self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], '1 send not confirmed')
+        self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['text'], '1 unconfirmed')
 
     def test_async_startup_rejection_retains_plain_reason_and_never_replays(self):
         record = self.agents.send_queue.admit(self.resource, 'first ordinary message', 'start', principal='owner')
@@ -465,7 +476,8 @@ class SendQueueTests(unittest.TestCase):
         self.agents.send_queue.update(record, 'admitted')
         self.agents.publish_panel(self.resource)
         shown = str(self.queue()[0])
-        self.assertIn('not yet seen in conversation', shown)
+        self.assertEqual(self.queue()[0]['badges'][0]['text'], 'with Pi')
+        self.assertNotIn('not yet seen in conversation', shown, 'provenance is behind Details, not an extra normal-state sentence')
         self.assertNotIn('placement unconfirmed', shown)
         self.assertNotIn('Delivered', shown)
 
@@ -524,7 +536,7 @@ class SendQueueTests(unittest.TestCase):
             if method == 'resource.invoke':
                 rows = self.queue()
                 self.assertEqual(len(rows), 1)
-                self.assertIn('Queued', rows[0]['text'])
+                self.assertEqual(rows[0]['badges'][0]['text'], 'sending')
                 self.assertEqual(rows[0]['id'], 'send:' + args['args']['delivery'])
                 deliveries.append(args['args']['delivery'])
                 entered.set()
@@ -554,14 +566,14 @@ class SendQueueTests(unittest.TestCase):
             reply = self.agents.compose(self.args())
         delivery = reply['delivery']
         before = self.queue()[0]
-        self.assertIn('Not confirmed', before['text'])
+        self.assertEqual(before['badges'][0]['text'], 'unconfirmed')
         self.assertNotIn('notice', reply)
         self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'receipt', 'id': delivery, 'rev': 1,
                              'value': {'delivery': delivery, 'stage': 'inserted'}}))
         after = self.queue()[0]
         self.assertEqual(after['id'], before['id'])
-        self.assertIn('Delivered', after['text'])
-        self.assertNotIn('unknown', after['text'])
+        self.assertEqual(after['badges'][0]['text'], 'with Pi')
+        self.assertNotEqual(after['badges'][0]['text'], 'unconfirmed')
         self.assertFalse(any('fixture lost reply' in text for text, _ in self.core.notices))
 
     def test_path_starting_send_rejection_is_failed_not_unconfirmed(self):
@@ -586,9 +598,9 @@ class SendQueueTests(unittest.TestCase):
         self.assertEqual(len(attempts), 1, 'a refusal must not trigger replay')
         self.assertEqual(attempts[0]['args']['content'][0]['text'], text)
         row = self.queue()[0]
-        self.assertIn('Failed', row['text'])
-        self.assertNotIn('Not confirmed', str(row))
-        self.assertIn(reason, str(row))
+        self.assertEqual(row['badges'][0]['text'], 'not sent')
+        self.assertNotIn('unconfirmed', str(row))
+        self.assertIn(reason, str(self.details(row)))
 
     def test_error_kind_or_sent_flag_without_rejection_is_still_unconfirmed(self):
         original = self.core.call
@@ -609,7 +621,7 @@ class SendQueueTests(unittest.TestCase):
                 'error': {'kind': 'busy', 'message': 'fixture busy'}} if m == 'resource.invoke' else original(m, a)):
             first = self.agents.compose(self.args())
         row = self.queue()[0]
-        self.assertIn('Failed', row['text'])
+        self.assertEqual(row['badges'][0]['text'], 'not sent')
         self.assertEqual([a['text'] for a in row['actions']], ['Send again…', 'Edit', 'Dismiss'])
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
@@ -745,7 +757,7 @@ class SendQueueTests(unittest.TestCase):
         reply = self.agents.compose(self.args())
         delivery = reply['delivery']
         row = self.queue()[0]
-        self.assertIn('Waiting', row['text'])
+        self.assertEqual(row['badges'][0]['text'], 'choose')
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
         choice = next(action for action in row['menu'] if action.get('args', {}).get('mode') == 'boundary')['args']
         self.core.handlers['agents.send_choose'](choice)
@@ -828,7 +840,8 @@ class SendQueueTests(unittest.TestCase):
         reply = self.agents.compose(self.args())
         self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'receipt', 'id': reply['delivery'], 'rev': 1,
             'value': {'delivery': reply['delivery'], 'stage': 'inserted'}}))
-        self.assertIn('Delivered', self.queue()[0]['text'])
+        self.assertEqual(self.queue()[0]['badges'][0]['text'], 'with Pi')
+        self.assertEqual(self.agents.send_queue.records[reply['delivery']]['stage'], 'inserted')
         details = self.agents.gear_panel(self.resource)
         self.assertIn('last 32 messages per agent', str(details))  # audit P1: ACKs cannot pin reporting forever
         self.assertIn('32', str(details))
@@ -861,7 +874,8 @@ class SendQueueTests(unittest.TestCase):
         reply = self.agents.compose(self.args())
         self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'receipt', 'id': reply['delivery'], 'rev': 1,
             'value': {'delivery': reply['delivery'], 'stage': 'completed'}}))
-        self.assertIn('Delivered', self.queue()[0]['text'])
+        self.assertEqual(self.queue()[0]['badges'][0]['text'], 'with Pi')
+        self.assertEqual(self.agents.send_queue.records[reply['delivery']]['stage'], 'completed')
 
     def test_unknown_retry_requires_explicit_duplicate_warning_confirmation(self):
         original = self.core.call

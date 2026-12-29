@@ -54,14 +54,12 @@ class StartupCard(unittest.TestCase):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "extensions" / "clients"))
         import vqro_client_model as client
         first = {"items": self.rows({"model": "first-model"})}
-        def skills(rows):
-            return next(row for row in rows if row["item"].get("id") == "startup:skills")
-        self.assertFalse(skills(client.rows(first))["expanded"], "categories start closed")
-        opened = {"startup:skills": True}  # existing client's per-pane user choice
-        self.assertTrue(skills(client.rows(first, open=opened))["expanded"])
-        updated = {"items": self.rows({"model": "updated-model", "skills": [{"name": "late"}]}, revision=2)}
-        self.assertTrue(skills(client.rows(updated, open=opened))["expanded"], "refresh never overrides the user's expansion")
-        self.assertFalse(skills(client.rows(updated, open={}))["expanded"], "another pane has its own expansion state")
+        opened = {'startup:skills': True}  # legacy per-pane local state, never a producer setting
+        self.assertEqual(client.rows(first, open=opened), client.rows(first))
+        updated = {'items': self.rows({'model': 'updated-model', 'skills': [{'name': 'late'}]}, revision=2)}
+        self.assertEqual(client.rows(updated, open=opened), client.rows(updated, open={}),
+                         'catalogs now open in their existing popup, never via old inline expansion state')
+        self.assertEqual(opened, {'startup:skills': True}, 'projection never mutates the client local state')
 
     def test_retained_stream_updates_one_card_and_new_epoch_replaces_it(self):
         from vqro_items import ItemView
@@ -78,7 +76,8 @@ class StartupCard(unittest.TestCase):
         later = transcript.rows(stream.entities, names)
         self.assertEqual(sum(row.get("id") == "startup:identity" for row in later), 1)
         self.assertEqual(later[0]["id"], first["id"])
-        self.assertIn("Skills · 1", next(row["text"] for row in later if row.get("id") == "startup:skills"))
+        self.assertIn('Skills · 1', next(a['label'] for row in later for a in row.get('menu', [])
+                                        if a.get('args', {}).get('category') == 'skills'))
         feed({"op": "snapshot", "phase": "begin", "epoch": "e2", "coverage": "all_retained"},
              {"op": "snapshot", "phase": "end", "seq": 0})
         self.assertEqual(transcript.rows(stream.entities, names), [], "no previous-epoch startup survives")
@@ -141,7 +140,8 @@ class StartupCard(unittest.TestCase):
         rows = self.rows(huge, messages)
         self.assertEqual(rows[0]["id"], "startup:identity")
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), transcript.BUDGET)
-        self.assertIn("pane limit", json.dumps(rows).lower())
+        self.assertTrue(any(a.get('args', {}).get('category') == 'skills' for row in rows for a in row.get('menu', [])),
+                        'the catalog remains reachable without consuming normal transcript space')
         self.assertTrue(any("body" in r.get("text", "") for r in rows[1:]), "startup never crowds out all conversation")
 
     def test_overbound_native_paths_are_omitted_never_shortened_into_copy_targets(self):

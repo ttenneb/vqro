@@ -172,13 +172,13 @@ class TranscriptRows(unittest.TestCase):
 
     def test_senders_come_from_the_recorded_origin_in_order(self):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
-        self.assertTrue(headers[0].startswith(agent_transcript.when(CONVERSATION[("message", "m1")]["at_ms"])),
-                        "unresolved attribution starts with its time, never an empty sender separator")
+        self.assertIn(agent_transcript.when(CONVERSATION[("message", "m1")]["at_ms"]), headers[0])
+        self.assertTrue(headers[0].startswith('unknown sender?'), 'unresolved attribution is explicit and conservative')
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
-        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead [r7]", "Pi"], "activity never rewrites sender labels")
+        self.assertEqual(headers[1:], ["Pi", "vqro-lead [r7]", "Pi"], "activity never rewrites sender labels")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
-        self.assertIn("quoting alice (claimed)", texts)
+        self.assertIn("quoting alice?", texts)
         published = [r.get('text') for r in all_rows(self.rows())]
         self.assertIn('Let me look.\nFirst the CI log.', published, 'whole reply is one row without a repeated label')
 
@@ -229,7 +229,7 @@ class TranscriptRows(unittest.TestCase):
             self.assertNotIn('User · writing…', json.dumps(self.rows(entities), ensure_ascii=False))
         # An unfinished message from another sender is never suppressed.
         entities[('message', 'stray')]['origin'] = {'kind': 'agent', 'agent': 'r7', 'principal': 'p:lead'}
-        self.assertIn('Message from vqro-lead [r7]', json.dumps(self.rows(entities)))
+        self.assertIn('vqro-lead [r7]', json.dumps(self.rows(entities)))
         # Nor is a real finalized native message without recorded origin.
         entities[('message', 'stray')].pop('origin')
         entities[('message', 'stray')]['final'] = True
@@ -302,10 +302,12 @@ class TranscriptRows(unittest.TestCase):
 
     def test_unattributed_native_user_is_quiet_and_unresolved_human_stays_plain(self):
         bare = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True}}
-        self.assertEqual(self.rows(bare)[0]["text"], '')
+        self.assertEqual(self.rows(bare)[0]["text"], 'unknown sender?')
+        self.assertEqual(self.rows(bare)[0]['sender']['verification'], 'unknown')
         other = {("message", "m"): {"position": 1, "role": "user", "content": text("hi"), "final": True,
                                     "origin": {"kind": "human", "principal": "alice"}}}
-        self.assertEqual(self.rows(other)[0]["text"], '')
+        self.assertEqual(self.rows(other)[0]["text"], 'unknown sender?')
+        self.assertEqual(self.rows(other)[0]['sender']['verification'], 'unknown')
 
     def test_semantic_styles_keep_sender_and_tool_state_meanings(self):
         names = agent_transcript.Names({"r2": {"name": "Pi", "kind": "agent"},
@@ -488,18 +490,19 @@ class TranscriptRows(unittest.TestCase):
                 ("message", "b"): {"position": 2, "role": "assistant", "final": True, "content": text("ok")}}
         rows = self.rows(long)
         texts = [r.get("text") for r in rows]
-        self.assertEqual(texts[:6], ["Message from vqro-lead [r7]", "point 0", "point 1", "point 2", "point 3", "5 more lines"],
+        self.assertEqual(texts[:6], ["vqro-lead [r7]", "point 0", "point 1", "point 2", "point 3", "5 more lines"],
                          "clients without the frame: the same fold, on plain rows")
         names = agent_transcript.Names({"r2": {"name": "Pi"}, "r7": {"name": "vqro-lead", "kind": "agent", "principal": "p:lead"}}, "r2")
         framed = agent_transcript.rows({k: (1, v) for k, v in long.items()}, names)[0]
         self.assertEqual({k: framed[k] for k in ("type", "title", "fold", "requires")},
-                         {"type": "message", "title": "Message from vqro-lead [r7]", "fold": 4, "requires": ["message", "fold"]})
+                         {"type": "message", "title": "vqro-lead [r7]", "fold": 4, "requires": ["message", "fold"]})
         self.assertEqual(framed["body"], "\n".join(f"point {i}" for i in range(9)))
         quoted = agent_transcript.rows({k: (1, v) for k, v in CONVERSATION.items() if k == ("message", "m3")}, names)[0]
-        self.assertEqual(quoted["title"], "Message from vqro-lead [r7] · quoting alice (claimed)")
-        self.assertEqual([r["text"] for r in base([quoted])], ["Message from vqro-lead [r7]", "quoting alice (claimed)", "Bump the lockfile too."],
+        self.assertEqual(quoted["title"], "vqro-lead [r7] · quoting alice?")
+        self.assertEqual([r["text"] for r in base([quoted])], ["vqro-lead [r7]", "quoting alice?", "Bump the lockfile too."],
                          "the quote never counts toward the 4 lines")
-        self.assertEqual(texts[6:9], ["Sender details", "", "Pi"], "collapsed metadata then a blank line between blocks")
+        self.assertEqual(texts[6:8], ['', 'Pi'], 'metadata moves to Copy details; a blank line still separates blocks')
+        self.assertNotIn('Sender details', texts)
 
     def test_one_huge_tool_output_never_crowds_out_the_conversation(self):
         """Review P2-1: the rest of an output is bounded, so the panel budget keeps the older conversation."""
@@ -557,7 +560,9 @@ class TranscriptRows(unittest.TestCase):
             flat = json.dumps(rows, ensure_ascii=False)
             self.assertEqual("KEEP_THIS" in flat, shown, (thinking, tools))
             if tools == "hide":
-                self.assertTrue(any('1 tools' in r.get('text', '') for r in rows), "the hidden tool is still disclosed")
+                expected = str(1 + (thinking == 'hide')) + ' hidden'
+                self.assertTrue(any(b.get('text') == expected for r in rows for b in r.get('badges', [])),
+                                'the hidden tool (and hidden thought, when selected) remain disclosed')
 
     def test_a_long_thinking_step_inside_activity_stays_readable(self):
         """Review P2-2: a thought longer than its one line is all one expand away."""
@@ -739,8 +744,9 @@ class ViewSettings(unittest.TestCase):
     def test_hide_leaves_a_count_and_senders_can_be_folded(self):
         rows = self.rows(thinking="hide", tools="hide")
         texts = [r.get("text") for r in rows]
-        self.assertIn("· hidden: 2 tools", texts)
-        self.assertIn("· hidden: 1 thinking", texts)
+        hidden = [b['text'] for r in rows for b in r.get('badges', []) if b.get('text', '').endswith(' hidden')]
+        self.assertEqual(sum(int(text.split()[0]) for text in hidden), 3,
+                         'all three hidden items remain disclosed across their own turn headers')
         self.assertFalse(any(t and t.startswith("Tool Use") for t in texts))
         folded = self.find(self.rows(hidden_senders=["principal:p:lead"]), "Message from vqro-lead")
         self.assertFalse(folded["expanded"])
@@ -752,7 +758,7 @@ class ViewSettings(unittest.TestCase):
                 for i in range(2)}
         rows = base(agent_transcript.rows({k: (1, v) for k, v in long.items()}, names, None, agent_transcript.view_settings({"density": "compact"})))
         headers = [r["text"] for r in rows if str(r.get("id", "")).startswith("m:")]
-        self.assertEqual(headers, [agent_transcript.when(1_763_600_000_000)] * 2,
+        self.assertEqual(headers, ['unknown sender? · ' + agent_transcript.when(1_763_600_000_000)] * 2,
                          "density is ignored and every message keeps its reported time")
         fold = next(r for r in rows if r.get("text") == "20 more lines")
         self.assertEqual((fold["expanded"], len(fold["children"])), (False, 20))
@@ -1336,7 +1342,7 @@ class AgentPane(unittest.TestCase):
         self.feed(snapshot(CONVERSATION))
         content = self.core.live["agents-r2"]
         self.assertTrue(content["follow"], "the pane follows new output")
-        self.assertIn("Message from vqro-lead [r7]", self.texts())
+        self.assertIn("vqro-lead [r7]", self.texts())
         self.assertNotIn("follow", self.core.live["agents-r7"])
 
     def test_relay63_positioned_history_notice_is_above_restored_conversation(self):
@@ -1396,9 +1402,10 @@ class AgentPane(unittest.TestCase):
             for item in items:
                 yield item
                 yield from walk(item.get("children", []) if isinstance(item, dict) else [])
-        incomplete = [row for row in walk(rows) if "Incomplete start-up" in str(row.get("text", ""))]
-        self.assertTrue(incomplete, "the incomplete-details disclosure must stay")
-        self.assertTrue(all(row.get("style") not in ("warn", "error") and not row.get("essential") for row in incomplete))
+        self.assertTrue(any(a.get('args', {}).get('category') == 'skills' for row in rows for a in row.get('menu', [])))
+        details = transcript.startup_table(value, 'skills')
+        self.assertIn('partial', str(details).lower(), 'the incomplete inventory remains explicit in Details')
+        self.assertTrue(all(row.get('style') not in ('warn', 'error') and not row.get('essential') for row in rows))
 
     def test_197_start_up_block_alone_needs_no_empty_notice(self):
         # The human (relay-109 #4): agents have starting messages; show them, no notice.
@@ -1418,7 +1425,7 @@ class AgentPane(unittest.TestCase):
         self.agents.event("resource", {"id": "r2"})
         self.agents.flush_conversations()
         self.assertIsNone(self.agents.conversations["r2"].stream)
-        self.assertIn("Message from vqro-lead [r7]", self.texts(), "last known conversation still shown")
+        self.assertIn("vqro-lead [r7]", self.texts(), "last known conversation still shown")
         del self.core.resources["r2"]
         self.agents.event("resource.removed", {"id": "r2"})
         self.assertNotIn("r2", self.agents.conversations)
@@ -1703,15 +1710,16 @@ class AgentPane(unittest.TestCase):
         self.assertEqual([a["text"] for a in waiting["actions"]], ["Answer…"], "a visible [Answer…] (mockup Screen D)")
         self.assertEqual(self.core.live["agents-r2"]["title_right_style"], "warn", "waiting for you: the frame's state warns")
         summary = next(r for r in items if r.get('id') == 'send-queue')
-        self.assertEqual(summary['text'], 'Queue · 1')
+        self.assertEqual(summary['text'], 'Queue 1')
         self.assertEqual(summary['pin'], 'bottom')
         self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
         self.assertTrue(summary['expanded'])
-        self.assertIn('waiting for Pi', str(summary))
+        self.assertIn('after turn', str(summary))
         self.assertNotIn('trigger=', str(summary))
         self.assertIn('bump the lockfile', str(summary))
         native = next(row for row in summary['children'] if row.get('id', '').startswith('native-item:'))
-        self.assertFalse(native['children'][-1]['expanded'])
+        self.assertFalse(native['expanded'])
+        self.assertTrue(any(a.get('args', {}).get('native_details') is True for a in native.get('menu', [])))
         self.core.handlers['agents.pane']({'resource': 'r2'})
         details = self.core.live['agents-pane-r2']['items']
         delivery = next(r for r in details if r.get('id') == 'delivery-details')
@@ -1730,10 +1738,13 @@ class AgentPane(unittest.TestCase):
                 summaries = [row for row in items if row.get('id') in ('send-queue', 'send-native-queue')]
                 if queue:
                     self.assertEqual(len(summaries), 1)
-                    self.assertEqual(summaries[0]['text'], 'Queue · 2')
-                    self.assertIn("In Pi's queue", str(summaries[0]))
+                    self.assertEqual(summaries[0]['text'], 'Queue 2')
+                    self.assertIn('after turn', str(summaries[0]))
+                    self.assertIn('after tool', str(summaries[0]))
                 elif queue is None:
-                    self.assertEqual(summaries, [], 'idle with no local context has no noisy queue section')
+                    self.assertEqual(len(summaries), 1)
+                    self.assertEqual(summaries[0]['text'], 'Queue unknown')
+                    self.assertEqual(summaries[0]['hint'], 'Queue not reported. See History.')
                     self.assertIsNone(self.core.resources['r2']['data']['agent']['queue'], 'not a claim of an empty queue')
                 else:
                     self.assertEqual(summaries, [])
