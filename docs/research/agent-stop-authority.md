@@ -33,6 +33,14 @@ The preserved baseline RED run had26executions:15assertion failures,3missing-pro
 8positive/conservative controls. Existing tests independently cover native rejection/UNKNOWN, exact coverage,
 changed host/session and bounded policy-B lineage. No replay or live unauthorized-stop reproduction is needed.
 
+The first signed candidate914 failed real installed-copy qualification: its separate helper was absent from the
+explicit install map. Protected controls also caught malformed neighbor-native data breaking grant/refusal handling
+and a peer appearing during popup authorization being included in an unchecked kill choice. The successor keeps the
+authorizer inside the existing mapped Agents module (no install-map/shared Pi helper change), reuses the existing
+native-facts normalizer, and removes the host-kill choice if its served set changes across authorization. The real
+product-map import test runs isolated Python on both platform layouts without checkout fallback; all three edge
+regressions remain explicit controls. The failed pin, quick and physical-root evidence are retained, never amended.
+
 Scope excludes gate representation/pair continuity, invalid grant-row repair, general downtime handover, Core,
 SDK and native runtime changes. The separately requested wording correction to D32/coordination§4 is doc-only:
 ordinary daily message sends are open, not protected by the coordination notice-permission gate.

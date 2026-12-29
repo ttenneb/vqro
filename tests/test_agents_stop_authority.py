@@ -189,6 +189,51 @@ class StopAuthorityTests(unittest.TestCase):
         self.assertEqual(choices, ['graceful'])
         self.assertFalse(self.native())
 
+    def malformed_neighbor(self):
+        self.core.resources['r90'] = {'id': 'r90', 'kind': 'terminal', 'available': True,
+            'state': 'live', 'principal': 'p:neighbor-host'}
+        self.core.resources['r3'] = {'id': 'r3', 'kind': 'agent', 'available': True,
+            'host': 'r90', 'principal': 'p:neighbor-agent', 'data': {'agent': ['malformed-native']}}
+
+    def test_malformed_neighbor_does_not_break_a_valid_explicit_target_grant(self):
+        self.caller()
+        self.grant()
+        self.malformed_neighbor()
+        self.assertEqual(self.command('stop', resource='r2', how='auto', confirm=True)['outcome'], 'accepted')
+        self.assertEqual(len(self.native()), 1)
+
+    def test_malformed_neighbor_keeps_plain_unauthorized_refusal(self):
+        self.caller()
+        self.malformed_neighbor()
+        self.refused(how='auto', confirm=True)
+
+    def test_collateral_added_at_popup_authorization_cut_is_not_offered(self):
+        self.shared_host()
+        self.core.resources.pop('r3')
+        self.core.resources['r2']['data']['agent']['caps']['agent.stop'] = {'covers': ['foreground']}
+        entered, added = [], []
+        original_popup, original_fresh = self.agents.stop_popup, self.core.fresh
+        def popup(*args, **kwargs):
+            entered.append(True)
+            try:
+                return original_popup(*args, **kwargs)
+            finally:
+                entered.pop()
+        def fresh():
+            if entered and not added:
+                row = copy.deepcopy(self.core.resources['r2'])
+                row['id'] = 'r3'
+                self.core.resources['r3'] = row
+                added.append('r3')
+            return original_fresh()
+        with mock.patch.object(self.agents, 'stop_popup', side_effect=popup), mock.patch.object(self.core, 'fresh', side_effect=fresh):
+            result = self.command('stop', resource='r2')
+        choices = [row['args']['how'] for row in self.core.live[result['client']['popup']['view']]['items']
+                   if row.get('command') == 'agents.stop']
+        self.assertEqual(added, ['r3'])
+        self.assertEqual(choices, ['graceful'])
+        self.assertFalse(self.native())
+
     def test_confirmed_host_kill_requires_stop_authority_for_collateral_peer(self):
         self.shared_host()
         self.refused(how='host_kill', confirm=True, host='r1', serves=['r2', 'r3'])

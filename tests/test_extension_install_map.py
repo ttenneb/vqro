@@ -137,6 +137,20 @@ class ExtensionInstallMap(unittest.TestCase):
                     cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_mapped_installed_agents_imports_stop_authorizer_without_checkout_fallback(self):
+        installer = load_installer()
+        for platform in ('unix', 'windows'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                installed = root / 'installed'
+                installer.install(ROOT, installed, platform=platform)
+                code = ('import pathlib,sys;root=pathlib.Path(sys.argv[1]);sys.path.insert(0,str(root));'
+                        'import agents;assert pathlib.Path(agents.__file__).is_relative_to(root);'
+                        'assert callable(agents._stop_authorize)')
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(installed)],
+                    cwd=root, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, 'real product-map installed Agents import: ' + result.stderr)
+
     @unittest.skipUnless(os.name == 'posix', 'legacy Unix cp/umask semantics; not a Windows ACL oracle')
     def test_legacy_shell_matches_package_producers_for_umasks_and_existing_outputs(self):
         # The full installer now validates/starts a real core and freezes snapshots.

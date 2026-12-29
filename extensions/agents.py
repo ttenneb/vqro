@@ -27,7 +27,9 @@ from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings,
 import agent_display
 import agent_work
 import agent_context
-import agent_stop_authority
+from agent_restart_caller import requester as _stop_requester
+from coordination_launch_notices import binding as _stop_binding, pin as _stop_pin, native as _stop_native
+from coordination_policy import OWNER as _STOP_OWNER, Policy as _StopPolicy, PolicyError as _StopPolicyError
 import agent_model_settings
 import agent_session
 import agent_saved_session
@@ -764,6 +766,97 @@ def selected_panel(content):
                     mark(node[key])
     mark(content)
     return content
+
+
+def _stop_refuse(resource):
+    name = label(resource.get('name') or resource.get('id') or 'Agent')
+    raise VqroError(name + ' was started by someone else — next: ask its owner or launcher to stop it',
+                    'not_authorized')
+
+
+def _stop_current(descriptor, resources, providers):
+    for endpoint in (descriptor, descriptor.get('host')):
+        if endpoint is None:
+            continue
+        row = resources.get(endpoint['id'], {})
+        provider = providers.get(endpoint['provider'], {})
+        if (not endpoint.get('incarnation') or provider.get('connected') is not True
+                or provider.get('synced') is not True
+                or type(row.get('provider_generation')) is not int
+                or type(provider.get('generation')) is not int
+                or row['provider_generation'] != provider['generation']
+                or provider.get('instance') != endpoint.get('instance')):
+            return False
+    return True
+
+
+def _stop_own_endpoint(principal, rid, resources, providers):
+    observed = []
+    for other, resource in resources.items():
+        if resource.get('kind') != 'agent':
+            continue
+        native = _stop_native(resource)
+        try:
+            descriptor = _stop_binding(resources, other)
+        except _StopPolicyError as error:
+            if error.kind == 'conflict' and principal in (resource.get('principal'), native.get('principal'),
+                    native.get('tool_principal'), resources.get(resource.get('host'), {}).get('principal')):
+                return False
+            continue
+        if descriptor.get('principal') == principal:
+            if other == rid and not _stop_current(descriptor, resources, providers):
+                return False
+            observed.append(other)
+    return observed == [rid]
+
+
+def _stop_authorize(ext, targets):
+    """Fresh cooperative C2 cuts, not process authentication or a cached grant.
+
+    Kept in this mapped Agents-layer module so installed copies use the same code.
+    The caller checks again before dispatch; popup confirmation is consent only.
+    """
+    targets = list(targets)
+    if not targets:
+        return
+    ext.fresh()
+    try:
+        owner_entry, principal = _stop_requester(ext)
+    except VqroError:
+        _stop_refuse(targets[0])
+    with ext.cache_lock:
+        entries, resources, providers = copy.deepcopy((ext.entries, ext.resources, ext.providers))
+        epoch = getattr(ext, 'epoch', None)
+    for selected in targets:
+        actual = resources.get(selected['id'])
+        if actual is None or resource_identity(actual, entries, epoch) != resource_identity(selected, entries, epoch):
+            raise VqroError('selected agent/session changed before Stop; nothing sent', 'stale')
+    if principal == owner_entry['value']:
+        return  # D15: no grant parser or optional coordinator can remove owner recovery.
+    if entries.get(_STOP_OWNER) != owner_entry:
+        _stop_refuse(targets[0])  # the former owner cannot borrow Policy's implicit owner right
+    policy = None
+    for resource in targets:
+        rid = resource['id']
+        if _stop_own_endpoint(principal, rid, resources, providers):
+            continue
+        try:
+            if policy is None:
+                policy = _StopPolicy(entries, resources, time.time_ns() // 1_000_000)
+            if policy.has(principal, 'stop', rid):
+                continue
+        except _StopPolicyError:
+            pass  # malformed ordinary config never creates a grant
+        try:
+            expected_pin = _stop_pin(resources, _stop_binding(resources, rid), epoch)
+            proof = ext.invoke('coordination.notice.restart.check', {'source': rid})
+        except Exception:
+            proof = None  # read-only uncertainty is not authority; no effect to replay
+        if (isinstance(proof, dict) and proof.get('kind') == 'launching_principal'
+                and proof.get('principal') == principal and isinstance(proof.get('receipt'), str)
+                and proof['receipt'] and proof.get('child_pin') == expected_pin):
+            continue
+        _stop_refuse(resource)
 
 
 class Agents:
@@ -2492,7 +2585,7 @@ class Agents:
         """
         self.ext.fresh()
         r = self.agent(args, inspect=True)
-        agent_stop_authority.require(self.ext, [r])
+        _stop_authorize(self.ext, [r])
         rid, name = r["id"], label(r.get("name") or "Agent")
         if 'expect_identity' in args:
             expected = args['expect_identity']
@@ -2536,7 +2629,7 @@ class Agents:
                 raise VqroError(f"{name} {rid}: what a graceful stop covers changed since you confirmed; confirm again. "
                                 "Nothing sent.", "stale")
             native = {"v": 0, "covers": covers, **({"caps_rev": args["caps_rev"]} if type(args.get("caps_rev")) is int else {})}
-            agent_stop_authority.require(self.ext, [r])
+            _stop_authorize(self.ext, [r])
             current_stop = self.endpoint(self.ext.resources[rid], 'stop')
             if (current_stop is None or caps(self.ext.resources[rid]).get('rev') != args.get('caps_rev')
                     or current_stop.get('covers', []) != covers):
@@ -2559,7 +2652,7 @@ class Agents:
             raise VqroError(f"{name} {rid}: its host terminal or the agents it serves changed since you confirmed; "
                             "confirm again. Nothing sent.", "conflict")
         affected = [r] + [self.ext.resources[other] for other in self.served(hid) if other != rid]
-        agent_stop_authority.require(self.ext, affected)
+        _stop_authorize(self.ext, affected)
         if (args.get('serves') != self.served(hid)
                 or resource_identity(host, self.ext.entries, getattr(self.ext, 'epoch', None))
                 != resource_identity(self.ext.resources.get(hid), self.ext.entries, getattr(self.ext, 'epoch', None))):
@@ -2577,13 +2670,16 @@ class Agents:
     def stop_popup(self, r, declared, host, expect_identity=None):
         rid, name = r["id"], label(r.get("name") or "Agent")
         if host is not None:
-            affected = [r] + [self.ext.resources[other] for other in self.served(host['id']) if other != rid]
+            served_cut = self.served(host['id'])
+            affected = [r] + [self.ext.resources[other] for other in served_cut if other != rid]
             try:
-                agent_stop_authority.require(self.ext, affected)
+                _stop_authorize(self.ext, affected)
+                if served_cut != self.served(host['id']):
+                    raise VqroError('host served agents changed while Stop was shown; nothing sent', 'stale')
             except VqroError as error:
-                if error.kind != 'not_authorized' or declared is None:
+                if error.kind not in ('not_authorized', 'stale') or declared is None:
                     raise
-                host = None  # a valid graceful choice does not confer collateral host-kill rights
+                host = None  # graceful consent never confers collateral host-kill rights
         selection = ({'selected_resource': rid, 'expect_identity': expect_identity}
                      if expect_identity is not None else {})
         if declared is None and host is None:
