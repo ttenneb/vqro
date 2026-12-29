@@ -1,5 +1,6 @@
 """Display-only own-send attribution: full mutual uniqueness, never delivery authority."""
 import copy
+import json
 import unittest
 
 import test_agent_pane as pane
@@ -50,24 +51,26 @@ class TranscriptAttribution(unittest.TestCase):
         row = next(row for row in walk(rows) if row.get('id') == 'm:' + eid)
         return row.get('title', row.get('text', ''))
 
+    def details(self, rows, eid='m1'):
+        row = next(row for row in rows if row.get('id') == 'm:' + eid)
+        action = next((a for a in row.get('menu', []) if a.get('label') == 'Copy details'), None)
+        return json.loads(action['args']['text']) if action else {}
+
     def assert_quiet(self, rows, eid='m1'):
         caption = self.header(rows, eid)
         self.assertFalse(caption.startswith('· '), caption)
         self.assertNotIn('You', caption)
-        self.assertNotIn('unknown sender', caption)
+        self.assertIn('unknown sender?', caption)
 
     def test_originless_caption_is_quiet_time_only_with_explanation_in_details(self):
         self.prepare()
         value = self.message('unattributed native text')
         value.pop('origin')
         rows = self.show({('message', 'm1'): value})
-        self.assertEqual(self.header(rows), pane.agent_transcript.when(value['at_ms']))
+        self.assertEqual(self.header(rows), 'unknown sender? · ' + pane.agent_transcript.when(value['at_ms']))
         row = next(row for row in rows if row.get('id') == 'm:m1')
-        self.assertEqual(row['style'], 'you', 'ordinary user-turn styling, not a warning')
-        details = next(row for row in rows if row.get('id') == 'sender:m1')
-        self.assertFalse(details['expanded'])
-        self.assertIn('Sender not recorded (typed in the Pi pane or from before vqro recorded senders).',
-                      [child.get('text') for child in walk(details['children'])])
+        self.assertEqual(row['sender']['verification'], 'unknown')
+        self.assertEqual(self.details(rows), {}, 'no raw origin or inferred basis is invented')
 
     def test_time_only_publication_matches_shared_render_fixture(self):
         import json
@@ -82,16 +85,15 @@ class TranscriptAttribution(unittest.TestCase):
         value = self.message('native text')
         value.pop('origin')
         rows = self.show({('message', 'm1'): value})
-        details = next(row for row in rows if row.get('id') == 'sender:m1')
-        self.assertIn('Sender not recorded (typed in the agent pane or from before vqro recorded senders).',
-                      [child.get('text') for child in walk(details['children'])])
+        self.assert_quiet(rows)
+        self.assertNotIn('Pi', str(self.details(rows)), 'unknown runtime never guesses a Pi provenance explanation')
 
     def test_originless_without_reported_time_never_invents_a_caption(self):
         self.prepare()
         value = self.message('old history', at=None)
         value.pop('origin')
         rows = self.show({('message', 'm1'): value})
-        self.assertEqual(self.header(rows), '')
+        self.assertEqual(self.header(rows), 'unknown sender?')
 
     def test_exact_delivery_supplies_real_sender_without_changing_native_origin(self):
         self.prepare()
@@ -117,7 +119,7 @@ class TranscriptAttribution(unittest.TestCase):
                           ('message', 'm2'): self.message('same', 130000, position=2)})
         for eid in ('m1', 'm2'):
             self.assert_quiet(rows, eid)
-            self.assertNotIn('unknown sender', self.header(rows, eid))
+            self.assertIn('unknown sender?', self.header(rows, eid))
 
     def test_two_occurrences_of_one_send_remain_unattributed(self):
         self.prepare()
@@ -158,9 +160,7 @@ class TranscriptAttribution(unittest.TestCase):
         self.assertEqual(row['body'], 'actual body')
         self.assertEqual(row['copy'], prefix + 'actual body')
         self.assertEqual(value['content'][0]['text'], prefix + 'actual body')
-        details = next(row for row in rows if row.get('id') == 'sender:m1')
-        self.assertFalse(details['expanded'])
-        self.assertTrue(any(row.get('copy') == prefix for row in walk(details['children'])))
+        self.assertEqual(self.details(rows)['original_preface'], prefix)
 
     def test_originless_unique_text_shows_sender_and_exact_matching_basis(self):
         self.prepare()
@@ -169,12 +169,9 @@ class TranscriptAttribution(unittest.TestCase):
         value.pop('origin')
         rows = self.show({('message', 'm1'): value})
         self.assertTrue(self.header(rows).startswith('You · '))
-        details = [row for row in rows if row.get('id') == 'sender:m1']
-        self.assertEqual(len(details), 1, 'inferred attribution must disclose its basis')
-        self.assertFalse(details[0]['expanded'])
-        self.assertIn('Matched to your send at ' + pane.agent_transcript.when(record['dispatched_ms'])
-                      + ' by its exact text (no delivery id recorded).',
-                      [row.get('text') for row in walk(details[0]['children'])])
+        self.assertEqual(self.details(rows)['display_match_basis'],
+                         'Matched to your send at ' + pane.agent_transcript.when(record['dispatched_ms'])
+                         + ' by its exact text (no delivery id recorded).')
 
     def test_originless_agent_match_names_the_actual_bound_sender_in_details(self):
         self.prepare()
@@ -184,20 +181,17 @@ class TranscriptAttribution(unittest.TestCase):
         value.pop('origin')
         rows = self.show({('message', 'm1'): value})
         self.assertIn('core', self.header(rows))
-        details = [row for row in rows if row.get('id') == 'sender:m1']
-        self.assertEqual(len(details), 1)
-        self.assertIn("Matched to core's send at " + pane.agent_transcript.when(record['dispatched_ms'])
-                      + ' by its exact text (no delivery id recorded).',
-                      [row.get('text') for row in walk(details[0]['children'])])
+        self.assertEqual(self.details(rows)['display_match_basis'],
+                         "Matched to core's send at " + pane.agent_transcript.when(record['dispatched_ms'])
+                         + ' by its exact text (no delivery id recorded).')
 
     def test_recorded_owner_is_authoritative_without_spurious_inferred_basis(self):
         self.prepare()
         record = self.send('known sender')
         rows = self.show({('message', 'm1'): self.message(record['text'], origin={'kind': 'human', 'principal': 'owner'})})
         self.assertTrue(self.header(rows).startswith('You · '))
-        details = next(row for row in rows if row.get('id') == 'sender:m1')
-        self.assertFalse(any(row.get('text', '').startswith('Matched to ') for row in walk(details['children'])))
-        self.assertFalse(any(row.get('text', '').startswith('Sender not recorded') for row in walk(details['children'])))
+        self.assertNotIn('display_match_basis', self.details(rows))
+        self.assertEqual(self.details(rows)['origin'], {'kind': 'human', 'principal': 'owner'})
 
     def test_any_ambiguous_unattributed_input_has_quiet_caption_and_details(self):
         for origin in (None, {'kind': 'participant', 'principal': 'undeclared'}):
@@ -208,11 +202,9 @@ class TranscriptAttribution(unittest.TestCase):
                 self.send('same')
                 value = self.message('same', origin=origin)
                 rows = self.show({('message', 'm1'): value})
-                self.assertEqual(self.header(rows), pane.agent_transcript.when(value['at_ms']))
-                details = [row for row in rows if row.get('id') == 'sender:m1']
-                self.assertEqual(len(details), 1)
-                self.assertTrue(any(row.get('text', '').startswith('Sender not recorded (')
-                                    for row in walk(details[0]['children'])))
+                self.assertEqual(self.header(rows), 'unknown sender? · ' + pane.agent_transcript.when(value['at_ms']))
+                self.assertEqual(self.details(rows).get('origin'), origin)
+                self.assertNotIn('display_match_basis', self.details(rows))
 
     def test_disappearing_duplicate_never_makes_an_ambiguous_match_unique(self):
         self.prepare()
@@ -276,7 +268,7 @@ class TranscriptAttribution(unittest.TestCase):
                 else:
                     record[condition] = 'different'
                 rows = self.show({('message', 'm1'): value})
-                expected = pane.agent_transcript.when(value['at_ms']) if value['at_ms'] else ''
+                expected = 'unknown sender?' + (' · ' + pane.agent_transcript.when(value['at_ms']) if value['at_ms'] else '')
                 self.assertEqual(self.header(rows), expected)
 
     def test_trusted_native_sender_is_not_downgraded_by_ambiguous_local_reports(self):
@@ -285,7 +277,7 @@ class TranscriptAttribution(unittest.TestCase):
         self.send('same')
         self.send('same')
         rows = self.show({('message', 'm1'): self.message('same', origin={'kind': 'agent', 'principal': 'p:peer'})})
-        self.assertIn('Message from Peer [r7]', self.header(rows))
+        self.assertIn('Peer [r7]', self.header(rows))
 
     def test_unknown_framing_wrong_receipt_and_owner_renderings_preserve_literal_preface(self):
         for condition in ('unknown_frame', 'wrong_delivery', 'wrong_origin', 'plain_user'):
@@ -340,8 +332,9 @@ class QueueCopy(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         rows = fixture.bottom([{'mode': 'settle', 'preview': 'earlier message'}])
-        self.assertEqual(fixture.native_items(rows)[0]['text'],
-                         'From this pane · earlier · waiting for Pi · earlier message')
+        row = fixture.native_items(rows)[0]
+        self.assertEqual(row['text'], 'unknown sender?: earlier message')
+        self.assertEqual(row['badges'][0]['text'], 'after turn')
 
     def test_matched_queue_line_uses_short_waiting_state(self):
         import test_agent_native_queue as native
@@ -351,7 +344,10 @@ class QueueCopy(unittest.TestCase):
         fixture.make_v0(queue=[])
         record = fixture.report(text='own queued message')
         rows = fixture.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}])
-        self.assertIn(' · waiting for Pi · own queued message', fixture.native_items(rows)[0]['text'])
+        row = fixture.native_items(rows)[0]
+        self.assertTrue(row['text'].endswith('you: own queued message'))
+        self.assertEqual(row['badges'][0]['text'], 'after turn')
+        self.assertEqual(record['stage'], 'queued')
 
 
 if __name__ == '__main__':

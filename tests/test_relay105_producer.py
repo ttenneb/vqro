@@ -59,14 +59,15 @@ class ProducerStatusTests(unittest.TestCase):
         self.agents.publish_panel(self.resource)
         pinned = self.core.live['agents-r2']['items']
         self.assertFalse(any(row.get('id') == 'send-queue' for row in pinned))
-        hint = next(row for row in pinned if row.get('id') == 'send-reports')
-        self.assertEqual(hint['text'], '1 sent earlier')
+        hint = next(row for row in pinned if row.get('display_hint') == 'status')
+        self.assertEqual(hint['text'], '1 with Pi')
         self.assertEqual(hint['command'], 'agents.send_queue')
         row = next(row for row in self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
                    if row.get('id') == 'send:' + record['delivery'])
-        self.assertEqual(row['columns'][0], 'Delivered')
+        self.assertEqual(row['badges'][0]['text'], 'with Pi')
         self.assertEqual(row['actions'], [])
-        self.assertIn('waiting for the conversation to show it', str(row['children']))
+        self.assertTrue(any(a.get('label') == 'Details' for a in row['menu']))
+        self.assertEqual(record['stage'], 'inserted')
         from vqro_ext import VqroError
         with self.assertRaises(VqroError):
             self.agents.send_edit({'resource': 'r2', 'delivery': record['delivery']})
@@ -87,15 +88,15 @@ class ProducerStatusTests(unittest.TestCase):
         groups = [row for row in items if row.get('id') == 'send-queue']
         self.assertEqual(len(groups), 1)
         group = groups[0]
-        self.assertEqual(group['text'], 'Queue · 4 local only')
-        hint = next(row for row in group['children'] if row.get('id') == 'send-reports')
-        self.assertEqual(hint['text'], '1 sent earlier')
+        self.assertEqual(group['text'], 'Queue unknown')
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in group['children']))
+        self.assertTrue(any(row.get('text') == '1 with Pi' for row in items if row.get('display_hint') == 'status'))
         history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
         self.assertEqual(len([row for row in history if row.get('id', '').startswith('send:')]), 5,
                          'the native handoff body remains retained, not duplicated in the pin')
         self.assertTrue(group['expanded'])
         self.assertEqual(group['pin'], 'bottom')
-        self.assertNotIn('child_table', group)
+        self.assertIn('child_table', group)
         self.assertLess(items.index(group), next(i for i, row in enumerate(items) if row.get('type') == 'composer'))
         self.assertFalse(any(row.get('table_header') for row in group['children']))
         self.assertFalse(any(row.get('id') == 'send-queue-clear' for row in group['children']),
@@ -108,8 +109,8 @@ class ProducerStatusTests(unittest.TestCase):
                              stage in ('choosing', 'unknown', 'rejected'), 'never offer Edit after handoff')
             self.assertFalse(row['expanded'])
             self.assertNotIn('private', row['columns'][0])
-            self.assertRegex(row['columns'][2], r'^\d{2}:\d{2}$')
-        self.assertEqual(rows[1]['columns'][0], 'Waiting')
+            self.assertRegex(row['columns'][0], r'^\d{2}:\d{2}$')
+        self.assertEqual(rows[1]['badges'][0]['text'], 'choose')
         self.assertIn('Send again…', [action['text'] for action in rows[-1]['actions']])
         dismiss = next(action for action in rows[-1]['actions'] if action['text'] == 'Dismiss')
         self.assertEqual(dismiss['args']['states'], ['failed'])
@@ -123,7 +124,7 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertEqual(edited['client']['composer']['action'], 'focus')
             popup = self.core.live[edited['client']['popup']['view']]
             editor = next(item for item in popup['items'] if item.get('type') == 'composer')
-            self.assertEqual(editor['prefill'], row['columns'][1].split(' · ', 1)[1])
+            self.assertEqual(editor['prefill'], row['columns'][2])
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_queue_fold_preserves_local_history_links_and_alias_projection(self):
@@ -195,7 +196,7 @@ class ProducerStatusTests(unittest.TestCase):
         queues = [row for row in items if row.get('id') == 'send-queue']
         self.assertEqual(len(queues), 1)
         combined = queues[0]
-        self.assertEqual(combined['text'], 'Queue · 3', 'sum independent entries, never correlate/deduplicate them')
+        self.assertEqual(combined['text'], 'Queue 3', 'sum independent entries, never correlate/deduplicate them')
         self.assertEqual(len([row for row in combined['children'] if row.get('id', '').startswith('native-item:')]), 2)
         self.assertEqual(len([row for row in combined['children'] if row.get('id', '').startswith('send:')]), 1)
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in items))
@@ -205,7 +206,7 @@ class ProducerStatusTests(unittest.TestCase):
     def test_native_only_queue_remains_visible_and_unknown_is_never_zero(self):
         self.resource['data']['agent']['queue'] = [{'preview': 'private native one'}, {'preview': 'private native two'}]
         group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
-        self.assertEqual(group['text'], 'Queue · 2')
+        self.assertEqual(group['text'], 'Queue 2')
         self.assertTrue(group['expanded'])
         native = [row for row in group['children'] if row.get('id', '').startswith('native-item:')]
         self.assertEqual(len(native), 2)
@@ -213,7 +214,9 @@ class ProducerStatusTests(unittest.TestCase):
         self.resource['data']['agent']['caps']['agent.queue'] = {'actions': ['list']}
         self.resource['data']['agent']['queue'] = None
         unknown = [row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-native-queue']
-        self.assertEqual(unknown, [], 'idle, no local context: suppress noise without inventing zero')
+        self.assertEqual(len(unknown), 1)
+        self.assertEqual(unknown[0]['text'], 'Queue unknown')
+        self.assertEqual(unknown[0]['hint'], 'Queue not reported. See History.')
         self.assertIsNone(self.resource['data']['agent']['queue'])
         self.resource['data']['agent']['queue'] = []
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in self.agents.bottom_rows(self.resource)))
@@ -221,11 +224,12 @@ class ProducerStatusTests(unittest.TestCase):
     def test_single_queued_item_has_one_plain_line_without_table_chrome(self):
         self.agents.send_queue.admit(self.resource, 'private readable preview', 'start', principal='owner')
         group = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'send-queue')
-        self.assertNotIn('child_table', group)
+        self.assertIn('child_table', group)
         self.assertFalse(any(row.get('table_header') for row in group['children']))
         row = next(row for row in group['children'] if row.get('id', '').startswith('send:'))
-        self.assertTrue(row['text'].startswith('From you · '))
-        self.assertIn(' · Queued · private readable preview', row['text'])
+        self.assertEqual(row['columns'][1], 'you')
+        self.assertTrue(row['text'].endswith('you: private readable preview'))
+        self.assertEqual(row['badges'][0]['text'], 'sending')
         self.assertFalse(row['expanded'])
 
     def test_send_problems_are_one_status_per_condition_with_counts_and_no_replay(self):
@@ -235,7 +239,7 @@ class ProducerStatusTests(unittest.TestCase):
         self.agents.publish_panel(self.resource)
         rows = self.core.live['agents-r2']['items']
         statuses = [row for row in rows if row.get('display_hint') == 'status']
-        self.assertEqual([row['text'] for row in statuses], ['2 sends not confirmed', '1 send failed'])
+        self.assertEqual([row['text'] for row in statuses], ['2 unconfirmed', '1 not sent', '1 with Pi'])
         for row in statuses:
             self.assertLessEqual(len(row['short']), 16)
             self.assertEqual(row['command'], 'agents.send_queue')
@@ -247,7 +251,9 @@ class ProducerStatusTests(unittest.TestCase):
         for record in self.agents.send_queue.records.values():
             self.agents.send_queue.update(record, 'inserted')
         self.agents.publish_panel(self.resource)
-        self.assertFalse(any(row.get('id') in ids for row in self.core.live['agents-r2']['items']))
+        current = [row for row in self.core.live['agents-r2']['items'] if row.get('display_hint') == 'status']
+        self.assertEqual([row['text'] for row in current], ['4 with Pi'])
+        self.assertFalse(any(row.get('icon') in ('unconfirmed', 'error') for row in current))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
 

@@ -23,12 +23,12 @@ class QueueWording(unittest.TestCase):
         record = self.report(text='full message ' * 40)
         rows = self.bottom([{'id': None, 'delivery': record['delivery'], 'mode': 'settle', 'preview': 'full message'}])
         item = self.native_items(rows)[0]
-        self.assertTrue(item['text'].startswith('From you · '), item)
-        self.assertIn(' · waiting for Pi · ', item['text'])
+        self.assertEqual(item['columns'][1], 'you')
+        self.assertEqual(item['badges'][0]['text'], 'after turn')
         self.assertNotIn('—', item['text'])
         self.assertFalse(any(row.get('id') == 'send-reports' for row in walk(rows)))
         self.assertFalse(any(row.get('table_header') for row in walk(rows)))
-        self.assertNotIn('child_table', self.queue_sections(rows)[0])
+        self.assertIn('child_table', self.queue_sections(rows)[0])
         self.assertEqual(record['stage'], 'queued')
 
     def test_exact_complete_text_in_dispatch_window_matches_only_unique_item(self):
@@ -38,12 +38,12 @@ class QueueWording(unittest.TestCase):
         item = {'mode': 'settle', 'preview': record['text'], 'preview_complete': True,
                 'observed_at_ms': record['dispatched_ms'] + 20}
         rows = self.bottom([item])
-        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
+        self.assertEqual(self.native_items(rows)[0]['columns'][1], 'you')
         rows = self.bottom([item, item])
-        self.assertTrue(all('From this pane · earlier' in row['text'] for row in self.native_items(rows)))
+        self.assertTrue(all('unknown sender?' in row['text'] for row in self.native_items(rows)))
         for changes in ({'preview_complete': False}, {'observed_at_ms': record['dispatched_ms'] + 60001}):
             rows = self.bottom([dict(item, **changes)])
-            self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
+            self.assertIn('unknown sender?', self.native_items(rows)[0]['text'])
 
     def test_two_dispatches_one_item_never_guesses_sender(self):
         self.make_v0(queue=[])
@@ -52,7 +52,7 @@ class QueueWording(unittest.TestCase):
             record['dispatched_ms'] = record['created_ms']
         rows = self.bottom([{'mode': 'settle', 'preview': 'identical', 'preview_complete': True,
                              'observed_at_ms': record['dispatched_ms'] + 10}])
-        self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
+        self.assertIn('unknown sender?', self.native_items(rows)[0]['text'])
 
     def test_edited_and_truncated_previews_never_match(self):
         self.make_v0(queue=[])
@@ -61,7 +61,7 @@ class QueueWording(unittest.TestCase):
         for preview in ('original', 'edited text'):
             rows = self.bottom([{'mode': 'settle', 'preview': preview, 'preview_complete': True,
                                  'observed_at_ms': record['dispatched_ms'] + 10}])
-            self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
+            self.assertIn('unknown sender?', self.native_items(rows)[0]['text'])
 
     def test_pi_complete_preview_uses_first_observation_not_redraw_time(self):
         self.make_v0(queue=[])
@@ -70,10 +70,10 @@ class QueueWording(unittest.TestCase):
         record['dispatched_ms'] = record['created_ms']
         with patch('agent_native_queue.time.time_ns', return_value=(record['dispatched_ms'] + 5) * 1_000_000):
             rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
-        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
+        self.assertEqual(self.native_items(rows)[0]['columns'][1], 'you')
         with patch('agent_native_queue.time.time_ns', return_value=(record['dispatched_ms'] + 600000) * 1_000_000):
             rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
-        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From you · '))
+        self.assertEqual(self.native_items(rows)[0]['columns'][1], 'you')
 
     def test_pi_utf8_clip_boundary_is_not_treated_as_complete(self):
         self.make_v0(queue=[])
@@ -83,7 +83,7 @@ class QueueWording(unittest.TestCase):
             record = self.report(text='a' * length)
             record['dispatched_ms'] = record['created_ms']
             rows = self.bottom([{'mode': 'settle', 'preview': record['text']}])
-            self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
+            self.assertIn('unknown sender?', self.native_items(rows)[0]['text'])
 
     def test_asymmetric_candidate_graph_requires_mutual_uniqueness(self):
         resource = {'id': 'r', 'incarnation': 'i', 'status': {'app': 'pi'}}
@@ -136,8 +136,9 @@ class QueueWording(unittest.TestCase):
         self.make_v0(queue=[])
         record = self.report()
         record['principal'] = 'liaison'
+        self.core.resources['r7'] = {'id': 'r7', 'kind': 'agent', 'name': 'liaison', 'principal': 'liaison', 'available': True}
         rows = self.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': 'body'}])
-        self.assertTrue(self.native_items(rows)[0]['text'].startswith('From liaison · '))
+        self.assertEqual(self.native_items(rows)[0]['columns'][1], 'liaison [r7]')
 
     def test_only_unmatched_earlier_report_has_plain_disclaimer(self):
         self.make_v0(queue=[])
@@ -146,15 +147,16 @@ class QueueWording(unittest.TestCase):
         rows = self.bottom([{'delivery': matched['delivery'], 'mode': 'settle', 'preview': 'matched'},
                             {'mode': 'settle', 'preview': 'external earlier item'}])
         reports = [row for row in walk(rows) if row.get('id') == 'send-reports']
-        self.assertEqual([row['text'] for row in reports], ['1 earlier message may be in this list'])
-        self.assertIn('From this pane · earlier', self.native_items(rows)[1]['text'])
+        self.assertEqual(reports, [])
+        self.assertEqual(self.queue_sections(rows)[0]['hint'], 'Some may repeat your earlier sends.')
+        self.assertIn('unknown sender?', self.native_items(rows)[1]['text'])
 
     def test_stale_epoch_or_session_never_matches_delivery(self):
         self.make_v0(queue=[])
         record = self.report()
         record['epoch'] = 'different'
         rows = self.bottom([{'delivery': record['delivery'], 'mode': 'settle', 'preview': record['text']}])
-        self.assertIn('From this pane · earlier', self.native_items(rows)[0]['text'])
+        self.assertIn('unknown sender?', self.native_items(rows)[0]['text'])
 
     def test_many_native_items_show_newest_five_then_collapsed_remainder(self):
         rows = self.bottom([{'mode': 'settle', 'preview': 'message ' + str(i)} for i in range(8)])
@@ -168,7 +170,7 @@ class QueueWording(unittest.TestCase):
         self.assertEqual(more['style'], 'dim')
         self.assertFalse(more['expanded'])
         self.assertEqual(len(more['children']), 3)
-        self.assertNotIn('child_table', group)
+        self.assertIn('child_table', group)
         self.assertFalse(any(row.get('table_header') for row in walk(rows)))
 
     def test_many_local_items_show_newest_five_with_singular_fold(self):

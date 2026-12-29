@@ -64,6 +64,7 @@ class QueueUI(unittest.TestCase):
         self.agents.invocation_inventory = lambda resource: ({}, {}, {})
         self.agents.publish_panel = mock.Mock()
         self.agents.open_send_queues, self.agents.queue_pages = set(), {}
+        self.agents.conversations = {}
         self.agents.send_queue_focus = {}
         self.agents.display = Publisher(self.core, lambda: set(), lambda *args: None)
 
@@ -122,10 +123,8 @@ class QueueUI(unittest.TestCase):
         content = self.core.live[result['client']['popup']['view']]
         self.assertLess(charge(result['client']['popup']['view'], content), VALUE_BYTES)
         self.assertNotIn('ledger limit', str(content))
-        self.assertFalse(any(message in row.get('text', '') for row in content['items']))
-        details = next(row for row in content['items'] if row.get('text') == 'Details')
-        self.assertFalse(details['expanded'])
-        self.assertIn(message, [row.get('text') for row in walk(details['children'])])
+        self.assertEqual(content['items'][0]['text'], message, 'explicit Details popup holds the one full body')
+        self.assertFalse(any(row.get('children') for row in content['items']))
         actions = [row for row in walk(content['items']) if row.get('command')]
         self.assertTrue(any(row.get('text') == 'Dismiss' for row in actions))
         self.assertTrue(any(row['command'] == 'agents.send_retry' for row in actions))
@@ -265,8 +264,7 @@ class QueueUI(unittest.TestCase):
         changed = self.agents.show_send_queue({'resource': 'r2', 'delivery': second['delivery']})
         self.assertEqual(changed['client']['popup']['view'], target, 'approved resource-shared popup identity')
         self.assertEqual(changed['client']['popup']['reveal'], 'send:' + second['delivery'])
-        details = next(row for row in self.core.live[target]['items'] if row.get('text') == 'Details')
-        self.assertEqual(details['children'][0]['text'], 'second body')
+        self.assertEqual(self.core.live[target]['items'][0]['text'], 'second body')
         for row in walk(first_content['items']):
             if row.get('command', '').startswith('agents.'):
                 self.assertEqual(row['args']['selected_resource'], 'r2')
@@ -293,8 +291,7 @@ class QueueUI(unittest.TestCase):
         record = self.record(text=message)
         result = self.agents.show_send_queue({'resource': 'r2', 'delivery': record['delivery']})
         content = self.core.live[result['client']['popup']['view']]
-        details = next(row for row in content['items'] if row.get('text') == 'Details')
-        self.assertEqual(details['children'][0]['text'], message)
+        self.assertEqual(content['items'][0]['text'], message)
         self.assertLess(charge(result['client']['popup']['view'], content), VALUE_BYTES)
 
     def test_single_problem_opens_focused_but_all_messages_does_not_loop(self):
@@ -318,13 +315,13 @@ class QueueUI(unittest.TestCase):
             {'mode': 'settle', 'preview': 'same preview'}, {'mode': 'settle', 'preview': 'same preview'}]}
         rows = self.agents.bottom_rows(self.resource)
         native = next(row for row in rows if row.get('id') == 'send-queue')
-        self.assertEqual(native['text'], 'Queue · 2', 'earlier history is not a third queue item')
+        self.assertEqual(native['text'], 'Queue 2', 'earlier history is not a third queue item')
         occurrences = [row for row in native['children'] if row.get('id', '').startswith('native-item:')]
         self.assertEqual(len(occurrences), 2)
         self.assertNotEqual(occurrences[0]['id'], occurrences[1]['id'])
         self.assertNotIn(record['delivery'], str(occurrences))
-        self.assertEqual(native['children'][0]['id'], 'send-reports')
-        self.assertEqual(native['children'][0]['text'], '1 earlier message may be in this list')
+        self.assertEqual(native['hint'], 'Some may repeat your earlier sends.')
+        self.assertFalse(any(row.get('id') == 'send-reports' for row in native['children']))
         self.assertEqual(len([row for row in rows if row.get('id') == 'send-queue']), 1)
         self.assertFalse(any(row.get('id') == 'send-native-queue' for row in rows))
 
@@ -337,9 +334,11 @@ class QueueUI(unittest.TestCase):
         self.resource['data']['agent'] = {'incomplete': ['queue']}
         rows = self.agents.bottom_rows(self.resource)
         native = next(row for row in rows if row.get('id') == 'send-native-queue')
-        self.assertIn('details unavailable', native['text'])
-        self.assertTrue(native['expanded'])
-        self.assertEqual(native['children'][0]['text'], '1 sent earlier')
+        self.assertEqual(native['text'], 'Queue unknown')
+        self.assertEqual(native['hint'], 'Queue not reported. See History.')
+        self.assertFalse(native['expanded'])
+        self.assertFalse(native['children'])
+        self.assertEqual(native['actions'][0]['command'], 'agents.send_queue')
         self.assertFalse(any(row.get('id') == 'send-reports' for row in rows))
         self.assertFalse(any(row.get('id', '').startswith('native-item:') for row in walk(native['children'])))
 
@@ -352,7 +351,7 @@ class QueueUI(unittest.TestCase):
         content = self.agents.queue_panel(self.resource)
         history = next(row for row in content['items'] if row.get('text') == 'History')
         self.assertEqual(history['children'][0]['id'], 'send:' + record['delivery'])
-        self.assertEqual(history['children'][0]['columns'][0], 'Accepted')
+        self.assertEqual(history['children'][0]['badges'][0]['text'], 'with agent')
         self.assertFalse(any(row.get('text') == 'Waiting or sending' for row in content['items']))
         result = self.agents.show_send_queue({'resource': 'r2', 'delivery': record['delivery']})
         focused = self.core.live[result['client']['popup']['view']]

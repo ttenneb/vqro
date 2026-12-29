@@ -88,13 +88,11 @@ class TextPanels(unittest.TestCase):
         output = '\n'.join(c.view_lines('p'))
         self.assertNotIn('You', output)
         question = next(row for row in c.listed if row['id'] == 'm:question')
-        self.assertEqual(question['item']['text'], '')
-        self.assertEqual(question['item']['style'], 'you')
+        self.assertEqual(question['item']['text'], 'unknown sender?')
+        self.assertEqual(question['item']['sender']['verification'], 'unknown')
         self.assertIn('Please inspect', output, 'original body stays visible')
-        self.assertIn('Sender details', output)
-        number, details = next((i, row) for i, row in enumerate(c.listed, 1) if row['id'] == 'sender:question')
-        self.assertFalse(details['expanded'])
-        self.assertIn('Sender not recorded', '\n'.join(c.handle(f'expand {number}')))
+        self.assertNotIn('Sender details', output)
+        self.assertFalse(any(row['id'] == 'sender:question' for row in c.listed))
         self.assertNotIn('retained history', output)
         self.assertNotIn('Earlier messages not shown', output)
         self.assertNotIn('History label', output)
@@ -102,6 +100,7 @@ class TextPanels(unittest.TestCase):
     def test_real_queue_actions_are_listed_and_activated_by_the_text_client(self):
         from test_agent_send_queue import SendQueueTests
         fixture = SendQueueTests(); fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
         for stage, labels in [('rejected', ('Send again…', 'Edit')), ('unknown', ('Send again…', 'Edit')),
                               ('choosing', ('Prompt', 'Steer (timing unknown)', 'Edit', 'Cancel'))]:
             with self.subTest(stage=stage):
@@ -110,30 +109,29 @@ class TextPanels(unittest.TestCase):
                 panel = fixture.agents.panel(fixture.resource)
                 c = client(panel)
                 lines = '\n'.join(c.view_lines('p'))
-                self.assertIn('Queue ·', lines)
-                # relay-142 UI-owner addendum: waiting rows start visible in
-                # the expanded, bounded Queue; the user can still fold it.
-                self.assertIn('text action fixture', lines, 'Queue starts expanded')
-                group = next(i for i, row in enumerate(c.listed, 1) if row['item'].get('id') == 'send-queue')
-                lines = '\n'.join(c.handle(f'collapse {group}'))
-                self.assertNotIn('text action fixture', lines, 'explicit folding hides the waiting rows')
-                lines = '\n'.join(c.handle(f'expand {group}'))
-                self.assertIn('text action fixture', lines)
+                self.assertIn('Queue unknown', lines)
+                self.assertIn('text action fixture', lines, 'structural Queue keeps its item rows visible')
+                group = next(row for row in panel['items'] if row.get('id') == 'send-queue')
+                self.assertEqual(group['type'], 'header')
+                self.assertIs(group['focusable'], False)
+                self.assertTrue(group['expanded'])
                 number, detail = next((i, row) for i, row in enumerate(c.listed, 1)
                                       if row['item'].get('id') == 'send:' + record['delivery'])
                 self.assertTrue(detail['has_children'], 'every queue row retains collapsed Details')
                 self.assertFalse(detail['expanded'])
                 lines = '\n'.join(c.handle(f'expand {number}'))
+                disclosure = fixture.details(detail['item'])
                 self.assertIn('Edit opens this locally held message.' if stage == 'choosing' else
-                              'sending again may duplicate an earlier attempt.', lines)
+                              'sending again may duplicate an earlier attempt.', str(disclosure))
                 for label in labels:
                     self.assertIn(label, lines)
                 chips = [(i, row) for i, row in enumerate(c.listed, 1) if row['item'].get('type') == 'chips'
                          and any(chip.get('command', '').startswith('agents.send_') for chip in row['item'].get('chips', []))]
-                self.assertTrue(chips)
                 calls = []
                 c.invoke = lambda name, args, ctx: calls.append((name, args)) or ['activated']
-                number, _row = chips[-1]
+                self.assertTrue(chips)
+                number, _row = next((i, row) for i, row in chips
+                                    if row['item'].get('chips', [{}])[0].get('text') == labels[0])
                 if labels[0] == 'Send again…':
                     # The first action of an unconfirmed or failed send is Send again…: it asks first,
                     # with "Don't send again" as the first (default) choice, and sends nothing yet.
@@ -154,7 +152,7 @@ class TextPanels(unittest.TestCase):
         c = client({'items': fixture.agents.send_queue.status_rows('r2')})
         old_features = [feature for feature in text.FEATURES if feature not in ('status_chip@1', 'vqro.status_chip@1')]
         with patch.object(text, 'FEATURES', old_features):
-            self.assertIn('1 send not confirmed', '\n'.join(c.view_lines('p')))
+            self.assertIn('1 unconfirmed', '\n'.join(c.view_lines('p')))
             self.assertEqual(len(c.listed), 1, 'inline status must remain keyboard-focusable')
             calls = []
             c.invoke = lambda name, args, ctx: calls.append((name, args)) or ['activated']

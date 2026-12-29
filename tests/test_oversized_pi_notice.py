@@ -146,7 +146,7 @@ class RecordPlacement(unittest.TestCase):
                 notes = [row for row in descendants(tool) if row.get('text') == note]
                 self.assertEqual(len(notes), 1)
                 self.assertEqual(notes[0]['style'], 'dim')
-                self.assertTrue(tool['expanded'])
+                self.assertFalse(tool['expanded'], 'normal tool rows never auto-open technical record-size details')
                 self.assertEqual(tool.get('copy'), 'Kept output')
                 self.assertNotIn(note, tool.get('copy', ''))
                 self.assertNotIn(note, [row.get('text') for row in rendered])

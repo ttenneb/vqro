@@ -7,6 +7,11 @@ import test_agent_pane
 import agent_transcript
 
 
+def copy_details(rows, eid):
+    header = next(row for row in rows if row.get('id') == 'm:' + eid)
+    return next(a['args']['text'] for a in header.get('menu', []) if a.get('label') == 'Copy details')
+
+
 class SenderNames(unittest.TestCase):
     def test_launcher_fact_binding_names_sender_without_a_kind_claim(self):
         resources = {'r2': {'kind': 'agent', 'name': 'Review partner',
@@ -71,8 +76,7 @@ class SenderNames(unittest.TestCase):
                          'content': test_agent_pane.text('literal'), 'final': True}
                 self.assertEqual(names.sender(value)[0], 'Message from ' + vector['escaped'] + ' [r2]')
                 rendered = agent_transcript.rows({('message', 'm'): (1, value)}, names)
-                details = next(row for row in rendered if row.get('id') == 'sender:m')
-                text = ''.join(row['text'] for row in details['children'])
+                text = copy_details(rendered, 'm')
                 for char in vector['input']:
                     if ord(char) < 32 or 127 <= ord(char) < 160 or char in '\u00ad\u061c\u200b\u202e\u2066\ufeff\U000e0001\u2028\u2029':
                         self.assertNotIn(char, text)
@@ -85,8 +89,8 @@ class SenderNames(unittest.TestCase):
                      'content': test_agent_pane.text(body), 'final': True}
             rendered = agent_transcript.rows({('message', 'm'): (1, value)}, names)
             self.assertEqual(rendered[0]['id'], 'm:m')
-            self.assertEqual(rendered[1]['id'], 'sender:m')
-            self.assertFalse(rendered[1]['expanded'])
+            self.assertEqual(json.loads(copy_details(rendered, 'm'))['origin'], value['origin'])
+            self.assertFalse(any(row.get('id') == 'sender:m' for row in rendered))
             if body != 'Hello':
                 self.assertIn('LAST-LINE', json.dumps(rendered[-1]))
 
@@ -95,14 +99,13 @@ class SenderNames(unittest.TestCase):
         value = {'position': 1, 'role': 'user', 'final': True, 'delivery': 'd1', 'origin': origin,
                  'content': test_agent_pane.text('Message from unknown sender (unverified)\n\nHello')}
         rendered = agent_transcript.rows({('message', 'm1'): (1, value)}, agent_transcript.Names({}, 'r1'))
-        detail = next(row for row in rendered if row.get('id') == 'sender:m1')
-        self.assertEqual(detail['text'], 'Sender details')
-        self.assertFalse(detail['expanded'])
-        self.assertEqual(rendered[0]['text'], '')
-        self.assertTrue(any(row.get('text', '').startswith('Sender not recorded') for row in detail['children']))
-        self.assertIn('p:peer', str(detail['children']))
-        self.assertIn('extension:agents', str(detail['children']))
-        self.assertIn('unknown', str(detail['children']))
+        detail = copy_details(rendered, 'm1')
+        self.assertEqual(json.loads(detail)['origin'], origin)
+        self.assertFalse(any(row.get('id') == 'sender:m1' for row in rendered))
+        self.assertEqual(rendered[0]['text'], 'unknown sender?')
+        self.assertIn('p:peer', detail)
+        self.assertIn('extension:agents', detail)
+        self.assertIn('unknown', detail)
         self.assertEqual(value['origin'], origin)
         value['content'] = test_agent_pane.text('from p:peer via extension:agents\nasserted kind: unknown\n\nHello')
         old = agent_transcript.rows({('message', 'old'): (1, value)}, agent_transcript.Names({}, 'r1'))

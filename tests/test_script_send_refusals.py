@@ -183,7 +183,9 @@ class CallerRefusals(unittest.TestCase):
         self.invoke({'outcome': 'rejected'}, compose=True)
         self.assertEqual(len(self.agents.send_queue.records), 1)
         self.assertEqual(next(iter(self.agents.send_queue.records.values()))['stage'], 'rejected')
-        self.assertIn('Failed', str(self.agents.send_queue.rows('r2', self.agents.modes(self.resource))))
+        rows = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))
+        self.assertEqual(rows[0]['badges'][0]['text'], 'not sent')
+        self.assertEqual(rows[0]['icon'], 'error')
 
     def test_busy_script_auto_uses_one_declared_native_followup_without_popup(self):
         self.configure()

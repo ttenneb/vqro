@@ -44,7 +44,9 @@ class ElsewhereActions(unittest.TestCase):
 
     def test_card_names_resource_tab_pane_host_and_provider(self):
         self.assertTrue(self.block())
-        text = str(self.policy.card(self.view, self.record, 'blocked'))
+        card = self.policy.card(self.view, self.record, 'blocked')
+        self.assertTrue(any(a.get('text') == 'Details' for row in card['items'] for a in row.get('actions', [])))
+        text = str(self.policy._diagnostic_card(self.view, self.record, 'blocked'))
         for expected in ('Remote Pi', 'other', 'Work', 'Remote host', 'remote', 'Switch to it', 'Stop it and resume here'):
             self.assertIn(expected, text)
         self.assertFalse(self.calls)
@@ -130,7 +132,7 @@ class ElsewhereActions(unittest.TestCase):
             'tabs': [{'id': 'e', 'title': 'Other', 'node': {'view': 'there'}}]}
         refusal = elsewhere_refusal(self.record, [self.other], self.ext.entries)
         self.assertTrue(self.policy.record_elsewhere(self.view, self.record, 1, self.claim, refusal))
-        card = str(self.policy.card(self.view, self.record, 'blocked'))
+        card = str(self.policy._diagnostic_card(self.view, self.record, 'blocked'))
         self.assertIn('Switch to it', card)
         self.assertNotIn('Stop it (closes that pane)', card)
         self.assertIn('Stack', card)
