@@ -2305,16 +2305,16 @@ class Restore:
             return False
         if attempt and attempt.get('state') != 'deferred':
             return False  # UNKNOWN/completed/rescue custody is never an observation marker.
-        current = self.attempts.refresh(view)
-        if self.ext.epoch != epoch or current != attempt:
-            return False
         saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
         try:
             self.binding_snapshot(view, record, binding)
         except ViewSuperseded:
             return False  # a neutral observation must not supersede a human's binding
-        if (self.ext.epoch != epoch or not saved or saved.get('version') != record_version
-                or saved.get('value') != record):
+        # This must be the LAST proof RPC: a claim can change during either
+        # workspace read. Never use a refreshed CAS version to overwrite it.
+        current = self.attempts.refresh(view)
+        if (self.ext.epoch != epoch or current != attempt or self.attempts.get(view) != attempt
+                or not saved or saved.get('version') != record_version or saved.get('value') != record):
             return False
         # refresh supplied the protected CAS version; a later claim wins/rejects.
         self.attempts.put(view, {'epoch': epoch, 'source': record['resource'], 'state': 'source_' + state})

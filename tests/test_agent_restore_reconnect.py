@@ -175,6 +175,24 @@ class ManagedReconnect(unittest.TestCase):
                 self.assertEqual(self.f.attempts.get('agents-r2'), unknown)
                 self.assertFalse(self.f.launches)
 
+    def test_first_neutral_preserves_unknown_arriving_during_proof_reads(self):
+        for target in (PREFIX + 'agents-r2', 'view/agents-r2'):
+            with self.subTest(target=target):
+                self.setUp()
+                self.first_neutral('ended')
+                call = self.ext.call
+                unknown = {'epoch': self.ext.epoch, 'source': 'r2', 'state': 'unknown', 'dispatch_phase': 'dispatched'}
+                def race(method, args):
+                    result = call(method, args)
+                    if self.snapshots and method == 'workspace.get' and args.get('key') == target:
+                        self.f.attempts.put('agents-r2', unknown)
+                    return result
+                self.ext.call = race
+                self.decision()
+                self.assertEqual(self.f.attempts.get('agents-r2'), unknown)
+                self.assertFalse(self.f.launches)
+                self.assertFalse(self.f.pauses)
+
     def test_first_neutral_cannot_settle_changed_record_or_binding(self):
         for target in ('record', 'binding'):
             with self.subTest(target=target):
