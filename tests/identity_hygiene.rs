@@ -3,6 +3,7 @@ use vqro::provider::{Identity,IdentityMap};
 use serde_json::{json,Value};
 use std::time::{Duration,Instant};
 #[path="support/timing.rs"] mod timing;
+#[cfg(target_os="linux")]
 #[path="support/core_stderr.rs"] mod core_stderr;
 fn identity()->Identity{Identity{provider:"fixture".into(),instance:"instance".into(),reference:"terminal".into(),incarnation:"birth".into()}}
 #[test]
