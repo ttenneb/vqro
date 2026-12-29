@@ -295,6 +295,28 @@ class GateTruthTests(unittest.TestCase):
         self.assertFalse(f.engine.current)
         self.assertEqual(f.ledger, [])
 
+    def test_wake_pass_reads_control_once_for_sixteen_agents_and_records(self):
+        f = self.fixture()
+        agents = ['r' + str(index) for index in range(1, 17)]
+        f.resources = {agent: fixtures.resource(agent) for agent in agents}
+        for agent in agents:
+            op = f.op()
+            f.engine.send({'op': op, 'submission': op, 'to': agent, 'mode': 'start', 'send_new': True,
+                           'content': [{'type': 'text', 'text': agent}]}, fixtures.OWNER)
+        f.resume()
+        reads, wakes = [], []
+        get = f.store.get
+        def counted(key):
+            if key == 'control':
+                reads.append(key)
+            return get(key)
+        f.store.get = counted
+        f.engine.wake = lambda agent, count: wakes.append((agent, count))
+        f.engine._wake_many(agents)
+        self.assertLessEqual(len(reads), 1, 'one coherent control cut, not records × gate-map copies')
+        self.assertEqual(sorted(wakes), sorted((agent, 1) for agent in agents))
+        self.assertEqual(f.ledger, [])
+
     def test_shadow_permit_set_is_removed_not_renamed_as_compatibility_state(self):
         f = self.fixture()
         self.assertFalse(hasattr(f.engine, 'permits'))

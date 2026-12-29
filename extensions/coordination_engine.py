@@ -1139,13 +1139,17 @@ class Coordinator:
         targets must not deep-copy every message once per target while holding the engine lock)."""
         if not self.current:
             return
+        control = (self.store.get('control') or {}).get('value')
+        if not isinstance(control, dict) or control.get('epoch') != self.control_epoch:
+            self._fence_notice_pairs()
+            return
         wanted = set(agents)
         records = self.records()
         pair_heads = self._pair_heads(records)
         counts = {}
         for record in records:
             agent = record["to"]["agent"]
-            if agent in wanted and record["state"] in PENDING and self._rpc_admitted(record, pair_heads=pair_heads):
+            if agent in wanted and record["state"] in PENDING and self._rpc_admitted(record, pair_heads=pair_heads, control=control):
                 counts[agent] = counts.get(agent, 0) + 1
         for agent in agents:
             if counts.get(agent):
