@@ -1,6 +1,7 @@
 """Queue-first composer regressions: fake public core and explicit event barriers only."""
 import copy
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -277,7 +278,9 @@ class SendQueueTests(unittest.TestCase):
             self.assertIn('send:' + record['delivery'], [row['id'] for row in self.queue()])
 
     def test_relay126_one_shot_expiry_republishes_without_a_workspace_event(self):
-        with mock.patch('agents.threading.Timer') as timer, mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+        # Keep Restore's real retry timers outside this queue-only constructor mock.
+        with mock.patch('agents.threading', types.SimpleNamespace(**vars(threading))), \
+                mock.patch('agents.threading.Timer') as timer, mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
             record = self.command_record()
             self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
             self.assertEqual(timer.call_args.args[0], 600)
@@ -289,7 +292,8 @@ class SendQueueTests(unittest.TestCase):
             self.assertEqual(record['stage'], 'handled')
 
     def test_relay126_cancelled_expiry_cannot_clear_a_newer_result_timer(self):
-        with mock.patch('agents.threading.Timer') as timer, mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
+        with mock.patch('agents.threading', types.SimpleNamespace(**vars(threading))), \
+                mock.patch('agents.threading.Timer') as timer, mock.patch('agent_send_queue.time.monotonic_ns', return_value=1000000000) as clock:
             self.command_record()
             self.feed(pane.snapshot({('_control', 'command-compact'): self.command_control(native_success=True)}))
             old_callback = timer.call_args.args[1]
