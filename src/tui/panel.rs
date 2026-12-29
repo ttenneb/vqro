@@ -38,6 +38,7 @@ use serde_json::Value;
 
 use super::icons::{self, Icons, truncate};
 use super::theme::{self, Palette};
+use crate::ui_model::panel_hint::{self, Anchor as HintAnchor, Target as HintTarget};
 
 // Flattening, selection and `requires` are the renderer-independent model; this module draws it.
 pub use crate::ui_model::panel::*;
@@ -168,6 +169,10 @@ pub struct Hits {
     pub action_overflows: Vec<(Rect, usize)>,
     /// Column action cells: rect, row index, column index (visible cells only).
     pub column_actions: Vec<(Rect, usize, usize)>,
+    /// Only painted one-cell hint controls; independent of row activation/selection.
+    pub hints: Vec<(Rect, HintTarget)>,
+    pub(super) hint_focus: Option<HintTarget>,
+    pub(super) hint_open: Option<HintTarget>,
     /// Composer draft rectangles, row indices and first visible visual rows (not rules/controls).
     pub composers: Vec<(Rect, usize, usize)>,
     /// Full necessary context surfaces, including rules/hints; bool is logical completeness.
@@ -203,6 +208,7 @@ impl Hits {
         self.zooms.retain_mut(|r|rect(r,clip,dx,dy));
         self.tiny_details.retain_mut(|r|rect(r,clip,dx,dy));
         self.column_actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.hints.retain_mut(|(r,_)|rect(r,clip,dx,dy));
         self.composers.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
         self.surfaces.retain_mut(|(r,_,complete)|{*complete &= r.intersection(clip)==*r;rect(r,clip,dx,dy)});
         for r in [&mut self.compact_search,&mut self.sort,&mut self.latest,&mut self.detail_area] {
@@ -334,29 +340,47 @@ fn chip_label(c: &Value, icons: &Icons, short: bool) -> String {
 /// Where each chip goes in a row of `width`: (dx, dy, width, short label). When the chips don't fit on one line,
 /// those with a `short` label use it. Chips with `align: "right"` sit at the right end of the line when everything
 /// fits on one; otherwise all chips wrap in order.
+fn chip_lead(item: &Value, width: u16, icons: &Icons) -> u16 {
+    let text = item["text"].as_str().unwrap_or("");
+    if text.is_empty() { return 0; }
+    let hint = panel_hint::source(item).is_some_and(|(anchor, _)| anchor == HintAnchor::Row);
+    let controls = item["chips"].as_array().into_iter().flatten().fold(0u32, |n, chip|
+        n.saturating_add(u32::from(icons::width(&chip_label(chip, icons, false)).min(width.max(1)))).saturating_add(1)).saturating_sub(1);
+    // A newly visible label must not unnecessarily shorten controls that already fit.
+    // Give their full labels first claim; clip the row label in its remaining room.
+    let budget = if controls > 0 && controls < u32::from(width) {
+        let room = width.saturating_sub(controls as u16).saturating_sub(1);
+        let minimum = if hint { 3 } else { 1 };
+        if room >= minimum { room } else { width }
+    } else { width };
+    icons::width(&truncate(text, budget.saturating_sub(if hint { 3 } else { 1 }) as usize))
+        .saturating_add(if hint { 2 } else { 0 }).saturating_add(1).min(budget)
+}
+
 fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, bool)> {
     if width == 0 { return Vec::new(); }
     let chips: Vec<&Value> = item["chips"].as_array().into_iter().flatten().collect();
     let widths = |short: bool| chips.iter().map(|c| icons::width(&chip_label(c, icons, short)).min(width.max(1))).collect::<Vec<u16>>();
     let line = |ws: &[u16]| ws.iter().fold(0u32, |n,w| n.saturating_add(u32::from(*w)).saturating_add(1)).saturating_sub(1);
+    let lead = chip_lead(item, width, icons);
     let mut short = false;
     let mut ws = widths(false);
-    if line(&ws) > u32::from(width) && chips.iter().any(|c| c["short"].is_string()) {
+    if line(&ws).saturating_add(u32::from(lead)) > u32::from(width) && chips.iter().any(|c| c["short"].is_string()) {
         short = true;
         ws = widths(true);
     }
     let right: Vec<bool> = chips.iter().map(|c| c["align"] == "right").collect();
     let mut out = Vec::new();
-    if right.iter().any(|r| *r) && line(&ws) <= u32::from(width) {
+    if right.iter().any(|r| *r) && line(&ws).saturating_add(u32::from(lead)) <= u32::from(width) {
         let rights: Vec<u16> = ws.iter().zip(&right).filter(|(_, r)| **r).map(|(w, _)| *w).collect();
         let mut rx = width.saturating_sub(line(&rights) as u16);
-        let mut x = 0u16;
+        let mut x = lead;
         for (w, r) in ws.iter().zip(&right) {
             if *r { out.push((rx, 0, *w, short)); rx = rx.saturating_add(*w).saturating_add(1); } else { out.push((x, 0, *w, short)); x = x.saturating_add(*w).saturating_add(1); }
         }
         return out;
     }
-    let (mut x, mut y) = (0u16, 0u16);
+    let (mut x, mut y) = (lead, 0u16);
     for w in ws {
         if x > 0 && u32::from(x).saturating_add(u32::from(w)) > u32::from(width) {
             x = 0;
@@ -385,7 +409,8 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
     let indent = ((r.depth.saturating_mul(2)).min(u16::MAX as usize) as u16).min(width);
     let width = width.saturating_sub(indent);
     let marker = if kind(item) == "text" && (r.has_children || inline_fold(item)) { 2.min(width) } else { 0 };
-    TextLayout { indent, marker, width: width.saturating_sub(marker) }
+    let hint = u16::from(panel_hint::source(item).is_some_and(|(anchor, _)| anchor == HintAnchor::Row)) * 2;
+    TextLayout { indent, marker, width: width.saturating_sub(marker).saturating_sub(hint) }
 }
 
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
@@ -402,6 +427,11 @@ fn chip_content(r: &Flat, width: u16) -> (u16, u16) {
 }
 
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
+    let base = row_content_lines(r, st.composers.get(&r.id), unfolded(r, st), width, icons);
+    base.saturating_add(u16::from(panel_hint::target(r).as_ref().is_some_and(|target| st.hint_open.as_ref() == Some(target))))
+}
+
+fn row_content_lines(r: &Flat, composer: Option<&crate::ui_model::composer::Composer>, open: bool, width: u16, icons: &Icons) -> u16 {
     let width = width.saturating_sub(current_gutter(&r.item));
     let painted;
     let r = if crate::ui_model::spinner::requested(&r.item) {
@@ -411,9 +441,9 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     if crate::ui_model::transcript::input(&r.item).is_some() {
         return body_len(r, text_layout(r, width).width).saturating_add(1).min(u16::MAX as usize) as u16;
     }
-    if kind(&r.item) == "composer" {return composer_surface_height(&r.item,st.composers.get(&r.id),width);}
+    if kind(&r.item) == "composer" {return composer_surface_height(&r.item,composer,width);}
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
-        return block_height(r,width,unfolded(r,st));
+        return block_height(r,width,open);
     }
     if kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) {
         return body_len(r, text_layout(r, width).width).clamp(1, u16::MAX as usize) as u16;
@@ -523,6 +553,26 @@ fn badge_style(b: &Value, pal: &Palette) -> Style {
     match theme::parse_color(&b["color"]) {
         Some(c) => Style::new().bg(c).fg(pal.badge_text),
         None => pal.badge(b["style"].as_str()),
+    }
+}
+
+fn paint_hint_mark(buf: &mut Buffer, row: Rect, x: u16, y: u16, target: HintTarget, hits: &mut Hits, pal: &Palette) {
+    if x >= row.right() || y < row.y || y >= row.bottom() { return; }
+    let style = pal.style(Some("warn"));
+    let style = if hits.hint_focus.as_ref() == Some(&target) { style.add_modifier(Modifier::REVERSED | Modifier::BOLD) } else { style };
+    buf.set_string(x, y, "?", style);
+    hits.hints.push((Rect::new(x, y, 1, 1), target));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_hint_label(buf: &mut Buffer, row: Rect, x: u16, y: u16, text: &str, width: u16, style: Style, r: &Flat, hits: &mut Hits, pal: &Palette) {
+    let room = width.min(row.right().saturating_sub(x));
+    let hint = panel_hint::target(r).filter(|target| target.anchor == HintAnchor::Row);
+    let label = truncate(text, room.saturating_sub(if hint.is_some() { 2 } else { 0 }) as usize);
+    buf.set_string(x, y, &label, style);
+    if let Some(target) = hint.filter(|_| room > 0) {
+        let at = x.saturating_add(icons::width(&label)).saturating_add(u16::from(room > 1));
+        paint_hint_mark(buf, row, at.min(row.right().saturating_sub(1)), y, target, hits, pal);
     }
 }
 
@@ -730,6 +780,9 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         }
     }
 
+    st.sync_hints(rows);
+    hits.hint_focus = st.hint_focus.clone();
+    hits.hint_open = st.hint_open.clone();
     // Pinned toolbar rows first, then a rule, then the scrolling list.
     let pinned = rows.iter().take_while(|r| r.pinned).count();
     let mut y = area.y;
@@ -843,10 +896,11 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if let Some(anchor) = previous_anchor.as_ref().filter(|anchor| st.manual_scroll || !anchor.following) {
         if let Some(rebased) = anchored_top(anchor, st.top, list, &heights) { top = rebased; }
     }
-    if v["follow"] == true && !st.manual_scroll && !(st.sel >= pinned && st.sel < first_bottom) {
+    let focused_row = st.hint_focus.as_ref().and_then(|target| rows.iter().position(|row| row.id == target.row)).unwrap_or(st.sel);
+    if v["follow"] == true && !st.manual_scroll && !(focused_row >= pinned && focused_row < first_bottom) {
         top = u32::MAX;  // following while the selection is on a pinned row: keep the list at its end
-    } else if st.sel >= pinned && st.sel < first_bottom && !st.manual_scroll {
-        let s = st.sel - pinned;
+    } else if focused_row >= pinned && focused_row < first_bottom && !st.manual_scroll {
+        let s = focused_row - pinned;
         let sel_start = sum_heights(&heights[..s]);
         let sel_end = sel_start.saturating_add(heights[s]);
         if sel_start < top {
@@ -1058,7 +1112,8 @@ fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
 fn suffix_width(item: &Value, action_header:bool) -> u16 {
     let detail = if action_header {0}else{item["detail"].as_str().map(|d| icons::width(d) + 1).unwrap_or(0)};
     let badge = item["badges"].get(0).and_then(|b| b["text"].as_str().map(|t| icons::width(t) + 3 + if b["spinner"] == true { 2 } else { 0 })).unwrap_or(0);
-    detail.saturating_add(badge).saturating_add(1)
+    let hint = panel_hint::source(item).map(|(anchor, _)| match anchor { HintAnchor::Row | HintAnchor::Badge(0) => 2, _ => 0 }).unwrap_or(0);
+    detail.saturating_add(badge).saturating_add(1).saturating_add(hint)
 }
 
 fn action_columns(spec: &[Value], rows: &[Flat], available: usize, wanted: usize) -> (Vec<usize>, usize) {
@@ -1091,7 +1146,13 @@ fn column_layout(spec: &[Value], rows: &[Flat], width: u16, icons: &Icons) -> Co
     let wanted = data.iter().map(|r| inline_actions(&r.item).fold(0u16, |n, (_, text)|
         n.saturating_add(icons::width(text).saturating_add(3))).saturating_sub(1)).max().unwrap_or(0);
     let reserve = data.iter().map(|r| suffix_width(&r.item,wanted>0&&r.item["table_header"]==true)).max().unwrap_or(1);
-    let owned: Vec<Flat> = data.iter().map(|r| (*r).clone()).collect();
+    let mut owned: Vec<Flat> = data.iter().map(|r| (*r).clone()).collect();
+    // Measure the marker as cell content, never as another column or action.
+    for row in &mut owned {
+        if let Some((HintAnchor::Column(i), _)) = panel_hint::source(&row.item) {
+            row.item["columns"][i] = Value::String(format!("{} ?", cell_text(&row.item["columns"][i])));
+        }
+    }
     let available = width.saturating_sub(start.saturating_add(reserve)) as usize;
     let (widths,action_width)=action_columns(spec,&owned,available,wanted as usize);
     let action_start = (start as usize).saturating_add(widths.iter().sum::<usize>())
@@ -1187,12 +1248,33 @@ impl ColumnLayout {
     /// A row with `columns` drawn as aligned cells: its text becomes the padded cells, starting at `start`.
     fn apply(&self, r: &Flat, icons: &Icons) -> Flat {
         let Some(cells) = r.item["columns"].as_array() else { return r.clone() };
-        let cells: Vec<String> = cells.iter().map(cell_text).collect();
+        let mut cells: Vec<String> = cells.iter().map(cell_text).collect();
+        let hint = panel_hint::target(r);
+        let hint_column = hint.as_ref().and_then(|target| match target.anchor { HintAnchor::Column(i) => Some(i), _ => None });
+        if let Some(i) = hint_column {
+            let width = self.widths.get(i).copied().unwrap_or(0);
+            if width < 2 {
+                let mut out = r.clone();
+                out.item = r.item.get("fallback").filter(|value| value.is_object()).cloned().unwrap_or_else(|| r.item.clone());
+                if let Some(item) = out.item.as_object_mut() {
+                    for field in ["columns", "column_hints"] { item.remove(field); }
+                    item.insert("_hint_layout_fallback".into(), Value::Bool(true));
+                }
+                out.body_bound = false;
+                return out;
+            }
+            cells[i] = format!("{} ?", truncate(&cells[i], width.saturating_sub(2)));
+        }
         let lead = self.start.saturating_sub(prefix_width(r, icons)) as usize;
         let (line, spans) = join_cell_spans(cells, &self.widths, &self.aligns);
         let mut out = r.clone();
         out.body_bound = false;
         out.item["text"] = Value::String(format!("{}{line}", " ".repeat(lead)));
+        if let Some(i) = hint_column {
+            if let Some((offset, cells)) = spans.get(i).copied().flatten() {
+                out.item["_column_hint_x"] = Value::from(lead + offset + cells.saturating_sub(1));
+            }
+        }
         // Client-internal: a table row's note (`description`) is drawn under its first fill column (relay-146).
         if r.item["description"].is_string() { out.item["_description_x"] = Value::from(self.note); }
         // Client-internal padded column extent: after_text suffixes align even when the last cell is short.
@@ -1478,7 +1560,10 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     } else { frame };
     let base = if message || item["format"] == "markdown" { Style::new().fg(pal.text) } else if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("muted")) };
     if selectable(item) { hits.rows.push((row, i)); }
-    let body_width = row.width.saturating_sub(indent + if message { 2 } else { 0 } + 2 * pad + marker).max(1);
+    let hint = panel_hint::target(r).filter(|target| target.anchor == HintAnchor::Row);
+    let body_width = row.width.saturating_sub(indent + if message { 2 } else { 0 } + 2 * pad + marker).saturating_sub(if hint.is_some() { 2 } else { 0 }).max(1);
+    let total = body_len(r, block_width(r, row.width));
+    let shown = match (fold(item), open) { (Some(n), false) => n.min(total), _ => total };
     let joins = if item["format"] != "markdown" && (message || item["wrap"] == true) {
         Some(r.body.joins(item, body_width))
     } else { None };
@@ -1524,6 +1609,9 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
             x = x.saturating_add(icons::width(&t));
         }
         let body_line = (skip as usize + dy).saturating_sub(body_start);
+        if body_line + 1 == shown {
+            if let Some(target) = hint.as_ref() { paint_hint_mark(buf, row, x.saturating_add(1), y, target.clone(), hits, pal); }
+        }
         if !message && item["spinner"] == true && skip as usize + dy == body_start {
             hits.record_spinner(buf, row, text_x, y);
         }
@@ -1535,7 +1623,20 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     let gutter = current_gutter(&r.item).min(row.width);
     let content = Rect::new(row.x + gutter, row.y, row.width - gutter, row.height);
-    draw_row_content(buf, content, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    let target = panel_hint::target(r);
+    let base_height = row_content_lines(r, comp.map(|(c, _)| c), open, row.width, icons);
+    let shown = target.as_ref().is_some_and(|target| hits.hint_open.as_ref() == Some(target));
+    let body_take = base_height.saturating_sub(skip).min(content.height);
+    if !shown {
+        draw_row_content(buf, content, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    } else if body_take > 0 {
+        draw_row_content(buf, Rect { height: body_take, ..content }, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    }
+    if shown && skip <= base_height && base_height.saturating_sub(skip) < content.height {
+        let y = content.y + base_height.saturating_sub(skip);
+        let x = content.x.saturating_add(2).min(content.right());
+        buf.set_string(x, y, truncate(&target.as_ref().unwrap().text, content.right().saturating_sub(x) as usize), pal.style(Some("dim")));
+    }
     if gutter > 0 && row.height > 0 {
         if selected { buf.set_style(Rect::new(row.x, row.y, gutter, row.height), pal.selected()); }
         if skip == 0 {
@@ -1584,6 +1685,12 @@ fn draw_transcript(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usi
             x = x.saturating_add(width).saturating_add(1);
         }
     }
+    if skip == 0 {
+        if let Some(target) = panel_hint::target(r).filter(|target| target.anchor == HintAnchor::Row) {
+            let end = inline_actions(&client_actions).fold(x0, |x, (_, label)| x.saturating_add(icons::width(label)).saturating_add(3));
+            if end < row.right() { paint_hint_mark(buf, row, end, row.y, target, hits, pal); }
+        }
+    }
     let body_skip = usize::from(skip).saturating_sub(1);
     let start = usize::from(skip == 0);
     for (dy, line) in lines.iter().enumerate().skip(body_skip).take(usize::from(row.height).saturating_sub(start)) {
@@ -1628,6 +1735,15 @@ fn draw_row_content(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip:
     if disclosable(r) && hits.rows.last().is_none_or(|(_, index)| *index != i) { hits.rows.push((row, i)); }
     let item = &r.item;
     let kind = kind(item);
+    if skip == 0 {
+        if let Some(target) = panel_hint::target(r).filter(|target| matches!(target.anchor, HintAnchor::Column(_))) {
+            if let Some(offset) = item["_column_hint_x"].as_u64() {
+                let at = row.x.saturating_add(prefix_width(r, icons)).saturating_add(offset.min(u16::MAX as u64) as u16).saturating_add(if item["spinner"] == true { 2 } else { 0 });
+                let width = item["_child_table_width"].as_u64().map(|w| w.min(u64::from(row.width)) as u16).unwrap_or(row.width);
+                paint_hint_mark(buf, Rect { width, ..row }, at, row.y, target, hits, pal);
+            }
+        }
+    }
     if text.marker > 0 && skip == 0 && row.height > 0 {
         let x = row.x + text.indent;
         let style = pal.style(Some("control"));
@@ -1710,6 +1826,9 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
         "chips" => {
             let chips = item["chips"].as_array().cloned().unwrap_or_default();
             let (indent, width) = chip_content(r, row.width);
+            if skip == 0 && chip_lead(item, width, icons) > 0 {
+                paint_hint_label(buf, row, row.x + indent, y, text, chip_lead(item, width, icons).saturating_sub(1), text_style(item, pal), r, hits, pal);
+            }
             for (ci, ((dx, dy, cw, short), c)) in chip_layout(item, width, icons).into_iter().zip(chips.iter()).enumerate() {
                 if dy<skip {continue;}
                 let dy=dy-skip;
@@ -1747,7 +1866,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             hits.rows.push((row, i));
         }
         "separator" => buf.set_string(row.x, y, "─".repeat(w), pal.border(false)),
-        "header" if !item["_table_action_header"].is_string() => buf.set_string(row.x + indent, y, truncate(text, w.saturating_sub(indent as usize)), pal.style(Some("heading")).add_modifier(Modifier::BOLD)),
+        "header" if !item["_table_action_header"].is_string() => paint_hint_label(buf, row, row.x + indent, y, text, row.width.saturating_sub(indent), pal.style(Some("heading")).add_modifier(Modifier::BOLD), r, hits, pal),
         "text" if item["format"]=="markdown" && !item["_child_table_width"].is_number() => {
             // Formatted text (feature markdown): the shared layout, styled through the palette.
             let base=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{Style::new().fg(pal.text)};
@@ -1764,6 +1883,11 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                     buf.set_string(x,y+dy as u16,truncate(t,room),style);
                     x=x.saturating_add(icons::width(t));
                 }
+                if dy + skip as usize + 1 == lines.len() {
+                    if let Some(target) = panel_hint::target(r).filter(|target| target.anchor == HintAnchor::Row) {
+                        paint_hint_mark(buf, row, x.saturating_add(1), y + dy as u16, target, hits, pal);
+                    }
+                }
             }
         },
         "text" if !item["_child_table_width"].is_number() => {
@@ -1773,10 +1897,20 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             if item["wrap"] == true {
                 let lines=body_lines(r,layout.width);
                 for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
-                    if let Some((text, _)) = line.first() { buf.set_string(row.x+layout.indent+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style); }
+                    if let Some((text, _)) = line.first() {
+                        let x = row.x + layout.indent + layout.marker;
+                        let label = truncate(text, layout.width as usize);
+                        buf.set_string(x, y + dy as u16, &label, style);
+                        if dy + skip as usize + 1 == lines.len() {
+                            if let Some(target) = panel_hint::target(r).filter(|target| target.anchor == HintAnchor::Row) {
+                                paint_hint_mark(buf, row, x.saturating_add(icons::width(&label)).saturating_add(1), y + dy as u16, target, hits, pal);
+                            }
+                        }
+                    }
                 }
             } else if skip == 0 {
-                buf.set_string(row.x+layout.indent+layout.marker,y,truncate(text,layout.width as usize),style);
+                let reserve = if panel_hint::source(item).is_some_and(|(anchor, _)| anchor == HintAnchor::Row) { 2 } else { 0 };
+                paint_hint_label(buf, row, row.x + layout.indent + layout.marker, y, text, layout.width.saturating_add(reserve), style, r, hits, pal);
             }
         },
         k => {
@@ -1876,12 +2010,13 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                     right = right.saturating_sub(1);
                 }
             }
-            let badges: Vec<(String, Style, bool, bool)> = item["badges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|b| Some((format!(" {} ", b["text"].as_str()?), badge_style(b, pal), b["spinner"] == true, b["priority"] == "status")))
-                .collect();
+            let hint_target = panel_hint::target(r);
+            let badges: Vec<(String, Style, bool, bool, Option<HintTarget>)> = item["badges"]
+                .as_array().into_iter().flatten().enumerate()
+                .filter_map(|(index, b)| {
+                    let hint = hint_target.as_ref().filter(|target| target.anchor == HintAnchor::Badge(index)).cloned();
+                    Some((format!(" {}{} ", b["text"].as_str()?, if hint.is_some() { " ?" } else { "" }), badge_style(b, pal), b["spinner"] == true, b["priority"] == "status" || hint.is_some(), hint))
+                }).collect();
             let room_for_text = |right: u16| right.saturating_sub(x) as usize;
             let mut bx = right;
             let mut placed = Vec::new();
@@ -1891,15 +2026,15 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             let status_icon = serde_json::json!({"name": "blocked", "text": "!"});
             let fallback = icons.resolve(&status_icon).filter(|g| icons::width(g) == 1).unwrap_or("!");
             let mut status_text = vec![None; badges.len()];
-            for (index, (t, _, _, status)) in badges.iter().enumerate().rev() {
+            for (index, (t, _, _, status, hint)) in badges.iter().enumerate().rev() {
                 if !status || remaining == 0 { continue; }
-                let shown = if remaining >= icons::width(t) + icons::width(text).min(2) + 1 { t.clone() } else { fallback.into() };
+                let shown = if remaining >= icons::width(t) + icons::width(text).min(2) + 1 { t.clone() } else if hint.is_some() { "?".into() } else { fallback.into() };
                 remaining = remaining.saturating_sub(icons::width(&shown) + 1);
                 status_text[index] = Some(shown);
             }
             let keep = icons::width(text).min(12) + 1;
             let mut informational = true;
-            for (index, (t, s, spinner, status)) in badges.iter().enumerate().rev() {
+            for (index, (t, s, spinner, status, hint)) in badges.iter().enumerate().rev() {
                 let shown = if *status {
                     status_text[index].clone()
                 } else if informational && remaining >= icons::width(t) + keep {
@@ -1911,11 +2046,11 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 };
                 let Some(shown) = shown else { continue };
                 bx -= icons::width(&shown);
-                let animate = *spinner && shown != fallback;
-                placed.push((bx, shown, *s, animate));
+                let animate = *spinner && shown != fallback && shown != "?";
+                placed.push((bx, shown, *s, animate, hint.clone()));
                 bx = bx.saturating_sub(1).max(x);
             }
-            buf.set_string(x, y, truncate(text, room_for_text(bx)), ink(body_style));
+            paint_hint_label(buf, row, x, y, text, room_for_text(bx).min(u16::MAX as usize) as u16, ink(body_style), r, hits, pal);
             // Cells with their own style (`column_styles`, laid out by `ColumnLayout::apply`), within the text's room.
             for c in item["_cell_styles"].as_array().into_iter().flatten() {
                 let (Some(off), Some(cw), Some(name)) = (c[0].as_u64(), c[1].as_u64(), c[2].as_str()) else { continue };
@@ -1931,9 +2066,11 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 let cw = cw.min((room_for_text(bx) as u64).saturating_sub(off));
                 if cw > 0 { hits.column_actions.push((Rect::new(x + off as u16, y, cw as u16, 1), i, column as usize)); }
             }
-            for (bx, t, s, spinner) in placed {
+            for (bx, t, s, spinner, hint) in placed {
+                let marker = bx.saturating_add(if t == "?" { 0 } else { icons::width(&t).saturating_sub(2) });
                 buf.set_string(bx, y, t, s);
                 if spinner { hits.record_spinner(buf, row, bx.saturating_add(1), y); }
+                if let Some(target) = hint { paint_hint_mark(buf, row, marker, y, target, hits, pal); }
             }
             if item["description"].is_string() && y + 1 < row.bottom() {
                 draw_description(buf, row, item, y + 1, row.x + indent + 4, pal);

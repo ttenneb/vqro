@@ -52,13 +52,7 @@ impl State {
 
 /// A hint is one plain line, even when a producer accidentally sends a paragraph.
 pub(super) fn text(value: &Value) -> Option<String> {
-    let value = value.as_str()?;
-    let plain: String = value
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!line.is_empty()).then_some(line)
+    crate::ui_model::panel_hint::text(value)
 }
 
 pub(super) fn wanted(label: &str, hint: Option<&str>, narrow: bool) -> u16 {
@@ -106,6 +100,37 @@ pub(super) fn lines(
                 pal.style(Some("dim")),
             )),
         ]
+    }
+}
+
+/// Row hints have a different policy from picker/menu hints: only their independent
+/// painted focus stop + Enter (or a click) discloses them. Never ordinary row focus.
+pub(super) fn row_key(value: &Value, state: &mut super::panel::State, key: &KeyEvent, painted: &[crate::ui_model::panel_hint::Target]) -> bool {
+    if state.editing.is_some() || key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { return false; }
+    let rows = super::panel::rows(value, state);
+    state.sync_hints(&rows);
+    let targets: Vec<_> = painted.iter().filter(|target| rows.iter().any(|row| crate::ui_model::panel_hint::target(row).as_ref() == Some(*target))).collect();
+    match key.code {
+        KeyCode::Tab | KeyCode::BackTab if !targets.is_empty() => {
+            let at = state.hint_focus.as_ref().and_then(|focused| targets.iter().position(|target| *target == focused));
+            let next = match (key.code, at) {
+                (KeyCode::BackTab, None) => targets.last().copied(),
+                (KeyCode::BackTab, Some(i)) => i.checked_sub(1).and_then(|i| targets.get(i).copied()),
+                (_, None) => targets.first().copied(),
+                (_, Some(i)) => targets.get(i + 1).copied(),
+            };
+            state.hint_focus = next.cloned();
+            next.is_some()
+        }
+        KeyCode::Enter if state.hint_focus.is_some() => {
+            state.toggle_hint(state.hint_focus.clone().unwrap());
+            true
+        }
+        KeyCode::Char(' ') if state.hint_focus.is_some() => true,
+        KeyCode::Esc if state.hint_focus.is_some() || state.hint_open.is_some() => {
+            state.hint_focus = None; state.hint_open = None; true
+        }
+        _ => { state.hint_focus = None; false }
     }
 }
 

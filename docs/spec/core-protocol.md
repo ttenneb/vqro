@@ -2995,6 +2995,26 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   `column_styles: [style|null…]`, parallel to `columns`: a semantic style per cell (e.g. `["ok", null, "link"]` for
   ✓, a plain name and a path), drawn over that cell's text only; missing or `null` entries keep the row's style. It
   needs no feature: clients without it (today the text client) draw every cell in the row's style.
+  **Uncertainty hints** (optional feature `column_hints` for column anchors only): rows can add
+  `column_hints: [string|null…]` parallel to their cells. A cell carries its plain value; the client draws ONE
+  warn `?` immediately after the first valid hinted cell. If no column hint exists, the first badge `hint`
+  wins, then the row's `hint`. Badge and row hints need no feature flag: they add display-only explanation,
+  not state or actions. Use a short single-line hint (about six words); controls/newlines become spaces.
+  Clicking the mark or its independent keyboard focus stop + Enter toggles ONE dim line below that row.
+  Ordinary row focus/selection never opens it; changing selection or retiring/replacing its target closes it.
+  A non-focusable structural header can still expose a hint control without becoming a toggle/action row.
+  Message rows do not generate row-hint marks: producers retain their literal uncertainty text and use Details.
+  Hints never change values, callback arguments, authorization, search/sort or delivery/acceptance facts.
+  Individual `chips[i].hint` is currently ignored; use a chips row's own `text` + row `hint`, or picker option hints.
+
+  A column-hinted row declares `requires:["column_hints"]` and an element `fallback`: the same row without
+  `columns`/`column_hints`, whose required `text` retains the literal uncertainty (e.g. `11:14 alice?: preview`).
+  Rust advertises `column_hints`; older clients that support columns but lack this feature still take that
+  fallback, as does the text client. Rust also retains the declared readable fallback if its chosen anchor
+  column cannot fit. Clients never parse names/bodies or move a mark to invent a different uncertain value.
+  Row/badge hints are optional enhancement data; OpenTUI may ignore them. Text listings expose optional
+  explanations through their existing explicit `?` disclosure. Keep the state itself readable without hints.
+
   **Cell actions** (optional feature `column_actions`): a row may carry
   `column_actions: [action | [action…] | null…]`, parallel to its `columns`. An action is an ordinary
   `{text, command, args?, input?, prefill?, pick?, options?}` action. Left-clicking that cell runs it through the

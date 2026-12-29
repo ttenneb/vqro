@@ -22,6 +22,8 @@ mod icons;
 mod hints;
 #[cfg(test)]
 mod hint_tests;
+#[cfg(test)]
+mod panel_hint_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod word_delete_tests;
@@ -1820,12 +1822,27 @@ impl App {
     }
 
     /// Keys for a panel (in a pane or a popup). Returns whether it used the key.
+    fn row_hint_key(&self, key: &str, value: &Value, state: &mut panel::State, k: &KeyEvent, detail: bool) -> bool {
+        let was_hint = state.hint_focus.is_some();
+        state.bind_hint_epoch(self.input_epoch(key));
+        if !self.input_paint_current(key) { return was_hint && k.code == KeyCode::Enter; }
+        let hits = self.hit.panels.get(key).and_then(|hits| if detail { hits.detail.as_deref() } else { Some(hits) });
+        let targets = hits.map(|hits| hits.hints.iter().map(|(_, target)| target.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        hints::row_key(value, state, k, &targets)
+    }
+
     fn panel_key(&mut self, key: &str, view: &str, k: KeyEvent, ctx: Value) -> bool {
         let value = self.panel_value_for(key, view);
         self.pstate.entry(key.into()).or_default().prepare_for(&value, panel::SUPPORTED);
         let before = self.toggle_watch(key, view);
         let handled = self.panel_key_inner(key, view, k, ctx.clone());
-        if let Some(state) = self.pstate.get_mut(key) { state.remember_selection(); }
+        if let Some(state) = self.pstate.get_mut(key) {
+            state.remember_selection();
+            state.sync_hints(&panel::rows(&value, state));
+            if let Some((_, detail)) = panel::selected_detail(&value, state) {
+                if let Some(dst) = state.detail.as_deref_mut() { dst.sync_hints(&panel::rows(&detail, dst)); }
+            }
+        }
         self.fire_toggles(key, view, before, ctx);
         handled
     }
@@ -1899,9 +1916,9 @@ impl App {
             panel::sync_detail(&mut container, &id);
             let dst = container.detail.get_or_insert_with(Box::default);
             dst.prepare_for(&Arc::new(detail.clone()), panel::SUPPORTED);
-            if pane_key(&detail, dst, &k, true) { self.pstate.insert(key.into(), container); return true; }
+            if self.row_hint_key(key, &detail, dst, &k, true) || pane_key(&detail, dst, &k, true) { self.pstate.insert(key.into(), container); return true; }
             if k.code == KeyCode::Char('/') && dst.editing.is_none() { self.pstate.insert(key.into(), container); self.filtering = Some(key.into()); self.filter_detail = true; return true; }
-        } else if pane_key(&value, &mut container, &k, false) {
+        } else if self.row_hint_key(key, &value, &mut container, &k, false) || pane_key(&value, &mut container, &k, false) {
             container.detail_focus = false;
             self.pstate.insert(key.into(), container);
             return true;
@@ -3983,6 +4000,10 @@ impl App {
     fn panel_mouse_press(&mut self, key: &str, view: &str, pos: Position, button: MouseButton, ctx: Value) {
         self.panel_selections.remove(key);
         if button == MouseButton::Left {
+            if self.hit.panels.get(key).is_some_and(|hits| hits.hints.iter().chain(hits.detail.iter().flat_map(|detail| detail.hints.iter())).any(|(rect, _)| rect.contains(pos))) {
+                self.panel_click(key, view, pos, button, ctx);
+                return;
+            }
             if let Some(hits) = self.hit.panels.get(key) {
                 let detail = hits.detail_area.is_some_and(|r| r.contains(pos));
                 let hits = if detail { hits.detail.as_deref() } else { Some(hits) };
@@ -4059,6 +4080,7 @@ impl App {
     fn render_panel(&self, key: &str, buf: &mut Buffer, area: Rect, value: &Arc<Value>, state: &mut panel::State,
         focused: bool, pal: &Palette, icons: &Icons) -> panel::Hits {
         state.prepare_for(value, panel::SUPPORTED);
+        state.bind_hint_epoch(self.input_epoch(key));
         let holding = self.panel_selections.contains_key(key);
         let scrolling = state.manual_scroll;
         let detail_scrolling = state.detail.as_ref().map(|detail| (state.detail_for.clone(), detail.manual_scroll));
@@ -4147,6 +4169,22 @@ impl App {
         }
         let in_detail=root_hits.detail_area.is_some_and(|r|r.contains(pos));
         let hits=if in_detail {let Some(h)=root_hits.detail.as_deref()else{return false};h}else{root_hits};
+        if let Some(target) = hits.hints.iter().find(|(rect, _)| rect.contains(pos)).map(|(_, target)| target.clone()) {
+            if !self.input_paint_current(key) { return true; }
+            let hint_epoch = self.input_epoch(key);
+            if button == MouseButton::Left {
+                let value = self.panel_value_for(key, view);
+                let root = self.pstate.entry(key.into()).or_default();
+                root.detail_focus = in_detail;
+                let value = if in_detail { panel::selected_detail(&value, root).map(|(_, detail)| Arc::new(detail)).unwrap_or(value) } else { value };
+                let state = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
+                let rows = panel::rows(&value, state);
+                state.bind_hint_epoch(hint_epoch);
+                state.sync_hints(&rows);
+                if rows.iter().any(|row| crate::ui_model::panel_hint::target(row).as_ref() == Some(&target)) { state.toggle_hint(target); }
+            }
+            return true;
+        }
         if let Some((_, page)) = hits.pages.iter().find(|(r, _)| r.contains(pos)).copied() {
             let root = self.pstate.entry(key.to_string()).or_default();
             root.detail_focus = in_detail;

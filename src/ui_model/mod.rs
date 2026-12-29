@@ -21,6 +21,7 @@ pub mod keys;
 pub mod links;
 pub mod markdown;
 pub mod panel;
+pub mod panel_hint;
 pub(crate) mod panel_body;
 pub(crate) mod transcript;
 pub mod recovery;

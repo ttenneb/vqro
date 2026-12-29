@@ -1,0 +1,25 @@
+{
+  "panel": {
+    "kind": "panel",
+    "list_footer": false,
+    "columns": [{"width": 5, "priority": 1, "min_width": 5}, {}, {"width": "fill", "min_width": 12}],
+    "items": [{
+      "id": "sender",
+      "requires": ["column_hints"],
+      "text": "11:14 vqro-lead?: preview",
+      "columns": ["11:14", "vqro-lead", "preview"],
+      "column_hints": [null, "Claim not matched", null],
+      "badges": [{"text": "after tool", "priority": "status", "hint": "Badge loses precedence"}],
+      "hint": "Row loses precedence",
+      "command": "fixture.choose",
+      "args": {"value": {"hint": "literal value"}},
+      "fallback": {
+        "id": "sender",
+        "text": "11:14 vqro-lead?: preview",
+        "badges": [{"text": "after tool", "priority": "status"}],
+        "command": "fixture.choose",
+        "args": {"value": {"hint": "literal value"}}
+      }
+    }]
+  }
+}

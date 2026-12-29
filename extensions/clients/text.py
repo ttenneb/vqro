@@ -465,6 +465,17 @@ class TextClient:
             identity = matches[0]['occurrence'] if len(matches) == 1 else None
         return (view, tuple(identity)) if identity and identity[-1] == view else view
 
+    @staticmethod
+    def row_hint(item):
+        if model.kind(item) in ('message', 'composer', 'separator'):
+            return None
+        for index, badge in enumerate(item.get('badges') or []):
+            hint = badge.get('hint') if isinstance(badge, dict) else None
+            if isinstance(badge, dict) and isinstance(badge.get('text'), str) and isinstance(hint, str) and hint.strip():
+                return index, ' '.join(hint.split())
+        hint = item.get('hint')
+        return (None, ' '.join(hint.split())) if isinstance(hint, str) and hint.strip() else None
+
     def view_lines(self, view):
         kind = self.kind_of(view)
         self.shown_context = self.ctx() if not self.popup else {}
@@ -521,6 +532,7 @@ class TextClient:
         if self.widths and any(isinstance(c, dict) and c.get("label") for c in spec):
             lines.append("       " + self.cells([text_of(c.get("label")) if isinstance(c, dict) else "" for c in spec]))
         bottom = False
+        row_hints = {}
         for r in shown_rows:
             if r.get("bottom") and not bottom:  # pin: "bottom" rows, below the list
                 lines.append("    ===")
@@ -528,8 +540,11 @@ class TextClient:
             # Only rows you can act on get a number.
             if model.selectable(r["item"]):
                 self.listed.append(r)
+            hint = self.row_hint(r['item'])
+            if hint:
+                row_hints[len(lines)] = hint[1]
             lines.append(self.row_line(len(self.listed), r, st["open"].get(r["id"], r["item"].get("expanded") is True)))
-        return lines
+        return self.hint_listing([{'hint': row_hints.get(i)} for i in range(len(lines))], lines, legacy=lines)
 
     def cells(self, cells):
         """Cells padded (or cut with …) to this panel's column widths, one space apart (feature columns)."""
@@ -544,6 +559,9 @@ class TextClient:
 
     def row_line(self, n, r, open_=False):
         rendered = self.row_line_content(n, r, open_)
+        hint = self.row_hint(r['item'])
+        if hint and hint[0] is None and model.kind(r['item']) == 'text' and (r['item'].get('format') == 'markdown' or model.fold(r['item']) is not None):
+            rendered += ' ?'
         if current_gutter(r["item"]):
             # Plain text has no palette, but uses the same stable two-cell current-marker gutter.
             at = r["depth"] * 2 + 5
@@ -598,19 +616,23 @@ class TextClient:
             first = f"{pad}{n:>3}. " if model.selectable(item) else f"{pad}     "
             return "\n".join((first if i == 0 else pad + "     ") + l for i, l in enumerate(shown))
         icon = self.icon(item.get("icon"))
+        hint = self.row_hint(item)
         text = (icon + " " if icon else "") + text_of(item.get("text"))
+        if hint and hint[0] is None:
+            text += ' ?'
         if k == "header":
             return f"{pad}    ## {text}"
         if k == "chips":
             chips = "  ".join(f"[{i + 1}:{'x ' if c.get('checked') else ''}{self.icon(c.get('icon'))}{text_of(c.get('text'))}]" for i, c in enumerate(item.get("chips") or []))
-            return f"{pad}{n:>3}. {chips}"
+            return f"{pad}{n:>3}. " + (text + '  ' if text.strip() else '') + chips
         if k == "toggle":
             text = ("[x] " if item.get("checked") else "[ ] ") + text
         if k == "select":
             text += f": {item.get('value')}"
         if r["has_children"]:
             text = ("- " if r["expanded"] else "+ ") + text
-        extra = [text_of(item.get("detail"))] + [text_of(b.get("text")) for b in item.get("badges") or [] if isinstance(b, dict)]
+        extra = [text_of(item.get("detail"))] + [text_of(b.get("text")) + (' ?' if hint and hint[0] == i else '')
+                 for i, b in enumerate(item.get("badges") or []) if isinstance(b, dict)]
         line = f"{pad}{n:>3}. {text}" if model.selectable(item) else f"{pad}     {text}"
         line += "".join(f"  [{e}]" for e in extra if e)
         if isinstance(item.get("options"), list):

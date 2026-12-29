@@ -64,6 +64,11 @@ pub struct State {
     pub top: usize,
     /// Focused chip within a selected chips row.
     pub chip: usize,
+    /// Independent display-only controls; selecting a row never opens its hint.
+    pub hint_focus: Option<super::panel_hint::Target>,
+    pub hint_open: Option<super::panel_hint::Target>,
+    pub(crate) hint_selection: Option<String>,
+    pub(crate) hint_epoch: Option<u64>,
     /// Optional detail pane has independent selection and scroll, but follows the selected row id.
     pub detail: Option<Box<State>>,
     pub detail_for: String,
@@ -109,6 +114,33 @@ pub(crate) struct Prepared {
     pub(crate) ids: Arc<Vec<String>>,
 }
 impl State {
+    pub fn sync_hints(&mut self, rows: &[Flat]) {
+        let selection = rows.get(self.sel).map(|row| row.id.clone());
+        if self.hint_selection != selection {
+            self.hint_focus = None;
+            self.hint_open = None;
+            self.hint_selection = selection;
+        }
+        let valid = |target: &super::panel_hint::Target| rows.iter().any(|row| super::panel_hint::target(row).as_ref() == Some(target));
+        if self.hint_focus.as_ref().is_some_and(|target| !valid(target)) { self.hint_focus = None; }
+        if self.hint_open.as_ref().is_some_and(|target| !valid(target)) { self.hint_open = None; }
+    }
+
+    /// Reuse the client's existing input-binding generation, not publication text heuristics.
+    pub(crate) fn bind_hint_epoch(&mut self, epoch: u64) {
+        if self.hint_epoch != Some(epoch) {
+            self.hint_focus = None;
+            self.hint_open = None;
+            self.hint_epoch = Some(epoch);
+        }
+        if let Some(detail) = self.detail.as_deref_mut() { detail.bind_hint_epoch(epoch); }
+    }
+
+    pub fn toggle_hint(&mut self, target: super::panel_hint::Target) {
+        self.hint_open = if self.hint_open.as_ref() == Some(&target) { None } else { Some(target.clone()) };
+        self.hint_focus = Some(target);
+    }
+
     /// Explicit page/filter/sort resets supersede remembered reader identity.
     pub(crate) fn forget_selection_identity(&mut self) {
         self.selection_ids = None;
@@ -169,6 +201,10 @@ impl State {
     /// Presentation data is disposable; keep drafts, expansion and scroll choices independently.
     pub(crate) fn release_presentation(&mut self) {
         self.prepared = None;
+        self.hint_focus = None;
+        self.hint_open = None;
+        self.hint_selection = None;
+        self.hint_epoch = None;
         if let Some(detail) = self.detail.as_deref_mut() { detail.release_presentation(); }
     }
 
@@ -364,7 +400,7 @@ pub struct Flat {
 
 
 /// Panel features this client renders. A panel may list what it needs in `requires`.
-pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice", "spinner", "compact_header", "compact_facets", "list_footer", "status_chip@1"];
+pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "column_hints", "terminal_notice", "spinner", "compact_header", "compact_facets", "list_footer", "status_chip@1"];
 
 /// Features a panel needs that this client lacks.
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }

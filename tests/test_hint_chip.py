@@ -1,7 +1,8 @@
 """Generic text hint disclosure: pure client state, no socket or core."""
 import copy
+import json
 import unittest
-from test_text_client_panels import client
+from test_text_client_panels import client, ROOT
 import text
 
 OPTIONS = [dict(label='Auto',value='auto',hint='send now or after work'),
@@ -76,6 +77,56 @@ class HintChip(unittest.TestCase):
         self.assertEqual(calls,[])
         c.handle('set 1 mode steer');self.assertEqual(c.composer(c.listed[0])['values']['mode'],'steer')
         self.assertEqual(calls,[])
+
+    def test_panel_badge_hint_wins_row_and_opens_only_on_question(self):
+        c = client({'items': [{'id': 'saved', 'text': 'Saved value', 'hint': 'Row loses',
+                              'badges': [{'text': 'Model', 'hint': 'Model not observed'}]}]})
+        calls = []
+        c.invoke = lambda *args: calls.append(args)
+        hidden = '\n'.join(c.view_lines('p'))
+        self.assertIn('[Model ?]', hidden)
+        self.assertNotIn('Model not observed', hidden)
+        self.assertNotIn('Row loses', hidden)
+        shown = '\n'.join(c.handle('?'))
+        self.assertIn('Model not observed', shown)
+        self.assertNotIn('Row loses', shown)
+        self.assertEqual(calls, [])
+
+    def test_column_hint_text_client_takes_older_column_capable_fallback(self):
+        with open(ROOT + '/tests/fixtures/client/column-hints.json', encoding='utf-8') as stream:
+            panel = json.load(stream)['panel']
+        c = client(panel)
+        shown = '\n'.join(c.view_lines('p'))
+        self.assertIn('vqro-lead?', shown)
+        self.assertNotIn('Claim not matched', shown)
+        self.assertNotIn('columns', c.listed[0]['item'])
+        self.assertEqual(c.listed[0]['item']['args'], {'value': {'hint': 'literal value'}})
+
+    def test_chips_text_and_row_mark_remain_visible(self):
+        c = client({'items': [{'type': 'chips', 'text': 'Restored after restart',
+                              'hint': 'Subagents unpause separately',
+                              'chips': [{'text': 'Unpause', 'command': 'fixture.unpause'}]}]})
+        shown = '\n'.join(c.view_lines('p'))
+        self.assertIn('Restored after restart ?', shown)
+        self.assertIn('Unpause', shown)
+        self.assertNotIn('Subagents unpause separately', shown)
+        self.assertIn('Subagents unpause separately', '\n'.join(c.handle('?')))
+
+    def test_individual_chip_hint_is_ignored(self):
+        c = client({'items': [{'type': 'chips', 'text': 'Control strip',
+                              'chips': [{'text': 'Open', 'hint': 'Not part of this item',
+                                         'command': 'fixture.open'}]}]})
+        shown = '\n'.join(c.view_lines('p'))
+        self.assertNotIn('?  hints', shown)
+        self.assertNotIn('Not part of this item', shown)
+
+    def test_message_literal_mark_does_not_gain_a_row_hint(self):
+        c = client({'items': [{'type': 'message', 'text': 'alice?', 'body': 'hello',
+                              'hint': 'Never a message row hint'}]})
+        shown = '\n'.join(c.view_lines('p'))
+        self.assertIn('alice?', shown)
+        self.assertNotIn('?  hints', shown)
+        self.assertNotIn('Never a message row hint', shown)
 
     def test_long_multiline_hint_is_one_clipped_line(self):
         c,calls=fixture({'id':'choice','type':'select','command':'fixture.pick','options':[
