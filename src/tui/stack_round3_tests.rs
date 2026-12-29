@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn protected_message_card_look_requires_new_paint_and_full_fit() {
-    for body_rows in [8, 26] {
+    for body_rows in [7, 8, 26] {
         let mut app = setup(
             json!({"presentation":"stack","id":"s","title":"Stack","tabs":[{"id":"a","title":"Target","size":{"cells":body_rows},"node":{"view":"p"}}]}),
         );
@@ -37,7 +37,7 @@ async fn protected_message_card_look_requires_new_paint_and_full_fit() {
         );
         assert_eq!(
             app.command_submissions.len(),
-            usize::from(body_rows > 8),
+            usize::from(body_rows > 7),
             "card fit boundary {body_rows}"
         );
     }

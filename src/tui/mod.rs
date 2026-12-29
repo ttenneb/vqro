@@ -20,6 +20,9 @@
 
 mod icons;
 mod hints;
+mod picker;
+#[cfg(test)]
+mod composer_boundary_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]
@@ -192,6 +195,8 @@ struct Item {
     hint: Option<String>,
     /// Trusted client-local origin, not producer metadata or part of invocation equality.
     option_picker: bool,
+    /// Logical owner, resolved against each fresh frame rather than captured pixels.
+    option_anchor: Option<Arc<picker::Anchor>>,
     /// Drawn before the label where items are shown (status bar, tab bar, menus); see `icons.rs`.
     icon: Value,
     /// Draw the icon right after the label instead (a compact `+◆` button).
@@ -232,6 +237,7 @@ impl Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
             hint: hints::text(&v["hint"]),
             option_picker: false,
+            option_anchor: None,
             options: v["options"].is_array().then(||v.clone()),
             title_action: None,
             icon: v["icon"].clone(),
@@ -377,6 +383,7 @@ struct App {
     focus: usize,
     overlay: Option<Overlay>,
     picker_hints: hints::State,
+    picker_blocked: bool,
     /// Client-side panel state (selection, expansion, page, filter, scroll) by panel key.
     pstate: HashMap<String, panel::State>,
     /// Panel key whose filter is being typed in the status bar.
@@ -861,7 +868,7 @@ impl App {
         Self {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
-            leaves: Vec::new(), focus: 0, overlay: None, picker_hints: hints::State::default(), pstate: HashMap::new(),
+            leaves: Vec::new(), focus: 0, overlay: None, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
@@ -2081,7 +2088,8 @@ impl App {
                             "value": comp.values.get(&arg).cloned().unwrap_or(Value::Null), "options": ctl["options"].clone(),
                             "text":ctl["text"],"options_title":ctl["options_title"],"options_description":ctl["options_description"]});
                         self.pstate.insert(key.to_string(), save(container, st));
-                        self.options_menu(&menu, ctx, pos);
+                        let anchor=Arc::new(picker::Anchor {panel:key.to_string(),row:id,detail:composer_owner});
+                        self.options_menu_anchored(&menu, ctx, pos, Some(anchor));
                         return true;
                     }
                     }
@@ -2343,8 +2351,21 @@ impl App {
         Some(Position { x: r.x, y: r.y + 1 })
     }
 
+    fn picker_surface(&self, anchor: &picker::Anchor) -> Option<Rect> {
+        let state=self.pstate.get(&anchor.panel)?;
+        if anchor.detail.as_deref().is_some_and(|owner|state.detail_for.as_str()!=owner) {return None;}
+        let hits=self.hit.panels.get(&anchor.panel)?;
+        let hits=if anchor.detail.is_some() {hits.detail.as_deref()?} else {hits};
+        let index=hits.row_ids.iter().find(|(_,id)|id.as_str()==anchor.row.as_str()).map(|(index,_)|*index)?;
+        hits.surfaces.iter().find(|(_,row,complete)|*row==index && *complete).map(|(rect,_,_)|*rect)
+    }
+
     /// A pick-one menu for anything with `options`: choosing runs its command with `value` added.
     fn options_menu(&mut self, item: &Value, ctx: Value, at: Option<Position>) {
+        self.options_menu_anchored(item,ctx,at,None);
+    }
+
+    fn options_menu_anchored(&mut self, item: &Value, ctx: Value, at: Option<Position>, anchor: Option<Arc<picker::Anchor>>) {
         let current = item["value"].clone();
         let items: Vec<Item> = item["options"]
             .as_array()
@@ -2356,6 +2377,7 @@ impl App {
                     label: format!("{mark}{}", o["label"].as_str().or_else(|| o["value"].as_str()).unwrap_or("?")),
                     hint: hints::text(&o["hint"]),
                     option_picker: true,
+                    option_anchor: anchor.clone(),
                     icon: Value::Null,
                     icon_after: false,
                     command: item["command"].as_str().unwrap_or("").to_string(),
@@ -2936,6 +2958,7 @@ impl App {
     }
 
     fn activate_overlay(&mut self) {
+        if self.picker_blocked && matches!(self.overlay,Some(Overlay::Menu {..})) { return; }
         let palette = self.palette_items();
         let resources: Vec<String> = self.ws.resources.keys().cloned().collect();
         let prefix = self.prefix_items();
@@ -3636,6 +3659,7 @@ impl App {
         if self.child_capture(){self.message="Finish the current mouse gesture before opening an overlay".into();return;}
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {let under=self.take_overlay();self.under=under;}
         self.picker_hints = hints::State::default();
+        self.picker_blocked = matches!(&ov,Overlay::Menu {items,..} if items.iter().any(|item|item.option_anchor.is_some()));
         self.set_overlay(Some(ov));
     }
 
@@ -5299,6 +5323,7 @@ impl App {
         self.hit.overlay_lines.clear();
         self.hit.overlay_hint = None;
         self.hit.overlay_option_hints.clear();
+        self.picker_blocked = false;
         let focused_picker = matches!(&self.overlay, Some(Overlay::Menu { items, .. }) if items.iter().any(|item| item.option_picker));
         let mut breaks: Vec<usize> = Vec::new();
         let (title, items, sel, query, all) = match &self.overlay {
@@ -5376,6 +5401,19 @@ impl App {
         for (value,role) in [(heading.0,"heading"),(heading.1,"dim")] {
             if let Some(value)=value {for line in panel::wrap_text(value,w.saturating_sub(4)) {heading_lines.push(Line::styled(line,pal.style(Some(role))));}}
         }
+        // Resolve the logical input owner from this frame, including Stack/detail moves and resize.
+        let mut area=area;
+        let anchor=match &self.overlay { Some(Overlay::Menu {items,..}) => items.iter().find_map(|item|item.option_anchor.clone()), _=>None };
+        if let Some(anchor)=anchor {
+            let wanted=(total_rows.saturating_add(heading_lines.len()).saturating_add(2+usize::from(query.is_some()))).min(u16::MAX as usize) as u16;
+            if let Some(viewport)=self.picker_surface(&anchor).and_then(|owner|picker::viewport(area,owner,wanted,2)) {area=viewport;}
+            else {
+                self.picker_blocked=true;
+                self.hit.overlay=Some((area,Rect::default(),0));
+                f.render_widget(Paragraph::new("Choices need more room · Esc close").style(pal.style(Some("warn"))),Rect {height:area.height.min(1),..area});
+                return;
+            }
+        }
         // Leave room for at least one choice. A bounded viewport clips long context with an explicit ellipsis.
         let max_heading=area.height.saturating_sub(4+query.is_some() as u16) as usize;
         if heading_lines.len()>max_heading {heading_lines.truncate(max_heading);if let Some(last)=heading_lines.last_mut(){*last=Line::styled("…",pal.style(Some("dim")));}}
@@ -5392,7 +5430,7 @@ impl App {
         } else if let Some(Overlay::Menu { at, .. }) = &self.overlay {
             // At the pointer, kept on screen.
             let x = at.x.max(area.x+1).min(area.right().saturating_sub(w+1));
-            let y = at.y.min(area.bottom().saturating_sub(h));
+            let y = at.y.max(area.y).min(area.bottom().saturating_sub(h));
             Rect { x, y, width: w, height: h }
         } else {
             Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 3, width: w, height: h }
