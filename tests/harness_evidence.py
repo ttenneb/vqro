@@ -55,8 +55,45 @@ def attempt_summary(reply):
             'fields_omitted': len(set(value) - set(fields))}
 
 
-def health_summary(phase, snapshot, agents, attempts):
+def resource_summary(reference, resources):
+    value = resources.get(reference) if isinstance(reference, str) else None
+    value = value if isinstance(value, dict) else {}
+    result = dict(present=bool(value), **scalar_fields(value, (
+        'id', 'kind', 'state', 'available', 'stale', 'provider', 'provider_generation', 'host')))
+    if isinstance(reference, str):
+        result.setdefault('id', reference[:128])
+    if isinstance(value.get('exit'), dict):
+        result['exit'] = scalar_fields(value['exit'], ('reason', 'exit_code', 'signal'))
+    return result
+
+
+def provider_summary(name, providers):
+    value = providers.get(name) if isinstance(name, str) else None
+    value = value if isinstance(value, dict) else {}
+    result = dict(present=bool(value), **scalar_fields(value, ('role', 'connected', 'synced', 'generation')))
+    if isinstance(name, str):
+        result['name'] = name[:128]
+    result['identity_persistence'] = scalar_fields(value.get('identity_persistence'), ('state',))
+    return result
+
+
+def pass_summary(reply):
+    result = attempt_summary(reply)
+    entry = reply.get('entry')
+    value = entry.get('value') if isinstance(entry, dict) else None
+    views = value.get('views') if isinstance(value, dict) else None
+    if isinstance(views, list):
+        result.update(views=[view[:128] for view in views[:32] if isinstance(view, str)],
+                      views_count=len(views), views_truncated=len(views) > 32)
+    return result
+
+
+def health_summary(phase, snapshot, agents, attempts, plan=None, decisions=None):
     rows = []
+    resources = {row['id']: row for row in (snapshot.get('resources') or [])
+                 if isinstance(row, dict) and isinstance(row.get('id'), str)}
+    providers = snapshot.get('providers') or {}
+    providers = providers if isinstance(providers, dict) else {}
     for rid in agents[:32]:
         view = 'agents-' + rid
         binding = snapshot.get('entries', {}).get('view/' + view)
@@ -69,13 +106,31 @@ def health_summary(phase, snapshot, agents, attempts):
             kind = item.get('type') if isinstance(item, dict) else None
             kind = kind if kind in ('composer', 'text', 'button', 'table', 'input', 'row', 'column') else 'other'
             types[kind] = types.get(kind, 0) + 1
+        record_row = snapshot.get('entries', {}).get('doc/agent-restore/views/' + view)
+        record = record_row.get('value') if isinstance(record_row, dict) else None
+        record = record if isinstance(record, dict) else {}
+        source_id = record.get('resource') if isinstance(record.get('resource'), str) else rid
+        source = resources.get(source_id, {})
+        host_id = record.get('host') or source.get('host')
+        host = resources.get(host_id, {}) if isinstance(host_id, str) else {}
+        lifecycle = {'record': dict(present=bool(record), **scalar_fields(record, ('resource', 'host', 'provider', 'runtime'))),
+                     'source': resource_summary(source_id, resources),
+                     'host': resource_summary(host_id, resources),
+                     'backend': provider_summary(record.get('provider') or host.get('provider'), providers),
+                     'runtime_provider': provider_summary(source.get('provider'), providers)}
+        state = (decisions or {}).get(rid)
+        if isinstance(state, str):
+            lifecycle['candidate_snapshot_guard_state'] = state[:128]  # derived, not a protected attempt
         rows.append({'agent': rid[:128], 'view': view[:128],
+            'lifecycle': lifecycle,
             'binding': dict(present=bool(binding), version=binding.get('version'),
                 **scalar_fields(binding.get('value'), ('publication_paused', 'resource', 'agent_binding'))),
             'live': {'present': isinstance(content, dict), 'item_count': len(items), 'types': types,
                      'has_composer': bool(types.get('composer'))},
             'attempts': {name: attempt_summary(reply) for name, reply in attempts.get(rid, {}).items()}})
     return {'phase': phase[:128], 'clock': clock(), 'affected_count': len(agents),
+            'snapshot_epoch': scalar_fields(snapshot, ('epoch',)).get('epoch'),
+            'restore_pass': pass_summary(plan or {}), 'observations_are_atomic': False,
             'agents_truncated': len(agents) > 32, 'agents': rows}
 
 
@@ -88,9 +143,9 @@ class Trace:
         self.limit = limit
         self.health_failures = deque(maxlen=4)
 
-    def health_failure(self, phase, snapshot, agents, attempts):
+    def health_failure(self, phase, snapshot, agents, attempts, *, plan=None, decisions=None):
         with self.lock:
-            self.health_failures.append(health_summary(phase, snapshot, agents, attempts))
+            self.health_failures.append(health_summary(phase, snapshot, agents, attempts, plan, decisions))
 
     def sent(self, method, request_id, connection, context):
         token = (connection, request_id)

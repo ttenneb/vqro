@@ -137,6 +137,70 @@ class ManagedReconnect(unittest.TestCase):
                 self.assertEqual(self.decision().get('state'), 'deferred')
                 self.assertFalse(self.f.launches)
 
+    def first_neutral(self, state):
+        self.missing_agent()
+        if state == 'observed':
+            self.actual['r2'] = copy.deepcopy(self.f.agent)
+        else:
+            self.actual['r1'].update(state='finished', exit={'reason': 'exited'})
+
+    def test_first_neutral_observation_settles_without_repeat_worker_or_pause(self):
+        for state in ('observed', 'ended'):
+            with self.subTest(state=state):
+                self.setUp()
+                self.first_neutral(state)
+                binding = copy.deepcopy(self.ext.entries['view/agents-r2'])
+                self.assertEqual(self.decision().get('state'), 'source_' + state)
+                self.assertFalse(self.policy.terminal_pending('agents-r2', self.ext.epoch))
+                reads = self.snapshots
+                self.decision()
+                restarted = Restore(self.ext, self.f.attempts, asynchronous=False)
+                restarted.schedule_terminal_retry = lambda: None
+                with patch.object(restarted, 'run_pass', wraps=restarted.run_pass) as worker:
+                    restarted.reconcile()
+                worker.assert_not_called()
+                self.assertEqual(self.snapshots, reads)
+                self.assertEqual(self.ext.entries['view/agents-r2'], binding)
+                self.assertFalse(self.f.launches)
+                self.assertFalse(self.f.pauses)
+
+    def test_first_neutral_cannot_overwrite_new_unknown(self):
+        for state in ('observed', 'ended'):
+            with self.subTest(state=state):
+                self.setUp()
+                self.first_neutral(state)
+                unknown = {'epoch': self.ext.epoch, 'state': 'unknown', 'dispatch_phase': 'dispatched', 'source': 'r2'}
+                self.after_snapshot = lambda count: self.f.attempts.put('agents-r2', unknown)
+                self.decision()
+                self.assertEqual(self.f.attempts.get('agents-r2'), unknown)
+                self.assertFalse(self.f.launches)
+
+    def test_first_neutral_cannot_settle_changed_record_or_binding(self):
+        for target in ('record', 'binding'):
+            with self.subTest(target=target):
+                self.setUp()
+                self.first_neutral('ended')
+                key = PREFIX + 'agents-r2' if target == 'record' else 'view/agents-r2'
+                def changed(count):
+                    self.ext.entries[key]['value'] = dict(self.ext.entries[key]['value'], resource='human-resource')
+                    self.ext.entries[key]['version'] += 1
+                self.after_snapshot = changed
+                self.decision()
+                self.assertIsNone(self.f.attempts.get('agents-r2'))
+                self.assertEqual(self.ext.entries[key]['value']['resource'], 'human-resource')
+                self.assertFalse(self.f.launches)
+
+    def test_first_neutral_cannot_publish_into_new_epoch(self):
+        self.first_neutral('ended')
+        unknown = {'epoch': 'new-core', 'state': 'unknown', 'dispatch_phase': 'dispatched', 'source': 'r2'}
+        def changed(count):
+            self.ext.epoch = 'new-core'
+            self.f.attempts.put('agents-r2', unknown)
+        self.after_snapshot = changed
+        self.decision()
+        self.assertEqual(self.f.attempts.get('agents-r2'), unknown)
+        self.assertFalse(self.f.launches)
+
     def test_liveness_is_checked_again_immediately_before_native_dispatch(self):
         self.missing_agent(host=False)
         self.after_snapshot = lambda count: self.actual.update(r1=self.host) if count == 1 else None

@@ -642,7 +642,8 @@ class UpgradeTests(unittest.TestCase):
         self.assertFalse(row['live']['has_composer'])
         self.assertEqual(row['attempts']['attempt']['fields']['state'], 'blocked_elsewhere')
         self.assertEqual([params['key'] for method, params in calls if method == 'operational.get'],
-            ['operational/agent-restore/agents-r13', 'operational/agent-restore/handback/agents-r13'])
+            ['operational/agent-restore/agents-r13', 'operational/agent-restore/handback/agents-r13',
+             'operational/agent-restore/pass'])
         with tempfile.TemporaryDirectory(prefix='upgrade-health-') as temporary:
             root = Path(temporary)
             (root / 'state').mkdir()
@@ -651,6 +652,27 @@ class UpgradeTests(unittest.TestCase):
             self.assertNotIn(secret, text)
             self.assertLessEqual(len(text.encode()), 65536)
             self.assertEqual(len(json.loads(text)['failures']), 1)
+
+    def test_health_capture_names_first_ended_snapshot_and_pass_even_without_attempt(self):
+        from harness_evidence import Trace
+        obj = upgrade.Upgrade.__new__(upgrade.Upgrade)
+        obj.trace = Trace()
+        snapshot = {'epoch': 'core-a', 'entries': {'doc/agent-restore/views/agents-r13': {
+            'value': {'resource': 'r13', 'provider': 'backend', 'host': 'r12'}}},
+            'resources': [{'id': 'r12', 'kind': 'terminal', 'state': 'finished', 'available': True,
+                'stale': False, 'provider': 'backend', 'provider_generation': 7, 'exit': {'reason': 'exited'}}],
+            'providers': {'backend': {'role': 'backend', 'connected': True, 'synced': True,
+                'generation': 7, 'identity_persistence': {'state': 'ok'}}}}
+        obj.call = lambda method, args, **kwargs: {'entry': {'value': {'epoch': 'core-a',
+            'views': ['agents-r13']}}} if args['key'].endswith('/pass') else {'entry': None}
+        obj.capture_health_failure('upgrade', ['r13'], snapshot)
+        failure = obj.trace.health_failures[0]
+        self.assertEqual(failure['restore_pass']['views'], ['agents-r13'])
+        row = failure['agents'][0]
+        self.assertEqual(row['attempts']['attempt'], {'present': False})
+        self.assertEqual(row['lifecycle']['host']['exit']['reason'], 'exited')
+        self.assertEqual(row['lifecycle']['candidate_snapshot_guard_state'], 'ended')
+        self.assertFalse(failure['observations_are_atomic'])
 
     def test_fake_pi_reports_retained_synthetic_history_without_model_or_config(self):
         with tempfile.TemporaryDirectory(prefix='upgrade-unit-') as temporary:

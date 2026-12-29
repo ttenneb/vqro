@@ -198,6 +198,33 @@ class GateTimeoutTests(unittest.TestCase):
             self.assertEqual(refusal['resources_count'], 100)
             self.assertTrue(refusal['resources_truncated'])
 
+    def test_health_evidence_retains_scalar_lifecycle_cuts_not_payloads(self):
+        import harness_evidence as evidence
+        secret = 'NEVER_RETAIN_RUNTIME_PAYLOAD'
+        snapshot = {'epoch': 'epoch-a', 'entries': {
+            'doc/agent-restore/views/agents-r13': {'value': {'resource': 'r13', 'host': 'r12',
+                'provider': 'backend', 'runtime': 'pi', 'argv': [secret]}},
+            'view/agents-r13': {'version': 9, 'value': {'resource': 'r13'}}},
+            'resources': [{'id': 'r13', 'kind': 'agent', 'available': False, 'stale': True,
+                           'state': 'live', 'provider': 'runtime', 'data': {'prompt': secret}},
+                          {'id': 'r12', 'kind': 'terminal', 'available': True, 'stale': False,
+                           'state': 'finished', 'provider': 'backend', 'provider_generation': 7,
+                           'exit': {'reason': 'exited', 'exit_code': 1, 'message': secret}}],
+            'providers': {'backend': {'role': 'backend', 'connected': True, 'synced': True,
+                'generation': 7, 'identity_persistence': {'state': 'ok', 'error': secret}},
+                'runtime': {'role': 'runtime', 'connected': False, 'generation': 4}}}
+        trace = evidence.Trace()
+        trace.health_failure('upgrade', snapshot, ['r13'], {})
+        self.assertIn('lifecycle', trace.health_failures[0]['agents'][0])
+        row = trace.health_failures[0]['agents'][0]['lifecycle']
+        self.assertEqual(row['source']['available'], False)
+        self.assertEqual(row['host']['exit'], {'reason': 'exited', 'exit_code': 1})
+        self.assertEqual(row['backend']['synced'], True)
+        self.assertEqual(row['backend']['identity_persistence'], {'state': 'ok'})
+        self.assertEqual(row['runtime_provider']['connected'], False)
+        self.assertEqual(trace.health_failures[0]['snapshot_epoch'], 'epoch-a')
+        self.assertNotIn(secret, json.dumps(list(trace.health_failures)))
+
     def test_failed_diagnostic_reads_are_metadata_not_retried_effects(self):
         import harness_evidence as evidence
         obj = upgrade.Upgrade.__new__(upgrade.Upgrade)
@@ -208,7 +235,7 @@ class GateTimeoutTests(unittest.TestCase):
             raise TimeoutError('NEVER_COPY_ERROR_PAYLOAD')
         obj.call = failed
         obj.capture_health_failure('restart', ['r13'], {})
-        self.assertEqual(calls, ['operational.get', 'operational.get'])
+        self.assertEqual(calls, ['operational.get', 'operational.get', 'operational.get'])
         row = obj.trace.health_failures[0]['agents'][0]
         self.assertEqual(row['attempts']['attempt'], {'capture_error': 'TimeoutError'})
         self.assertNotIn('NEVER_COPY_ERROR_PAYLOAD', json.dumps(row))

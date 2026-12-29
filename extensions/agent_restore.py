@@ -2299,6 +2299,27 @@ class Restore:
         if self.attempts.get(view) != value:
             self.attempts.put(view, value)
 
+    def settle_agent_observation(self, view, record, record_version, binding, epoch, attempt, state):
+        """Negative-only settlement; no claim, presentation or native effect."""
+        if self.ext.epoch != epoch or state not in ('observed', 'ended'):
+            return False
+        if attempt and attempt.get('state') != 'deferred':
+            return False  # UNKNOWN/completed/rescue custody is never an observation marker.
+        current = self.attempts.refresh(view)
+        if self.ext.epoch != epoch or current != attempt:
+            return False
+        saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
+        try:
+            self.binding_snapshot(view, record, binding)
+        except ViewSuperseded:
+            return False  # a neutral observation must not supersede a human's binding
+        if (self.ext.epoch != epoch or not saved or saved.get('version') != record_version
+                or saved.get('value') != record):
+            return False
+        # refresh supplied the protected CAS version; a later claim wins/rejects.
+        self.attempts.put(view, {'epoch': epoch, 'source': record['resource'], 'state': 'source_' + state})
+        return True
+
     def defer_terminal(self, view, record, epoch, claim_key=None):
         if claim_key:
             claim = self.attempts.get(claim_key) or {}
@@ -2788,10 +2809,8 @@ class Restore:
                 reserved.add(key)
                 if lifecycle == 'deferred':
                     self.defer_agent(view, rec, plan['epoch'], prior)
-                elif (mapping(prior).get('state') == 'deferred' and self.ext.epoch == plan['epoch']
-                      and self.attempts.refresh(view) == prior):
-                    self.attempts.put(view, {'epoch': plan['epoch'], 'source': rec['resource'],
-                                             'state': 'source_' + lifecycle})
+                else:
+                    self.settle_agent_observation(view, rec, record_version, binding, plan['epoch'], prior, lifecycle)
                 return
             if session_reserved(key, reserved) and key[1]:
                 claim = self.notice(view, rec, 'Session already reserved by another pane — next: Close this card', binding)

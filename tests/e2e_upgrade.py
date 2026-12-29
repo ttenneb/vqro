@@ -32,6 +32,7 @@ from python_interpreter import python
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'extensions'))
 from vqro_testing import SandboxClient
+from agent_restore import managed_restart_state
 
 FIXTURE = json.loads((REPO / 'tests/fixtures/upgrade_workspace.json').read_text())
 COLLECTIONS_MIGRATION = 'doc/collections/default-collapsed-migration'
@@ -298,6 +299,7 @@ class Upgrade:
                   'opentui_matrix': getattr(self.args, 'opentui_matrix', 'smoke'),
                   'harness_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   'installs': self.installs, 'checks': self.rows, 'history_evidence': self.history_evidence,
+                  'health_timings': getattr(self, 'health_timings', []),
                   'seconds': round(time.monotonic() - self.started, 3)}
         self.args.receipt.write_text(json.dumps(result, indent=2) + '\n')
 
@@ -411,10 +413,20 @@ class Upgrade:
     def capture_health_failure(self, phase, agents, snapshot):
         # Read-only, best effort, one bounded window; never replay a restore effect.
         deadline = time.monotonic() + 5
-        attempts = {}
+        attempts, decisions = {}, {}
+        resources = {row['id']: row for row in (snapshot.get('resources') or [])
+                     if isinstance(row, dict) and isinstance(row.get('id'), str)}
+        inventory = {'resources': resources, 'providers': snapshot.get('providers') or {}}
         for rid in agents[:32]:
             view = 'agents-' + rid
             attempts[rid] = {}
+            saved = snapshot.get('entries', {}).get('doc/agent-restore/views/' + view) or {}
+            record = saved.get('value') if isinstance(saved, dict) else None
+            if isinstance(record, dict) and isinstance(record.get('resource'), str):
+                try:
+                    decisions[rid] = managed_restart_state(record, inventory)
+                except (TypeError, ValueError, AttributeError):
+                    decisions[rid] = 'invalid_snapshot'  # diagnostic only, never native admission
             for name, key in (('attempt', view), ('handback', 'handback/' + view)):
                 try:
                     if time.monotonic() >= deadline:
@@ -423,7 +435,14 @@ class Upgrade:
                         'domain': 'agent-restore', 'key': 'operational/agent-restore/' + key}, deadline=deadline)
                 except Exception as error:
                     attempts[rid][name] = {'capture_error': type(error).__name__}
-        self.trace.health_failure(phase, snapshot, agents, attempts)
+        try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('diagnostic window exhausted')
+            plan = self.call('operational.get', {'domain': 'agent-restore',
+                'key': 'operational/agent-restore/pass'}, deadline=deadline)
+        except Exception as error:
+            plan = {'capture_error': type(error).__name__}
+        self.trace.health_failure(phase, snapshot, agents, attempts, plan=plan, decisions=decisions)
 
     def startup_identity(self, rid):
         # A distinguishing rendered prefix of the published identity line ("Pi · <model> · <cwd>"):
@@ -457,6 +476,9 @@ class Upgrade:
 
     def health(self, phase):
         observed = {}
+        started = time.monotonic()
+        timing = {'phase': phase, 'first_reported_backend_synced_s': None,
+                  'first_originals_available_s': None, 'first_composers_s': None}
         def missing_panels():
             agents = getattr(self, 'agents', [])
             if not agents:
@@ -464,8 +486,21 @@ class Upgrade:
             nonlocal observed
             observed = self.snapshot()
             live = observed.get('live', {})
-            return [rid for rid in agents if not any(row.get('type') == 'composer'
-                    for row in live.get('agents-' + rid, {}).get('items', []))]
+            missing = [rid for rid in agents if not any(row.get('type') == 'composer'
+                       for row in live.get('agents-' + rid, {}).get('items', []))]
+            elapsed = round(time.monotonic() - started, 3)
+            backends = [row for row in observed.get('providers', {}).values() if row.get('role') == 'backend']
+            resources = {row['id']: row for row in observed.get('resources', [])}
+            if timing['first_reported_backend_synced_s'] is None and backends and all(
+                    row.get('connected') is True and row.get('synced') is True for row in backends):
+                timing['first_reported_backend_synced_s'] = elapsed
+            if timing['first_originals_available_s'] is None and all(
+                    resources.get(rid, {}).get('available') is True and not resources.get(rid, {}).get('stale')
+                    for rid in agents):
+                timing['first_originals_available_s'] = elapsed
+            if timing['first_composers_s'] is None and not missing:
+                timing['first_composers_s'] = elapsed
+            return missing
         def running():
             rows = self.call('extension.list')['extensions']
             # Spawned is not initialized: the old fallback crash happens after command
@@ -481,6 +516,8 @@ class Upgrade:
         missing = missing_panels()
         result = self.check(phase + ': every enabled declared extension running, zero crashes', not bad and not missing,
                             json.dumps({'extensions': bad, 'agent_panels_missing': missing}))
+        timing.update(seconds=round(time.monotonic() - started, 3), missing_composers=missing[:32], healthy=result)
+        self.health_timings = [*getattr(self, 'health_timings', [])[-7:], timing]
         if not result:
             self.capture_health_failure(phase, missing or getattr(self, 'agents', []), observed)
         return result
