@@ -349,12 +349,20 @@ impl Store {
 
     /// Acquire before reading state; blocking writers retain the same process-held lock.
     /// A core start waits up to `STATE_LOCK_WAIT` for a previous holder to let go (see there).
+    #[cfg(test)]
     pub(crate) fn open_locked(path:PathBuf) -> anyhow::Result<Store> {
         Self::open_locked_within(path, STATE_LOCK_WAIT)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_locked_within(path:PathBuf, wait:std::time::Duration) -> anyhow::Result<Store> {
         let lock=Self::lock_state_within(&path, wait)?;
+        Self::open_with_state_lock(path, lock)
+    }
+
+    /// The caller already owns this path's state lock. Keep that fence through recovery
+    /// and copy it into every dispatched writer, just as the one-phase constructor did.
+    pub(crate) fn open_with_state_lock(path:PathBuf, lock:std::sync::Arc<std::fs::File>) -> anyhow::Result<Store> {
         let mut store=Self::open(path)?;
         store.lifetime=Some(lock);
         Ok(store)

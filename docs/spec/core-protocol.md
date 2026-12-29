@@ -20,7 +20,7 @@ the core forwards `command.invoke` to the connection that registered the command
   directories select their default endpoints by that hash; `VQRO_SOCKET` overrides the default on either platform.
 - Windows endpoints must be `\\.\pipe\<name>` (ASCII-case-insensitive prefix, non-empty name, no further backslash
   or embedded NUL). Remote UNC hosts, `\\?\`/device forms and file paths are refused before opening; accepted names
-  retain their original spelling. Unix endpoint behavior is unchanged.
+  retain their original spelling. Unix endpoint spelling and validation are unchanged.
 - **Local trust boundary:** same-user processes are trusted, not a particular executable. Each server pipe instance
   explicitly sets its owner and protected DACL to the starting process's **TokenUser SID**, never its default/group
   owner. Before exposing a Windows connection to any protocol writer, clients check pipe type/client end and read
@@ -230,6 +230,10 @@ lets mutation handlers flush replies before extensions/providers/peers stop; exp
 not a clean write failure or a remote-read acknowledgement. An in-progress filesystem call cannot be safely cancelled.
 A portable process-held `.workspace.lock` is acquired before state is read and retained by dispatched writer
 snapshots: replacement startup is refused while an old write can still replace state, even after socket cleanup.
+Startup owns that lock before binding its control endpoint, then loads workspace/selected undo history and completes
+recovery/bootstrap before starting RPC dispatch, adapters or extensions. A bound endpoint or successful native
+connection alone is not a readiness acknowledgement. Initialization failure retires its owned endpoint best-effort
+before releasing the state fence; no partial Core is published and nothing is replayed.
 A starting core waits up to 3 s for the lock (polling): a stopping core's last writer, or a child forked while the
 lock was open (it shares the lock until its exec), lets go within that window; a lock still held after it fails.
 `ensure_core` auto-start uses the same bounded state-lock wait before spawning a core. If the lock remains held,

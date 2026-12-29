@@ -47,13 +47,32 @@ pub type ServerStream = tokio::net::windows::named_pipe::NamedPipeServer;
 #[cfg(windows)]
 pub type SyncStream = std::fs::File;
 
+#[cfg(all(test,unix))]
+#[path="transport_ownership_tests.rs"]
+mod ownership_tests;
+
 pub struct Listener {
     #[cfg(unix)]
     inner: tokio::net::UnixListener,
     #[cfg(windows)]
     inner: ServerStream,
-    #[cfg(windows)]
     endpoint: std::path::PathBuf,
+    #[cfg(unix)]
+    node: (u64, u64),
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        #[cfg(unix)] {
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            // Retire only while metadata still identifies our bound node; leave
+            // observed replacements and symlinks alone (not an atomic rename guard).
+            if std::fs::symlink_metadata(&self.endpoint).is_ok_and(|metadata|
+                metadata.file_type().is_socket() && (metadata.dev(),metadata.ino())==self.node) {
+                unlink(&self.endpoint);
+            }
+        }
+    }
 }
 
 impl Listener {
@@ -61,7 +80,7 @@ impl Listener {
     pub fn bind(endpoint: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
             if endpoint.exists() {
                 if SyncStream::connect(endpoint).is_ok() {
                     return Err(io::Error::new(
@@ -72,8 +91,10 @@ impl Listener {
                 std::fs::remove_file(endpoint)?;
             }
             let inner = tokio::net::UnixListener::bind(endpoint)?;
+            let metadata=std::fs::symlink_metadata(endpoint)?;
+            let listener=Self {inner,endpoint:endpoint.into(),node:(metadata.dev(),metadata.ino())};
             std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600))?;
-            Ok(Self { inner })
+            Ok(listener)
         }
         #[cfg(windows)]
         {

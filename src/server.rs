@@ -110,24 +110,38 @@ fn check(&self,c:&Core)->Result<(),RpcError> {
     Ok(())
 } }
 
+#[cfg(all(test,unix))]
+#[path="startup_order_tests.rs"]
+mod startup_order_tests;
+
 struct StreamBinding {
     input: crate::queue::Sender<StreamInput>,
     route: Route,
 }
 
-/// Open the store, bind the socket, start the adapter and extensions, and serve in the background.
+/// Own the state, bind the endpoint before recovery, then start serving the recovered core.
 /// `defaults`: a directory with `defaults.json` listing extensions to install on first run.
 pub fn start(socket: std::path::PathBuf, state: std::path::PathBuf, safe: bool, backend: Backend, defaults: Option<std::path::PathBuf>) -> anyhow::Result<Shared> {
+    start_with_loader(socket,state,safe,backend,defaults,crate::store::STATE_LOCK_WAIT,crate::store::Store::open_with_state_lock)
+}
+
+// One startup path; the loader/wait seams keep stage ordering and failure cleanup testable.
+fn start_with_loader(socket:std::path::PathBuf,state:std::path::PathBuf,safe:bool,backend:Backend,defaults:Option<std::path::PathBuf>,wait:std::time::Duration,
+    load:impl FnOnce(std::path::PathBuf,Arc<std::fs::File>)->anyhow::Result<crate::store::Store>)->anyhow::Result<Shared> {
     raise_nofile_limit();
     crate::store::create_dir_all_durable(&state)?;
-    let mut store=crate::store::Store::open_locked(state.join("workspace.json"))?;
+    let path=state.join("workspace.json");
+    // Declaration order matters on error: retire the owned endpoint BEFORE releasing
+    // the state fence. Recovery never admits an RPC or starts an adapter/extension.
+    let state_lock=crate::store::Store::lock_state_within(&path,wait)?;
+    let listener=Listener::bind(&socket)?;
+    let mut store=load(path,state_lock.clone())?;
     principal::bootstrap(&mut store)?;
     if let Some(dir) = &defaults {
         install_defaults(&mut store, dir);
     }
     let core: Shared = Arc::new(Mutex::new(Core::new(store, Some(state), socket.clone(), safe)?));
     if let Some(dir)=defaults {core.lock().unwrap().manifest_catalog.root=dir;}
-    let listener = Listener::bind(&socket)?;
     core.lock().unwrap().embedder_backend=Some(backend.clone());
     // Only explicit test/embedder adapters remain; even they stay stopped in safe mode.
     if !safe {
