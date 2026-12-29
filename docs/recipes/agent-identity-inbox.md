@@ -65,17 +65,15 @@ The extension uses the existing structured SDK refusal action; the CLI never exe
 Declared agent/other-principal or ambiguous callbacks only receive “ask its owner or launcher”; no borrowing command.
 Unbound does **not** prove human: only the human deliberately acting as owner should use that command.
 
-For the longer inspect-first form, read the actual owner value, then select it explicitly for the command:
+The same quiet lookup is available directly; replace only `rN` with the intended agent:
 
 ```sh
-vqro call workspace.get '{"key":"doc/principals/owner"}'
-# Replace OWNER_FROM_THE_RESPONSE and rN with the actual owner value and intended agent.
-VQRO_PRINCIPAL='OWNER_FROM_THE_RESPONSE' vqro run agents.context '{}'
-VQRO_PRINCIPAL='OWNER_FROM_THE_RESPONSE' vqro run agents.stop '{"resource":"rN","how":"auto","confirm":true}'
+VQRO_PRINCIPAL="$(vqro call workspace.get '{"key":"doc/principals/owner"}' | python3 -c 'import json,sys;v=json.load(sys.stdin).get("value");assert isinstance(v,str) and v not in ("","undeclared","owner-unset");sys.stdout.write(v)')" vqro run agents.stop '{"resource":"rN","how":"auto","confirm":true}'
 ```
 
-Check that `agents.context.identity` reports that owner as principal, actor and initiator before the deliberate
-Stop. `auto` selects the currently declared graceful stop, or an unshared launcher-bound host kill; it never
+For inspect-first use, keep the same quiet lookup prefix but replace the final Stop command with
+`vqro run agents.context '{}'`; check that its identity reports the owner as principal, actor and initiator.
+The prefix selects owner attribution only for that deliberate invocation, not future commands. `auto` selects the currently declared graceful stop, or an unshared launcher-bound host kill; it never
 escalates a refused graceful stop. Shared/uncertain host coverage needs the explicit Stop chooser in the UI.
 No owner configured, an identity mismatch, refusal or unknown outcome means stop and inspect, not retry or
 borrow another principal. These instructions are for the human owner, **not permission for an agent to copy

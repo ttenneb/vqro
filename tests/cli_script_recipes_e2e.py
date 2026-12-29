@@ -20,7 +20,7 @@ from pi_provider_e2e import E2E, REPO, identity
 
 RECIPE_COMMANDS = {
     'tasking.open', 'tasking.status', 'claude-code.new', 'agent-notices.status', 'agent-notices.setup',
-    'pi.new', 'pi.repair_launch_notices', 'agents.configure', 'agents.context', 'coordination.inbox.list',
+    'pi.new', 'pi.repair_launch_notices', 'agents.configure', 'agents.context', 'agents.stop', 'coordination.inbox.list',
     'coordination.inbox.get', 'coordination.inbox.op', 'coordination.inbox.window', 'coordination.scope',
     'coordination.inbox.send', 'coordination.inbox.edit', 'panes.make_group',
     'tabs.new_in_group', 'tabs.move_to_group', 'tabs.convert_to_stack',

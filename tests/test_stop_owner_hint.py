@@ -1,8 +1,10 @@
 """Cooperative refusal wording only; callbacks are fake, no shell/native execution."""
 import copy
+from pathlib import Path
 import unittest
 
 import test_agents_stop_authority as base
+import agents
 from vqro_ext import VqroError
 
 
@@ -25,6 +27,10 @@ class StopOwnerHintTests(unittest.TestCase):
         self.assertEqual(error.data.get('outcome'), 'rejected')
         self.assertIsInstance(error.data.get('next', {}).get('text'), str)
         return error
+
+    def test_documented_owner_line_is_the_actual_recovery_command(self):
+        recipe = Path(__file__).resolve().parents[1] / 'docs/recipes/agent-identity-inbox.md'
+        self.assertEqual(recipe.read_text().splitlines().count(agents._stop_owner_command('rN')), 1)
 
     def test_unbound_core_client_gets_lookup_command_without_raw_owner(self):
         self.core.entries['doc/principals/owner']['value'] = 'p:private-owner-not-for-error'
