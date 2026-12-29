@@ -9,10 +9,11 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from vqro_ext import Extension, VqroError, command_payload
 from coordination_store import OperationalStore, StoreError
-from coordination_engine import (Coordinator, NativeNotInvoked, digest, refusal_receipt, SCOPE_CAPACITY, WINDOW,
+from coordination_engine import (Coordinator, CoordinationError, NativeNotInvoked, digest, refusal_receipt, SCOPE_CAPACITY, WINDOW,
                                  CONTROL_ADMISSION_BYTES, CONTROL_ADMISSION_RECORDS, ARCHIVE_FUTURE_BYTES,
                                  ARCHIVE_ESCROW_BYTES, ARCHIVE_ESCROW_RECORDS, IDENTITY_SUMMARY_BYTES)
 from coordination_policy import PolicyError, bounded_page, QuotaLimits
@@ -370,8 +371,8 @@ class CoordinationService:
             if fact is None:
                 message = 'Native end evidence unavailable: invalid or oversized exact identity; handover stays held'
                 self.ext.log(message, resource.get('id'))
-                if self.engine is None:
-                    self._end_boot_error = message
+                # A malformed event supplies no end evidence, not a service-wide
+                # failure. Keep valid buffered facts and their bounded fail-closed cuts.
                 return
             if self.engine is not None:
                 try:

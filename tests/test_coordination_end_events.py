@@ -162,8 +162,10 @@ class EndEventRetentionTests(unittest.TestCase):
         self.assertIsNone(self.service.engine)
         self.assertEqual(self.service.bootstrap_state, 'failed')
         self.assertTrue(any('capture bound' in str(row) for row in self.ext.logs))
+        self.assertEqual(self.service.unavailable['kind'], 'overloaded')
+        self.assertIn('capture bound', self.service.unavailable['message'])
 
-    def test_unknown_end_identity_during_bootstrap_is_reported_and_not_published(self):
+    def test_unknown_end_identity_during_bootstrap_is_logged_and_skipped(self):
         ended = self.ended()
         ended.pop('incarnation')
         replacement = FakeExtension()
@@ -173,9 +175,27 @@ class EndEventRetentionTests(unittest.TestCase):
         self.service = CoordinationService(replacement, defer_bootstrap=True)
         self.service.on_event('resource', ended)
         self.service._bootstrap()
-        self.assertIsNone(self.service.engine)
-        self.assertEqual(self.service.bootstrap_state, 'failed')
+        self.assertIsNotNone(self.service.engine)
+        self.assertEqual(self.service.bootstrap_state, 'ready')
+        self.assertIsNone(self.service.unavailable)
+        self.assertEqual(self.service.engine.tombstones()['r1']['lifecycle'], 'live')
         self.assertTrue(any('exact identity' in str(row) for row in self.ext.logs))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
+
+    def test_malformed_preload_event_does_not_discard_valid_exact_end(self):
+        replacement = FakeExtension()
+        replacement.resources = copy.deepcopy(self.ext.resources)
+        replacement.vqro.store = self.ext.vqro.store
+        self.ext = replacement
+        self.service = CoordinationService(replacement, defer_bootstrap=True)
+        invalid = self.ended()
+        invalid.pop('incarnation')
+        self.service.on_event('resource', invalid)
+        self.service.on_event('resource', self.ended())
+        self.service._bootstrap()
+        self.assertEqual(self.service.bootstrap_state, 'ready')
+        self.assert_ended()
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
 
     def test_failed_end_commit_never_changes_durable_tombstone_or_pending_intent(self):
         ended = self.ended()

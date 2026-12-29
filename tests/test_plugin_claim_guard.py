@@ -154,6 +154,20 @@ class PluginClaimGuard(unittest.TestCase):
         self.assertEqual(len(result['records']), 1)
         self.assertEqual(self.engine.get(self.sent['delivery'])['attempt']['session'], 'session-B')
 
+    def test_package_take_uses_the_real_service_catalogue_callback(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        import coordination
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'agent-integrations-assets.json').write_text(json.dumps(catalogue()), encoding='utf-8')
+            self.engine.plugin_catalogue = coordination.CoordinationService.plugin_catalogue
+            with patch.object(coordination, '__file__', str(root / 'coordination.py')):
+                result = self.engine.take(self.args(), WORKER)
+            self.assertEqual(len(result['records']), 1)
+            self.assertEqual(result['records'][0]['delivery'], self.sent['delivery'])
+
     def test_native_package_origin_vetoes_legacy_shaped_durable_records(self):
         self.make(package=False)
         value = profile(); value['features']['inbox'] = False
