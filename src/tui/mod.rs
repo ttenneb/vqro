@@ -190,6 +190,8 @@ struct Item {
     label: String,
     /// Optional display-only help, never part of invocation equality or arguments.
     hint: Option<String>,
+    /// Trusted client-local origin, not producer metadata or part of invocation equality.
+    option_picker: bool,
     /// Drawn before the label where items are shown (status bar, tab bar, menus); see `icons.rs`.
     icon: Value,
     /// Draw the icon right after the label instead (a compact `+◆` button).
@@ -229,6 +231,7 @@ impl Item {
         Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
             hint: hints::text(&v["hint"]),
+            option_picker: false,
             options: v["options"].is_array().then(||v.clone()),
             title_action: None,
             icon: v["icon"].clone(),
@@ -308,6 +311,8 @@ struct Hit {
     /// When a menu draws group rules: which item each line of the list is (`None`: a rule).
     overlay_lines: Vec<Option<usize>>,
     overlay_hint: Option<Rect>,
+    /// Picker explanation cells and ? marks focus an option but never choose it.
+    overlay_option_hints: Vec<(Rect, usize)>,
 }
 
 #[derive(Clone)]
@@ -2350,6 +2355,7 @@ impl App {
                 Item {
                     label: format!("{mark}{}", o["label"].as_str().or_else(|| o["value"].as_str()).unwrap_or("?")),
                     hint: hints::text(&o["hint"]),
+                    option_picker: true,
                     icon: Value::Null,
                     icon_after: false,
                     command: item["command"].as_str().unwrap_or("").to_string(),
@@ -2993,7 +2999,7 @@ impl App {
     }
 
     fn on_overlay_key(&mut self, k: KeyEvent) {
-        let has_hints = matches!(&self.overlay, Some(Overlay::Menu { items, .. }) if items.iter().any(|item| item.hint.is_some()));
+        let has_hints = matches!(&self.overlay, Some(Overlay::Menu { items, .. }) if !items.iter().any(|item| item.option_picker) && items.iter().any(|item| item.hint.is_some()));
         if has_hints {
             let filtering = self.pick_searchable();
             if self.picker_hints.key(&k, filtering) { return; }
@@ -3770,6 +3776,13 @@ impl App {
 
         if self.overlay.is_some() {
             let Some((outer, list, offset)) = self.hit.overlay else { return false };
+            if m.kind == MouseEventKind::Down(MouseButton::Left)
+                && matches!(&self.overlay, Some(Overlay::Menu { items, .. }) if items.iter().any(|item| item.option_picker)) {
+                if let Some(index) = self.hit.overlay_option_hints.iter().find(|(rect, _)| rect.contains(pos)).map(|(_, index)| *index) {
+                    if let Some(sel) = self.overlay_sel() { *sel = index; }
+                    return true;
+                }
+            }
             if m.kind == MouseEventKind::Down(MouseButton::Left)
                 && self.hit.overlay_hint.is_some_and(|rect| rect.contains(pos))
                 && matches!(&self.overlay,Some(Overlay::Menu{items,..}) if items.iter().any(|item| item.hint.is_some())) {
@@ -5285,6 +5298,8 @@ impl App {
         // `all`: every row of a filtered list, so its size doesn't jump while typing.
         self.hit.overlay_lines.clear();
         self.hit.overlay_hint = None;
+        self.hit.overlay_option_hints.clear();
+        let focused_picker = matches!(&self.overlay, Some(Overlay::Menu { items, .. }) if items.iter().any(|item| item.option_picker));
         let mut breaks: Vec<usize> = Vec::new();
         let (title, items, sel, query, all) = match &self.overlay {
             Some(Overlay::Popup { .. }) => return,
@@ -5343,12 +5358,12 @@ impl App {
             _ => (Vec::new(), Vec::new()),
         };
         let has_hints = all_hints.iter().any(Option::is_some);
-        let shown = has_hints && self.picker_hints.shown;
+        let shown = has_hints && !focused_picker && self.picker_hints.shown;
         let narrow = area.width <= 40;
         let mut wanted = all.iter().map(|i| icons::width(i)).max().unwrap_or(10).max(icons::width(&title))
             .max(heading.0.map(icons::width).unwrap_or(0)).saturating_add(4);
-        if shown {
-            wanted = wanted.max(all.iter().zip(&all_hints).map(|(label,hint)| hints::wanted(label,hint.as_deref(),narrow))
+        if shown || focused_picker {
+            wanted = wanted.max(all.iter().zip(&all_hints).map(|(label,hint)| hints::wanted(label,hint.as_deref(),if focused_picker { false } else { narrow }))
                 .max().unwrap_or(0).saturating_add(4));
         }
         if has_hints { wanted = wanted.max(7); }
@@ -5384,8 +5399,9 @@ impl App {
         };
         cover_panel_spinners(&mut self.hit.panels, rect);
         f.render_widget(Clear, rect);
-        let mut block = Block::bordered().title(title).title_bottom(Line::from(" Esc close ").right_aligned()).border_style(pal.border(true));
-        if has_hints && rect.width >= 5 {
+        let mut block = Block::bordered().title(title).border_style(pal.border(true));
+        if !focused_picker { block = block.title_bottom(Line::from(" Esc close ").right_aligned()); }
+        if has_hints && !focused_picker && rect.width >= 5 {
             let style = pal.style(Some(if self.picker_hints.focused { "accent" } else { "dim" }));
             block = block.title(Line::from(Span::styled(" ? ", style)).right_aligned());
             self.hit.overlay_hint = Some(Rect::new(rect.right().saturating_sub(4),rect.y,3,1));
@@ -5402,6 +5418,26 @@ impl App {
             }
             None => inner,
         };
+        if focused_picker {
+            let choices = items.iter().enumerate().map(|(index, label)|
+                hints::option_line(label, kept_hints.get(index).and_then(Option::as_deref), index == sel, list_area.width, pal)).collect::<Vec<_>>();
+            let mut state = ListState::default();
+            state.select(Some(sel));
+            let list = List::new(choices.iter().map(|(line, _)| ListItem::new(line.clone())).collect::<Vec<_>>())
+                .style(pal.style(None)).highlight_style(pal.selected());
+            f.render_stateful_widget(list, list_area, &mut state);
+            for (index, (_, hint)) in choices.iter().enumerate().skip(state.offset()).take(list_area.height as usize) {
+                let y = list_area.y + (index - state.offset()) as u16;
+                self.hit.overlay_lines.push(Some(index));
+                if let Some((offset, width)) = hint {
+                    let rect = Rect::new(list_area.x + *offset, y, *width, 1);
+                    if index == sel { f.buffer_mut().set_style(rect, pal.style(Some("dim"))); }
+                    self.hit.overlay_option_hints.push((rect, index));
+                }
+            }
+            self.hit.overlay = Some((rect, list_area, state.offset()));
+            return;
+        }
         if shown {
             let selected = if self.picker_hints.focused { pal.style(None) } else { pal.selected() };
             if !breaks.is_empty() {

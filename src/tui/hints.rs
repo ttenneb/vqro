@@ -103,6 +103,22 @@ pub(super) fn lines(
     }
 }
 
+/// Pick-one options always show the focused hint inline. Returned cells are help,
+/// not part of the option's activation target; other options expose one ? cell.
+pub(super) fn option_line(label: &str, hint: Option<&str>, focused: bool, width: u16, pal: &Palette) -> (Line<'static>, Option<(u16, u16)>) {
+    let Some(hint) = hint.filter(|_| width >= 4) else { return (Line::from(icons::truncate(label, width as usize)), None) };
+    if !focused {
+        let label = icons::truncate(label, width.saturating_sub(2) as usize);
+        let padding = width.saturating_sub(icons::width(&label)).saturating_sub(1);
+        return (Line::from(vec![Span::raw(format!("{label}{}", " ".repeat(padding as usize))), Span::styled("?", pal.style(Some("warn")))]), Some((width - 1, 1)));
+    }
+    let label = icons::truncate(label, width.saturating_sub(4) as usize);
+    let at = icons::width(&label).saturating_add(2).min(width);
+    let hint = icons::truncate(hint, width.saturating_sub(at) as usize);
+    let cells = icons::width(&hint);
+    (Line::from(vec![Span::raw(format!("{label}  ")), Span::styled(hint, pal.style(Some("dim")))]), (cells > 0).then_some((at, cells)))
+}
+
 /// Row hints have a different policy from picker/menu hints: only their independent
 /// painted focus stop + Enter (or a click) discloses them. Never ordinary row focus.
 pub(super) fn row_key(value: &Value, state: &mut super::panel::State, key: &KeyEvent, painted: &[crate::ui_model::panel_hint::Target]) -> bool {

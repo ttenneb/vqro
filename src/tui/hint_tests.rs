@@ -46,68 +46,46 @@ fn click(app: &mut App, x: u16, y: u16) {
 }
 
 #[tokio::test]
-async fn hint_chip_starts_hidden_keyboard_focus_enter_and_short_question_toggle() {
-    let (mut app, _) = super::tests::app();
-    app.options_menu(&fixture(), json!({"panel":"p"}), None);
-    let before = draw(&mut app, 80, 20);
-    assert!(app.hit.overlay_hint.is_some());
-    assert!(!text(&before).contains("send now or after work"));
-    key(&mut app, KeyCode::Tab);
-    assert!(app.picker_hints.focused);
-    key(&mut app, KeyCode::Enter);
-    assert!(app.picker_hints.shown);
-    assert!(
-        matches!(app.overlay, Some(Overlay::Menu { sel: 0, .. })),
-        "chip Enter never chooses"
-    );
-    assert!(text(&draw(&mut app, 80, 20)).contains("send now or after work"));
-    key(&mut app, KeyCode::Char('?'));
-    assert!(!app.picker_hints.shown);
-    app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
-    assert!(!app.picker_hints.focused);
-    key(&mut app, KeyCode::Enter);
-    assert!(
-        matches!(&app.overlay,Some(Overlay::Input{item,..})if item.args==json!({"keep":"yes","value":"auto"})),
-        "real value unchanged"
-    );
+async fn picker_focused_hint_is_inline_and_enter_keeps_exact_choice() {
+    for width in [80, 40] {
+        let (mut app, _) = super::tests::app();
+        app.options_menu(&fixture(), json!({"panel":"p"}), None);
+        let before = text(&draw(&mut app, width, 20));
+        assert!(app.hit.overlay_hint.is_none(), "picker has no global disclosure button");
+        assert!(before.lines().any(|line| line.contains("Auto") && line.contains("send now or after work")), "{width}: {before}");
+        assert!(!before.contains("after current tool"));
+        assert!(!before.contains("Esc close"));
+        key(&mut app, KeyCode::Down);
+        let focused = text(&draw(&mut app, width, 20));
+        assert!(focused.lines().any(|line| line.contains("Steer") && line.contains("after current tool")));
+        assert!(!focused.contains("send now or after work"));
+        assert!(matches!(app.overlay, Some(Overlay::Menu { sel: 1, .. })), "focus never chooses");
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.overlay,Some(Overlay::Input{item,..})if item.args==json!({"keep":"yes","value":"auto"})), "real value unchanged");
+    }
 }
 
 #[tokio::test]
-async fn hint_chip_click_is_not_a_choice_and_shown_rows_fit_at_eighty_and_forty() {
+async fn picker_hint_cells_focus_without_choosing_and_keep_dim_inline_at_80_40() {
     for width in [80, 40] {
         let (mut app, _) = super::tests::app();
         app.options_menu(&fixture(), json!({}), None);
         draw(&mut app, width, 20);
-        let chip = app.hit.overlay_hint.unwrap();
-        click(&mut app, chip.x + 1, chip.y);
-        assert!(app.picker_hints.shown);
-        assert!(matches!(app.overlay, Some(Overlay::Menu { sel: 0, .. })));
+        let question = app.hit.overlay_option_hints.iter().find(|(_, index)| *index == 1).unwrap().0;
+        click(&mut app, question.x, question.y);
+        assert!(matches!(app.overlay, Some(Overlay::Menu { sel: 1, .. })), "? focuses but never chooses");
         let buffer = draw(&mut app, width, 20);
         let screen = text(&buffer);
-        for hint in [
-            "send now or after work",
-            "after current tool",
-            "after it finishes",
-        ] {
-            assert!(screen.contains(hint), "{width}: {screen}");
-        }
-        let rows: Vec<_> = screen.lines().collect();
-        let label = rows.iter().position(|r| r.contains("Auto")).unwrap();
-        if width == 40 {
-            assert!(!rows[label].contains("send now"));
-            assert!(rows[label + 1].contains("send now"));
-        } else {
-            assert!(rows[label].contains("send now"));
-        }
-        let y = rows
-            .iter()
-            .position(|r| r.contains("after current tool"))
-            .unwrap() as u16;
-        let x = rows[y as usize].find("after current tool").unwrap() as u16;
-        assert_eq!(
-            buffer[(x, y)].fg,
-            Palette::default().style(Some("dim")).fg.unwrap()
-        );
+        assert!(screen.lines().any(|line| line.contains("Steer") && line.contains("after current tool")), "{width}: {screen}");
+        assert!(!screen.contains("send now or after work"));
+        assert!(!screen.contains("after it finishes"));
+        let help = app.hit.overlay_option_hints.iter().find(|(_, index)| *index == 1).unwrap().0;
+        assert_eq!(buffer[(help.x,help.y)].fg, Palette::default().style(Some("dim")).fg.unwrap());
+        click(&mut app, help.x, help.y);
+        assert!(matches!(app.overlay, Some(Overlay::Menu { sel: 1, .. })), "inline explanation is display-only");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.overlay,Some(Overlay::Input{item,..})if item.args==json!({"keep":"yes","value":"steer"})));
     }
 }
 
@@ -126,9 +104,9 @@ async fn hint_filter_question_is_text_and_f1_does_not_change_selection_or_values
         None,
     );
     key(&mut app, KeyCode::F(1));
-    assert!(app.picker_hints.shown);
+    assert!(!app.picker_hints.shown, "picker focus owns inline help, not the global toggle");
     key(&mut app, KeyCode::Char('?'));
-    assert!(app.picker_hints.shown);
+    assert!(!app.picker_hints.shown);
     assert!(matches!(&app.overlay,Some(Overlay::Menu{query,..})if query=="?"));
     assert_eq!(app.pick_matches(), vec![7]);
     key(&mut app, KeyCode::Enter);
@@ -171,7 +149,7 @@ async fn hint_menu_group_and_hint_rows_keep_exact_mouse_choice_mapping() {
 }
 
 #[tokio::test]
-async fn hint_scrolled_multiline_menu_click_uses_the_rendered_logical_index() {
+async fn hint_scrolled_inline_picker_click_uses_the_rendered_logical_index() {
     let (mut app, _) = super::tests::app();
     app.options_menu(&json!({"command":"fixture.pick","options":(0..15).map(|i|json!({
         "label":format!("Choice {i:02}"),"value":i,"input":format!("chosen {i}"),"hint":"one short explanatory hint"})).collect::<Vec<_>>()}),json!({}),None);
@@ -196,7 +174,7 @@ async fn hint_scrolled_multiline_menu_click_uses_the_rendered_logical_index() {
 }
 
 #[tokio::test]
-async fn hint_absent_null_and_empty_buffers_are_identical_and_reopening_hides() {
+async fn hint_absent_null_empty_buffers_match_and_reopening_resets_picker_focus() {
     for width in [80, 40] {
         let (mut app, _) = super::tests::app();
         let mut plain = fixture();
@@ -216,11 +194,54 @@ async fn hint_absent_null_and_empty_buffers_are_identical_and_reopening_hides() 
             assert!(app.hit.overlay_hint.is_none());
         }
         app.options_menu(&fixture(), json!({}), None);
-        key(&mut app, KeyCode::Char('?'));
-        assert!(app.picker_hints.shown);
+        key(&mut app, KeyCode::Down);
+        assert!(text(&draw(&mut app,width,20)).contains("after current tool"));
         app.options_menu(&fixture(), json!({}), None);
         assert!(!app.picker_hints.shown);
+        let reopened=text(&draw(&mut app,width,20));
+        assert!(reopened.contains("send now or after work"));
+        assert!(!reopened.contains("after current tool"));
     }
+}
+
+#[tokio::test]
+async fn ordinary_menu_hints_keep_explicit_keyboard_disclosure() {
+    let (mut app, _) = super::tests::app();
+    app.row_menu(&json!({"menu":[{"label":"Inspect","command":"fixture.inspect","input":"inspect","hint":"Only after explicit activation"}]}),json!({}),None);
+    let before=text(&draw(&mut app,80,20));
+    assert!(!before.contains("Only after explicit activation"));
+    assert!(app.hit.overlay_hint.is_some());
+    key(&mut app,KeyCode::Tab);
+    key(&mut app,KeyCode::Enter);
+    assert!(app.picker_hints.shown);
+    assert!(matches!(app.overlay,Some(Overlay::Menu{..})),"help activation never invokes");
+    assert!(text(&draw(&mut app,80,20)).contains("Only after explicit activation"));
+    key(&mut app,KeyCode::Esc);
+    assert!(app.overlay.is_none());
+}
+
+#[tokio::test]
+async fn picker_focus_keeps_popup_size_and_esc_without_border_hint() {
+    for width in [80,40] {
+        let (mut app, _) = super::tests::app();
+        app.options_menu(&fixture(),json!({}),None);
+        draw(&mut app,width,20);
+        let first=app.hit.overlay.unwrap().0;
+        key(&mut app,KeyCode::Down);
+        let shown=text(&draw(&mut app,width,20));
+        assert_eq!(app.hit.overlay.unwrap().0,first,"focus does not resize picker");
+        assert!(!shown.contains("Esc close"));
+        key(&mut app,KeyCode::Esc);
+        assert!(app.overlay.is_none(),"Esc still closes");
+    }
+}
+
+#[test]
+fn picker_origin_is_display_metadata_not_action_equality() {
+    let plain=Item::from_entry(&json!({"label":"Pick","command":"fixture.pick","args":{"value":{"hint":"actual data"}}}));
+    let mut picker=plain.clone();picker.option_picker=true;
+    assert!(plain.same_action(&picker));
+    assert_eq!(picker.args,json!({"value":{"hint":"actual data"}}));
 }
 
 #[test]

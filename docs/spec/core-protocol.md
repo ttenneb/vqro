@@ -2056,8 +2056,8 @@ other namespaces are never touched. Extensions that contribute over several call
 reconcile later with their full set (`exclusive=True`). Other runtimes should follow the same rule.
 
 - `menu/<id>`: `{where: "pane"|"tab"|"tabbar"|"status"|"stack"|"stack_child", label, icon?, command, args?, input?, prefill?, pick?: "resource", when?,
-  order?, icon_after?, group?, hint?}`. Optional display-only `hint` uses the same disclosure as pick-one options
-  below; it never affects the command/args, grouping or order. `icon` (see Icons) is drawn before the label; an empty label shows the icon alone;
+  order?, icon_after?, group?, hint?}`. Optional display-only `hint` uses explicit menu disclosure (pick-one option
+  behavior differs; see Panels below); it never affects the command/args, grouping or order. `icon` (see Icons) is drawn before the label; an empty label shows the icon alone;
   `icon_after: true` draws it right after the label with no space, for compact inline buttons (`+◆`; clients
   without it draw the icon before). `input` makes the client prompt for text (passed as `args.text`); `pick` makes it offer a choice (`args.picked`);
   `when` is matched field by field against the invocation context. `group` (also on a row's `menu` items): a menu
@@ -2313,12 +2313,19 @@ popup behavior is unchanged.
   Each option may also have an optional string **`hint`**; this applies anywhere `options` is accepted (rows, chips,
   composer controls), and menu items accept the same field. It is display-only, never command arguments, search
   text, ordering, defaults or the selected value. Producers keep hints to about six words. Empty/nonstring hints
-  are absent. Rust menus with any hints have a small `?` chip at the right of the title/border row; hints start hidden
-  on each new menu. Click the chip, or Tab/Shift-Tab to focus it and Enter, to toggle. `?` also toggles except in a
-  type-to-filter list (more than ten options), where it remains literal filter text; F1 toggles hints in either case.
-  Hints are dim, inline after the label when they fit, otherwise on one indented line below (preferred at40 columns).
-  A hint is flattened and clipped to one display line with `…`, never wrapped into a paragraph. Indented hint lines
-  are not actions; choice indices stay unchanged. A menu without hints has no chip and retains its ordinary rendering.
+  are absent. Rust pick-one options show the focused option's hint inline in dim, clipped to the same row at
+  narrow widths; other hinted options show a warn `?` after their label. This focused-option behavior is specific
+  to pick-one options, not panel-row focus or ordinary menus. Clicking an option's `?` focuses it without choosing;
+  inline explanation cells are display-only too. Enter or clicking the choice label still selects the exact original
+  value. Picker width accounts for all hints so changing focus does not resize it. Pick-one borders omit `Esc close`
+  text (also without hints); Esc still clears a filter or closes as usual. Long pickers retain literal `?` filtering;
+  hint prose never becomes a search label. Focus, filtering and explanation never invoke an option.
+
+  Ordinary contributed Rust menus retain explicit disclosure: a small `?` at the title/border starts hidden on
+  each new menu. Click it, or Tab/Shift-Tab then Enter, to toggle; `?` toggles except in a type-to-filter list, and
+  F1 toggles in either case. Their hints are dim, inline when they fit, otherwise one indented line below. A hint is
+  flattened/clipped with `…`, never wrapped into a paragraph; explanation lines are not actions and choice indices
+  stay unchanged. An ordinary menu without hints has no chip and retains its rendering.
   The text client offers `?  hints` after a hint-bearing choice/menu listing; standalone `?` toggles that last
   listing without choosing or invoking. `do ROW` lists option/chip choices, `menu PLACE` lists menu entries, and
   `set ROW ARG` lists a composer's option-bearing control without selecting it. Existing value/number selection
