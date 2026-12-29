@@ -393,7 +393,11 @@ class Coordinator:
             policy = self.policy()
             return {"membership_valid": not policy.membership_error,
                     "membership_revision": policy.membership_revision,
-                    "membership_errors": policy.membership_errors[:8], "incomplete": len(policy.membership_errors) > 8}
+                    "membership_errors": policy.membership_errors[:8], "incomplete": len(policy.membership_errors) > 8,
+                    "grants_valid": policy.grant_error_count == 0,
+                    "grant_error_count": policy.grant_error_count,
+                    "grant_errors": policy.grant_errors,
+                    "grant_errors_incomplete": policy.grant_errors_incomplete}
         except PolicyError as error:
             return {"valid": False, "error": {"kind": error.kind, "message": str(error)[:1024]}}
 

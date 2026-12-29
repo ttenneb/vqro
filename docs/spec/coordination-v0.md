@@ -241,12 +241,20 @@ matching unexpired grants; no denies, no order), changed through `coord.grants` 
 - `grants.manage` on X grants or revokes rights on X only, never on a wider `on`, never rights it does not hold.
   The same issuance/revocation and expiry ceilings apply to task rights. Launchers seed `receive` for an agent's
   plugin through ordinary grants.
-- All bundled consumers use `extensions/coordination_policy.py` for validation and authorization. Upgrade the
-  shared module and every consuming process together **before** seeding task grants; no rows are seeded by this
-  compatibility slice. Old validators reject unknown task rights and can fail policy construction for the whole
-  snapshot. Do not bypass this by ignoring unknown rights or filtering rows. Unknown future rights still fail
-  closed with an upgrade diagnostic. Disabled/replacement task extensions do not change coordination grants.
-  Replacement consumers must support this vocabulary and its project-target semantics before task grants exist.
+- All bundled consumers use `extensions/coordination_policy.py` for validation and authorization. In an ordinary
+  captured snapshot, an invalid or unsupported grant grants **nothing**: skip the **whole row**, never salvage known
+  rights from a mixed known/unknown row. Keep its stored value unchanged and report it in
+  `coord.status.configuration`: `grants_valid`, exact `grant_error_count`, bounded `grant_errors` (at most8rows and
+  8KiB encoded, keys/kinds/validator messages only) and `grant_errors_incomplete`. These are details, not permissions.
+  Valid unexpired grants remain additive; malformed rows cannot remove the owner rule or prevent owner scope
+  preview/pause/resume within the unchanged declared configuration bounds. Invalid rows still count toward the raw
+  1024-grant limit; traversal/quota and unrelated configuration errors remain explicit, with Core recovery available.
+- Grant issuance/mutation still validates strictly: an unknown right or malformed new grant is refused, not silently
+  filtered. Upgrade the shared module and every consuming process together **before** seeding task grants. Older
+  validators can still fail the entire snapshot on unknown rights; valid-only current readers do not imply mixed-
+  version interoperability. No rows are seeded by this compatibility slice. Disabled/replacement task extensions
+  do not change coordination grants. Replacement consumers must support the vocabulary and project-target semantics
+  before task grants exist.
 - A child endpoint's effective controls are the **intersection** of grants and its native capabilities.
 - Checked at `coord.inbox.send` (requested mode), at claim (resolved strategy and each composed step), at take, and in
   Control. Revocation after claim cannot recall work. These are inbox policy, not enforcement on every possible input:

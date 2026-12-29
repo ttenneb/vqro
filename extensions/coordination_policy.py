@@ -175,6 +175,9 @@ class Policy:
         self.members = {}
         self.membership_errors = []
         self.grants = []
+        self.grant_errors = []
+        self.grant_error_count = 0
+        grant_rows, grant_error_bytes = 0, 2  # JSON list brackets are part of the details budget
         self.markers = set()
         for key, entry in self.entries.items():
             if not isinstance(key, str) or not isinstance(entry, dict) or "value" not in entry:
@@ -201,10 +204,26 @@ class Policy:
                     except PolicyError:
                         pass
             elif key.startswith(GRANTS):
-                self._validate_grant(value)
-                self.grants.append(value)
+                grant_rows += 1
+                if grant_rows > MAX_GRANTS:
+                    _fail('quota', 'configuration exceeds declared grant row bound')
+                try:
+                    self._validate_grant(value)
+                except PolicyError as error:
+                    # Snapshot grants are additive. Ignore the WHOLE invalid row,
+                    # never salvage supported rights from an unknown/mixed row.
+                    # Strict grant issuance continues to use _validate_grant directly.
+                    self.grant_error_count += 1
+                    detail = {'key': key, 'kind': error.kind, 'message': str(error)[:256]}
+                    charge = len(encoded(detail)) + (1 if self.grant_errors else 0)
+                    if len(self.grant_errors) < 8 and grant_error_bytes + charge <= 8192:
+                        self.grant_errors.append(detail)
+                        grant_error_bytes += charge
+                else:
+                    self.grants.append(value)
             elif key.startswith(TERMINALS):
                 self.markers.add(_agent(key[len(TERMINALS):]))
+        self.grant_errors_incomplete = self.grant_error_count > len(self.grant_errors)
         if len(self.members) > MAX_MEMBERS or len(self.grants) > MAX_GRANTS:
             _fail("quota", "configuration exceeds declared row bound")
         counts = {}
