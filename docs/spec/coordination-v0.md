@@ -530,7 +530,12 @@ coordination envelope. It never waits behind inbox records and runs on reserved 
 before its effect, the Agents extension checks the original core callback against the configured owner, a uniquely
 observable coherent self binding, an exact coordination `stop` grant, or the protected direct-launch relationship
 used by restart policy B. Body fields, environment, names and placement grant nothing. Missing, ambiguous or stale
-proof refuses `not_authorized`: “<agent> was started by someone else — next: ask its owner or launcher to stop it”.
+proof refuses `not_authorized`. Declared/ambiguous agent or other-principal callers get “<agent> was started by
+someone else — next: ask its owner or launcher to stop it”. An explicitly unbound Core client gets a one-line
+POSIX-shell owner command instead: read the actual owner through public `workspace.get`, capture it into
+`VQRO_PRINCIPAL` without displaying that raw value, then explicitly run confirmed `agents.stop` once. This is a
+human opt-in suggestion, never automatic elevation/retry; unbound is not proof of a human. It prevents mistakes by
+well-behaved agents, **not** deliberate owner-identity borrowing (plan-24 tightening remains separate).
 Owner recovery does not depend on parsing ordinary grants or a running optional coordinator. A host-kill choice
 requires authority for **every** agent that host serves; permission for the selected agent alone does not cover peers.
 An authorized graceful choice may remain when collateral host kill is unavailable. Existing identity, capability,

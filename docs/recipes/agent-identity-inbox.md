@@ -57,7 +57,13 @@ launcher to stop it. Confirmation never supplies missing permission; uncertain o
 
 A bare CLI connection is **undeclared**, not automatically the owner. `--legacy-interaction` only selects
 interactive consent; it supplies no authority. The default TUI explicitly binds the workspace owner instead.
-For a human deliberately acting as owner, read the actual owner value, then select it explicitly for the command:
+An explicitly unbound Core client receives a copyable **POSIX-shell owner command** in the refusal's `next:`:
+it looks up the current workspace owner through `vqro call workspace.get`, captures that value into
+`VQRO_PRINCIPAL` without printing the raw value, and runs a confirmed `agents.stop` once. It requires `python3`.
+Declared agent/other-principal or ambiguous callbacks only receive “ask its owner or launcher”; no borrowing command.
+Unbound does **not** prove human: only the human deliberately acting as owner should use that command.
+
+For the longer inspect-first form, read the actual owner value, then select it explicitly for the command:
 
 ```sh
 vqro call workspace.get '{"key":"doc/principals/owner"}'
@@ -73,7 +79,9 @@ No owner configured, an identity mismatch, refusal or unknown outcome means stop
 borrow another principal. These instructions are for the human owner, **not permission for an agent to copy
 owner identity**; agents keep their approved launcher-supplied principal and ask their owner/launcher when denied.
 The environment setting requests attribution; the Core-bound callback is the observation, not an authentication
-credential or atomic permission lease.
+credential or atomic permission lease. **This prevents mistakes by well-behaved agents; it is not a security
+boundary against a process that deliberately borrows owner identity.** An unbound agent can also look like an
+unbound client; tightening that residual belongs to plan-24, not this change.
 
 For a direct SDK connection, retain its own hello; for narrow manual inspection:
 

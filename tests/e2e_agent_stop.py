@@ -90,6 +90,7 @@ class StopE2E(base.E2E):
         assert all(identity.get(key) == self.env['VQRO_PRINCIPAL'] for key in ('principal', 'actor', 'initiator')), identity
         self.log.append({'stop_owner_callback': identity})
         self.stop_agent()
+        self.owner_cli_hint()
         self.unexplained_disconnect()
         self.close_last()
 
@@ -127,6 +128,45 @@ class StopE2E(base.E2E):
         assert self.wait(lambda: self.hc('get', backend_ref)['state'] == 'finished', 'host terminal finished')
         self.log.append({'stop_agent': 'PASS', 'agent': rid, 'host': host, 'kill_outcome': result['outcome'],
                          'removed_after_s': round(removed, 2), 'grace_s': GRACE})
+
+    def owner_cli_hint(self):
+        # A separate synthetic agent on the production-default Rust bridge proves the
+        # exact offered auto command, once. The legacy Python fixture above stays unchanged.
+        bridge_program = self.args.vqro.parent/'vqro-bridge-pi'
+        assert bridge_program.is_file(), bridge_program
+        (self.root/'empty/vqro-bridge-pi').symlink_to(bridge_program)
+        settings = self.call('workspace.get', {'key': 'doc/settings/pi'})['value']
+        runtime = dict(settings['runtimes'][0], name='fake-owner-cli')
+        runtime.pop('bridge_argv', None)
+        settings = dict(settings, runtimes=[*settings['runtimes'], runtime])
+        self.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'doc/settings/pi', 'value': settings}],
+                                      'note': 'Private fake-native owner CLI command proof'})
+        created = self.call('command.invoke', {'name': 'pi.new', 'args': {'runtime': 'fake-owner-cli', 'cwd': str(self.root/'work')}})
+        assert created.get('agent'), ('private hint fixture did not start; never retry', created)
+        rid, host = created['agent'], created['host']
+        terminal = self.hc('get', self.resource(host)['backend_ref'])
+        bridge = base.identity(terminal['pid'])
+        self.tracked.append(bridge)
+        owner = self.env.pop('VQRO_PRINCIPAL')
+        try:
+            refused = self.interactive('agents.stop', {'resource': rid}, allow_error=True)
+            assert refused.returncode and 'not_authorized' in refused.stderr, refused
+            command = refused.stderr.split(' — next: ', 1)[1].splitlines()[0]
+            assert command.startswith('VQRO_PRINCIPAL="$(vqro call workspace.get '), command
+            assert 'VQRO_PRINCIPAL="' + owner + '"' not in command, 'hint exposed a literal owner value'
+            assert self.resource(host)['state'] == 'live' and base.live(bridge), 'refusal stopped fixture'
+            assert 'agents-stop-' + rid not in self.snapshot()['live'], 'refusal published consent'
+            # The otherwise-empty PATH exposes only these two deliberate, private test executables.
+            (self.root/'empty/vqro').symlink_to(self.args.vqro)
+            (self.root/'empty/python3').symlink_to(python())
+            result = self.command(['/bin/sh', '-c', command])
+            assert result['outcome'] in ('accepted', 'observed'), result
+            self.wait(lambda: self.resource(host) and self.resource(host)['state'] == 'finished', 'offered owner command stops host')
+            self.wait(lambda: not base.live(bridge), 'offered owner command ends bridge')
+            self.log.append({'owner_cli_hint': 'PASS', 'agent': rid, 'host': host,
+                             'exact_offered_command': command, 'executions': 1, 'model_calls': 0})
+        finally:
+            self.env['VQRO_PRINCIPAL'] = owner
 
     def unexplained_disconnect(self):
         self.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'extension/other-agent', 'value': {'enabled': True,

@@ -47,6 +47,19 @@ collateral-only fallback. The combined successor puts only other served endpoint
 the selected endpoint outside it before constructing any popup. The host set is checked after that fresh cut;
 selected denial is never suppressed and no atomic-after-read or unauthorized native-kill claim is made.
 
+The full release gate subsequently exposed an unbound Stop E2E CLI: interaction consent did not select owner
+identity. The fixture now selects the actual private owner and observes its callback, retaining an independent
+unbound denial and all old assertions. The close-confirm fixture additionally exercises the real default-owner
+client's Stop command, rendered consent and click. Its prior KeyError hid an observed ended/bridge-unavailable
+launch result before any Stop; the underlying native exit cause is unproven, not repaired or retried here.
+
+For deliberate human CLI use, an explicitly unbound Core client gets a quoted one-line POSIX owner lookup/Stop
+command in `next:`; declared agent/ambiguous callbacks still only get ask-owner. The added E2E fixture exercises
+the exact offered command once on a separate private synthetic native using the production-default Rust bridge;
+that test's actual execution result belongs in its qualification receipt, not inferred from the fixture. No model runs.
+No new CLI flag, Core policy or automatic retry is added. **The fence prevents mistakes by well-behaved agents,
+not deliberate owner-identity borrowing.** Unbound is not human proof; any tightening belongs to plan-24 later.
+
 Scope excludes gate representation/pair continuity, invalid grant-row repair, general downtime handover, Core,
 SDK and native runtime changes. The separately requested wording correction to D32/coordination§4 is doc-only:
 ordinary daily message sends are open, not protected by the coordination notice-permission gate.

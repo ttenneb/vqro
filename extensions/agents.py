@@ -7,6 +7,7 @@ import copy
 import hashlib
 import heapq
 import json
+import shlex
 from pathlib import Path
 import sys
 import threading
@@ -768,10 +769,30 @@ def selected_panel(content):
     return content
 
 
-def _stop_refuse(resource):
+def _stop_owner_command(rid):
+    """Explicit human POSIX-shell opt-in, not automatic retry or identity proof."""
+    lookup = 'vqro call workspace.get ' + shlex.quote('{"key":"doc/principals/owner"}')
+    reader = ('import json,sys;v=json.load(sys.stdin).get("value");'
+              'assert isinstance(v,str) and v not in ("","undeclared","owner-unset");sys.stdout.write(v)')
+    args = json.dumps({'resource': rid, 'how': 'auto', 'confirm': True}, separators=(',', ':'))
+    return ('VQRO_PRINCIPAL="$(' + lookup + ' | python3 -c ' + shlex.quote(reader)
+            + ')" vqro run agents.stop ' + shlex.quote(args))
+
+
+def _stop_refuse(ext, resource):
     name = label(resource.get('name') or resource.get('id') or 'Agent')
-    raise VqroError(name + ' was started by someone else — next: ask its owner or launcher to stop it',
-                    'not_authorized')
+    next_step = 'ask its owner or launcher to stop it'
+    try:
+        caller = ext.caller()
+    except Exception:
+        caller = None
+    # This identifies an unbound Core client callback, NOT a human. A declared/ambiguous
+    # agent gets no identity-borrowing recipe. Deliberate owner borrowing is outside AS6.
+    if (isinstance(caller, dict) and caller.get('principal') == 'undeclared'
+            and caller.get('actor') == 'undeclared' and caller.get('initiator') in (None, 'undeclared')
+            and isinstance(caller.get('actual_author'), str) and caller['actual_author'].startswith('client:')):
+        next_step = _stop_owner_command(resource['id'])
+    raise VqroError(name + ' was started by someone else — next: ' + next_step, 'not_authorized')
 
 
 def _stop_current(descriptor, resources, providers):
@@ -823,7 +844,7 @@ def _stop_authorize(ext, targets):
     try:
         owner_entry, principal = _stop_requester(ext)
     except VqroError:
-        _stop_refuse(targets[0])
+        _stop_refuse(ext, targets[0])
     with ext.cache_lock:
         entries, resources, providers = copy.deepcopy((ext.entries, ext.resources, ext.providers))
         epoch = getattr(ext, 'epoch', None)
@@ -834,7 +855,7 @@ def _stop_authorize(ext, targets):
     if principal == owner_entry['value']:
         return  # D15: no grant parser or optional coordinator can remove owner recovery.
     if entries.get(_STOP_OWNER) != owner_entry:
-        _stop_refuse(targets[0])  # the former owner cannot borrow Policy's implicit owner right
+        _stop_refuse(ext, targets[0])  # the former owner cannot borrow Policy's implicit owner right
     policy = None
     for resource in targets:
         rid = resource['id']
@@ -856,7 +877,7 @@ def _stop_authorize(ext, targets):
                 and proof.get('principal') == principal and isinstance(proof.get('receipt'), str)
                 and proof['receipt'] and proof.get('child_pin') == expected_pin):
             continue
-        _stop_refuse(resource)
+        _stop_refuse(ext, resource)
 
 
 class Agents:
