@@ -2,6 +2,7 @@
 //! The long-soak driver must close its own sockets; these tests assert core fds after real EOF.
 #![cfg(target_os = "linux")]
 #[path = "support/python.rs"] mod test_python;
+#[path = "support/core_stderr.rs"] mod core_stderr;
 use vqro::{
     client,
     rpc::{Incoming, IncomingReceiver, Peer},
@@ -66,7 +67,7 @@ impl Fixture {
             cmd.args(["serve", "--fake"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(core_stderr::capture(root.path()))
                 .spawn()
                 .unwrap(),
         );
@@ -77,7 +78,7 @@ impl Fixture {
                 Err(_) if Instant::now() < until => {
                     tokio::time::sleep(Duration::from_millis(10)).await
                 }
-                Err(e) => panic!("private core: {e}"),
+                Err(e) => panic!("private core: {e}\n{}",core_stderr::detail(root.path())),
             }
         };
         Self {

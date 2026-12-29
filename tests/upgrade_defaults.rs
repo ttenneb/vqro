@@ -2,6 +2,7 @@
 #![cfg(unix)]
 #[path = "support/python.rs"] mod test_python;
 #[path = "support/script.rs"] mod test_script;
+#[path = "support/core_stderr.rs"] mod core_stderr;
 use std::{path::{Path,PathBuf},process::{Child,Command,Stdio},time::Duration};
 use vqro::{client,server::{self,Backend}};
 use serde_json::{json,Value};
@@ -52,8 +53,8 @@ async fn v1_native_state_upgrades_via_defaults_and_unconfigured_vqro_herdr() {
     server::shutdown(&old).await;
     let mut child=Owned(Command::new(env!("CARGO_BIN_EXE_vqro")).arg("serve").env_clear().env("HOME",root.path()).env("PATH",&bin)
         .env("VQRO_STATE_DIR",&state).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",&ext).env("HC_SOCKET",root.path().join("never-live-hc.sock")).env("HC_SESSION","upgrade-fixture")
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let after=tokio::time::timeout(Duration::from_secs(8),async{loop{if let Ok((p,_,_))=client::connect(&socket,"upgrade-test").await{break p}tokio::time::sleep(Duration::from_millis(10)).await}}).await.unwrap();
+        .stdout(Stdio::null()).stderr(core_stderr::capture(root.path())).spawn().unwrap());
+    let after=tokio::time::timeout(Duration::from_secs(8),async{loop{if let Ok((p,_,_))=client::connect(&socket,"upgrade-test").await{break p}tokio::time::sleep(Duration::from_millis(10)).await}}).await.unwrap_or_else(|error|panic!("private core startup: {error}\n{}",core_stderr::detail(root.path())));
     let observed=resource(&after).await;assert_eq!(observed["id"],id);assert_eq!(observed["provider"],"herdr");
     let snap=after.call("workspace.snapshot",Value::Null).await.unwrap();assert_eq!(snap["entries"]["layout/main"]["value"],layout);
     assert_eq!(snap["entries"]["extension/herdr"]["value"]["argv"][0],"vqro-herdr","logical program names must not pin the build directory");

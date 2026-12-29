@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use vqro::{client, rpc::{Incoming, IncomingReceiver, Peer}};
 use serde_json::{json, Value};
 #[path="support/managed.rs"] mod managed;
+#[path="support/core_stderr.rs"] mod core_stderr;
 
 struct Fixture { child:Option<Child>, root:tempfile::TempDir }
 impl Fixture {
@@ -36,14 +37,14 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR",self.root.path().join("run"))
             .env("HC_SOCKET",self.root.path().join("hc.sock")).env("HC_SESSION","undo-fixture")
             .env("VQRO_HERDR",r#"["/bin/false"]"#)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(core_stderr::capture(self.root.path())).spawn().unwrap());
     }
     async fn peer(&self, name:&str) -> (Peer,IncomingReceiver,Value) {
         let deadline = Instant::now()+Duration::from_secs(5);
         loop {
             let result=if name=="extension"{client::connect(&self.root.path().join("s"),name).await}else{client::connect_as(&self.root.path().join("s"),name,"owner").await};
             if let Ok(result)=result{return result;}
-            assert!(Instant::now()<deadline,"private core startup");
+            assert!(Instant::now()<deadline,"private core startup\n{}",core_stderr::detail(self.root.path()));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

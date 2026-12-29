@@ -3,6 +3,7 @@
 use std::{path::PathBuf,process::{Child,Command,Stdio},time::{Duration,Instant}};
 use vqro::{client,rpc::{Peer,Incoming,IncomingReceiver},provider_client::{Provider,Config}};
 use serde_json::{json,Value};
+#[path="support/core_stderr.rs"] mod core_stderr;
 struct Private { child:Child,root:tempfile::TempDir,socket:PathBuf }
 impl Drop for Private{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
 impl Private{
@@ -13,8 +14,8 @@ impl Private{
   let profile=std::env::var_os("VQRO_PROVIDER_SCALE_PROFILE").is_some();
   let executable=std::env::var_os("VQRO_PROVIDER_SCALE_EXE").unwrap_or_else(||env!("CARGO_BIN_EXE_vqro").into());
   let output=match std::env::var_os("VQRO_PROVIDER_SCALE_TELEMETRY"){Some(path)=>Stdio::from(std::fs::File::create(path).unwrap()),None=>Stdio::null()};
-  let child=Command::new(executable).arg(if profile{"--provider-fixture"}else{"serve"}).env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_STATE_DIR",root.path().join("st")).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",ext).env("VQRO_HERDR","[\"/bin/false\"]").env("XDG_RUNTIME_DIR",root.path()).env("HC_SOCKET",root.path().join("never-live-hc")).env("HC_SESSION","registry-test").stdout(output).stderr(Stdio::null()).spawn().unwrap();
-  let p=Self{child,root,socket};let end=Instant::now()+Duration::from_secs(5);while !p.socket.exists(){assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(5)).await;}p
+  let child=Command::new(executable).arg(if profile{"--provider-fixture"}else{"serve"}).env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_STATE_DIR",root.path().join("st")).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",ext).env("VQRO_HERDR","[\"/bin/false\"]").env("XDG_RUNTIME_DIR",root.path()).env("HC_SOCKET",root.path().join("never-live-hc")).env("HC_SESSION","registry-test").stdout(output).stderr(core_stderr::capture(root.path())).spawn().unwrap();
+  let p=Self{child,root,socket};let end=Instant::now()+Duration::from_secs(5);while !p.socket.exists(){assert!(Instant::now()<end,"private core startup\n{}",core_stderr::detail(p.root.path()));tokio::time::sleep(Duration::from_millis(5)).await;}p
  }
  fn rss(&self)->u64{std::fs::read_to_string(format!("/proc/{}/status",self.child.id())).unwrap().lines().find_map(|l|l.strip_prefix("VmRSS:").map(|v|v.split_whitespace().next().unwrap().parse::<u64>().unwrap()*1024)).unwrap()}
 }

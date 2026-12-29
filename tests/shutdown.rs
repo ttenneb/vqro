@@ -3,6 +3,7 @@
 use std::{path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::Duration};
 use vqro::{client, rpc::{Incoming, Peer, RpcError}};
 use serde_json::{json, Value};
+#[path="support/core_stderr.rs"] mod core_stderr;
 
 struct Owned(Child);
 impl Drop for Owned { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
@@ -14,8 +15,8 @@ impl Root {
         cmd.env_clear().env("HOME", self.dir.path()).env("PATH", std::env::var("PATH").unwrap()).env("VQRO_SOCKET", &self.socket).env("VQRO_STATE_DIR", &self.state).env("VQRO_EXTENSIONS_DIR", self.dir.path().join("no-extensions")); cmd
     }
     async fn start(&self) -> (Owned, Peer) {
-        let child = Owned(self.cli().args(["serve", "--fake"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-        let peer = tokio::time::timeout(Duration::from_secs(3), async { loop { if let Ok((peer, _, _)) = client::connect(&self.socket, "shutdown-test").await { break peer; } tokio::time::sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+        let child = Owned(self.cli().args(["serve", "--fake"]).stdout(Stdio::null()).stderr(core_stderr::capture(self.dir.path())).spawn().unwrap());
+        let peer = tokio::time::timeout(Duration::from_secs(3), async { loop { if let Ok((peer, _, _)) = client::connect(&self.socket, "shutdown-test").await { break peer; } tokio::time::sleep(Duration::from_millis(10)).await; } }).await.unwrap_or_else(|error|panic!("private core startup: {error}\n{}",core_stderr::detail(self.dir.path())));
         (child, peer)
     }
 }

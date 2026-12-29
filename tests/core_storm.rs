@@ -3,6 +3,7 @@ use std::{process::{Command,Child,Stdio},sync::{Arc,atomic::{AtomicBool,Ordering
 use vqro::{client,rpc::Incoming};
 use serde_json::json;
 use base64::Engine;
+#[path="support/core_stderr.rs"] mod core_stderr;
 struct Running(Child);
 impl Drop for Running {fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -15,9 +16,9 @@ async fn rejected_provider_snapshots_do_not_starve_healthy_control_or_echo() {
  let _core=Running(Command::new(binary).args(["serve","--fake"]).env_clear().env("HOME",root.path().join("home")).env("PATH","/usr/bin:/bin")
   .env("VQRO_SOCKET",&socket).env("VQRO_STATE_DIR",root.path().join("state")).env("VQRO_EXTENSIONS_DIR",root.path().join("ext"))
   .env("XDG_RUNTIME_DIR",root.path().join("run")).env("HC_SOCKET",root.path().join("h")).env("HC_SESSION","core-storm").env("VQRO_HERDR",r#"["/bin/false"]"#)
-  .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+  .stdin(Stdio::null()).stdout(Stdio::null()).stderr(core_stderr::capture(root.path())).spawn().unwrap());
  let until=Instant::now()+Duration::from_secs(5);
- let (probe,mut incoming,_)=loop {match client::connect(&socket,"healthy").await {Ok(p)=>break p,Err(_) if Instant::now()<until=>tokio::time::sleep(Duration::from_millis(10)).await,Err(e)=>panic!("private core: {e}")}};
+ let (probe,mut incoming,_)=loop {match client::connect(&socket,"healthy").await {Ok(p)=>break p,Err(_) if Instant::now()<until=>tokio::time::sleep(Duration::from_millis(10)).await,Err(e)=>panic!("private core: {e}\n{}",core_stderr::detail(root.path()))}};
  probe.call("workspace.apply",json!({"ops":(0..1000).map(|i|json!({"op":"set","key":format!("doc/load{i}"),"value":"x".repeat(2048)})).collect::<Vec<_>>()})).await.unwrap();
  let terminal=probe.call("resource.spawn",json!({"argv":["sh"]})).await.unwrap()["resource"]["id"].clone();
  let stream=probe.call("resource.attach",json!({"resource":terminal,"cols":80,"rows":24})).await.unwrap()["stream"].clone();

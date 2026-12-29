@@ -19,6 +19,7 @@ use tokio::net::UnixListener;
 mod daemon;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+#[path="support/core_stderr.rs"] mod core_stderr;
 
 fn herdr_core() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap()).join(".local/bin/herdr-core")
@@ -540,9 +541,9 @@ async fn copied_realistic_state_upgrades_through_actual_defaults_and_provider_lo
     std::fs::write(ext.join("defaults.json"),defaults.to_string()).unwrap();
     let bin=root.join("bin");std::fs::create_dir(&bin).unwrap();std::os::unix::fs::symlink(herdr_core(),bin.join("hc")).unwrap();
     let socket=root.join("new.sock");let mut cmd=Command::new(env!("CARGO_BIN_EXE_vqro"));hc.env(&mut cmd);
-    cmd.arg("serve").env("PATH",&bin).env("VQRO_STATE_DIR",&state).env("VQRO_SOCKET",&socket).env_remove("VQRO_SOCKET_SOURCE").env("VQRO_EXTENSIONS_DIR",&ext).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.arg("serve").env("PATH",&bin).env("VQRO_STATE_DIR",&state).env("VQRO_SOCKET",&socket).env_remove("VQRO_SOCKET_SOURCE").env("VQRO_EXTENSIONS_DIR",&ext).stdout(std::process::Stdio::null()).stderr(core_stderr::capture(root));
     let mut process=Provider(Some(cmd.spawn().unwrap()));
-    let peer=tokio::time::timeout(Duration::from_secs(10),async{loop{if let Ok((p,_,_))=vqro::client::connect(&socket,"copy-upgrade").await {break p;}tokio::time::sleep(Duration::from_millis(20)).await;}}).await.unwrap();
+    let peer=tokio::time::timeout(Duration::from_secs(10),async{loop{if let Ok((p,_,_))=vqro::client::connect(&socket,"copy-upgrade").await {break p;}tokio::time::sleep(Duration::from_millis(20)).await;}}).await.unwrap_or_else(|error|panic!("private core startup: {error}\n{}",core_stderr::detail(root)));
     let snapshot=tokio::time::timeout(Duration::from_secs(10),async{loop{let snap=peer.call("workspace.snapshot",Value::Null).await.unwrap();if expected.iter().all(|id|snap["resources"].as_array().unwrap().iter().any(|r|r["id"]==id.as_str()&&r["available"]==true)){break snap;}tokio::time::sleep(Duration::from_millis(20)).await;}}).await.unwrap();
     for (key,value) in layouts {assert_eq!(snapshot["entries"][&key],value,"copied layout/id structure changed");}
     assert_eq!(peer.call("resource.spawn",json!({"argv":["/usr/bin/sleep","600"]})).await.unwrap()["resource"]["provider"],"herdr");

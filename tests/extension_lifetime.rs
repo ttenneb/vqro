@@ -4,6 +4,7 @@ use std::{process::{Child,Command,Stdio},time::{Duration,Instant}};
 use serde_json::json;
 use vqro::{client,rpc::{Peer,IncomingReceiver}};
 #[path="support/managed.rs"] mod managed;
+#[path="support/core_stderr.rs"] mod core_stderr;
 struct Fixture { child:Child, root:tempfile::TempDir }
 impl Drop for Fixture { fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();} }
 impl Fixture {
@@ -20,13 +21,13 @@ impl Fixture {
             .env("VQRO_EXTENSIONS_DIR",root.path().join("extensions"))
             .env("XDG_RUNTIME_DIR",root.path().join("run")).env("HC_SOCKET",root.path().join("hc"))
             .env("HC_SESSION","extension-lifetime").env("VQRO_HERDR",r#"["/bin/false"]"#)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(core_stderr::capture(root.path())).spawn().unwrap();
         Self {child,root}
     }
     async fn peer(&self)->(Peer,IncomingReceiver) {
         let until=Instant::now()+Duration::from_secs(5);
         loop {if let Ok((peer,rx,_))=client::connect(&self.root.path().join("s"),"fixture").await {return(peer,rx)}
-            assert!(Instant::now()<until);tokio::time::sleep(Duration::from_millis(10)).await;}
+            assert!(Instant::now()<until,"private core startup\n{}",core_stderr::detail(self.root.path()));tokio::time::sleep(Duration::from_millis(10)).await;}
     }
     async fn extension(&self,name:&str)->(Peer,IncomingReceiver) {
         let (peer,rx)=self.peer().await;

@@ -3,6 +3,7 @@ use vqro::provider::{Identity,IdentityMap};
 use serde_json::{json,Value};
 use std::time::{Duration,Instant};
 #[path="support/timing.rs"] mod timing;
+#[path="support/core_stderr.rs"] mod core_stderr;
 fn identity()->Identity{Identity{provider:"fixture".into(),instance:"instance".into(),reference:"terminal".into(),incarnation:"birth".into()}}
 #[test]
 fn ten_thousand_lifetimes_stay_bounded_and_never_reuse_an_id(){
@@ -60,8 +61,8 @@ fn ten_thousand_idle_subscribers_disconnect_without_retained_rss(){
  }
  fn rss(pid:u32)->u64{std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap().lines().find_map(|l|l.strip_prefix("VmRSS:").map(|v|v.split_whitespace().next().unwrap().parse::<u64>().unwrap()*1024)).unwrap()}
  let root=tempfile::Builder::new().prefix("pih").tempdir_in("/tmp").unwrap();let socket=root.path().join("s");let ext=root.path().join("ext");std::fs::create_dir(&ext).unwrap();
- let mut child=Owned(Command::new(env!("CARGO_BIN_EXE_vqro")).args(["serve","--safe"]).env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_STATE_DIR",root.path().join("st")).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",ext).env("XDG_RUNTIME_DIR",root.path()).env("HC_SOCKET",root.path().join("private-hc.sock")).env("HC_SESSION","identity-private").env("VQRO_HERDR","[\"/bin/false\"]").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
- let deadline=Instant::now()+Duration::from_secs(5);while !socket.exists(){assert!(child.0.try_wait().unwrap().is_none());assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(5));}
+ let mut child=Owned(Command::new(env!("CARGO_BIN_EXE_vqro")).args(["serve","--safe"]).env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_STATE_DIR",root.path().join("st")).env("VQRO_SOCKET",&socket).env("VQRO_EXTENSIONS_DIR",ext).env("XDG_RUNTIME_DIR",root.path()).env("HC_SOCKET",root.path().join("private-hc.sock")).env("HC_SESSION","identity-private").env("VQRO_HERDR","[\"/bin/false\"]").stdout(Stdio::null()).stderr(core_stderr::capture(root.path())).spawn().unwrap());
+ let deadline=Instant::now()+Duration::from_secs(5);while !socket.exists(){assert!(child.0.try_wait().unwrap().is_none(),"private core exited\n{}",core_stderr::detail(root.path()));assert!(Instant::now()<deadline,"private core startup\n{}",core_stderr::detail(root.path()));std::thread::sleep(Duration::from_millis(5));}
  for _ in 0..200{cycle(&socket);}std::thread::sleep(Duration::from_millis(100));let before=rss(child.0.id());let mut peak=before;
  for n in 0..10_000{cycle(&socket);if n%1000==0{peak=peak.max(rss(child.0.id()));}}
  std::thread::sleep(Duration::from_millis(200));let after=rss(child.0.id());println!("idle subscribers10000 rss_before={before} rss_peak={peak} rss_after={after}");

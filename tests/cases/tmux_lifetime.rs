@@ -1,5 +1,6 @@
 //! Owned-server lifecycle regressions. Every effect is under this test's private state root.
 #[path = "../support/python.rs"] mod test_python;
+#[path = "../support/core_stderr.rs"] mod core_stderr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -59,13 +60,13 @@ impl Running {
             .env("VQRO_SOCKET", self.root.path().join("p.sock"))
             .env("VQRO_EXTENSIONS_DIR", self.root.path().join("extensions"))
             .env("VQRO_TMUX_HELPER", env!("CARGO_BIN_EXE_vqro-tmux"))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(core_stderr::capture(self.root.path())).spawn().unwrap());
     }
     async fn peer(&self) -> Peer {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Ok((peer, _, _)) = client::connect(&self.root.path().join("p.sock"), "tmux-lifetime-test").await { return peer; }
-            assert!(Instant::now() < deadline, "private core did not start");
+            assert!(Instant::now() < deadline, "private core did not start\n{}",core_stderr::detail(self.root.path()));
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }

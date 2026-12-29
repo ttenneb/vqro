@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 use std::{os::unix::fs::symlink, process::{Child, Command, Stdio}, time::Duration};
 use vqro::client;
+#[path="support/core_stderr.rs"] mod core_stderr;
 struct Owned(Child);
 impl Drop for Owned { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
@@ -41,13 +42,13 @@ async fn private_core_skips_old_python_and_starts_extension() {
         .env("VQRO_SOCKET", &socket).env("VQRO_STATE_DIR", root.path().join("st"))
         .env("VQRO_EXTENSIONS_DIR", root.path().join("extensions"))
         .env("VQRO_HERDR", "[\"/bin/false\"]")
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(core_stderr::capture(root.path())).spawn().unwrap());
     let (peer, _, _) = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(connection) = client::connect(&socket, "runtime-python-test").await { break connection; }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
+    }).await.unwrap_or_else(|error|panic!("private core startup: {error}\n{}",core_stderr::detail(root.path())));
     let marker = root.path().join("started");
     peer.call("workspace.apply", json!({"ops":[{"op":"set","key":"extension/python-control","value":{
         "argv":["python3","-c","import pathlib,sys,time; pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(30)",marker]}}]})).await.unwrap();
@@ -78,13 +79,13 @@ async fn slow_discovery_keeps_core_responsive_and_launches_only_current_generati
         .current_dir(root.path()).env_clear().env("HOME", root.path()).env("PATH", "slow:good")
         .env("VQRO_SOCKET", &socket).env("VQRO_STATE_DIR", root.path().join("st"))
         .env("VQRO_EXTENSIONS_DIR", root.path().join("extensions")).env("VQRO_HERDR", "[\"/bin/false\"]")
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(core_stderr::capture(root.path())).spawn().unwrap());
     let (peer, _, _) = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(connection) = client::connect(&socket, "runtime-python-test").await { break connection; }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    }).await.unwrap_or_else(|error|panic!("private core startup: {error}\n{}",core_stderr::detail(root.path())));
     let stale = root.path().join("stale-launch");
     let current = root.path().join("current-launch");
     let declaration = |marker: &std::path::Path| json!({"ops":[{"op":"set","key":"extension/python-control","value":{
