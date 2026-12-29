@@ -3099,6 +3099,8 @@ class Restore:
                     self.ext.notify('Pane is paused; retained UI-version evidence unconfirmed. Do not replay.', 'warn')
         # A true persisted flag does not mean our relinquished live card survived.
         _, _, current, _, _ = self.pane_hold_cut(view, rid, custody)
+        if current.get('publication_paused') is not True:
+            raise VqroError('Pane is live again; paused refresh unconfirmed; inspect, do not replay', 'conflict')
         self.ext.publish(view, {'kind': 'panel', 'title': current.get('title') or 'Agent',
             'items': [{'type': 'text', 'text': 'Paused', 'style': 'warn'},
                       *copy.deepcopy(current.get('agent_notice') or []),

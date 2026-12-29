@@ -411,5 +411,43 @@ class ProtectedControls(unittest.TestCase):
   self.assertEqual(calls[0][1],[{'key':canonical.RECORD,'expect':4},{'key':'doc/principals/owner','expect':1}]);f.no_native_or_gate_effects()
 
 
+# The four independent final-cut controls are likewise preserved verbatim.
+fxt = canonical
+class FinalCutBoundaries(unittest.TestCase):
+ def fixture(self):
+  f=fxt.StaleLiveHoldTests(methodName='runTest');f.setUp();return f
+ def run_late(self,mutation):
+  f=self.fixture();events=[]
+  def after(ops):
+   for op in ops:
+    if op['key']!=fxt.KEY:continue
+    if op.get('value',{}).get('publication_paused') is False:f.fixture.scope_gates[fxt.RID]={'open':False}
+    elif op.get('value',{}).get('publication_paused') is True:
+     events.append('inverse-accepted');mutation(f)
+  f.after_write=after;result=f.act();f.no_native_or_gate_effects()
+  print('FINAL_CUT',json.dumps({'mutation':mutation.__name__,'events':events,'result':result,'binding':f.ext.entries[fxt.KEY],'publisher':f.owners.get(fxt.VIEW)},default=str),flush=True)
+  self.assertEqual(events,['inverse-accepted']);return f,result
+ def test_observed_later_same_resource_live_binding_is_preserved_without_old_card(self):
+  def newer_live(f):
+   f.ext.entries[fxt.KEY]['version']+=1;f.ext.value(fxt.KEY).update(publication_paused=False,title='Later same-resource live binding')
+  f,result=self.run_late(newer_live)
+  self.assertFalse(f.ext.value(fxt.KEY)['publication_paused']);self.assertEqual(f.ext.value(fxt.KEY)['title'],'Later same-resource live binding')
+  self.assertEqual(result.get('state'),'refused','final cut explicitly observes a later live binding; it is not a paused handback')
+  self.assertIn('unconfirmed',result.get('message',''));self.assertNotEqual(f.owners.get(fxt.VIEW),'restore')
+ def test_later_resource_after_inverse_is_refused(self):
+  def newer_resource(f):
+   f.ext.entries[fxt.KEY]['version']+=1;f.ext.value(fxt.KEY)['resource']='later-rid'
+  f,result=self.run_late(newer_resource);self.assertEqual(result.get('state'),'refused');self.assertIn('unconfirmed',result.get('message',''));self.assertEqual(f.ext.value(fxt.KEY)['resource'],'later-rid')
+ def test_original_owner_version_after_inverse_is_not_renewed(self):
+  def new_owner_version(f):f.ext.entries['doc/principals/owner']['version']+=1
+  f,result=self.run_late(new_owner_version);self.assertEqual(result.get('state'),'refused');self.assertIn('unconfirmed',result.get('message',''))
+ def test_changed_original_initiator_after_release_is_refused(self):
+  f=self.fixture();original=f.ext.owner()
+  def after(ops):
+   if any(op['key']==fxt.KEY and op.get('value',{}).get('publication_paused') is False for op in ops):
+    f.fixture.scope_gates[fxt.RID]={'open':False};f.ext.caller=lambda:{'principal':original,'initiator':'p:other'}
+  f.after_write=after;result=f.act();f.no_native_or_gate_effects();self.assertEqual(result.get('state'),'refused');self.assertIn('unconfirmed',result.get('message',''))
+
+
 if __name__ == '__main__':
     unittest.main()
