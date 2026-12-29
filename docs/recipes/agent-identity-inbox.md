@@ -60,6 +60,8 @@ interactive consent; it supplies no authority. The default TUI explicitly binds 
 An explicitly unbound Core client receives a copyable **POSIX-shell owner command** in the refusal's `next:`:
 it looks up the current workspace owner through `vqro call workspace.get`, captures that value into
 `VQRO_PRINCIPAL` without printing the raw value, and runs a confirmed `agents.stop` once. It requires `python3`.
+Copy the command from the separate `next:` line, not the error headline or its `(not_authorized)` classification.
+The extension uses the existing structured SDK refusal action; the CLI never executes that suggestion automatically.
 Declared agent/other-principal or ambiguous callbacks only receive “ask its owner or launcher”; no borrowing command.
 Unbound does **not** prove human: only the human deliberately acting as owner should use that command.
 

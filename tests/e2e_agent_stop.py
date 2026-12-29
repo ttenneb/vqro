@@ -151,8 +151,12 @@ class StopE2E(base.E2E):
         try:
             refused = self.interactive('agents.stop', {'resource': rid}, allow_error=True)
             assert refused.returncode and 'not_authorized' in refused.stderr, refused
-            command = refused.stderr.split(' — next: ', 1)[1].splitlines()[0]
+            next_lines = [line.removeprefix('next: ') for line in refused.stderr.splitlines()
+                          if line.startswith('next: ')]
+            assert len(next_lines) == 1, refused
+            command = next_lines[0]
             assert command.startswith('VQRO_PRINCIPAL="$(vqro call workspace.get '), command
+            assert '(not_authorized)' not in command, 'RPC classification must not contaminate the command'
             assert 'VQRO_PRINCIPAL="' + owner + '"' not in command, 'hint exposed a literal owner value'
             assert self.resource(host)['state'] == 'live' and base.live(bridge), 'refusal stopped fixture'
             assert 'agents-stop-' + rid not in self.snapshot()['live'], 'refusal published consent'

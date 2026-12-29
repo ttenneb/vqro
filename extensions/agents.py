@@ -792,7 +792,7 @@ def _stop_refuse(ext, resource):
             and caller.get('actor') == 'undeclared' and caller.get('initiator') in (None, 'undeclared')
             and isinstance(caller.get('author'), str) and caller['author'].startswith('client:')):
         next_step = _stop_owner_command(resource['id'])
-    raise VqroError(name + ' was started by someone else — next: ' + next_step, 'not_authorized')
+    ext.refuse(name + ' was started by someone else', next_step, kind='not_authorized')
 
 
 def _stop_current(descriptor, resources, providers):

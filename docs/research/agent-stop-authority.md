@@ -57,6 +57,10 @@ For deliberate human CLI use, an explicitly unbound Core client gets a quoted on
 command in `next:`; declared agent/ambiguous callbacks still only get ask-owner. The added E2E fixture exercises
 the exact offered command once on a separate private synthetic native using the production-default Rust bridge;
 that test's actual execution result belongs in its qualification receipt, not inferred from the fixture. No model runs.
+An actual default-owner TUI Stop passed on af52; its offered-command E2E then caught an inline-error rendering bug:
+the normal RPC-kind suffix contaminated the copied shell text. The correction uses existing `Extension.refuse`
+(`next.text`, rejected outcome), so the CLI's existing separate next-action line stays executable; no CLI/Core
+change is needed. The E2E selects that one actual rendered line, never strips a kind suffix to conceal the bug.
 No new CLI flag, Core policy or automatic retry is added. **The fence prevents mistakes by well-behaved agents,
 not deliberate owner-identity borrowing.** Unbound is not human proof; any tightening belongs to plan-24 later.
 

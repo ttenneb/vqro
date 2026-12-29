@@ -4,11 +4,15 @@ import unittest
 from unittest import mock
 
 import test_agents
-from vqro_ext import VqroError
+from vqro_ext import Extension, VqroError
 
 
 class StopAuthorityTests(unittest.TestCase):
-    setUp = test_agents.AgentV0Tests.setUp
+    def setUp(self):
+        test_agents.AgentV0Tests.setUp(self)
+        # Match the existing public SDK API without changing the shared installed fixture asset.
+        self.core.refuse = Extension.refuse.__get__(self.core, type(self.core))
+
     command = test_agents.AgentV0Tests.command
     native = test_agents.AgentV0Tests.native
 
@@ -34,7 +38,8 @@ class StopAuthorityTests(unittest.TestCase):
             self.command('stop', resource='r2', **args)
         self.assertEqual(caught.exception.kind, 'not_authorized')
         self.assertIn('was started by someone else', str(caught.exception))
-        self.assertIn('next: ask its owner or launcher to stop it', str(caught.exception))
+        self.assertEqual(caught.exception.data['next']['text'], 'ask its owner or launcher to stop it')
+        self.assertEqual(caught.exception.data['outcome'], 'rejected')
         self.assertFalse(self.native())
         self.assertEqual(self.core.live, before, 'refusal must not open or publish a stop popup')
 
