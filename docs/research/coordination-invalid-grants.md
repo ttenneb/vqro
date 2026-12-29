@@ -32,6 +32,11 @@ whole-snapshot rejection; no cross-version interoperability promise is made.
 `tests/test_coordination_invalid_grants.py` uses pure policy and existing fake engine/store/native-ledger fixtures.
 It ports the audit probe and checks actual owner preview/pause/resume, invalid/mixed rows, strict issuance,
 additive expiry/task semantics, input immutability, raw quota, bounded diagnostics and ungranted caller refusal.
+After P1-1 was installed, fresh baseline controls also exercised its production Agents Stop handler over fake RPC:
+an unrelated invalid grant row blocked a separately valid Stop grant, while the mixed-invalid-row denial control
+still passed. The successor retains both controls unchanged and runs the actual P1 Stop regression module with
+shared policy/tasking tests. This is mock-handler integration coverage, not a native or unauthorized Stop claim.
+
 The baseline13methods produced one assertion RED and22 expected product/API errors (including malformed subtests),
 with strict-write/unrelated-config controls still passing. The first normal admission attempt expired before any
 Python; the preserved requeue executed normally. No live Core/backend/runtime/model or native effect was used.
