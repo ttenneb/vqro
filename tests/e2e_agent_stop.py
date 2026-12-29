@@ -156,9 +156,9 @@ class StopE2E(base.E2E):
             assert 'VQRO_PRINCIPAL="' + owner + '"' not in command, 'hint exposed a literal owner value'
             assert self.resource(host)['state'] == 'live' and base.live(bridge), 'refusal stopped fixture'
             assert 'agents-stop-' + rid not in self.snapshot()['live'], 'refusal published consent'
-            # The otherwise-empty PATH exposes only these two deliberate, private test executables.
+            # Reuse the base fixture's Python allowlist; add only the deliberately tested CLI.
+            assert (self.root/'empty/python3').resolve() == Path(python()).resolve()
             (self.root/'empty/vqro').symlink_to(self.args.vqro)
-            (self.root/'empty/python3').symlink_to(python())
             result = self.command(['/bin/sh', '-c', command])
             assert result['outcome'] in ('accepted', 'observed'), result
             self.wait(lambda: self.resource(host) and self.resource(host)['state'] == 'finished', 'offered owner command stops host')
