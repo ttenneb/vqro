@@ -66,7 +66,10 @@ class CloseE2E(StopE2E):
         self.ui_frame('initial', 'vqro')
         client = self.wait(lambda: next((row for row in self.call('client.list')['clients']
                            if row.get('client') == self.args.client), None), 'actual client hello')
-        self.log.append({'actual_client': client})
+        owner = self.call('workspace.get', {'key': 'doc/principals/owner'})['value']
+        assert 'VQRO_PRINCIPAL' not in self.env, 'this client proves the default owner hello route'
+        assert client.get('actor') == owner, ('actual client did not bind the private owner', client, owner)
+        self.log.append({'actual_client': client, 'private_owner': owner, 'default_owner_client': True})
 
     def click(self, screen, label):
         lines = screen.splitlines()
@@ -117,6 +120,7 @@ class CloseE2E(StopE2E):
             'runtimes': [{'name': 'fake', 'argv': native,
                           'bridge_argv': [python(), '-I', str(self.root / 'ext/pi_bridge/python_launch.py')]}]}}]})
         made = self.call('command.invoke', {'name': 'pi.new', 'args': {'runtime': 'fake', 'cwd': str(self.root / 'work')}})
+        assert made.get('agent'), ('private launch did not produce an agent; never retry', made)
         rid, host = made['agent'], made['host']
         native_pid = json.loads((self.root / 'native.jsonl').read_text().splitlines()[0])['pid']
         for command in ('tabs.close', 'panes.close'):
@@ -130,6 +134,20 @@ class CloseE2E(StopE2E):
             assert self.shown(self.sentinel)
         self.log.append({'bridge_close': 'PASS', 'client': self.args.client,
                          'agent': rid, 'host': host, 'native_pid_survived': native_pid})
+        # Exercise the real default-owner client callback, not an owner-labelled CLI.
+        self.call('command.invoke', {'name': 'tabs.show', 'args': {'view': 'agents-' + rid, 'title': 'Owner stop fixture'}})
+        self.ui_frame('owner-agent-card', 'Pi ' + rid)
+        self.ui_command('agents.stop', 'Stop an agent')
+        popup = self.wait(lambda: self.snapshot()['live'].get('agents-stop-' + rid), 'actual owner Stop popup')
+        action = next(row for row in popup['items'] if row.get('command') == 'agents.stop')
+        frame = self.ui_frame('owner-agent-stop-confirmation', action['text'])
+        assert Path('/proc', str(native_pid)).exists(), 'consent popup stopped the synthetic native'
+        self.click(frame, action['text'])
+        self.wait(lambda: self.resource(host) and self.resource(host)['state'] == 'finished', 'owner client stop ends host')
+        self.wait(lambda: not Path('/proc', str(native_pid)).exists(), 'owner client stop reaps synthetic native')
+        assert self.shown(self.sentinel), 'owner stop removed unrelated sentinel'
+        self.log.append({'owner_agent_stop': 'PASS', 'client': self.args.client, 'agent': rid,
+                         'host': host, 'default_owner_hello': True, 'native_pid': native_pid})
 
     def run(self):
         started = self.hc('server', 'start')

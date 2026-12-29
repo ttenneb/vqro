@@ -50,10 +50,16 @@ def node_at(node, path):
 
 
 class StopE2E(base.E2E):
-    def interactive(self, name, args):
-        """Only deliberate UI/legacy fixtures receive choosers; ordinary calls stay script-mode."""
+    def interactive(self, name, args, allow_error=False):
+        """Interaction selects consent UX, never caller identity or permission."""
         return self.command([str(self.args.vqro), 'call', '--legacy-interaction', 'command.invoke',
-                             json.dumps({'name': name, 'args': args})])
+                             json.dumps({'name': name, 'args': args})], allow_error=allow_error)
+
+    def act_as_private_owner(self):
+        owner = self.call('workspace.get', {'key': 'doc/principals/owner'})['value']
+        assert isinstance(owner, str) and owner not in ('', 'undeclared'), owner
+        self.env['VQRO_PRINCIPAL'] = owner
+        self.log.append({'private_owner_selected': owner, 'source': 'actual private workspace owner entry'})
 
     def layout(self):
         snap = self.snapshot()
@@ -67,6 +73,7 @@ class StopE2E(base.E2E):
         install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False,
                            include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         self.start()
+        self.act_as_private_owner()
         native = [python(), str(REPO/'tests/fixtures/fake_pi.py'), '--bridge-e2e',
                   '--trace-file', str(self.root/'native.jsonl'), '--timing-file', str(self.root/'timing.jsonl')]
         # Retention/confirmation coverage uses the explicit legacy fixture; the Rust-default
@@ -79,17 +86,31 @@ class StopE2E(base.E2E):
         self.call('workspace.apply', {'ops': ops, 'note': 'Private stop/last-tab E2E'})
         names = {'pi.new', 'agents.stop', 'tabs.close', 'panes.close', 'sidebar.show'}
         self.wait(lambda: names <= {c['name'] for c in self.call('command.list')['commands'] if c.get('available')}, 'commands')
+        identity = self.call('command.invoke', {'name': 'agents.context', 'args': {}})['identity']
+        assert all(identity.get(key) == self.env['VQRO_PRINCIPAL'] for key in ('principal', 'actor', 'initiator')), identity
+        self.log.append({'stop_owner_callback': identity})
         self.stop_agent()
         self.unexplained_disconnect()
         self.close_last()
 
     def stop_agent(self):
         created = self.call('command.invoke', {'name': 'pi.new', 'args': {'runtime': 'fake', 'cwd': str(self.root/'work')}})
+        assert created.get('agent'), ('private launch did not produce an agent; never retry', created)
         rid, host = created['agent'], created['host']
         backend_ref = self.resource(host)['backend_ref']
         terminal = self.hc('get', backend_ref)
         bridge = base.identity(terminal['pid'])
         self.tracked.append(bridge)
+        # The unbound CLI remains refused; the following deliberate owner action is separate.
+        owner = self.env.pop('VQRO_PRINCIPAL')
+        try:
+            refused = self.interactive('agents.stop', {'resource': rid}, allow_error=True)
+            assert refused.returncode and 'not_authorized' in refused.stderr + refused.stdout, refused
+            assert self.resource(host)['state'] == 'live' and base.live(bridge), 'unbound refusal stopped a fixture'
+            assert 'agents-stop-' + rid not in self.snapshot()['live'], 'unbound caller got a consent popup'
+            self.log.append({'unbound_stop_denied': True, 'native_effect': False})
+        finally:
+            self.env['VQRO_PRINCIPAL'] = owner
         # This fixture deliberately inspects consent before executing its observed action.
         asked = self.interactive('agents.stop', {'context': {'view': 'agents-'+rid}})
         assert asked['client']['popup']['view'] == 'agents-stop-'+rid, asked

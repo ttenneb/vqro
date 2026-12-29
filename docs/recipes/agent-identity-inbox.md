@@ -53,6 +53,28 @@ an exact coordination stop grant, or the protected direct launcher. A kill affec
 permission for all its served agents. Others receive a plain refusal before a popup/effect: ask its owner or
 launcher to stop it. Confirmation never supplies missing permission; uncertain outcomes are never retried.
 
+### Human owner: stop from the CLI
+
+A bare CLI connection is **undeclared**, not automatically the owner. `--legacy-interaction` only selects
+interactive consent; it supplies no authority. The default TUI explicitly binds the workspace owner instead.
+For a human deliberately acting as owner, read the actual owner value, then select it explicitly for the command:
+
+```sh
+vqro call workspace.get '{"key":"doc/principals/owner"}'
+# Replace OWNER_FROM_THE_RESPONSE and rN with the actual owner value and intended agent.
+VQRO_PRINCIPAL='OWNER_FROM_THE_RESPONSE' vqro run agents.context '{}'
+VQRO_PRINCIPAL='OWNER_FROM_THE_RESPONSE' vqro run agents.stop '{"resource":"rN","how":"auto","confirm":true}'
+```
+
+Check that `agents.context.identity` reports that owner as principal, actor and initiator before the deliberate
+Stop. `auto` selects the currently declared graceful stop, or an unshared launcher-bound host kill; it never
+escalates a refused graceful stop. Shared/uncertain host coverage needs the explicit Stop chooser in the UI.
+No owner configured, an identity mismatch, refusal or unknown outcome means stop and inspect, not retry or
+borrow another principal. These instructions are for the human owner, **not permission for an agent to copy
+owner identity**; agents keep their approved launcher-supplied principal and ask their owner/launcher when denied.
+The environment setting requests attribution; the Core-bound callback is the observation, not an authentication
+credential or atomic permission lease.
+
 For a direct SDK connection, retain its own hello; for narrow manual inspection:
 
 ```sh
