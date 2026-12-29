@@ -226,6 +226,10 @@
       "destination": "clients/vqro_client_model.py"
     },
     {
+      "source": "extensions/clients/vqro_client_transcript.py",
+      "destination": "clients/vqro_client_transcript.py"
+    },
+    {
       "source": "extensions/codex.py",
       "destination": "codex.py"
     },
