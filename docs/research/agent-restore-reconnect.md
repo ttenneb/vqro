@@ -57,6 +57,25 @@ This is sampled point-in-time backend evidence, not a global saved-file writer
 lease or a continuous cross-layer transaction. It does not invent native exit,
 stop a backend-owned process, reopen coordination gates, or replay input.
 
+## Same-epoch extension replacement
+
+A settled observation-only plan has no native receipt/mapping work to recover.
+Reconciliation returns without a launch worker for that plan (including an empty
+plan); it does not turn `source_observed` into a pause card. Completed/UNKNOWN
+native receipts retain their existing recovery/hold paths. In the normal current
+epoch, a live source fails `restart_candidate`, the persisted plan stays in that
+epoch, and there are zero pending deferred views. Restarting the policy extension
+is not a new core epoch or permission to repeat native work.
+
+The opt-in harness's `--restart-extension` control adds a second distinct live
+synthetic agent after reconnect recovery. In a separate no-core-restart phase it
+replaces the enabled Python launcher/presenter/restore extension generations
+(`pi`, `agents`, `agent-restore`) through their declarations. It checks the same
+core/plan epoch, zero pending views and restart candidates, no confirmed native
+restore, unchanged two-spawn count, original bridge PID/birth pairs alive, and no
+spurious publication pause. Other affected but disabled extensions are not enabled
+by the real extension-only installer; declarations preserve their existing state.
+
 ## Bridge behavior and limits of the incident evidence
 
 `vqro-bridge-pi` normally reconnects indefinitely on local transport

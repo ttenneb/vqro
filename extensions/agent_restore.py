@@ -2219,6 +2219,19 @@ class Restore:
                 plan = dict(plan, views=plan['views'] + additions,
                             sources={**plan.get('sources', {}), **{view: ext.value(PREFIX + view)['resource'] for view in additions}})
                 self.attempts.put('pass', plan)
+            # Observation-only plans have no native receipt/mapping to recover.
+            # A same-epoch extension replacement must not turn them into pause
+            # cards or run a launch worker. Preserve all other current-epoch
+            # protected attempts, including rescue receipts outside the plan.
+            observation_states = ('source_observed', 'source_ended')
+            other_attempts = any(prior.get('epoch') == ext.epoch and prior.get('state') not in observation_states
+                for prior in (mapping(self.attempts.get(view)) for view in agent_restore_views(ext)))
+            if not other_attempts and all(mapping(self.attempts.get(view)).get('epoch') == ext.epoch
+                   and mapping(self.attempts.get(view)).get('state') in observation_states
+                   for view in plan['views']):
+                self.epoch = ext.epoch
+                self.cancel_terminal_retry()
+                return
             if repeat:
                 pending = [view for view in plan['views'] if self.terminal_pending(view, ext.epoch)]
                 if not pending:
@@ -2766,7 +2779,7 @@ class Restore:
                     if current.get('kind') == 'agent' and session(current).get('id') == prior['session']:
                         self.remember_restore(view, {'resource': prior['source']}, rec,
                                               {'receipt': prior.get('pause_receipt')})
-                if prior.get('state') not in ('resumed', 'unpaused', 'superseded'):
+                if prior.get('state') not in ('resumed', 'unpaused', 'superseded', 'source_observed', 'source_ended'):
                     self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.',
                                 prior.get('binding_version'))
                 return

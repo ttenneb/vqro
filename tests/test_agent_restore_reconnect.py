@@ -1,9 +1,10 @@
 """Managed restore needs positive host/backend evidence, not missing SDK rows."""
 import copy
 import unittest
+from unittest.mock import patch
 
 import test_agent_restore as restore_fixture
-from agent_restore import PREFIX
+from agent_restore import PREFIX, Restore, restart_candidate
 
 
 class ManagedReconnect(unittest.TestCase):
@@ -85,6 +86,24 @@ class ManagedReconnect(unittest.TestCase):
         self.assertNotEqual(value.get('state'), 'deferred')
         self.assertFalse(self.f.launches)
         self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r2')
+
+    def test_same_epoch_extension_restart_has_no_pending_worker_or_pause(self):
+        self.missing_agent()
+        self.decision()
+        self.ext.resources['r2'] = self.f.agent
+        self.actual['r2'] = self.f.agent
+        self.decision()
+        before = copy.deepcopy(self.ext.entries['view/agents-r2'])
+        restarted = Restore(self.ext, self.f.attempts, asynchronous=False)
+        restarted.schedule_terminal_retry = lambda: None
+        with patch.object(restarted, 'run_pass', wraps=restarted.run_pass) as worker:
+            restarted.reconcile()
+        self.assertEqual(self.f.attempts.get('pass')['epoch'], self.ext.epoch)
+        self.assertFalse(restarted.terminal_pending('agents-r2', self.ext.epoch))
+        self.assertFalse(restart_candidate(self.ext.value(PREFIX + 'agents-r2'), self.ext.resources))
+        worker.assert_not_called()
+        self.assertFalse(self.f.launches)
+        self.assertEqual(self.ext.entries['view/agents-r2'], before)
 
     def test_later_authoritative_host_absence_replans_once_without_replay(self):
         self.missing_agent(host=False)

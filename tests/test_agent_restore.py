@@ -947,6 +947,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.pauses), 1)
         self.assert_human_binding_preserved(core)
 
+    def test_restart_recovers_rescue_mapping_with_empty_observation_plan(self):
+        controller, core = self.public_binding_harness()
+        self.resumed = True
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name == 'pi.restore':
+                self.human_rebind(controller)
+            return original(name, args)
+        self.ext.invoke = invoke
+        self.done()
+        self.policy.remember_restore = lambda *args, **kwargs: (_ for _ in ()).throw(SystemExit('rescue map gap'))
+        with self.assertRaises(SystemExit):
+            self.policy.reconcile()
+        rescued = next(view for view in agent_restore_views(self.ext) if view.startswith('restored-'))
+        self.attempts.put('pass', {'epoch': self.ext.epoch, 'views': [], 'sources': {}})
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.policy.reconcile()
+        self.assertEqual(self.policy.restored_claims()['r3']['view'], rescued)
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(len(self.pauses), 1)
+        self.assert_human_binding_preserved(core)
+
     def test_confirmed_pause_failure_republishes_own_card_on_restart(self):
         self.agent.update(state='finished', available=False, exit={'reason':'stopped_by_restart'})
         self.ext.resources.pop('r1')  # original host ended in authoritative backend inventory
