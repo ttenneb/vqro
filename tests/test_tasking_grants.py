@@ -119,10 +119,18 @@ class TaskGrantTests(Fixture):
         self.assertEqual(saved["from"]["principal"], "p:worker")
         self.assertFalse(any(name.startswith("tasking.") for name in fixture.ext.handlers))
 
-    def test_unknown_rights_still_fail_closed_with_upgrade_diagnostic(self):
-        self.entries[GRANTS + "future"] = entry(grant("p:b", ["task.future"], "project:p"))
+    def test_unknown_rights_fail_closed_per_row_with_upgrade_diagnostic_and_strict_issuance(self):
+        future = grant("p:b", ["task.future", "task.work"], "project:p")
+        self.entries[GRANTS + "future"] = entry(future)
+        self.entries[GRANTS + "valid"] = entry(grant("p:a", ["task.work"], "project:p"))
+        policy = self.policy()
+        self.assertFalse(policy.has_task("p:b", "task.work", "p"), "no supported subset of a future row")
+        self.assertTrue(policy.has_task("p:a", "task.work", "p"))
+        self.assertEqual(policy.grant_error_count, 1)
+        self.assertEqual(policy.grant_errors[0]['key'], GRANTS + 'future')
+        self.assertIn('upgrade grant consumers', policy.grant_errors[0]['message'])
         with self.assertRaises(PolicyError) as caught:
-            self.policy()
+            policy.grant_ops('p:owner', 'new-future', future, expect=0)
         self.assertEqual(caught.exception.kind, "invalid")
         self.assertIn("upgrade grant consumers", str(caught.exception))
 
