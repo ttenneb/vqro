@@ -177,6 +177,38 @@ class ConciseSenderContract(unittest.TestCase):
         self.assertNotIn('hint', message)
 
 
+class ConciseToolViewContract(unittest.TestCase):
+    def tool(self):
+        transcript = pane.agent_transcript
+        value = {'position': 1, 'title': 'bash', 'status': 'completed',
+                 'input': {'command': 'printf TOOL_MAIN_ARGUMENT'},
+                 'content': [{'type': 'text', 'text': 'TOOL_BODY_OUTPUT\nsecond line'}]}
+        names = transcript.Names({'r2': {'name': 'Pi', 'data': {'agent': {'epoch': 'e1'}}}}, 'r2')
+        rows = transcript.rows({('tool', 'tool-view'): (1, value)}, names, 'all_retained',
+                               transcript.view_settings({'tools': 'show'}), presentation=True, epoch='e1')
+        return next(row for row in walk(rows) if row.get('id') == 't:tool-view')
+
+    def test_tool_view_uses_ordinary_item_with_identical_fenced_menu_args(self):
+        row = self.tool()
+        self.assertIn(row.get('type', 'item'), ('item',))
+        action = next(a for a in row.get('actions', []) if a.get('text') == 'View')
+        menu = next(a for a in row.get('menu', []) if a.get('label') == 'View')
+        expected = {'resource': 'r2', 'selected_resource': 'r2', 'tool': 'tool-view', 'epoch': 'e1'}
+        self.assertEqual(action['command'], 'agents.tool_output')
+        self.assertEqual(action['args'], expected)
+        self.assertEqual((menu['command'], menu['args']), (action['command'], action['args']))
+
+    def test_tool_show_preserves_wrapping_only_in_closed_openable_body(self):
+        row = self.tool()
+        self.assertNotIn('TOOL_BODY_OUTPUT', row['text'])
+        self.assertNotIn('\n', row['text'])
+        self.assertFalse(row.get('expanded'))
+        self.assertTrue(any(child.get('wrap') is True and 'TOOL_BODY_OUTPUT' in child.get('text', '')
+                            for child in walk(row.get('children', []))))
+        self.assertTrue(any('printf TOOL_MAIN_ARGUMENT' in child.get('text', '')
+                            for child in walk(row.get('children', []))))
+
+
 class ConciseCompactionContract(unittest.TestCase):
     setUp = pane.AgentPane.setUp
     feed = pane.AgentPane.feed

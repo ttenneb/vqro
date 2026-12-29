@@ -170,7 +170,7 @@
               }
             },
             {
-              "label": "View output",
+              "label": "View",
               "command": "agents.tool_output",
               "args": {
                 "resource": "r2",
@@ -197,7 +197,7 @@
               "command": "client.copy"
             },
             {
-              "text": "view",
+              "text": "View",
               "command": "agents.tool_output",
               "args": {
                 "resource": "r2",

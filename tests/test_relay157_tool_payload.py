@@ -74,7 +74,7 @@ class ToolPayload(unittest.TestCase):
         value = dict(self.value(), position=1)
         base.feed(pane.snapshot({('tool', 'tool-fixture'): value}))
         row = transcript.tool_row('tool-fixture', value, resource='r2', epoch='e1')
-        view = next(item for item in row['actions'] if item.get('text') == 'view')
+        view = next(item for item in row['actions'] if item.get('text') == 'View')
         self.assertEqual(view['command'], 'agents.tool_output')
         self.assertEqual(view['args'], {'resource': 'r2', 'selected_resource': 'r2',
                                         'tool': 'tool-fixture', 'epoch': 'e1'})
@@ -134,7 +134,7 @@ class PopupIdentity(unittest.TestCase):
                       'content': [{'type': 'text', 'text': 'ORIGINAL_OUTPUT'}]}
         self.base.feed(pane.snapshot({('tool', 'same-tool'): self.value}))
         row = transcript.tool_row('same-tool', self.value, resource='r2', epoch='e1')
-        self.args = next(item['args'] for item in row['actions'] if item.get('text') == 'view')
+        self.args = next(item['args'] for item in row['actions'] if item.get('text') == 'View')
 
     def test_reported_current_epoch_hides_retained_old_session(self):
         self.core.resources['r2']['data']['agent']['epoch'] = 'e2'

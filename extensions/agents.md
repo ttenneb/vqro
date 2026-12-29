@@ -31,7 +31,9 @@
   A file a tool call names opens in an editor from that tool line's menu (`links.open`, only on a click).
 - Tool details start with the full main argument, dim and wrapped; the short **Target** preview is unchanged.
   **Copy command** copies that exact bounded main argument separately from the existing **Copy output/input**.
-  **[view] / View output** opens a read-only command/output popup, also from the Tool Use table's row menu.
+  Ordinary tool item rows expose **[View]** inline and the identical **View** entry in their menu; text rows stay passive.
+  Show keeps its wrapped main argument and output only in the explicitly opened body, never auto-expanded.
+  View opens a read-only command/output popup, also from the Tool Use table's row menu.
   Selection binds the exact resource, its current reported epoch, retained stream epoch and tool id.
   A rebound pane refuses instead of retargeting; an earlier/unknown session or evicted tool shows no output,
   never a rerun. Only shell tools receive a shell prompt; paths and queries stay raw arguments. Exit and

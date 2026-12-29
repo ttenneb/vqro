@@ -167,7 +167,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -203,7 +203,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -223,13 +223,26 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
+            "text": "Step 2 · ✓ read file-0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-0"
+              },
+              {
+                "type": "text",
+                "text": "output 0",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -247,7 +260,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -283,7 +296,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -303,13 +316,26 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
+            "text": "Step 3 · ✓ read file-1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-1"
+              },
+              {
+                "type": "text",
+                "text": "output 1",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -694,7 +720,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -730,7 +756,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -750,13 +776,26 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
+            "text": "Step 2 · ✓ read file-0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-0"
+              },
+              {
+                "type": "text",
+                "text": "output 0",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -774,7 +813,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -810,7 +849,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -830,13 +869,26 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
+            "text": "Step 3 · ✓ read file-1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-1"
+              },
+              {
+                "type": "text",
+                "text": "output 1",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -1079,7 +1131,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -1115,7 +1167,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -1135,13 +1187,26 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
+            "text": "Step 2 · ✓ read file-0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-0"
+              },
+              {
+                "type": "text",
+                "text": "output 0",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -1159,7 +1224,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -1195,7 +1260,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -1215,13 +1280,26 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
+            "text": "Step 3 · ✓ read file-1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-1"
+              },
+              {
+                "type": "text",
+                "text": "output 1",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -1547,7 +1625,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -1574,7 +1652,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -1656,7 +1734,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -1683,7 +1761,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2315,7 +2393,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2342,7 +2420,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2424,7 +2502,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2451,7 +2529,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2852,7 +2930,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2879,7 +2957,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2961,7 +3039,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -2988,7 +3066,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -4280,7 +4358,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -4307,7 +4385,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -4389,7 +4467,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -4416,7 +4494,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5048,7 +5126,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5075,7 +5153,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5157,7 +5235,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5184,7 +5262,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5585,7 +5663,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5612,7 +5690,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5694,7 +5772,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -5721,7 +5799,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -6114,7 +6192,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6150,7 +6228,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6170,13 +6248,26 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
+            "text": "Step 2 · ✓ read file-0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-0"
+              },
+              {
+                "type": "text",
+                "text": "output 0",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -6194,7 +6285,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6230,7 +6321,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6250,13 +6341,26 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
+            "text": "Step 3 · ✓ read file-1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-1"
+              },
+              {
+                "type": "text",
+                "text": "output 1",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -6641,7 +6745,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6677,7 +6781,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6697,13 +6801,26 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
+            "text": "Step 2 · ✓ read file-0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-0"
+              },
+              {
+                "type": "text",
+                "text": "output 0",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -6721,7 +6838,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6757,7 +6874,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -6777,13 +6894,26 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
+            "text": "Step 3 · ✓ read file-1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-1"
+              },
+              {
+                "type": "text",
+                "text": "output 1",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -7026,7 +7156,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -7062,7 +7192,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -7082,13 +7212,26 @@
                 }
               }
             ],
-            "text": "Step 2 · ✓ read   file-0\nfile-0\noutput 0",
+            "text": "Step 2 · ✓ read file-0",
             "style": "dim",
             "copy": "output 0",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-0"
+              },
+              {
+                "type": "text",
+                "text": "output 0",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -7106,7 +7249,7 @@
                 }
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -7142,7 +7285,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -7162,13 +7305,26 @@
                 }
               }
             ],
-            "text": "Step 3 · ✓ read   file-1\nfile-1\noutput 1",
+            "text": "Step 3 · ✓ read file-1",
             "style": "dim",
             "copy": "output 1",
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "wrap": true,
+                "style": "dim",
+                "text": "file-1"
+              },
+              {
+                "type": "text",
+                "text": "output 1",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -8488,7 +8644,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8515,7 +8671,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8597,7 +8753,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8624,7 +8780,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8706,7 +8862,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8733,7 +8889,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8815,7 +8971,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8842,7 +8998,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8924,7 +9080,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -8951,7 +9107,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9033,7 +9189,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9060,7 +9216,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9142,7 +9298,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9169,7 +9325,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9251,7 +9407,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9278,7 +9434,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9360,7 +9516,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9387,7 +9543,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9469,7 +9625,7 @@
                     }
                   },
                   {
-                    "label": "View output",
+                    "label": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9496,7 +9652,7 @@
                     "command": "client.copy"
                   },
                   {
-                    "text": "view",
+                    "text": "View",
                     "command": "agents.tool_output",
                     "args": {
                       "resource": "r2",
@@ -9838,7 +9994,7 @@
                 "command": "client.copy"
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -9863,7 +10019,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -9873,7 +10029,7 @@
                 }
               }
             ],
-            "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+            "text": "Step 1 · … bash",
             "style": "dim",
             "copy": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
             "badges": [
@@ -9883,9 +10039,16 @@
               }
             ],
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "text": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -10328,7 +10491,7 @@
                 "command": "client.copy"
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -10353,7 +10516,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -10363,7 +10526,7 @@
                 }
               }
             ],
-            "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+            "text": "Step 1 · … bash",
             "style": "dim",
             "copy": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
             "badges": [
@@ -10373,9 +10536,16 @@
               }
             ],
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "text": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {
@@ -11080,7 +11250,7 @@
                 "command": "client.copy"
               },
               {
-                "label": "View output",
+                "label": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -11105,7 +11275,7 @@
                 "command": "client.copy"
               },
               {
-                "text": "view",
+                "text": "View",
                 "command": "agents.tool_output",
                 "args": {
                   "resource": "r2",
@@ -11115,7 +11285,7 @@
                 }
               }
             ],
-            "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+            "text": "Step 1 · … bash",
             "style": "dim",
             "copy": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
             "badges": [
@@ -11125,9 +11295,16 @@
               }
             ],
             "expanded": false,
-            "type": "text",
+            "type": "item",
             "focusable": true,
-            "wrap": true,
+            "wrap": false,
+            "children": [
+              {
+                "type": "text",
+                "text": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+                "wrap": true
+              }
+            ],
             "group": "agent-output"
           },
           {

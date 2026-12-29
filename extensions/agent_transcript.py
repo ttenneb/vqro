@@ -1070,8 +1070,8 @@ def tool_row(eid, value, cwd=None, inline_output=True, record_details=True, reso
             menu.insert(0, {"label": "Open in default app", "command": "links.open", "args": system})
     if resource and isinstance(epoch, str):
         view_args = {'resource': resource, 'selected_resource': resource, 'tool': eid, 'epoch': epoch}
-        actions.append({'text': 'view', 'command': 'agents.tool_output', 'args': view_args})
-        menu.append({'label': 'View output', 'command': 'agents.tool_output', 'args': view_args})
+        actions.append({'text': 'View', 'command': 'agents.tool_output', 'args': view_args})
+        menu.append({'label': 'View', 'command': 'agents.tool_output', 'args': view_args})
     return {"id": "t:" + eid, **({"menu": menu} if menu else {}), **({"actions": actions} if actions else {}), "text": f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}" + (f"   {main}" if main else ""),
             # Aligned cells (feature columns, the panel's TOOL_COLUMNS); `text` is what other clients show.
             "columns": [f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}", main],
@@ -2308,26 +2308,15 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         row["text"] = f"Step {shown['__step__']} · " + row["text"]
         link_actions(row, shown, names.agent, "tools", available)
         if presentation:
-            # A numeric fold hint operates on a row's text, not its child expansion.
-            # Reuse the existing bounded extraction as ONE ordinary text source; Show
-            # keeps it verbatim; Summary uses the existing collapsed group above.
-            # There are no full/compact copies of this source.
-            summary = row["text"]
-
-            def texts(children):
-                for child in children:
-                    if child.get("text"):
-                        yield child["text"]
-                    yield from texts(child.get("children", []))
-
-            detail = list(texts(row.pop("children", [])))
-            output = plain(ANSI.sub("", text_of(value)))
+            # Existing ordinary-item actions render View inline; text rows remain passive.
+            # Keep the one-line summary closed. Show's wrapped main/arguments, non-text
+            # content and bounded recent output remain only in its explicitly opened body.
+            detail = row.pop('children', [])
+            output = plain(ANSI.sub('', text_of(value)))
             if output:
-                # Unlike the old first-lines inspection preview, this common source
-                # keeps verbatim recent output too; local tail fitting can reach it.
-                bounded = budget_row({"type": "text", "text": output, "wrap": True}, STEP_CHILD_BYTES)
-                detail.extend(texts([bounded]))
-            row.update(type="text", focusable=True, wrap=True, text="\n".join([summary] + detail))
+                detail.append(budget_row({'type': 'text', 'text': output, 'wrap': True}, STEP_CHILD_BYTES))
+            row.update(type='item', focusable=True, wrap=False, text=' '.join(row['text'].split()),
+                       children=detail, expanded=False)
             for key in ("columns", "column_styles", "column_sort"):
                 row.pop(key, None)
             row.setdefault("menu", []).append({"label": "Tools of this turn as a table…", "command": "agents.tools",
@@ -2336,7 +2325,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             # Show has no Output cell. Keep this display-only hint inside the
             # same tool block, independently dim, never in its copy/output data.
             row.setdefault('children', []).append({'type': 'text', 'text': note, 'style': 'dim', 'wrap': True})
-            row['expanded'] = True
+            row['expanded'] = False
         return row
 
     def turn(items, boundary, latest=False):

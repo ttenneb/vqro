@@ -67,7 +67,7 @@
           "command": "client.copy"
         },
         {
-          "label": "View output",
+          "label": "View",
           "command": "agents.tool_output",
           "args": {
             "resource": "r2",
@@ -92,7 +92,7 @@
           "command": "client.copy"
         },
         {
-          "text": "view",
+          "text": "View",
           "command": "agents.tool_output",
           "args": {
             "resource": "r2",
@@ -102,7 +102,7 @@
           }
         }
       ],
-      "text": "Step 1 · … bash\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+      "text": "Step 1 · … bash",
       "style": "dim",
       "copy": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
       "badges": [
@@ -112,9 +112,16 @@
         }
       ],
       "expanded": false,
-      "type": "text",
+      "type": "item",
       "focusable": true,
-      "wrap": true,
+      "wrap": false,
+      "children": [
+        {
+          "type": "text",
+          "text": "Native progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\nNative progress\n",
+          "wrap": true
+        }
+      ],
       "group": "agent-output"
     },
     {
