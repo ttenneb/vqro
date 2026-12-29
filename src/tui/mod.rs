@@ -33,6 +33,9 @@ mod word_delete_tests;
 mod mouse;
 mod panel;
 mod panel_selection;
+mod activation;
+#[cfg(test)]
+mod activation_tests;
 #[cfg(test)]
 mod relay124_tests;
 mod compose;
@@ -279,6 +282,7 @@ enum Msg {
     Done(String),
     /// Apply reply hints and composer completion together, fenced to the originating connection.
     CommandReply { connection: u64, name: String, ctx: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, result: crate::rpc::RpcResult },
+    PopupCommandReply { command: u64, reply: Box<Msg> },
     Snapshot { generation: u64, result: crate::rpc::RpcResult },
     ClearOverrides,
     /// A command's reply asked this client to show a view as a popup, optionally revealing a row.
@@ -382,6 +386,9 @@ struct App {
     leaves: Vec<String>,
     focus: usize,
     overlay: Option<Overlay>,
+    /// One outstanding choice per popup occurrence; never replayed on timeout or reconnect.
+    popup_command: Option<activation::PendingPopup>,
+    next_popup_command: u64,
     picker_hints: hints::State,
     picker_blocked: bool,
     /// Client-side panel state (selection, expansion, page, filter, scroll) by panel key.
@@ -868,7 +875,7 @@ impl App {
         Self {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
-            leaves: Vec::new(), focus: 0, overlay: None, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
+            leaves: Vec::new(), focus: 0, overlay: None, popup_command: None, next_popup_command: 0, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
@@ -945,6 +952,7 @@ impl App {
                 // user is in it (filter, page, selection) instead of starting over.
                 let same = matches!(&self.overlay, Some(Overlay::Popup { view: shown, .. }) if *shown == view);
                 if !same {
+                    self.popup_command = None;
                     self.under = None;
                     self.pstate.insert("@popup".into(), panel::State::default());
                     self.panel_selections.remove("@popup");
@@ -1243,6 +1251,7 @@ impl App {
                 }
             }
             Msg::ClearOverrides => {self.clear_resize_previews();self.pending_focus=None;},
+            Msg::PopupCommandReply { command, reply } => self.popup_command_reply(command, *reply),
             Msg::CommandReply { connection, name, ctx, composer, resize, result } => {
                 if connection != self.connection { return; }
                 let resized = resize.is_some();
@@ -1551,6 +1560,7 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) {
+        if self.repeated_activation(&k) { return; }
         let pending = self.pending_popup_reveal.is_some();
         self.drop_popup_reveal(true);
         let report = pending.then(|| self.message.clone());
@@ -2035,6 +2045,8 @@ impl App {
             }
             st.editing = None;
         }
+        // Editing above may have retired a stale draft identity; a repeat still cannot fall into a row control.
+        if k.kind != KeyEventKind::Press && matches!(k.code, KeyCode::Enter | KeyCode::Char(' ')) { return true; }
         if matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
             | KeyCode::Left | KeyCode::Right | KeyCode::Char('j' | 'k' | 'h' | 'l' | 'g' | 'G')) {
             st.begin_current_navigation();
@@ -2162,6 +2174,7 @@ impl App {
     /// Send a composer's draft: its command with args, control values and text; the draft is cleared only after
     /// a successful reply (on an error it stays, and the error is shown).
     fn send_composer(&mut self, key: &str, id: &str, item: &Value, args: Value, ctx: Value, detail_for: Option<String>) {
+        if key == "@popup" && self.refuse_pending_popup() { return; }
         if item["_tui_tiny"]==true {self.message=panel::PANE_TOO_SMALL.into();return;}
         let guarded=self.occurrences.contains_key(key)||self.panel_source(key)["adaptive"].is_object();
         if guarded {if !self.composer_input_allowed(key,id,detail_for.as_deref()){return;}}else if !self.stack_input_allowed(key){return;}
@@ -3257,6 +3270,7 @@ impl App {
 
     /// Run an item: prompt or pick first if it asks to.
     fn activate_item(&mut self, item: Item, ctx: Value, at: Option<Position>) {
+        if self.popup_context(&ctx) && self.refuse_pending_popup() { return; }
         if let Some((view, action)) = item.title_action.as_ref() {
             self.title_action(view, action, ctx, at);
             return;
@@ -3577,8 +3591,9 @@ impl App {
             other if other.starts_with("client.") => self.message = format!("{other}: not supported by this client"),
             _ => {
                 // Every invocation names this window's layout (palette, status bar and popups too).
+                let Ok(popup) = self.begin_popup_command(&ctx) else { return };
                 let args = with_arg(&args, "context", self.window.invocation_context(&self.ws, ctx));
-                self.invoke(name, args);
+                self.invoke_with_popup(name, args, None, None, popup);
             }
         }
     }
@@ -3656,6 +3671,7 @@ impl App {
 
     /// Open a menu, prompt or picker. From inside a popup, the popup waits underneath and returns.
     fn open_over(&mut self, ov: Overlay) {
+        if matches!(self.overlay, Some(Overlay::Popup {..})) && self.refuse_pending_popup() { return; }
         if self.child_capture(){self.message="Finish the current mouse gesture before opening an overlay".into();return;}
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {let under=self.take_overlay();self.under=under;}
         self.picker_hints = hints::State::default();
@@ -4550,6 +4566,10 @@ impl App {
     }
 
     fn invoke_with_preview(&mut self, name: &str, args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>) {
+        self.invoke_with_popup(name, args, composer, resize, None);
+    }
+
+    fn invoke_with_popup(&mut self, name: &str, args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, popup: Option<u64>) {
         #[cfg(test)] self.command_submissions.push((name.into(), args.clone()));
         let (peer, tx, name, connection) = (self.peer.clone(), self.tx.clone(), name.to_string(), self.connection);
         self.message = format!("running {name}…");
@@ -4559,7 +4579,9 @@ impl App {
             let ctx = args["context"].clone();
             let result = peer.call("command.invoke", json!({"name": name, "args": args})).await;
             if let Some(mut timing) = timing { timing.mark(crate::send_timing::Stage::Reply); timing.finish(); }
-            let _ = tx.send(Msg::CommandReply { connection, name, ctx, composer, resize, result });
+            let reply = Msg::CommandReply { connection, name, ctx, composer, resize, result };
+            let reply = match popup { Some(command) => Msg::PopupCommandReply { command, reply: Box::new(reply) }, None => reply };
+            let _ = tx.send(reply);
         });
     }
 

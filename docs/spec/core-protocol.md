@@ -2152,6 +2152,14 @@ what it renders in `hello {client, version, build?, profiles, features}`:
   `x.acme.canvas@1` to render that kind. Clients never tailor shared content per client: several clients view
   one workspace.
 
+The Rust TUI treats key repeats as navigation or text editing, never as presses on rows, options or buttons.
+A popup choice has at most one invocation in flight, including a menu opened over that popup: click followed by
+Enter cannot submit the same pending choice twice. A matching definitive completion releases this client-local
+fence; timeout, connection/I/O loss or an explicitly unknown/indeterminate outcome retains it. Nothing is resent.
+Closing and explicitly reopening a popup starts a deliberate new occurrence; late replies cannot close or navigate
+that newer occurrence. Recovery remains available while a choice is pending. This is Rust client input mechanism,
+not producer-side idempotency, a delivery identity or a replay guarantee; no backend or agent-specific rule is added.
+
 The shared definitions are executable fixtures: `tests/fixtures/client/panels.json` (flattening, `requires`),
 `views.json` (view-kind fallbacks), `contributions.json` (menus, key and gesture precedence), `recovery.json`
 (prefix recovery rows, safe-mode chooser) and `window.json` (which layout a window shows, its invocation context,
