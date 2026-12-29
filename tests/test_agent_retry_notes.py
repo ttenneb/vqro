@@ -139,7 +139,7 @@ class RetryNotes(unittest.TestCase):
     def test_system_hide_retains_raw_note_count(self):
         rows = self.render([('a', retry(1)), ('b', retry(2))], system='hide')
         self.assertEqual(self.groups(rows), [])
-        self.assertIn('2 system', json.dumps(rows))
+        self.assertEqual([b['text'] for row in rows for b in row.get('badges', [])], ['2 hidden'])
 
     def test_actual_pane_snapshot_updates_in_place_and_does_not_retain_removed_notes(self):
         fixture = pane.AgentPane(); fixture.setUp(); self.addCleanup(fixture.doCleanups)

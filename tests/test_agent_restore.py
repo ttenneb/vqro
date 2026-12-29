@@ -469,8 +469,8 @@ class Tests(unittest.TestCase):
                 self.done()
                 self.policy.reconcile()
                 self.assertFalse(self.launches)
-                self.assertTrue(any('account binding unknown after a switch' in item.get('text', '').lower()
-                    for _, content in self.ext.published for item in panel_items(content)))
+                self.assertTrue(any('account binding unknown after a switch' in content.get('data', {}).get('recovery_reason', '').lower()
+                                    for _, content in self.ext.published if isinstance(content, dict)))
 
     def test_changed_reference_must_match_registry(self):
         for runtime in ('codex', 'claude-code'):
@@ -568,8 +568,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.ext.published), 2)
         self.assertIsNone(self.ext.published[-1][1])
         self.assertEqual(self.ext.effects, [('resource.forget', {'resource': 'r1'})])
-        self.assertEqual([i['text'] for i in self.ext.published[0][1]['items'][-2:]],
-                         ['Unpause', 'Close'])
+        self.assertEqual([a['text'] for item in self.ext.published[0][1]['items'] for a in item.get('actions', [])
+                          if a.get('command') in ('agent-restore.unpause', 'agent-restore.close')], ['Unpause', 'Close'])
 
     def test_one_pass_per_epoch_and_disabled(self):
         ended_source(self.ext)
@@ -642,7 +642,8 @@ class Tests(unittest.TestCase):
                        if i > release and author == 'agents' and view == 'agents-r2' and content is not None)
         self.assertLess(release, adopted)
         notice = publications[adopted][2]['items'][-1]
-        self.assertIn('subagents separately', notice['text'])
+        self.assertEqual(notice['text'], 'Restored after restart')
+        self.assertEqual(notice['hint'], 'Subagents unpause separately.')
         self.assertEqual(notice['chips'][0], {'text': 'Unpause', 'command': 'agent-restore.unpause',
                                             'args': {'view': 'agents-r2'}})
         self.assertEqual(self.ext.value('menu/agent-restore.unpause.agents-r2')['when'], {'view': 'agents-r2'})
@@ -656,8 +657,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertEqual(len(self.pauses), 1)
         self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['pause_reason'], 'restart')
-        self.assertTrue(any('pause could not be recorded' in item.get('text', '')
-                            for _, content in self.ext.published for item in panel_items(content)))
+        self.assertTrue(any('pause could not be recorded' in content.get('data', {}).get('recovery_reason', '')
+                            for _, content in self.ext.published if isinstance(content, dict)))
         Restore(self.ext, self.attempts, asynchronous=False).reconcile()
         self.assertEqual(len(self.launches), 1)
         self.assertFalse(self.ext.effects)
@@ -677,8 +678,8 @@ class Tests(unittest.TestCase):
         self.done()
         self.policy.reconcile()
         self.assertEqual(len(self.launches), 1)
-        self.assertTrue(any('reserved' in item.get('text', '') for _, content in self.ext.published
-                            for item in panel_items(content)))
+        self.assertTrue(any('reserved' in content.get('data', {}).get('recovery_reason', '')
+                            for _, content in self.ext.published if isinstance(content, dict)))
 
     def test_two_hundred_agents_visible_first_serial(self):
         rec = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))
@@ -996,7 +997,8 @@ class Tests(unittest.TestCase):
         self.policy.menu('agents-r2', True)
         self.assertEqual(self.ext.value('menu/agent-restore.unpause.agents-r2')['command'], 'agent-restore.unpause')
         notices = self.policy.notice_items('agents-r2')
-        self.assertIn('subagents separately', notices[0]['text'])
+        self.assertEqual(notices[0]['text'], 'Restored after restart')
+        self.assertEqual(notices[0]['hint'], 'Subagents unpause separately.')
         action = notices[0]['chips'][0]
         self.assertEqual(action['command'], 'agent-restore.unpause')
         expected_binding = self.ext.version('view/agents-r2')

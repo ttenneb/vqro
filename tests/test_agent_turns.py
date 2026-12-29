@@ -258,8 +258,8 @@ class TurnProjection(unittest.TestCase):
         self.assertEqual((row['format'], row['text']), ('markdown', code))
         self.values.update({('message', f'large{i}'): {'position': i + 10, 'role': 'assistant', 'content': text('first\n' + 'x' * 20000)} for i in range(40)})
         self.assertLessEqual(len(json.dumps(self.rows(), ensure_ascii=False).encode()), t.BUDGET)
-        hidden = json.dumps(self.rows(thinking='hide', tools='hide'))
-        self.assertIn('2 thinking', hidden)
-        self.assertIn('3 tools', hidden)
+        hidden = [b['text'] for row in self.rows(thinking='hide', tools='hide') for b in row.get('badges', [])
+                  if b.get('text', '').endswith(' hidden')]
+        self.assertEqual(sum(int(text.split()[0]) for text in hidden), 5, 'the two thoughts and three tools remain disclosed')
 
 if __name__ == '__main__': unittest.main()

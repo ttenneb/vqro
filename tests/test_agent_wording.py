@@ -220,8 +220,9 @@ class WordingTests(unittest.TestCase):
             queue.update(record, stage)
             rendered = queue.rows('agent', {})[0]
             self.assertTrue(any(action.get('command') == 'agents.send_edit' for action in rendered['actions']))
-            children = rendered['children']
+            children = queue.message_panel('agent', record['delivery'], {}, 'Pi')['items']
             visible = [row.get('text', '') for row in children]
+            self.assertFalse(any('Edit opens' in row.get('text', '') for row in rendered['children']))
             expected = ('Edit opens this locally held message.' if stage == 'choosing' else
                         'Edit opens this row; sending again may duplicate an earlier attempt.')
             self.assertIn(expected, visible)
@@ -241,7 +242,7 @@ class WordingTests(unittest.TestCase):
             queue.update(record, stage)
             self.assertFalse(queue.editable(record))
             self.assertIn('Waiting to confirm it arrived.',
-                          [row.get('text', '') for row in queue.rows('agent', {})[0]['children']])
+                          [row.get('text', '') for row in queue.message_panel('agent', record['delivery'], {}, 'Pi')['items']])
 
     def test_pending_command_does_not_acquire_message_delivery_guidance(self):
         from agent_send_queue import SendQueue
@@ -283,18 +284,17 @@ class ProducerTests(unittest.TestCase):
         record = fixture.agents.send_queue.admit(fixture.resource, 'native-held private fixture', 'settle')
         fixture.agents.send_queue.update(record, 'queued')
         row = fixture.agents.send_queue.rows('r2', modes)[0]
-        self.assertEqual(row['columns'][1], 'Queue · native-held private fixture')
+        self.assertEqual(row['columns'][2], 'native-held private fixture')
         self.assertEqual(row['actions'], [])
-        self.assertEqual(row['columns'][0], 'Accepted', 'earlier ACK is not a second native queue item')
-        details = next(child for child in row['children'] if child.get('text') == 'Details')
-        self.assertFalse(details['expanded'])  # Stage1 reports stay beneath their history disclosure.
-        visible = [child.get('text', '') for child in details['children']]
+        self.assertEqual(row['badges'][0]['text'], 'with Pi', 'earlier ACK is not a second native queue item')
+        self.assertFalse(row['expanded'])
+        details = fixture.details(row)
+        visible = [child.get('text', '') for child in details['items']]
         self.assertIn('Send option: Queue (before it stops)', visible)
-        self.assertNotIn('Send option: Queue (when work finishes)', visible)
-        technical = next(child for child in details['children'] if child.get('text') == 'Technical details')
-        self.assertIn('Queued in the agent for after its current work. This row cannot move it to Steer or send it again.', str(technical))
-        self.assertIn('The agent queued it earlier, for after its current work. This row cannot move it to Steer or send it again.', visible)
-        self.assertFalse(any('trigger=' in text for text in visible))
+        self.assertIn('Queued in the agent for after its current work. This row cannot move it to Steer or send it again.', str(details))
+        self.assertIn('queued it earlier, for after its current work.', str(details))
+        self.assertTrue(any('trigger=would_stop' in text for text in visible), 'exact policy remains behind the explicit Details action')
+        self.assertFalse(any('trigger=' in child.get('text', '') for child in row['children']))
 
     def test_published_gear_policy_keeps_exact_raw_fields_reachable(self):
         import json
@@ -324,9 +324,10 @@ class ProducerTests(unittest.TestCase):
         fixture.agents.publish_panel(fixture.resource)
         row = fixture.queue()[0]
         self.assertIn(message, json.dumps(row['children']))
-        preview = next(child for child in row['children'] if child.get('text') == 'Message preview')
-        self.assertFalse(preview['expanded'])
-        self.assertTrue(preview['children'][0]['wrap'])
+        self.assertFalse(row['expanded'])
+        self.assertEqual(row['children'][0]['text'], message)
+        self.assertTrue(row['children'][0]['wrap'])
+        self.assertFalse(row['children'][0].get('children'), 'one full body, no nested preview expander')
 
     def test_picker_has_short_labels_and_plain_context_for_only_declared_options(self):
         import test_agent_send_queue as queue_tests
@@ -361,12 +362,12 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual((record['error_kind'], record['error_outcome']), ('busy', 'rejected'))
         row = fixture.queue()[0]
         self.assertTrue(any(action.get('command') == 'agents.send_edit' for action in row['actions']))
-        self.assertIn('did not confirm it was ready', row['children'][0]['text'])
-        self.assertEqual(row['children'][1]['text'],
-                         'Edit opens this row; sending again may duplicate an earlier attempt.')
-        technical = next(child for child in row['children'] if child.get('text') == 'Technical details')
-        self.assertFalse(technical['expanded'])
-        self.assertIn('endpoint is not evidenced idle', str(technical['children']))
+        self.assertEqual(row['badges'][0]['text'], 'not sent')
+        details = fixture.details(row)
+        self.assertIn('did not confirm it was ready', str(details))
+        self.assertIn('Edit opens this row; sending again may duplicate an earlier attempt.', str(details))
+        self.assertFalse(any(child.get('children') for child in details['items']))
+        self.assertIn('endpoint is not evidenced idle', str(details))
         self.assertFalse(any('trigger=' in text for text, _ in fixture.core.notices))
 
 

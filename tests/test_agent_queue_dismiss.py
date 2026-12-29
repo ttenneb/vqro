@@ -372,11 +372,12 @@ class QueueDismiss(unittest.TestCase):
         unknown = self.record('unknown')
         self.agents.publish_panel(self.resource)
         group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        self.assertNotIn('actions', group, 'one unknown row has only its scoped Dismiss')
+        self.assertTrue(all(a.get('command') == 'agents.send_queue' for a in group.get('actions', [])),
+                        'unknown-row group may open History, never bulk-dismiss an uncertain effect')
         first, second = self.record('rejected'), self.record('rejected')
         self.agents.publish_panel(self.resource)
         group = next(row for row in self.core.live['agents-r2']['items'] if row.get('id') == 'send-queue')
-        self.assertEqual([action['text'] for action in group['actions']], ['Clear failed'])
+        self.assertEqual([a['text'] for a in group['actions'] if a.get('command') == 'agents.queue_dismiss'], ['Clear failed'])
         self.assertEqual(group['menu'][0]['label'], 'Clear failed')
         action = group['actions'][0]
         self.assertEqual(action['command'], 'agents.queue_dismiss')

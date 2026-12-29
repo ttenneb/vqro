@@ -35,7 +35,8 @@ class QueueReview(queue_tests.SendQueueTests):
                         with self.assertRaises(VqroError):
                             self.agents.compose(args)
                     self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
-                    self.assertIn('agent changed', str(self.queue()[0]['children']))
+                    self.assertIn('agent changed', str(self.details(self.queue()[0])))
+                    self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_unknown_retry_and_queue_history_popups_are_declared(self):
         for suffix in ('retry', 'send-queue'):
@@ -148,8 +149,10 @@ class QueueReview(queue_tests.SendQueueTests):
         self.agents.publish_panel(self.resource)
         panel = self.core.live['agents-r2']
         self.assertFalse(any(row.get('id', '').startswith('send:') for row in panel['items']))
-        summary = next(row for row in panel['items'] if row.get('id') == 'send-reports')
-        self.assertEqual(summary['text'], '20 sent earlier')
+        summary = next(row for row in panel['items'] if row.get('display_hint') == 'status')
+        self.assertEqual(summary['text'], '20 with Pi')
+        self.assertEqual(summary['icon'], 'sending')
+        self.assertEqual(summary['icon_style'], 'muted')
         self.assertFalse(summary.get('children'))
         self.assertEqual(summary['command'], 'agents.send_queue')
         history = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))

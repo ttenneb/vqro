@@ -219,7 +219,7 @@ class NativeActivity(unittest.TestCase):
     def test_typed_current_compaction_is_lower_priority_and_historical_text_is_not_state(self):
         value = {'display_hint': 'status', 'text': 'Compacting…', 'native': {'kind': 'compaction', 'type': 'compaction_start'}}
         self.values['notice', 'native-compaction'] = value
-        self.active(self.rows(), label='Compacting…')
+        self.active(self.rows(), label='Compacting')
         self.values['message', 'thought']['final'] = False
         self.active(self.rows(), label='Thinking')
         self.values['message', 'thought']['final'] = True

@@ -120,7 +120,7 @@ class ViewModes(unittest.TestCase):
         rows = self.rows(tools='hide', thinking='show')
         self.assertIn('BETWEEN', json.dumps(rows))
         self.assertFalse(any(row.get('id', '').startswith(('t:', 'g:')) for row in rows))
-        self.assertIn('· hidden: 2 tools', [row.get('text') for row in rows])
+        self.assertTrue(any(b.get('text') == '2 hidden' for row in rows for b in row.get('badges', [])))
 
     def test_repeated_sender_messages_always_keep_reported_time(self):
         at = 1_763_600_000_000
@@ -274,7 +274,8 @@ class ViewModes(unittest.TestCase):
                                     'content': [{'type': 'text', 'text': '**past**', 'format': 'markdown'}]}}
         shown = self.rows(value)
         self.assertEqual(self.rows(value, history_label='hidden'), shown)
-        self.assertEqual(shown[0]['text'], '')
+        self.assertEqual(shown[0]['text'], 'unknown sender?')
+        self.assertEqual(shown[0]['sender']['verification'], 'unknown')
         self.assertNotIn('history_label', transcript.view_settings({'history_label': 'shown'}))
 
     def test_history_label_controls_are_retired_not_silently_saved(self):

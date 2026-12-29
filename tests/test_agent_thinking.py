@@ -89,7 +89,9 @@ class ThinkingTurns(unittest.TestCase):
                         self.assertEqual(sum(r.get('id', '').startswith('th:') for r in rows), 4)
                     else:
                         self.assertFalse(any('REPLY THOUGHT' in row.get('text', '') for row in rows))
-                        self.assertIn('4 thinking', json.dumps(rows))
+                        expected = 4 + (sum(kind == 'tool' for kind, _ in self.values) if tools == 'hide' else 0)
+                        hidden = [b['text'] for row in rows for b in row.get('badges', []) if b.get('text', '').endswith(' hidden')]
+                        self.assertEqual(sum(int(text.split()[0]) for text in hidden), expected)
 
     def test_step_truncation_full_copy_and_literal_details(self):
         text = '**literal** ' + 'x' * 1000 + '\nsecond line'

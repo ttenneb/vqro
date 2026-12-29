@@ -128,7 +128,10 @@ class RecordedModelPresentation(unittest.TestCase):
         case.policy.reopen({}); picker=case.ext.published[-1][1]
         case.prepare(); confirmation=case.ext.published[-1][1]
         card=case.policy.card(case.view,case.record,'native endpoint ended')
-        for panel in (picker,confirmation,card):
+        case.policy.details({'view': case.view}); details = case.ext.published[-1][1]
+        self.assertTrue(any(a.get('text') == 'Details' for row in card['items'] for a in row.get('actions', [])))
+        self.assertIn('Saved', str(card))
+        for panel in (picker,confirmation,details):
             text=str(panel)
             for fact in ('Last recorded model','model-b','Last recorded thinking','high','Launch profile','cheap profile A'):
                 self.assertIn(fact,text)
@@ -154,16 +157,21 @@ class RecordedModelPresentation(unittest.TestCase):
         case.prepare(); confirmation=case.ext.published[-1][1]
         self.assertTrue(all(row.get('wrap') is True for row in confirmation['items'] if row.get('type')=='text'))
         card=case.policy.card(case.view,case.record,'native endpoint closed')
-        self.assertTrue(all(row.get('wrap') is True for row in card['items'] if row.get('type')=='text'))
-        self.assertIn('Showing saved details; recovery is paused.',str(card))
+        self.assertFalse(any(row.get('expanded') for row in card['items']))
+        case.policy.details({'view': case.view}); details = case.ext.published[-1][1]
+        self.assertTrue(all(row.get('wrap') is True for row in details['items'] if row.get('type') == 'text'))
+        self.assertIn('Showing saved details; recovery is paused.',str(details))
         self.assertNotIn('native endpoint closed',str([row for row in card['items'] if row.get('type')=='text']))
 
     def test_missing_legacy_model_is_explicitly_not_observed(self):
         case=reopen_fixture.ReopenTests(); case.setUp(); case.record.pop('model',None)
         case.record['session'].pop('model',None)
         card=case.policy.card(case.view,case.record,'closed')
-        self.assertIn('Last recorded model: not observed',str(card))
-        self.assertIn('Last recorded thinking: not observed',str(card))
+        self.assertIn('model unknown?', str(card))
+        case.ext.entries[case.key]['value'] = copy.deepcopy(case.record)
+        case.policy.details({'view': case.view}); details = case.ext.published[-1][1]
+        self.assertIn('Last recorded model: not observed',str(details))
+        self.assertIn('Last recorded thinking: not observed',str(details))
 
 
 class ActualResumeModel(unittest.TestCase):

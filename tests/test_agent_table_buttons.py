@@ -36,14 +36,17 @@ class InlineTableButtons(unittest.TestCase):
         with patch.object(t, 'inline_table', wraps=t.inline_table) as helper:
             self.examples()
         self.assertEqual({call.args[0] if call.args else call.kwargs['command'] for call in helper.call_args_list},
-                         {'agents.tools', 'agents.thinking', 'agents.startup'})
+                         {'agents.tools', 'agents.thinking'})
 
     def test_large_startup_still_preserves_inline_headings_within_existing_budget(self):
         startup = {'runtime': {'name': 'Pi'}, 'skills': [{'name': f'skill-{i}', 'path': '/' + 'x' * 2000} for i in range(200)]}
         rows = t.startup_rows(startup, 'r2')
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.STARTUP_INLINE_BYTES)
-        self.assertTrue(all(row.get('suffix_position') == 'after_text' for row in rows if row.get('actions')))
-        self.assertTrue(all(row.get('expanded') == t.DEFAULT_STARTUP_EXPANDED for row in rows if row.get('actions')))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], 'startup:identity')
+        self.assertNotIn('suffix_position', rows[0])
+        self.assertFalse(rows[0].get('expanded'))
+        self.assertTrue(any(a.get('args', {}).get('category') == 'skills' for a in rows[0]['menu']))
 
 
 if __name__ == '__main__':

@@ -99,9 +99,12 @@ class AdaptiveAgent(unittest.TestCase):
         self.values['tool', 'tool']['content'] = source.text(output)
         self.fixture.feed(source.snapshot(self.values))
         tool = next(row for row in self.panel()['items'] if row.get('id') == 't:tool')
-        self.assertTrue(tool['text'].endswith('LAST RETAINED LINE'))
-        self.assertIn('verbatim output line 599', tool['text'])
-        self.assertIn('verbatim output line 0', tool['text'])
+        body = '\n'.join(row.get('text', '') for row in tool.get('children', []))
+        self.assertTrue(body.endswith('LAST RETAINED LINE'))
+        self.assertIn('verbatim output line 599', body)
+        self.assertIn('verbatim output line 0', body)
+        self.assertNotIn('verbatim output', tool['text'])
+        self.assertFalse(tool.get('expanded'))
 
     def test_safety_context_is_required_but_history_is_not(self):
         original = next(row for row in self.app.bottom_rows(self.resource) if row.get('type') == 'composer')
@@ -170,7 +173,8 @@ class AdaptiveAgent(unittest.TestCase):
         self.fixture.feed(source.snapshot(self.values, coverage='tail'))
         live = next(row for row in self.panel()['items'] if row.get('id') == 'm:question')
         self.assertEqual(restored, live)
-        self.assertEqual(live['title'], '')
+        self.assertEqual(live['title'], 'unknown sender?')
+        self.assertEqual(live['sender']['verification'], 'unknown')
 
     def test_restored_turn_uses_the_same_source_and_compact_annotation_as_live(self):
         before = self.panel()

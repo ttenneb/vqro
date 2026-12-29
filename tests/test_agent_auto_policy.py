@@ -11,6 +11,7 @@ class AutoPolicyTests(unittest.TestCase):
     feed = queue_tests.SendQueueTests.feed
     args = queue_tests.SendQueueTests.args
     queue = queue_tests.SendQueueTests.queue
+    details = queue_tests.SendQueueTests.details
 
     def settle(self):
         self.resource['data']['agent']['caps']['agent.send']['modes']['settle'] = {
@@ -27,8 +28,8 @@ class AutoPolicyTests(unittest.TestCase):
         self.assertEqual(len(self.native()), 1)
         self.assertEqual(self.native()[0]['args']['mode'], 'settle')
         self.assertEqual(self.agents.send_queue.records[reply['delivery']]['mode'], 'settle')
-        self.assertTrue(self.queue()[0]['columns'][1].startswith('Queue · '))
-        self.assertIn('Queue (when work finishes)', str(self.queue()[0]['children']))
+        self.assertEqual(self.queue()[0]['badges'][0]['text'], 'with Pi')
+        self.assertIn('would_stop', str(self.details(self.queue()[0])), 'the declared native point remains in Details')
 
     def test_auto_without_settle_holds_one_local_entry_and_only_inline_choices(self):
         for command in ('compose', 'send'):
@@ -74,7 +75,8 @@ class AutoPolicyTests(unittest.TestCase):
         self.agents.publish_panel(self.resource)
         self.assertNotIn('agents.send_choose', str(self.queue()))
         self.assertEqual(self.queue()[0]['actions'], [], 'native queued input cannot be resent or converted')
-        self.assertIn('Queued in the agent for after its current work', str(self.queue()[0]))
+        self.assertEqual(self.queue()[0]['badges'][0]['text'], 'with Pi')
+        self.assertIn('would_stop', str(self.details(self.queue()[0])))
         control = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')['controls'][0]
         self.assertIn('boundary', [option['value'] for option in control['options']], 'Steer remains available for new input')
         self.assertEqual(len(self.native()), 1)
@@ -101,8 +103,9 @@ class AutoPolicyTests(unittest.TestCase):
         self.assertEqual(command_row['columns'][:2], ['Compacting…', '/compact'])
         self.assertNotIn('Send option', str(command_row['children']))
         self.assertNotIn('Queued in the agent', str(command_row['children']))
-        self.assertEqual(message_row['columns'][:2], ['Accepted', 'Queue · follow-up message'])
-        self.assertIn('Queued in the agent', str(message_row['children']))
+        self.assertEqual(message_row['columns'][2], 'follow-up message')
+        self.assertEqual(message_row['badges'][0]['text'], 'with Pi')
+        self.assertIn('would_stop', str(self.details(message_row)))
         pinned = queue.rows('r2', self.agents.modes(self.resource), section='pinned')
         self.assertNotIn('send:' + message['delivery'], str(pinned), 'native-owned message is history-only')
         hint = next(row for row in pinned if row.get('id') == 'send-reports')
