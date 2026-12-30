@@ -18,6 +18,10 @@ use crate::rpc::{params, Peer, RpcError, RpcResult};
 pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub use crate::provider::MAX_PROVIDERS;
 pub const MAX_REGISTRATION_BYTES: usize = 128 * 1024;
+pub(crate) const REGISTRATION_REQUESTS: usize = 256;
+pub(crate) const REGISTRATION_PENDING_BYTES: usize = 32 * 1024 * 1024;
+const REGISTRATION_FRAME_CHARGE: usize = 64 * 1024;
+const REGISTRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 pub use crate::resource_admission::{encoded_bytes, MAX_FACT_BYTES, MAX_RESOURCES};
 const RECENT_EFFECTS: usize = 256;
 const MAX_INFLIGHT: usize = 128;
@@ -54,6 +58,43 @@ struct Registration {
     token: Option<String>,
     #[serde(default)] host_context:bool,
 }
+// A queued registration owns bounded encoded bytes, not an arbitrary retained JSON tree.
+// Both request and active permits live through registration, including identity persistence.
+struct RegistrationAdmission {
+    _request: OwnedSemaphorePermit,
+    _active: OwnedSemaphorePermit,
+}
+fn not_admitted(message: &'static str) -> RpcError { provider::rejected("unavailable", message) }
+async fn admit_registration(core:&Shared,peer:&Peer,p:Value)->Result<(RegistrationAdmission,Registration),RpcError> {
+    let (active,requests,bytes,shutdown)={let c=core.lock().unwrap();
+        (c.registration_slots.clone(),c.registration_requests.clone(),c.registration_pending_bytes.clone(),c.shutdown.clone())};
+    let request=requests.try_acquire_owned().map_err(|_|not_admitted("registration queue full; not admitted"))?;
+    crate::limits::json_depth(&p,crate::limits::JSON_DEPTH)?;
+    let length=encoded_bytes(&p);
+    if length>MAX_REGISTRATION_BYTES {return Err(overloaded("registration exceeds 128 KiB"));}
+    let mut charge=crate::queue::Charge::reserve(bytes,REGISTRATION_PENDING_BYTES,
+        length.saturating_add(REGISTRATION_FRAME_CHARGE))
+        .map_err(|_|not_admitted("registration queue byte budget full; not admitted"))?;
+    let mut encoded=Vec::with_capacity(length);
+    serde_json::to_writer(&mut encoded,&p).map_err(|_|invalid("invalid registration encoding"))?;
+    drop(p);
+    charge.try_resize(encoded.capacity().saturating_add(REGISTRATION_FRAME_CHARGE))
+        .map_err(|_|not_admitted("registration queue byte budget full; not admitted"))?;
+    // No token claim, rotation, registry or identity write precedes this wait. A timeout here is
+    // a definite rejection, not a classification for any later, possibly partial registration.
+    let slot=tokio::select! {biased;
+        _=shutdown.requested()=>return Err(not_admitted("core stopping; registration not admitted")),
+        _=peer.closed()=>return Err(not_admitted("connection closed; registration not admitted")),
+        result=tokio::time::timeout(REGISTRATION_WAIT,active.acquire_owned())=>
+            result.map_err(|_|not_admitted("registration slot wait expired; not admitted"))?
+                .map_err(|_|not_admitted("registration admission closed; not admitted"))?,
+    };
+    let registration=serde_json::from_slice(&encoded).map_err(|error|invalid(error.to_string()))?;
+    // Drop queued bytes before entering the existing admitted registration path.
+    drop(encoded);drop(charge);
+    Ok((RegistrationAdmission{_request:request,_active:slot},registration))
+}
+
 #[derive(Deserialize, serde::Serialize)] struct Software { name: String, version: String }
 #[derive(Deserialize)]
 struct Limits {
@@ -166,6 +207,9 @@ pub struct WireProvider {
 #[cfg(test)]
 #[path = "provider_wire_lifecycle_tests.rs"]
 mod lifecycle_tests;
+#[cfg(test)]
+#[path = "provider_registration_tests.rs"]
+mod registration_tests;
 
 impl Connection {
     pub fn new(id: u64, peer: Peer) -> Self { Self { id, peer, hello: AtomicBool::new(false), provider: Arc::new(Mutex::new(None)) } }
@@ -183,13 +227,9 @@ impl Connection {
         Ok(provider)
     }
     pub async fn register(&self, core: &Shared, p: Value, owner: Option<crate::ext::Owner>) -> RpcResult {
-        let gate=core.lock().unwrap().registration_slots.clone();
-        let _slot=gate.try_acquire_owned().map_err(|_|overloaded("registration concurrency limit reached; retry later"))?;
         if !self.hello.load(Ordering::Acquire) { return Err(invalid("hello must precede provider.register")); }
         if self.is_provider() { return Err(RpcError::new("conflict", "one registration per connection")); }
-        crate::limits::json_depth(&p,crate::limits::JSON_DEPTH)?;
-        if encoded_bytes(&p) > MAX_REGISTRATION_BYTES { return Err(overloaded("registration exceeds 128 KiB")); }
-        let r: Registration = params(p)?;
+        let (_admission,r)=admit_registration(core,&self.peer,p).await?;
         if r.name.is_empty() || r.name.len() > 128 || r.instance.is_empty() || r.instance.len() > 256
             || !matches!(r.role.as_str(), "backend" | "runtime") || r.software.name.is_empty() || r.provider_version.is_empty()
             || !r.capabilities.values().all(Value::is_object) || r.limits.max_streams == 0 || r.limits.stream_window_bytes == 0 || !matches!(r.limits.stream_credit_min_bytes, 1 | 64) {
@@ -709,10 +749,10 @@ fn provider_error(error: RpcError) -> AdapterError {
 #[cfg(test)]
 mod qa2_tests {
     use super::*;
-    async fn fixture() -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
+    pub(super) async fn fixture() -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
         fixture_at(None).await
     }
-    async fn fixture_at(state:Option<std::path::PathBuf>) -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
+    pub(super) async fn fixture_at(state:Option<std::path::PathBuf>) -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
         fixture_accounting(state, 1).await
     }
     async fn fixture_accounting(state:Option<std::path::PathBuf>, minimum:usize) -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
@@ -959,7 +999,8 @@ mod qa2_tests {
         let connection=Connection::new(2,peer);connection.hello().unwrap();
         let gate=core.lock().unwrap().registration_slots.clone();let held=gate.acquire_many_owned(8).await.unwrap();
         let p=json!({"name":"late","role":"backend","instance":"i","software":{"name":"fixture","version":"1"},"provider_version":"0","capabilities":{}});
-        assert_eq!(connection.register(&core,p.clone(),None).await.unwrap_err().kind(),"overloaded");
+        let error=connection.register(&core,p.clone(),None).await.unwrap_err();
+        assert_eq!(error.kind(),"unavailable");assert_eq!(error.data.unwrap()["outcome"],"rejected");
         assert!(!connection.is_provider());assert!(!core.lock().unwrap().providers.contains_key("late"));
         drop(held);connection.register(&core,p,None).await.unwrap();remote.close();
     }

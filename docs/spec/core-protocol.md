@@ -1119,10 +1119,25 @@ structured `data.reason: "safe_mode"`. This identifies a temporary core admissio
 failure or permission grant. Runtime bridges may keep their backend-owned process while backing off until
 admission becomes possible; they never replay input. Other refusals do not acquire that transient meaning.
 
-Wire registration has an eight-operation global admission bound (including pending host claims); excess
-registrations return `overloaded` before consuming a credential or mutating the registry. Ordinary control and
-stream traffic do not use these slots. Provider-local resource transitions use identity/reference indexes;
-unchanged instance registration and authoritative inventories do not clone/write the whole identity map.
+Wire registration keeps **eight active operations** globally (including pending host claims). Requests wait
+FIFO for an active slot for at most **one second**, without holding the core lock. At most **256 registrations**
+are in the admission system, including active operations. Pending encoded request buffers and metadata share a
+**32 MiB** charge budget with a **64 KiB/request metadata floor**; queued decoded JSON is not retained. Existing
+128 KiB registration and JSON-depth limits still apply. Ordinary control and stream traffic use none of these slots.
+
+Slot-wait expiry, queue/count/byte saturation, or shutdown before admission returns `unavailable` with
+`outcome: rejected`: no runtime credential has been claimed/rotated and no registry or identity write started.
+This permits existing bridges to reconnect with the same native process instead of treating transient slot
+pressure as a fatal `overloaded` refusal. EOF/cancellation releases queued charges. FIFO applies to accepted
+queued attempts; expired/cancelled attempts lose their position and any later retry joins the tail. No new
+request overtakes an existing semaphore waiter. The one-second bound leaves headroom in an older bridge's
+five-second SDK call budget but is not an end-to-end persistence guarantee.
+
+After active admission, existing host/owner/token/connection/shutdown checks and persistence receipts remain
+authoritative. The admission timeout cannot relabel partial or uncertain registration work as not admitted;
+`forbidden`, `conflict`, `invalid`, and durability/UNKNOWN outcomes retain their meanings. Waiting does not rotate
+or repair credentials; no input is replayed. Provider-local resource transitions use identity/reference indexes; unchanged instance registration
+and authoritative inventories do not clone/write the whole identity map.
 
 A provider registration/start is connection-bound and gets a new generation. Old event sources, queued commands,
 effect replies and streams cannot act through a replacement connection. The native adapter's connection token is

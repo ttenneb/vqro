@@ -224,6 +224,8 @@ pub struct Core {
     #[cfg(test)]
     pub(crate) snapshot_encode_hook:Option<Arc<dyn Fn()+Send+Sync>>,
     pub(crate) registration_slots:Arc<tokio::sync::Semaphore>,
+    pub(crate) registration_requests:Arc<tokio::sync::Semaphore>,
+    pub(crate) registration_pending_bytes:Arc<tokio::sync::Semaphore>,
     pub live_bytes:usize,
     /// Connected clients by connection id: what they said in `hello` (author, client, version, build).
     pub clients: BTreeMap<u64, Value>,
@@ -322,6 +324,8 @@ impl Core {
             provider_snapshot_slots:Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(test)] snapshot_encode_hook:None,
             registration_slots:Arc::new(tokio::sync::Semaphore::new(8)),
+            registration_requests:Arc::new(tokio::sync::Semaphore::new(crate::provider_wire::REGISTRATION_REQUESTS)),
+            registration_pending_bytes:Arc::new(tokio::sync::Semaphore::new(crate::provider_wire::REGISTRATION_PENDING_BYTES)),
             clients: BTreeMap::new(),
             socket,
             state_dir,
