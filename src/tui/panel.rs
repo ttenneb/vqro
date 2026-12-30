@@ -2143,7 +2143,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn real_unattributed_caption_renders_time_only_at_80_and_40() {
+    fn real_unattributed_caption_renders_unknown_sender_at_80_and_40() {
         let value: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/agent-quiet-time.json")).unwrap();
         let value = Arc::new(value);
         for width in [80u16, 40] {
@@ -2154,12 +2154,12 @@ mod tests {
                 (0..area.width).map(|x| buf[(x, y)].symbol()).collect()
             }).collect();
             let caption = lines.iter().find(|line| line.contains("18:38")).expect("reported time must be painted");
-            assert_eq!(caption.trim(), "┃ 18:38", "time-only caption with its left bar at {width} columns");
+            assert_eq!(caption.trim(), "┃ unknown sender? · 18:38", "unknown sender caption with its left bar at {width} columns");
             let screen = lines.join("\n");
             assert!(screen.contains("Unattributed native message"));
             assert!(screen.contains("Sender details"));
             assert!(!screen.contains("Sender not recorded"), "details stay collapsed");
-            assert!(!screen.contains("· 18:38"));
+            assert!(!caption.trim_start().starts_with('·'), "no dangling sender separator at {width} columns");
         }
     }
 

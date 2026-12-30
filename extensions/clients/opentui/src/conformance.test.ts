@@ -76,17 +76,17 @@ test("panels", async () => {
   }
 });
 
-test("real unattributed agent source has quiet user captions and no retired history axis", async () => {
+test("real unattributed agent source has unknown sender captions and no retired history axis", async () => {
   const panel = await fixture("agent-adaptive.json");
   expect(panel.presentation).toBeUndefined();
   expect(panel.view_modes.values).toEqual({thinking: "hide", tools: "summary", system: "show"});
   const rows = m.rows(panel, 0, "", {}, m.BASE_FEATURES);
-  expect(rows.find(row => row.id === "m:question")?.item.text).toBe("");
+  expect(rows.find(row => row.id === "m:question")?.item.text).toBe("unknown sender?");
   const enhanced = m.rows(panel, 0, "", {}, [...m.BASE_FEATURES, "message", "card", "fold"]);
-  expect(enhanced.find(row => row.id === "m:question")?.item.title).toBe("");
+  expect(enhanced.find(row => row.id === "m:question")?.item.title).toBe("unknown sender?");
   for (const features of [m.BASE_FEATURES, [...m.BASE_FEATURES, "message", "card", "fold"]]) {
     const rendered = m.rows(panel, 0, "", {}, features);
-    expect(rendered.find(row => row.id === "m:question")?.item.style).toBe("you");
+    expect(rendered.find(row => row.id === "m:question")?.item.style).toBe("plain");
     const details = rendered.find(row => row.id === "sender:question");
     expect(details?.item.text).toBe("Sender details");
     expect(details?.expanded).toBe(false);
