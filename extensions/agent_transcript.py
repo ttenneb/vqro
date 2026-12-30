@@ -673,6 +673,8 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
             metadata['display_match_basis'] = basis
         if value.get('_native_preface'):
             metadata['original_preface'] = value['_native_preface']
+        if not metadata:
+            metadata['sender_status'] = 'Sender not recorded'
         if metadata:
             detail = copyable(json.dumps(metadata, ensure_ascii=True, sort_keys=True))
             if detail is not None:

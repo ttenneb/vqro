@@ -87,12 +87,13 @@ test("real unattributed agent source has unknown sender captions and no retired 
   for (const features of [m.BASE_FEATURES, [...m.BASE_FEATURES, "message", "card", "fold"]]) {
     const rendered = m.rows(panel, 0, "", {}, features);
     expect(rendered.find(row => row.id === "m:question")?.item.style).toBe("plain");
-    const details = rendered.find(row => row.id === "sender:question");
-    expect(details?.item.text).toBe("Sender details");
-    expect(details?.expanded).toBe(false);
+    const message = rendered.find(row => row.id === "m:question");
+    const details = (message?.item.menu ?? []).filter((action: m.Json) => action.label === "Copy details");
+    expect(details).toHaveLength(1);
+    expect(details[0].command).toBe("client.copy");
     expect(rendered.some(row => row.item.text?.startsWith("Sender not recorded"))).toBe(false);
-    const opened = m.rows(panel, 0, "", {"sender:question": true}, features);
-    expect(opened.some(row => row.item.text?.startsWith("Sender not recorded"))).toBe(true);
+    const copied = JSON.parse(details[0].args.text);
+    expect(copied).toEqual({sender_status: "Sender not recorded"});
   }
   expect(JSON.stringify(panel)).not.toContain("retained history");
   expect(rows.filter(row => row.id === "conversation-gap")).toHaveLength(0);

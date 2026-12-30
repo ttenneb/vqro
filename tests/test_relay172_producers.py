@@ -231,6 +231,24 @@ class ConciseSenderContract(unittest.TestCase):
 
 
 class SenderDetailsFallbackContract(unittest.TestCase):
+    def test_originless_message_keeps_one_copy_details_action_and_recording_fact(self):
+        transcript = pane.agent_transcript
+        value = {'position': 1, 'role': 'user', 'final': True,
+                 'content': [{'type': 'text', 'text': 'unattributed body stays complete'}]}
+        original = json.loads(json.dumps(value))
+        names = transcript.Names({'r2': {'name': 'Pi'}}, 'r2')
+        root = transcript.rows({('message', 'originless'): (1, value)}, names)[0]
+        fallback = next(row for row in root['fallback'] if row.get('id') == 'm:originless')
+        for row in (root, fallback):
+            actions = [a for a in row.get('menu', []) if a.get('label') == 'Copy details']
+            self.assertEqual(len(actions), 1)
+            self.assertEqual(actions[0]['command'], 'client.copy')
+            self.assertEqual(json.loads(actions[0]['args']['text']), {'sender_status': 'Sender not recorded'})
+            self.assertEqual(row['copy'], 'unattributed body stays complete')
+            self.assertNotIn('Sender not recorded', row['text'])
+            self.assertNotIn('hint', row)
+        self.assertEqual(value, original, 'provenance fallback never rewrites native material')
+
     def test_copy_details_preserves_exact_metadata_on_message_and_plain_fallback(self):
         transcript = pane.agent_transcript
         origin = {'principal': 'p:unbound', 'actor': 'extension:agents', 'extra': 'name\u202eclaim'}

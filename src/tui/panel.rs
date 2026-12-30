@@ -2157,7 +2157,17 @@ mod tests {
             assert_eq!(caption.trim(), "┃ unknown sender? · 18:38", "unknown sender caption with its left bar at {width} columns");
             let screen = lines.join("\n");
             assert!(screen.contains("Unattributed native message"));
-            assert!(screen.contains("Sender details"));
+            let message = &value["items"][0];
+            let fallback = message["fallback"].as_array().unwrap().iter().find(|row| row["id"] == "m:m1")
+                .expect("plain fallback retains message identity");
+            for row in [message, fallback] {
+                let details: Vec<&Value> = row["menu"].as_array().expect("message provenance menu").iter()
+                    .filter(|action| action["label"] == "Copy details").collect();
+                assert_eq!(details.len(), 1, "one provenance action at {width} columns");
+                assert_eq!(details[0]["command"], "client.copy");
+                let copied: Value = serde_json::from_str(details[0]["args"]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(copied, json!({"sender_status": "Sender not recorded"}));
+            }
             assert!(!screen.contains("Sender not recorded"), "details stay collapsed");
             assert!(!caption.trim_start().starts_with('·'), "no dangling sender separator at {width} columns");
         }

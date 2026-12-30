@@ -13,6 +13,15 @@
       "sender": {
         "verification": "unknown"
       },
+      "menu": [
+        {
+          "label": "Copy details",
+          "command": "client.copy",
+          "args": {
+            "text": "{\"sender_status\": \"Sender not recorded\"}"
+          }
+        }
+      ],
       "style": "plain",
       "requires": [
         "message",
@@ -29,7 +38,16 @@
           "sender": {
             "verification": "unknown"
           },
-          "copy": "Unattributed native message"
+          "copy": "Unattributed native message",
+          "menu": [
+            {
+              "label": "Copy details",
+              "command": "client.copy",
+              "args": {
+                "text": "{\"sender_status\": \"Sender not recorded\"}"
+              }
+            }
+          ]
         },
         {
           "type": "text",

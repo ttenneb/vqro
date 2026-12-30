@@ -20,6 +20,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -36,7 +45,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -514,6 +532,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -530,7 +557,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -1067,6 +1103,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -1083,7 +1128,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -1477,6 +1531,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -1493,7 +1556,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -2097,6 +2169,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -2113,7 +2194,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -2776,6 +2866,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -2792,7 +2891,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -3312,6 +3420,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -3328,7 +3445,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -3624,6 +3750,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -3640,7 +3775,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -3995,6 +4139,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -4011,7 +4164,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -4210,6 +4372,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -4226,7 +4397,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -4830,6 +5010,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -4846,7 +5035,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -5509,6 +5707,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -5525,7 +5732,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -6045,6 +6261,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -6061,7 +6286,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -6539,6 +6773,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -6555,7 +6798,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -7092,6 +7344,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -7108,7 +7369,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -7886,6 +8156,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -7902,7 +8181,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -9943,6 +10231,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -9959,7 +10256,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -10502,6 +10808,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -10518,7 +10833,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
@@ -11433,6 +11757,15 @@
             "sender": {
               "verification": "unknown"
             },
+            "menu": [
+              {
+                "label": "Copy details",
+                "command": "client.copy",
+                "args": {
+                  "text": "{\"sender_status\": \"Sender not recorded\"}"
+                }
+              }
+            ],
             "style": "plain",
             "requires": [
               "message",
@@ -11449,7 +11782,16 @@
                 "sender": {
                   "verification": "unknown"
                 },
-                "copy": "Inspect"
+                "copy": "Inspect",
+                "menu": [
+                  {
+                    "label": "Copy details",
+                    "command": "client.copy",
+                    "args": {
+                      "text": "{\"sender_status\": \"Sender not recorded\"}"
+                    }
+                  }
+                ]
               },
               {
                 "type": "text",
