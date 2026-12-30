@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -25,7 +26,18 @@ class LogsTests(unittest.TestCase):
         self.ext.entries['extension/sample'] = {'version': 1, 'value': {}}
         self.ext.run = Mock()
         sys.modules.pop('logs', None)
-        with patch.object(sdk, 'Extension', return_value=self.ext), patch.object(threading.Thread, 'start') as start:
+        start = Mock()
+        class PollerThread(threading.Thread):
+            def start(poller):
+                start()
+        def logs_extension(*args, **kwargs):
+            # Extension is constructed after logs imports threading, before its
+            # poller is created. Replace only that module's binding; never the
+            # process-global Thread.start used by other tests' workers.
+            module = sys.modules['logs']
+            module.threading = types.SimpleNamespace(**{**vars(threading), 'Thread': PollerThread})
+            return self.ext
+        with patch.object(sdk, 'Extension', side_effect=logs_extension):
             self.mod = importlib.import_module('logs')
         self.assertEqual(Path(self.mod.__file__).resolve(), (EXT / 'logs.py').resolve())
         start.assert_called_once()
