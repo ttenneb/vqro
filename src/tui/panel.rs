@@ -538,7 +538,7 @@ fn block_lines_window(r: &Flat, width: u16, open: bool, skip: usize, count: usiz
 }
 
 fn lines(item: &Value, width: u16, icons: &Icons) -> u16 {
-    if kind(item)=="composer" {return composer_height(item).saturating_add(1);}
+    if kind(item)=="composer" {return composer_height(item).saturating_add(2);}
     if kind(item)=="text" && item["format"]=="markdown" {return crate::ui_model::markdown::lines(item["text"].as_str().unwrap_or(""),width as usize).len().clamp(1,u16::MAX as usize) as u16;}
     if kind(item)=="text" && item["wrap"]==true {return wrap_text(item["text"].as_str().unwrap_or(""),width).len().min(u16::MAX as usize) as u16;}
     if kind(item) == "chips" {
@@ -870,7 +870,8 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         let wanted: u16 = rows[first_bottom..].iter().fold(1u16, |h, r| h.saturating_add(row_lines(r, st, area.width, icons)));
         let room = area.bottom() - y;
         let composer = rows.iter().enumerate().skip(first_bottom).find(|(_, row)| kind(&row.item) == "composer").map(|(i, _)| i);
-        let minimum = if composer.is_some() { 4 } else { 2 };
+        let compact=composer.is_some_and(|i|rows[i].item["_tui_compact"]==true);
+        let minimum = if compact {3}else if composer.is_some() { 5 } else { 2 };
         bottom_y = area.bottom() - wanted.min((room / 2).max(minimum).min(room));
         // A composer (including one following a pinned group) owns its rules.
         // Keep the shared separator's cell as breathing room above that group.
@@ -881,7 +882,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         let mut by = bottom_y + 1;
         for (i, r) in rows.iter().enumerate().skip(first_bottom) {
             // Earlier bottom-pinned statuses may be clipped, never the input's minimum box/controls.
-            let limit = if composer.is_some_and(|c| i < c) { area.bottom().saturating_sub(3) } else { area.bottom() };
+            let limit = if composer.is_some_and(|c| i < c) { area.bottom().saturating_sub(if compact{2}else{4}) } else { area.bottom() };
             let h = row_lines(r, st, area.width, icons).min(limit.saturating_sub(by));
             if h == 0 {
                 if composer.is_some_and(|c| i < c) { continue; }
@@ -1346,7 +1347,7 @@ pub(super) fn composer_surface_height(item:&Value,composer:Option<&crate::ui_mod
     if item["_tui_tiny"]==true{return 2;}
     if item["_tui_compact"]==true{return compact_composer_height(item,composer,width);}
     let draft=composer.map(|c|c.editor.layout(width.saturating_sub(2) as usize).rows.len()).unwrap_or_else(||crate::ui_model::composer::layout(item["prefill"].as_str().unwrap_or(""),0,width.saturating_sub(2) as usize).rows.len());
-    crate::ui_model::panel::composer_height_for(item,draft)+1
+    crate::ui_model::panel::composer_height_for(item,draft)+2
 }
 /// A logically unsafe composer has no editable/submit hit surface; its draft remains client state.
 pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>,state:&State,pal:&Palette,notice:&str) {
@@ -1378,7 +1379,7 @@ fn compact_editor_width(width:u16)->u16 {width.saturating_sub(19).max(1)}
 fn compact_composer_height(item:&Value,composer:Option<&crate::ui_model::composer::Composer>,width:u16)->u16 {
     if item["_tui_tiny"]==true{return 2;}
     let rows=composer.map(|c|c.editor.layout(compact_editor_width(width) as usize).rows.len()).unwrap_or(1);
-    (rows.clamp(2,3) as u16)+1+u16::from(composer.is_some_and(|c|c.status().is_some()))
+    (rows.clamp(2,3) as u16)+u16::from(composer.is_some_and(|c|c.status().is_some()))
 }
 fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&mut Hits,pal:&Palette,comp:Option<(&crate::ui_model::composer::Composer,bool)>) {
     let fresh;let (c,editing)=match comp{Some(c)=>c,None=>{fresh=crate::ui_model::composer::Composer::new(item);(&fresh,false)}};
@@ -1402,11 +1403,8 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
         if row.height>preview&&!c.editor.text.is_empty(){buf.set_stringn(row.x,row.y+preview,format!("Read-only draft: {}",c.editor.string().replace('\n'," ")),row.width as usize,pal.style(Some("dim")));}
         return;
     }
-    composer_boundary(buf,row,pal);
-    let mut editor=Rect { y:row.y+1,height:row.height.saturating_sub(1),..row };
-    if let Some(status)=c.status(){
-        if editor.height>0 {buf.set_stringn(row.x,row.bottom()-1,status,row.width as usize,pal.style(Some("warn")));editor.height=editor.height.saturating_sub(1);}
-    }
+    let mut editor=row;
+    if let Some(status)=c.status(){buf.set_stringn(row.x,row.y,status,row.width as usize,pal.style(Some("warn")));editor.y+=1;editor.height=editor.height.saturating_sub(1);}
     if editor.height==0{return;}
     buf.set_style(editor,Style::new().bg(pal.surface));
     buf.set_stringn(editor.x,editor.y,"> ",editor.width as usize,pal.style(Some("dim")).bg(pal.surface));
@@ -1430,16 +1428,8 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
     if editing&&!c.read_only(){let (cy,cx)=layout.cursor;if cy>=first&&cy<first+editor.height as usize{let x=draft.x+(cx as u16).min(width.saturating_sub(1));let y=editor.y+(cy-first) as u16;if let Some(cell)=buf.cell_mut((x,y)){cell.modifier.insert(Modifier::REVERSED);}}}
 }
 
-/// One inset boundary above the card-filled draft; never a rule under controls/status.
-fn composer_boundary(buf: &mut Buffer, row: Rect, pal: &Palette) {
-    let width=row.width.saturating_sub(2);
-    if row.height==0 || width==0 {return;}
-    let text=if width==1 {"─".into()} else {format!("╶{}╴","─".repeat(usize::from(width-2)))};
-    buf.set_string(row.x+1,row.y,text,pal.border(false));
-}
-
-/// A composer: one boundary, a growing surface-filled draft, then a dim controls line.
-/// Key hints appear only while editing.
+/// A composer: full-width rules around its growing draft, then a dim controls line.
+/// Rules use accent only while editing; key hints also appear only while editing.
 #[allow(clippy::too_many_arguments)]
 fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip: usize, i: usize, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>) {
     use crate::ui_model::composer;
@@ -1449,12 +1439,13 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     let editing = editing && !c.read_only();
     if row.width < 2 || row.height == 0 { return; }
     // In a clipped/tiny area prefer one draft line to controls, but never draw
-    // beyond the supplied rectangle. Normally: boundary + draft + controls.
-    let text_rows = row.height.saturating_sub(2).max(1).min(row.height.saturating_sub(1));
+    // beyond the supplied rectangle. Normally: top + draft + bottom + controls.
+    let text_rows = row.height.saturating_sub(3).max(1).min(row.height.saturating_sub(1));
     let text_y = row.y + 1;
-    composer_boundary(buf,row,pal);
-    buf.set_style(Rect::new(row.x,text_y,row.width,text_rows),Style::new().bg(pal.surface));
+    let rule = Style::new().fg(if editing { pal.accent } else { pal.border });
+    buf.set_string(row.x, row.y, "─".repeat(row.width as usize), rule);
     let bottom_y = text_y + text_rows;
+    if bottom_y < row.bottom() { buf.set_string(row.x, bottom_y, "─".repeat(row.width as usize), rule); }
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;
     let layout = c.editor.layout(row.width.saturating_sub(2) as usize);
@@ -1498,7 +1489,7 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
         hits.composers.push((Rect::new(row.x + 1, text_y, row.width.saturating_sub(2).max(1), text_rows), i, first));
     }
     // Control line: each control's choices, then Send; the hint fills what is left.
-    let y = bottom_y;
+    let y = bottom_y + 1;
     if y >= row.bottom() { return; }
     let mut x = row.x + 1;
     if let Some(status) = c.status() {
@@ -2525,11 +2516,11 @@ mod tests {
                     draw_composer(&mut buf, row, &item, true, 0, 0, &mut Hits::default(), &Palette::default(),
                         &Icons::new(None, false), Some((&composer, false)));
                     assert!(buffer_line(&buf, row, 3).contains(format!("[{action}]").as_str()));
-                    let compact = Rect::new(0, 0, width, 3);
+                    let compact = Rect::new(0, 0, width, 2);
                     let mut buf = Buffer::empty(compact);
                     draw_compact_composer(&mut buf, compact, &item, 0, &mut Hits::default(), &Palette::default(),
                         Some((&composer, true)));
-                    assert!(buffer_line(&buf, compact, 1).contains(hint.as_str()), "compact width={width} ctrl={ctrl}");
+                    assert!(buffer_line(&buf, compact, 0).contains(hint.as_str()), "compact width={width} ctrl={ctrl}");
                     assert_eq!(composer.editor.key(if ctrl {"C-Enter"} else {"Enter"}), Outcome::Submit);
                     if ctrl { assert_eq!(composer.editor.key("Enter"), Outcome::Edited); }
                 }
@@ -2556,8 +2547,45 @@ mod tests {
         }
     }
 
+    fn relay177_assert_reference_box(width: u16) {
+        let item = serde_json::json!({"type":"composer","id":"reference","placeholder":"Message Pi…","rows":3,
+            "command":"fixture.send","send_button":false,"controls":[{"type":"select","arg":"mode","text":"Send option",
+                "value":"auto","options":[{"label":"Auto","value":"auto"}]}]});
+        let composer = crate::ui_model::composer::Composer::new(&item);
+        let pal = Palette::default();
+        let row = Rect::new(0,0,width,4);
+        let untouched = Buffer::empty(row);
+        for editing in [false,true] {
+            let mut buf = Buffer::empty(row);let mut hits = Hits::default();
+            draw_composer(&mut buf,row,&item,true,0,0,&mut hits,&pal,&Icons::default(),Some((&composer,editing)));
+            for y in [0,2] {
+                assert_eq!(buffer_line(&buf,row,y),"─".repeat(usize::from(width)),"both reference rules are full width");
+                for x in 0..width { assert_eq!(buf[(x,y)].fg,if editing {pal.accent}else{pal.border}); }
+            }
+            for x in 0..width {assert_eq!(buf[(x,1)].bg,untouched[(x,1)].bg,"reference draft has no added fill");}
+            assert_eq!(buf[(1,1)].fg,pal.dim,"reference placeholder colour");
+            let controls=buffer_line(&buf,row,3);
+            assert!(controls.contains("Send option: Auto"),"controls belong below the lower rule: {controls}");
+            assert_eq!(buf[(1,3)].fg,pal.dim,"reference controls colour");
+            assert_eq!(controls.contains("Enter send"),editing,"key hint only while editing");
+            assert!(hits.chips.iter().all(|(rect,_,_)|rect.y==3));
+            assert_eq!(hits.composers[0].0,Rect::new(1,1,width-2,1));
+        }
+    }
+
     #[test]
-    fn composer_has_one_inset_border_boundary_and_surface_filled_draft() {
+    fn relay177_reference_box_at_80() {relay177_assert_reference_box(80);}
+    #[test]
+    fn relay177_reference_box_at_40() {relay177_assert_reference_box(40);}
+    #[test]
+    fn relay177_reference_surface_height_includes_both_rules() {
+        let item=serde_json::json!({"type":"composer","id":"reference","rows":3,"command":"fixture.send"});
+        let composer=crate::ui_model::composer::Composer::new(&item);
+        for width in [80,40] {assert_eq!(composer_surface_height(&item,Some(&composer),width),4);}
+    }
+
+    #[test]
+    fn composer_box_rules_are_full_width_accent_only_while_editing() {
         let item = composer_fixture();
         let c = crate::ui_model::composer::Composer::new(&item);
         let pal = Palette::default();
@@ -2565,10 +2593,12 @@ mod tests {
         for editing in [false, true] {
             let mut buf = Buffer::empty(row);
             draw_composer(&mut buf, row, &item, true, 0, 7, &mut Hits::default(), &pal, &Icons::new(None, false), Some((&c, editing)));
-            assert_eq!(buffer_line(&buf,row,0),format!(" ╶{}╴ ","─".repeat(116)));
-            for x in row.x+1..row.right()-1 {assert_eq!(buf[(x,row.y)].fg,pal.border);}
-            assert!(!buffer_line(&buf,row,2).contains('─'),"no lower rule");
-            for dy in [1,2] {for x in row.x..row.right() {assert_eq!(buf[(x,row.y+dy)].bg,pal.surface);}}
+            for dy in [0, 2] {
+                assert_eq!(buffer_line(&buf, row, dy), "─".repeat(120));
+                for x in row.x..row.right() {
+                    assert_eq!(buf[(x, row.y + dy)].fg, if editing { pal.accent } else { pal.border });
+                }
+            }
             assert_eq!(buf[(row.x + 2, row.y + 1)].fg, pal.dim, "placeholder stays dim");
         }
     }
@@ -2624,7 +2654,7 @@ mod tests {
         assert!(!controls.contains("Enter send"));
         for x in 1..9 { assert_eq!(buf[(x, 3)].fg, pal.dim); }
         assert!(!buf.content.iter().any(|c| c.modifier.contains(Modifier::REVERSED)), "no editing cursor while read-only");
-        assert_eq!(buf[(1, 0)].fg, pal.border);
+        assert_eq!(buf[(0, 0)].fg, pal.border);
         // Status is prioritized in narrow panes even when no controls fit.
         let mut small = Buffer::empty(Rect::new(0, 0, 12, 4));
         draw_composer(&mut small, Rect::new(0, 0, 12, 4), &item, false, 0, 0, &mut Hits::default(), &pal, &Icons::default(), Some((&c, false)));
@@ -2642,10 +2672,9 @@ mod tests {
             let mut buf = Buffer::empty(row);
             let mut hits = Hits::default();
             draw_compact_composer(&mut buf, row, &item, 7, &mut hits, &pal, Some((&c, true)));
-            assert!(buffer_line(&buf, row, 0).trim_start().starts_with('╶'),"compact input has the same boundary");
-            assert!(buffer_line(&buf, row, 1).starts_with("> "), "prompt precedes placeholder/draft");
+            assert!(buffer_line(&buf, row, 0).starts_with("> "), "reference compact prompt precedes placeholder/draft");
             let (rect, index, first) = hits.composers[0];
-            assert_eq!(rect, Rect::new(row.x + 2, row.y+1, 21, row.height-1));
+            assert_eq!(rect, Rect::new(row.x + 2, row.y, 21, row.height));
             assert_eq!(index, 7);
             assert!(hits.text.lines.iter().all(|line| line.rect.x == rect.x), "prompt never enters copy text");
             let layout = c.editor.layout(rect.width as usize);
@@ -2660,22 +2689,22 @@ mod tests {
         let item = composer_fixture();
         let mut c = crate::ui_model::composer::Composer::new(&item);
         c.editor = crate::ui_model::composer::Editor::new("one\ntwo", None, None);
-        let row = Rect::new(4, 6, 120, 4);
+        let row = Rect::new(4, 6, 120, 5);
         let mut buf = Buffer::empty(row);
         let mut hits = Hits::default();
         let pal = Palette::default();
         draw_composer(&mut buf, row, &item, true, 0, 7, &mut hits, &pal, &Icons::new(None, false), Some((&c, true)));
         assert_eq!(hits.rows, vec![(Rect::new(4, 7, 120, 2), 7)]);
-        assert!(hits.chips.iter().all(|(r, i, _)| r.y == 9 && *i == 7));
+        assert!(hits.chips.iter().all(|(r, i, _)| r.y == 10 && *i == 7));
         assert_eq!(buf[(5, 7)].fg, pal.text);
         assert_eq!(buf[(5, 8)].fg, pal.text);
         let value = json!({"items":[item]});
         let mut state = State::default();
         let rows = super::rows(&value, &state);
-        assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 3);
+        assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 4);
         c.editor = crate::ui_model::composer::Editor::new(&"line\n".repeat(12), None, None);
         state.composers.insert("c".into(), c);
-        assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 10, "eight text lines plus one boundary and controls");
+        assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 11, "eight text lines plus box/controls");
     }
 
     #[test]
@@ -2706,8 +2735,8 @@ mod tests {
         let c = crate::ui_model::composer::Composer::new(&item);
         state.composers.insert("c".into(), c.clone());
         let rows = super::rows(&value, &state);
-        assert_eq!(row_lines(&rows[0], &state, 12, &Icons::default()), 5, "three visual rows plus one boundary and controls");
-        let area = Rect::new(0, 0, 12, 5);
+        assert_eq!(row_lines(&rows[0], &state, 12, &Icons::default()), 6, "three visual rows plus two rules and controls");
+        let area = Rect::new(0, 0, 12, 6);
         let mut buf = Buffer::empty(area);
         let mut hits = Hits::default();
         draw_composer(&mut buf, area, &item, true, 0, 0, &mut hits, &Palette::default(), &Icons::default(), Some((&c, true)));
@@ -2738,7 +2767,7 @@ mod tests {
             let above=buffer_line(&buf,area,y-1);
             if group&&composer {assert!(above.trim().is_empty(),"{width}, expanded={expanded}: expected breathing room, got {above}");}
             else {assert!(above.chars().all(|c|c=='─'),"unrelated pinned content keeps its rule: {above}");}
-            if composer {assert_eq!((0..24).filter(|y|{let line=buffer_line(&buf,area,*y);line.chars().all(|c|c=='─')||line.trim_start().starts_with('╶')}).count(),if group{1}else{2},"one composer boundary plus only unrelated shared rules");}
+            if composer {assert_eq!((0..24).filter(|y|buffer_line(&buf,area,*y).chars().all(|c|c=='─')).count(),if group{2}else{3},"composers keep both reference rules");}
         }}}}
     }
 
@@ -2751,9 +2780,9 @@ mod tests {
         let mut buf = Buffer::empty(area);
         let pal = Palette::default();
         let hits = render(&mut buf, area, &value, &mut state, true, &pal, &Icons::default(), None);
-        let rules: Vec<_> = (0..16).filter(|y| buffer_line(&buf, area, *y).trim_start().starts_with('╶')).collect();
-        assert_eq!(rules.len(), 1, "no shared separator or lower composer rule");
-        assert_eq!(buf[(1, rules[0])].fg, pal.border, "editing retains the border-role boundary");
+        let rules: Vec<_> = (0..16).filter(|y| buffer_line(&buf, area, *y).chars().all(|c|c=='─')).collect();
+        assert_eq!(rules.len(), 2, "no shared separator beside the composer's own rules");
+        assert_eq!(buf[(0, rules[0])].fg, pal.accent, "editing applies before the first key materializes a draft");
         assert!(buffer_line(&buf, area, 15).contains("Enter send"));
         assert!(hits.text.lines.iter().all(|l| !l.cells.iter().any(|(_, s)| matches!(s.as_str(),"─"|"╶"|"╴"))), "copy excludes boundary chrome");
     }

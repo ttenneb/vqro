@@ -2796,16 +2796,17 @@ New row types, components and view kinds are progressive enhancements: every cli
   delivery claim; nothing is replayed. Retired recovery is **Copy-only** until explicitly removed or the window
   closes; no old command arguments, selected mode or submit token transfer to another input. Report pending
   send outcomes as unknown rather than claiming rejection.
-  The Rust TUI uses ONE inset `╶──╴` boundary in the `border` role above a surface-filled draft; no lower or
-  control-line rule. Draft text uses `text`, the placeholder uses `dim`, and a single dim controls/status line
-  follows the draft (including Send when present); its key hint appears only while editing. Active compact
-  Stack inputs use the same boundary/fill; an unusable tiny input retains explicit read-only recovery, not a
-  fake editable surface. Heights, copy and hit regions exclude boundary chrome from draft text.
+  The Rust TUI puts
+  full-width rules above and below the draft: `accent` while editing, `border` otherwise. Draft text uses `text`,
+  the placeholder uses `dim`, and a single dim controls line sits below the bottom rule (including Send when
+  present); its key hint appears only while editing. Other clients may present the same controls differently.
+  True compact Stack inputs retain their existing `> ` prompt/fill layout; an unusable tiny input retains
+  explicit read-only recovery, not a fake editable surface. Heights, copy and hit regions exclude box chrome
+  from draft text.
   Composer option pickers float at least two rows clear of their whole input surface. Logical row/detail-owner
   identity resolves against fresh painted geometry after resize/Stack movement. When no complete owner or
   safe choice viewport exists, a modal refusal retains Esc/recovery and blocks choice activation; resizing
-  never replays a refused key. No producer field or new capability is needed. Other clients may present the
-  same controls differently.
+  never replays a refused key. No producer field or new capability is needed.
   Keys while typing
   (`tests/fixtures/client/composer.json`): Enter sends (`submit: "C-Enter"` swaps), Shift-Enter (where the terminal
   reports it), Alt-Enter and Ctrl-J add a line, arrows/Home/End move, Backspace/Delete edit, Esc leaves with the

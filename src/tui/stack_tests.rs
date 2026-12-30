@@ -312,7 +312,7 @@ async fn offscreen_required_context_reports_direction_without_allowing_or_replay
 
 #[tokio::test]
 async fn stack_status_context_never_bypasses_required_surfaces() {
-    for width in [80, 40] { for (status, essential, height) in [(false, false, 28), (true, true, 28), (true, false, 3)] {
+    for width in [80, 40] { for (status, essential, height) in [(false, false, 28), (true, true, 28), (true, false, 3), (true, false, 4)] {
         let mut app = setup();
         app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":height},"node":{"view":"p"}}]}));
         let mut warning = json!({"id":"warning","text":if status {"Condition".into()} else {"Required warning\n".repeat(100)},"style":"warn","pin":"bottom","wrap":true,"essential":essential});
@@ -329,16 +329,16 @@ async fn stack_status_context_never_bypasses_required_surfaces() {
 }
 
 #[tokio::test]
-async fn stack_status_context_accepts_adjacent_four_row_fit_without_submitting() {
+async fn stack_status_context_accepts_adjacent_five_row_fit_without_submitting() {
     for width in [80,40] {
         let mut app=setup();
-        app.ws.entries.insert("layout/main".into(),json!({"presentation":"stack","id":"helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":4},"node":{"view":"p"}}]}));
+        app.ws.entries.insert("layout/main".into(),json!({"presentation":"stack","id":"helpers","tabs":[{"id":"a","title":"Agent","size":{"cells":5},"node":{"view":"p"}}]}));
         app.ws.entries.insert("view/p".into(),json!({"kind":"panel","items":[
             {"id":"warning","text":"Condition","style":"warn","pin":"bottom","wrap":true,"essential":false,"display_hint":"status"},
             {"id":"draft","type":"composer","essential":true,"pin":"bottom","autofocus":true,"prefill":"keep","command":"fixture.send"}]}));
         paint(&mut app,width,52);
         let key=app.leaves[0].clone();
-        assert!(app.panel_context_visible(&key),"adjacent complete four-row fit at {width}");
+        assert!(app.panel_context_visible(&key),"adjacent complete five-row reference fit at {width}");
         app.on_key(KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE));
         assert_eq!(app.pstate[&key].composers["draft"].editor.string(),"keepx");
         assert!(app.command_submissions.is_empty(),"typing a safe draft never submits");
@@ -671,9 +671,10 @@ async fn stack_compact_composer_has_plain_shaded_input_and_tiny_fallback_retains
         "complete compact warning/input context is safe"
     );
     assert!((3..11).any(|y| line(&buf, y).contains("retained draft")));
-    let body_lines=(3..11).map(|y|line(&buf,y)).collect::<Vec<_>>();
-    assert_eq!(body_lines.iter().filter(|line|line.contains('╶') && line.contains('╴')).count(),1,"exactly one inset input boundary");
-    assert!(body_lines.iter().filter(|line|!line.contains('╶')).all(|line|!line.contains("────")),"no lower or nested rule");
+    assert!(
+        (3..11).all(|y| !line(&buf, y).contains("────")),
+        "reference true-compact input does not add nested rules"
+    );
     assert_eq!(
         app.pstate[&first].composers["draft"].editor.string(),
         "retained draft"

@@ -1,4 +1,4 @@
-//! C5 real client geometry: one boundary and fresh, non-overlapping picker ownership.
+//! Reference composer look with C5 fresh, non-overlapping picker ownership retained.
 use super::*;
 
 fn composer() -> Value {
@@ -26,6 +26,43 @@ fn declaration() -> Value {
 }
 
 #[tokio::test]
+async fn relay177_reference_profile_pairs_at_80_and_40() {
+    for profile in 0..3 {for width in [80,40] {for editing in [false,true] {
+        let (mut app,_)=tests::app();let mut input=composer();input["placeholder"]=json!("Message Pi…");
+        let mut panel=json!({"kind":"panel","list_footer":false,"items":[{"type":"text","text":"Conversation"},input]});
+        if profile==2 {panel["adaptive"]=json!({"below_rows":100});}
+        let layout=if profile==0 {json!({"view":"p"})} else {json!({"presentation":"stack","id":"helpers","tabs":[
+            {"id":"agent","title":"Agent","size":{"cells":24},"node":{"view":"p"}}]})};
+        app.ws.entries.insert("layout/main".into(),layout);app.ws.entries.insert("view/p".into(),panel);
+        paint(&mut app,width,36);let key=app.leaves[0].clone();
+        let row=*app.hit.panels[&key].row_ids.iter().find(|(_,id)|id.as_str()=="draft").unwrap().0;
+        let state=app.pstate.get_mut(&key).unwrap();state.sel=row;state.editing=editing.then(||"draft".into());
+        let buffer=paint(&mut app,width,36);let hits=&app.hit.panels[&key];let draft=hits.composers[0].0;
+        let surface=hits.surfaces.iter().find(|(_,i,_)|*i==row).unwrap();assert!(surface.2);
+        let pal=Palette::default();assert_eq!(buffer[(draft.x,draft.y)].fg,pal.dim,"placeholder profile={profile} width={width} editing={editing}");
+        if profile==2 {
+            assert_eq!(surface.0.height,2,"original compact height");
+            assert_eq!(draft.x,surface.0.x+2);assert_eq!(draft.y,surface.0.y);
+            assert_eq!(buffer[(surface.0.x,surface.0.y)].symbol(),">");
+            for y in surface.0.y..surface.0.bottom() {for x in surface.0.x..surface.0.right() {
+                assert_eq!(buffer[(x,y)].bg,pal.surface,"original compact fill");
+                assert!(!matches!(buffer[(x,y)].symbol(),"─"|"╶"|"╴"),"no invented compact rule");
+            }}
+        } else {
+            assert_eq!(surface.0.height,4,"original normal height");
+            assert_eq!(draft,Rect::new(surface.0.x+1,surface.0.y+1,surface.0.width-2,1));
+            for y in [surface.0.y,draft.bottom()] {for x in surface.0.x..surface.0.right() {
+                assert_eq!(buffer[(x,y)].symbol(),"─");assert_eq!(buffer[(x,y)].fg,if editing {pal.accent}else{pal.border});
+            }}
+            let controls=(surface.0.x..surface.0.right()).map(|x|buffer[(x,draft.bottom()+1)].symbol()).collect::<String>();
+            assert!(controls.contains("When: Auto"));assert_eq!(controls.contains("Enter send"),editing);
+            assert!(hits.chips.iter().all(|(rect,_,_)|rect.y==draft.bottom()+1));
+        }
+        assert!(app.command_submissions.is_empty());
+    }}}
+}
+
+#[tokio::test]
 async fn composer_picker_keyboard_keeps_clearance_and_exact_value_after_resize() {
     for width in [80,40] {
         let (mut app,_)=tests::app();
@@ -50,7 +87,7 @@ async fn composer_picker_keyboard_keeps_clearance_and_exact_value_after_resize()
 }
 
 #[tokio::test]
-async fn stack_normal_and_compact_composers_share_boundary_and_fresh_picker_anchor() {
+async fn stack_normal_and_compact_composers_keep_reference_look_and_fresh_picker_anchor() {
     for width in [80,40] {
         let (mut app,_)=tests::app();
         app.ws.entries.insert("layout/main".into(),json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":[
@@ -58,8 +95,13 @@ async fn stack_normal_and_compact_composers_share_boundary_and_fresh_picker_anch
         app.ws.entries.insert("view/p".into(),json!({"kind":"panel","list_footer":false,"adaptive":{"below_cols":72,"below_rows":18},
             "items":[{"type":"text","text":"Conversation"},composer()]}));
         let buffer=paint(&mut app,width+2,48);
-        assert_eq!(buffer.content.iter().filter(|cell|cell.symbol()=="╶").count(),1,"one input boundary");
-        let key=app.leaves[0].clone();let anchor=Arc::new(picker::Anchor {panel:key,row:"draft".into(),detail:None});
+        assert_eq!(buffer.content.iter().filter(|cell|cell.symbol()=="╶").count(),0,"no invented inset boundary");
+        let key=app.leaves[0].clone();let body=app.hit.leaves[0].2;
+        let input=app.hit.panels[&key].composers[0].0;
+        if width>=72 {
+            for y in [input.y-1,input.bottom()] {for x in body.x..body.right() {assert_eq!(buffer[(x,y)].symbol(),"─","normal composer keeps both full-width rules");}}
+        } else {assert_eq!(buffer[(input.x-2,input.y)].symbol(),">","true compact keeps the pre-C5 prompt");}
+        let anchor=Arc::new(picker::Anchor {panel:key,row:"draft".into(),detail:None});
         app.options_menu_anchored(&declaration(),json!({}),None,Some(anchor.clone()));
         paint(&mut app,width+2,48);clear(&app,&anchor);
         paint(&mut app,width+2,42);clear(&app,&anchor);
