@@ -9,6 +9,7 @@ import json
 import time
 
 from vqro_display import plain, sender_text
+from agent_wording import status_icon
 from agent_transcript import Names, sender_label, when
 import agent_send_attribution as attribution
 
@@ -122,9 +123,9 @@ def rows(resource, facts, pager, can_clear=False, matched=None, owner=None, max_
         text = ' '.join(part for part in (at, marked + ':', short) if part)
         state = {'boundary': 'after tool', 'settle': 'after turn'}.get(mode, 'queued')
         row = {'id': f'native-item:{stamp}:{index}', 'type': 'item', 'focusable': True,
-               'text': text, 'icon': 'queued', 'icon_style': 'muted', 'wrap': False, 'expanded': False,
+               'text': text, 'icon': status_icon('queued'), 'icon_style': 'muted', 'wrap': False, 'expanded': False,
                'columns': [at, who, short], 'column_styles': ['dim', role, None],
-               'badges': [{'text': state, 'style': 'muted', 'priority': 'status', 'icon': 'queued'}],
+               'badges': [{'text': state, 'style': 'muted', 'priority': 'status', 'icon': status_icon('queued')}],
                'children': [{'type': 'text', 'text': plain(body) or '(empty)', 'wrap': True},
                             {'type': 'item', 'text': '', 'actions': [dict(details)],
                              'menu': [dict(details, label='Details')], 'requires': ['actions'],

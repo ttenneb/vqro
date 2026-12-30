@@ -43,7 +43,8 @@ class ConciseProducerContract(unittest.TestCase):
         record = self.admit()
         before = copy.deepcopy(record)
         row = self.local_row(record)
-        self.assertEqual(row.get('icon'), 'sending')
+        self.assertEqual(row.get('icon'), {'name': 'sending', 'text': '◷'})
+        self.assertEqual(badge(row).get('icon'), {'name': 'sending', 'text': '◷'})
         self.assertEqual(badge(row).get('text'), 'sending')
         self.assertFalse(row.get('expanded'))
         self.assertEqual(len(row.get('columns', [])), 3)
@@ -112,14 +113,14 @@ class ConciseProducerContract(unittest.TestCase):
         self.agents.send_queue.note_outcome(record, 'accepted')
         row = self.local_row(record)
         self.assertEqual(badge(row).get('text'), 'with Pi')
-        self.assertEqual(row.get('icon'), 'sending')
+        self.assertEqual(row.get('icon'), {'name': 'sending', 'text': '◷'})
         self.assertNotIn('accepted', row.get('text', '').lower())
-        self.assertNotEqual(row.get('icon'), 'done')
+        self.assertNotEqual(row.get('icon'), {'name': 'done', 'text': '✓'})
 
     def test_unknown_remains_unconfirmed_without_nested_diagnostic_trees(self):
         row = self.local_row(self.admit('unknown'))
         self.assertEqual(badge(row).get('text'), 'unconfirmed')
-        self.assertEqual(row.get('icon'), 'unconfirmed')
+        self.assertEqual(row.get('icon'), {'name': 'unconfirmed', 'text': '◌'})
         self.assertFalse(any(r.get('children') for r in row.get('children', [])), 'one body, Details is a popup action')
         self.assertTrue(any(a.get('text') == 'Details' for r in [row, *row.get('children', [])] for a in r.get('actions', [])))
 
@@ -153,7 +154,7 @@ class ConciseProducerContract(unittest.TestCase):
         row = self.native_row('hello without a sender preface')
         self.assertIn('unknown sender?', row.get('text', ''))
         self.assertNotIn('From this pane', row.get('text', ''))
-        self.assertEqual(row.get('icon'), 'queued')
+        self.assertEqual(row.get('icon'), {'name': 'queued', 'text': '⋯'})
         self.assertEqual(badge(row).get('text'), 'after turn')
 
     def test_queue_overlap_header_has_one_count_and_history_hint_only(self):
@@ -319,6 +320,100 @@ class ConciseSendOptionContract(unittest.TestCase):
                 option = next(option for option in picker['options'] if option['value'] == 'settle')
                 self.assertEqual(option, {'label': 'Queue', 'value': 'settle', 'hint': expected})
                 self.assertLessEqual(len(option['hint'].split()), 6)
+
+
+class DryRenderProducerContract(unittest.TestCase):
+    setUp = ConciseProducerContract.setUp
+    make_v0 = ConciseProducerContract.make_v0
+    feed = ConciseProducerContract.feed
+    target = ConciseProducerContract.target
+    admit = ConciseProducerContract.admit
+    local_row = ConciseProducerContract.local_row
+    native_row = ConciseProducerContract.native_row
+
+    def test_local_and_native_rows_and_badges_use_named_icon_objects(self):
+        row = self.local_row(self.admit('unknown'))
+        expected = {'name': 'unconfirmed', 'text': '◌'}
+        self.assertEqual(row['icon'], expected)
+        self.assertEqual(badge(row)['icon'], expected)
+        native = self.native_row('Native queued follow-up')
+        self.assertEqual(native['icon'], {'name': 'queued', 'text': '⋯'})
+        self.assertEqual(badge(native)['icon'], native['icon'])
+        self.assertEqual(self.agents.send_queue.status_rows('r2')[0]['icon'], expected)
+
+    def test_unconfirmed_actions_stay_in_open_body_and_menu_with_exact_arguments(self):
+        record = self.admit('unknown')
+        before = copy.deepcopy(record)
+        row = self.local_row(record)
+        self.assertEqual(row['actions'], [])
+        self.assertFalse(row['expanded'])
+        body = [child for child in row['children'] if child.get('type') == 'chips'
+                and child.get('requires_absent') != ['actions']]
+        self.assertEqual(len(body), 1)
+        self.assertEqual({action['text'] for action in body[0]['chips']}, {'Send again…', 'Edit', 'Dismiss'})
+        menu = {action['text']: action for action in row['menu'] if action.get('text') in {'Send again…', 'Edit', 'Dismiss'}}
+        for action in body[0]['chips']:
+            self.assertEqual(action['command'], menu[action['text']]['command'])
+            self.assertEqual(action['args'], menu[action['text']]['args'])
+        self.assertEqual(record, before, 'moving UI actions adds no retry or edit authority')
+
+    def test_failed_row_keeps_existing_inline_actions(self):
+        row = self.local_row(self.admit('rejected'))
+        self.assertTrue(row['actions'])
+        self.assertTrue(any(action['command'] == 'agents.send_edit' for action in row['actions']))
+        self.assertTrue(any(action['command'] == 'agents.send_retry' for action in row['actions']))
+        self.assertFalse(row['expanded'])
+
+    def test_paused_card_has_named_icon_without_changing_its_recovery_actions(self):
+        import test_agent_restore_recovery_card as recovery
+        case = recovery.RecoveryCard(); case.setUp(); self.addCleanup(case.doCleanups)
+        card = case.policy.card(case.view, case.record, 'Native resume was not confirmed')
+        self.assertEqual(card['items'][0]['icon'], {'name': 'paused', 'text': '‖'})
+        self.assertTrue(card['data']['paused'])
+        self.assertTrue(any(action['command'] == 'agent-restore.close'
+                            for action in card['items'][0]['actions']))
+        self.assertFalse(case.launches)
+        self.assertFalse(case.invokes)
+
+
+class DryRestartProducerContract(unittest.TestCase):
+    def test_done_headline_is_short_and_no_replay_disclosure_remains_in_details(self):
+        import test_agent_restart as fixture
+        case = fixture.Bulk(); case.setUp(); self.addCleanup(case.doCleanups)
+        plan = case.flow.prepare({'resource': 'r1'})
+        case.flow.confirm({'job': plan['job']})
+        panel = case.ext.live['agents-restart-report']
+        self.assertEqual(panel['items'][0]['text'], '✓ Restarted · same conversation')
+        details = next(row for row in panel['items'] if row.get('text') == 'Details')
+        self.assertFalse(details['expanded'])
+        self.assertIn('nothing re-sent', str(details['children']))
+        self.assertEqual(case.executed, ['r1'])
+
+    def test_stale_chip_is_short_and_fix_preserves_existing_guarded_command_arguments(self):
+        import test_pi_restart_aliases as fixture
+        from agent_restart import AgentRestarts
+        case = fixture.RestartAliases(); self.addCleanup(case.doCleanups)
+        native = case.case(); original = native.ext.apply
+        def concurrent(ops, note, **kwargs):
+            if note.startswith('pi: exact-session restart'):
+                native.ext.entries['view/late'] = copy.deepcopy(native.ext.entries['view/alias'])
+                native.ext.entries['layout/late'] = {'version': 1, 'value': {'view': 'late'}}
+            return original(ops, note, **kwargs)
+        native.ext.apply = concurrent
+        result = native.execute(native.prepare()['ticket'])
+        driver = AgentRestarts(native.ext, asynchronous=False)
+        driver.jobs['race'] = {'job': 'race', 'state': 'confirmed', 'agents': [dict(result, label='Original')]}
+        before = copy.deepcopy(native.ext.entries)
+        row = driver.pane_warning('new')[0]
+        self.assertEqual(row['text'], '1 stale pane')
+        self.assertEqual(row['short'], row['text'])
+        self.assertFalse(row['expanded'])
+        fix = row['actions'][0]
+        self.assertEqual(fix['text'], 'Fix')
+        self.assertEqual(fix['command'], row['children'][0]['command'])
+        self.assertEqual(fix['args'], row['children'][0]['args'])
+        self.assertIn('other pane still shows the old agent', str(row['children']))
+        self.assertEqual(native.ext.entries, before, 'reading the status cannot repair or retarget a pane')
 
 
 class ConciseStartupPopupPaging(unittest.TestCase):
@@ -516,7 +611,7 @@ class ConciseFailureContract(unittest.TestCase):
         failures = [r for r in walk(rows) if 'turn failed' in r.get('text', '')]
         self.assertEqual(len(failures), 1)
         self.assertIn('refused by provider', failures[0]['text'])
-        self.assertEqual(failures[0].get('icon'), 'error')
+        self.assertEqual(failures[0].get('icon'), {'name': 'error', 'text': '✗'})
         self.assertFalse(failures[0].get('expanded'))
 
 

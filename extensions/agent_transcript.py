@@ -12,6 +12,7 @@ import re
 import time
 
 from vqro_display import plain, sender_text
+from agent_wording import status_icon
 import agent_thinking
 from agent_view_settings import KINDS, MODES
 
@@ -2530,7 +2531,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if failed is not None and not active and not reported_wait:
             begin()
             header = next(row for row in result if row.get('id') == 'turn:' + boundary)
-            header.update(text='turn failed · ' + failed_turn_words(failed), icon='error', icon_style='error',
+            header.update(text='turn failed · ' + failed_turn_words(failed), icon=status_icon('error'), icon_style='error',
                           style='error', expanded=False)
             raw = failed.get('native', {}).get('errorMessage')
             if isinstance(raw, str) and raw:

@@ -23,7 +23,7 @@ from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
-from agent_wording import COMMAND_HELP, auto_words, delivery_label, delivery_option, delivery_words, send_words
+from agent_wording import COMMAND_HELP, auto_words, delivery_label, delivery_option, delivery_words, send_words, status_icon
 from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, presentation_rows, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
@@ -170,8 +170,8 @@ def mode_evidence(mode, descriptor, stage=None):
 
 
 def mode_label(mode, descriptor):
-    """Human label only; delivery_words also retains the exact declared policy for disclosure."""
-    return delivery_label(mode, descriptor)
+    """Shared short UI label; delivery_words retains exact policy in Technical details."""
+    return delivery_option(mode, descriptor)['label']
 
 
 def busy(resource):
@@ -2109,7 +2109,7 @@ class Agents:
                     text += ' · ' + agent_transcript.amount(compaction['before']) + ' → ~' + agent_transcript.amount(compaction['after'])
                 detail = {'text': 'Details', 'command': 'agents.send_queue',
                           'args': {'resource': rid, 'delivery': compaction['delivery']}}
-                row.update(text=text, icon='done', icon_style='ok', style='dim', expanded=False, children=[], actions=[detail])
+                row.update(text=text, icon=status_icon('done'), icon_style='ok', style='dim', expanded=False, children=[], actions=[detail])
                 row['menu'] = row.get('menu', []) + [dict(detail, label='Details')]
                 for key in ('columns', 'column_styles', 'column_sort'):
                     row.pop(key, None)
@@ -2139,7 +2139,8 @@ class Agents:
             inventory_rev, _, _, inventory_epoch, _ = self.invocation_inventory(r)
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
             options = [delivery_option('auto', {})] + [
-                delivery_option(m, modes[m]) for m in modes if m not in ("start", "admit")]
+                {**delivery_option(m, modes[m]), 'label': mode_label(m, modes[m])}
+                for m in modes if m not in ("start", "admit")]
             rows.append({"type": "composer", "id": self.composer_row_id(r, inventory_epoch), "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
                                                                    "inventory_rev": inventory_rev,
@@ -3105,8 +3106,8 @@ class Agents:
         target = "agents-send-"+rid
         items = [{"type": "text", "text": "Choose when the agent should read this message:"}]
         for mode, descriptor in modes.items():
-            row = {"text": mode_label(mode, descriptor), "command": "agents.send",
-                   "description": delivery_words(mode, descriptor)['summary'],
+            row = {"text": mode_label(mode, descriptor), "hint": delivery_option(mode, descriptor)['hint'],
+                   "command": "agents.send", "description": delivery_words(mode, descriptor)['summary'],
                    "args": {"resource": rid, "mode": mode, "caps_rev": caps(r).get("rev")}}
             if mode == "admit":
                 row["description"] = "The agent decides when to read it."
@@ -3246,7 +3247,8 @@ class Agents:
             record['choice_caps_rev'] = value
             self.send_queue.touch(record)
         items = [{'text': 'Choose when the agent should read this message:'}]
-        items += [{'text': mode_label(mode, descriptor), 'command': 'agents.send_choose',
+        items += [{'text': mode_label(mode, descriptor), 'hint': delivery_option(mode, descriptor)['hint'],
+                   'command': 'agents.send_choose',
                    'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode,
                             'caps_rev': record['choice_caps_rev']}}
                   for mode, descriptor in self.modes(r).items()]

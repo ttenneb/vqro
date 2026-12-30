@@ -850,7 +850,7 @@ class SendQueueTests(unittest.TestCase):
     def test_unknown_or_failed_entry_keeps_controls_until_exact_late_message_replaces_it(self):
         # Retry is offered only while native admission is NOT known (relay-97): a rejected send, or an unknown one
         # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
-        # Send again… is declared FIRST on those rows: narrow clients inline only the first action (relay-105 c).
+        # Retry remains first among available actions; unknown-row controls live in its opened body/menu (mock 05).
         for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit', 'Dismiss']), ('rejected', 'rejected', ['Send again…', 'Edit', 'Dismiss']),
                                         ('unknown', 'accepted', [])):
             with self.subTest(stage=stage, native=native):
@@ -860,7 +860,13 @@ class SendQueueTests(unittest.TestCase):
                 self.agents.send_queue.update(record, stage)
                 record['native_outcome'] = native
                 self.agents.publish_panel(self.resource)
-                self.assertEqual([a['text'] for a in self.queue()[0]['actions']], expected)
+                row = self.queue()[0]
+                available = row['actions'] + [action for child in row.get('children', [])
+                    if child.get('type') == 'chips' and child.get('requires_absent') != ['actions']
+                    for action in child.get('chips', [])]
+                self.assertEqual([a['text'] for a in available], expected)
+                if stage == 'unknown':
+                    self.assertEqual(row['actions'], [])
                 calls = len([1 for method, _ in self.core.calls if method == 'resource.invoke'])
                 self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'message', 'id': 'native', 'rev': 1,
                     'value': {'position': 1, 'role': 'user', 'final': True, 'delivery': reply['delivery'],

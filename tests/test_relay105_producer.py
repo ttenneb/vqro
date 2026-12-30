@@ -105,7 +105,7 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertLessEqual(len(rows), 5, 'the local strip is bounded to five lines')
         self.assertEqual(len(rows), 4, 'all still-local rows remain; a positive native handoff is history-only')
         for stage, row in zip(('recorded', 'choosing', 'unknown', 'rejected'), rows):
-            self.assertEqual('Edit' in [action['text'] for action in row['actions']],
+            self.assertEqual('Edit' in [action['text'] for action in row['menu']],
                              stage in ('choosing', 'unknown', 'rejected'), 'never offer Edit after handoff')
             self.assertFalse(row['expanded'])
             self.assertNotIn('private', row['columns'][0])
@@ -117,7 +117,7 @@ class ProducerStatusTests(unittest.TestCase):
         self.assertEqual(dismiss['args']['selection'], [
             {'delivery': record['delivery'], 'revision': self.agents.send_queue.revision(record)}])
         for row in rows:
-            action = next((action for action in row['actions'] if action['text'] == 'Edit'), None)
+            action = next((action for action in row['menu'] if action.get('text') == 'Edit'), None)
             if action is None:
                 continue
             edited = self.agents.send_edit(action['args'])
@@ -159,7 +159,9 @@ class ProducerStatusTests(unittest.TestCase):
                 record = self.agents.send_queue.admit(self.resource, 'private exact message ' + stage, 'start')
                 self.agents.send_queue.update(record, stage)
                 row = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))[-1]
-                action = next(action for action in row['actions'] if action['text'] == 'Send again…')
+                action = next(action for action in row['menu'] if action.get('text') == 'Send again…')
+                if stage == 'unknown':
+                    self.assertEqual(row['actions'], [], 'unconfirmed controls are opened-body/menu only')
                 self.assertIn(record['text'], action['options_title'])
                 self.assertIn('may already have arrived', action['options_description'])
                 self.assertEqual(action['value'], False)
@@ -181,7 +183,7 @@ class ProducerStatusTests(unittest.TestCase):
         control = composer['controls'][0]
         self.assertEqual(control['text'], 'Send option')
         self.assertEqual(control['value'], 'auto')
-        self.assertEqual(control['options'][0], {'label': 'Auto', 'value': 'auto'})
+        self.assertEqual(control['options'][0], {'label': 'Auto', 'value': 'auto', 'hint': 'now, or after current work'})
         rows = self.agents.view_rows('r2', self.agents.view_of('r2'), {})
         summary = next(row for row in rows if row.get('args', {}).get('set') == 'summary')
         self.assertEqual(summary['text'], 'Summary…')
@@ -253,7 +255,8 @@ class ProducerStatusTests(unittest.TestCase):
         self.agents.publish_panel(self.resource)
         current = [row for row in self.core.live['agents-r2']['items'] if row.get('display_hint') == 'status']
         self.assertEqual([row['text'] for row in current], ['4 with Pi'])
-        self.assertFalse(any(row.get('icon') in ('unconfirmed', 'error') for row in current))
+        self.assertFalse(any(row.get('icon') in ({'name': 'unconfirmed', 'text': '◌'},
+                                                {'name': 'error', 'text': '✗'}) for row in current))
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
 

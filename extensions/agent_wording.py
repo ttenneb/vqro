@@ -21,6 +21,17 @@ QUEUED_SETTLE_TECHNICAL = ('Queued in the agent for after its current work. '
                            'This row cannot move it to Steer or send it again.')
 
 
+def status_icon(name):
+    """Named icon declaration, never literal semantic-name text (core-protocol icons).
+
+    New-state fallbacks are the approved relay172 dry-render glyphs; existing
+    blocked/working/done/error fallbacks match icons/main.py's unicode set.
+    """
+    glyphs = {'sending': '◷', 'queued': '⋯', 'unconfirmed': '◌', 'paused': '‖',
+              'blocked': '⚠', 'working': '◐', 'done': '✓', 'error': '✗'}
+    return {'name': name, 'text': glyphs[name]}
+
+
 def text_row(text):
     return {'type': 'text', 'style': 'dim', 'wrap': True, 'text': text}
 

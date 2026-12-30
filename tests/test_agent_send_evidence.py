@@ -186,8 +186,9 @@ class SendEvidenceTests(unittest.TestCase):
         rows = self.core.live['agents-send-r2']['items']
         for mode in modes:
             row = next(row for row in rows if row.get('args', {}).get('mode') == mode)
-            from agent_wording import delivery_label
-            self.assertEqual(row['text'], delivery_label(mode, modes[mode]))
+            from agent_wording import delivery_option
+            self.assertEqual(row['text'], delivery_option(mode, modes[mode])['label'])
+            self.assertEqual(row['hint'], delivery_option(mode, modes[mode])['hint'])
             self.assertNotIn('trigger=', row['text'])
             self.assertNotIn('idle=', row['text'])
         self.core.resources['r2']['data']['agent']['queue'] = [{'mode': 'settle', 'preview': 'waiting'}]
@@ -196,7 +197,8 @@ class SendEvidenceTests(unittest.TestCase):
         options = composer['controls'][0]['options']
         for mode in ('boundary', 'settle'):
             option = next(option for option in options if option['value'] == mode)
-            self.assertEqual(option['label'], delivery_label(mode, modes[mode]))
+            self.assertEqual(option['label'], delivery_option(mode, modes[mode])['label'])
+            self.assertEqual(option['hint'], delivery_option(mode, modes[mode])['hint'])
             self.assertNotIn('idle=', option['label'])
         summary = next(row for row in bottom if row.get('id') == 'send-queue')
         self.assertEqual(summary['text'], 'Queue 1')

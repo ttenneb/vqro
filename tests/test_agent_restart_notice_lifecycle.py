@@ -147,7 +147,8 @@ class RestartNoticeLifecycle(unittest.TestCase):
         plan = case.flow.prepare({'resource': 'r1'})
         case.flow.confirm({'job': plan['job']})
         panel = case.ext.live['agents-restart-report']
-        self.assertEqual(panel['items'][0]['text'], 'Restarted: same conversation, nothing re-sent.')
+        self.assertEqual(panel['items'][0]['text'], '✓ Restarted · same conversation')
+        self.assertIn('nothing re-sent', str(panel['items'][1:]))
         details = next(row for row in panel['items'] if row.get('text') == 'Details')
         self.assertFalse(details['expanded'])
         self.assertNotIn('Protected', panel['items'][0]['text'])

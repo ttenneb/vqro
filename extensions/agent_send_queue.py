@@ -10,7 +10,7 @@ import uuid
 
 from vqro_display import plain, sender_text
 from vqro_ext import VqroError
-from agent_wording import QUEUE_PREVIEW_PREFIX, delivery_label, queue_mode_words, send_words
+from agent_wording import QUEUE_PREVIEW_PREFIX, delivery_label, queue_mode_words, send_words, status_icon
 from agent_transcript import Names, TablePager, clip, when, complete_user_text, sender_label
 import agent_send_attribution as attribution
 
@@ -542,7 +542,7 @@ class SendQueue:
                 text = matching[0].get('error') or text  # preserve actionable refusal/— next: text
             rows.append({'id': f'agents:{rid}:send-{icon}', 'type': 'text', 'focusable': True, 'display_hint': 'status',
                          'text': text, 'short': 'Not sent' if word == 'not sent' and count == 1 and matching[0].get('error_kind') == 'starting' else text,
-                         'style': style, 'icon': icon, 'icon_style': style,
+                         'style': style, 'icon': status_icon(icon), 'icon_style': style,
                          'command': action['command'], 'args': action['args'], 'actions': [dict(action)],
                          'expanded': False})
         return rows
@@ -572,10 +572,10 @@ class SendQueue:
         if shown != body:
             shown += '\n… more in Details'
         row = {'type': 'item', 'id': 'send:' + record.get('row_id', delivery), 'wrap': False, 'focusable': True,
-                'text': text, 'icon': icon, 'icon_style': style,
+                'text': text, 'icon': status_icon(icon), 'icon_style': style,
                 'columns': [time_text, who, preview], 'column_styles': ['dim', sender_style, None],
-                'column_hints': [None, hint, None], 'badges': [{'text': word, 'style': style, 'priority': 'status', 'icon': icon}],
-                'actions': actions, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
+                'column_hints': [None, hint, None], 'badges': [{'text': word, 'style': style, 'priority': 'status', 'icon': status_icon(icon)}],
+                'actions': [] if record['stage'] == 'unknown' else actions, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
                 'expanded': False, 'children': [{'type': 'text', 'wrap': True, 'text': shown},
                                                {'type': 'item', 'text': '', 'actions': [details],
                                                 'menu': [dict(details, label='Details')], 'requires': ['actions'],
@@ -584,7 +584,8 @@ class SendQueue:
         if choices:
             row['children'].append({'type': 'chips', 'chips': copy.deepcopy(choices)})
         if actions:
-            row['children'].append({'type': 'chips', 'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)})
+            row['children'].append({'type': 'chips', 'chips': copy.deepcopy(actions),
+                                    **({} if record['stage'] == 'unknown' else {'requires_absent': ['actions']})})
         if not hint:
             row.pop('column_hints', None)
         if hint:

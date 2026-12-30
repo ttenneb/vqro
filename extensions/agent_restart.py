@@ -907,10 +907,12 @@ class AgentRestarts:
         count = len(views)
         short_count = str(count) if count < 10000 else 'Many'
         notice = str(count) + (' other pane still shows' if count == 1 else ' other panes still show') + ' the old agent. Check Details.'
+        short = short_count + (' stale pane' if count == 1 else ' stale panes')
+        fix = dict(details, text='Fix')
         return [{'id': 'agents:' + source + ':restart', 'type': 'text', 'focusable': True,
-                 'display_hint': 'status', 'style': 'warn', 'text': notice,
-                 'short': short_count + (' stale pane' if count == 1 else ' stale panes'),
-                 'expanded': False, 'children': [details]}]
+                 'display_hint': 'status', 'style': 'warn', 'text': short, 'short': short,
+                 'actions': [fix], 'menu': [dict(details, label='Details')],
+                 'expanded': False, 'children': [details, {'type': 'text', 'text': notice}]}]
 
     def pending_panel(self, rid):
         with self.lock:

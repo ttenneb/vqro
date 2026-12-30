@@ -12,6 +12,7 @@ import uuid
 from vqro_ext import Extension, VqroError, layout_occurrences, views_in, spawn_shell, command_payload, first_tabs, is_stack, replace_at
 from vqro_command_args import node_at
 from vqro_display import label
+from agent_wording import status_icon
 from vqro_views import resource_identity, close_targets
 
 PREFIX = 'doc/agent-restore/views/'
@@ -1377,7 +1378,7 @@ class Restore:
         details = {'text': 'Details', 'command': 'agent-restore.details', 'args': {'view': view}}
         return {'kind': 'panel', 'title': diagnostic['title'], 'title_right': 'paused', 'title_right_style': 'warn',
                 'columns': [{}, {'width': 'fill', 'min_width': 12}, {}],
-                'items': [{'type': 'item', 'text': 'After vqro restarted', 'icon': 'paused', 'icon_style': 'warn',
+                'items': [{'type': 'item', 'text': 'After vqro restarted', 'icon': status_icon('paused'), 'icon_style': 'warn',
                            'actions': primary, 'menu': controls, 'requires': ['actions'],
                            'fallback': {'type': 'chips', 'text': 'After vqro restarted', 'chips': primary, 'menu': controls}}, saved_row,
                           {'type': 'item', 'text': '', 'actions': [details], 'menu': [dict(details, label='Details')],

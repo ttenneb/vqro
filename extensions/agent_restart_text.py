@@ -225,7 +225,7 @@ def compact_panel(job, items, *, confirmation=False):
             if single.get('forced_stop'):
                 headline, style = rid + ' was stopped forcibly; its saved session was kept.', 'warn'
             else:
-                headline, style = 'Restarted: same conversation, nothing re-sent.', 'ok'
+                headline, style = '✓ Restarted · same conversation', 'ok'
         elif state == 'waiting':
             headline = 'Waiting for ' + rid + ' to become idle.'
             if single.get('human_available'):
@@ -277,6 +277,9 @@ def compact_panel(job, items, *, confirmation=False):
             secondary = primary if primary and primary.get('command') != 'agents.restart.cancel' else None
             primary = dict(cancel, id='agents-restart-cancel')
     details = []
+    if (not confirmation and single and single.get('state') == 'restarted'
+            and not single.get('forced_stop')):
+        details.append({'type': 'text', 'style': 'dim', 'text': 'nothing re-sent.'})
     if unverified_account:
         launch = single.get('launch_account_name')
         original = 'the account it was started with' + (' (' + label(launch, 64) + ')' if launch else '')

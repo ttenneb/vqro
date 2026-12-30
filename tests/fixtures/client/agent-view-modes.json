@@ -10492,7 +10492,10 @@
                 "type": "item",
                 "focusable": true,
                 "text": "kernel?: Owned follow-up",
-                "icon": "queued",
+                "icon": {
+                  "name": "queued",
+                  "text": "⋯"
+                },
                 "icon_style": "muted",
                 "wrap": false,
                 "expanded": false,
@@ -10511,7 +10514,10 @@
                     "text": "after turn",
                     "style": "muted",
                     "priority": "status",
-                    "icon": "queued"
+                    "icon": {
+                      "name": "queued",
+                      "text": "⋯"
+                    }
                   }
                 ],
                 "children": [
@@ -10597,7 +10603,10 @@
                   "type": "item",
                   "focusable": true,
                   "text": "kernel?: Owned follow-up",
-                  "icon": "queued",
+                  "icon": {
+                    "name": "queued",
+                    "text": "⋯"
+                  },
                   "icon_style": "muted",
                   "wrap": false,
                   "expanded": false,
@@ -10606,7 +10615,10 @@
                       "text": "after turn",
                       "style": "muted",
                       "priority": "status",
-                      "icon": "queued"
+                      "icon": {
+                        "name": "queued",
+                        "text": "⋯"
+                      }
                     }
                   ],
                   "children": [
@@ -10993,7 +11005,10 @@
                 "type": "item",
                 "focusable": true,
                 "text": "kernel?: Owned follow-up",
-                "icon": "queued",
+                "icon": {
+                  "name": "queued",
+                  "text": "⋯"
+                },
                 "icon_style": "muted",
                 "wrap": false,
                 "expanded": false,
@@ -11012,7 +11027,10 @@
                     "text": "after turn",
                     "style": "muted",
                     "priority": "status",
-                    "icon": "queued"
+                    "icon": {
+                      "name": "queued",
+                      "text": "⋯"
+                    }
                   }
                 ],
                 "children": [
@@ -11098,7 +11116,10 @@
                   "type": "item",
                   "focusable": true,
                   "text": "kernel?: Owned follow-up",
-                  "icon": "queued",
+                  "icon": {
+                    "name": "queued",
+                    "text": "⋯"
+                  },
                   "icon_style": "muted",
                   "wrap": false,
                   "expanded": false,
@@ -11107,7 +11128,10 @@
                       "text": "after turn",
                       "style": "muted",
                       "priority": "status",
-                      "icon": "queued"
+                      "icon": {
+                        "name": "queued",
+                        "text": "⋯"
+                      }
                     }
                   ],
                   "children": [
@@ -11188,7 +11212,10 @@
                 "wrap": false,
                 "focusable": true,
                 "text": "unknown sender?: Owned local draft",
-                "icon": "blocked",
+                "icon": {
+                  "name": "blocked",
+                  "text": "⚠"
+                },
                 "icon_style": "warn",
                 "columns": [
                   "",
@@ -11210,7 +11237,10 @@
                     "text": "choose",
                     "style": "warn",
                     "priority": "status",
-                    "icon": "blocked"
+                    "icon": {
+                      "name": "blocked",
+                      "text": "⚠"
+                    }
                   }
                 ],
                 "actions": [
@@ -11389,9 +11419,6 @@
                   },
                   {
                     "type": "chips",
-                    "requires_absent": [
-                      "actions"
-                    ],
                     "chips": [
                       {
                         "text": "Edit",
@@ -11409,6 +11436,9 @@
                           "delivery": "d:00000000000000000000000000000001"
                         }
                       }
+                    ],
+                    "requires_absent": [
+                      "actions"
                     ]
                   }
                 ],
@@ -11421,14 +11451,20 @@
                   "wrap": false,
                   "focusable": true,
                   "text": "unknown sender?: Owned local draft",
-                  "icon": "blocked",
+                  "icon": {
+                    "name": "blocked",
+                    "text": "⚠"
+                  },
                   "icon_style": "warn",
                   "badges": [
                     {
                       "text": "choose",
                       "style": "warn",
                       "priority": "status",
-                      "icon": "blocked"
+                      "icon": {
+                        "name": "blocked",
+                        "text": "⚠"
+                      }
                     }
                   ],
                   "actions": [
@@ -11607,9 +11643,6 @@
                     },
                     {
                       "type": "chips",
-                      "requires_absent": [
-                        "actions"
-                      ],
                       "chips": [
                         {
                           "text": "Edit",
@@ -11627,6 +11660,9 @@
                             "delivery": "d:00000000000000000000000000000001"
                           }
                         }
+                      ],
+                      "requires_absent": [
+                        "actions"
                       ]
                     }
                   ]
@@ -11946,7 +11982,10 @@
                 "wrap": false,
                 "focusable": true,
                 "text": "unknown sender?: Owned local draft",
-                "icon": "blocked",
+                "icon": {
+                  "name": "blocked",
+                  "text": "⚠"
+                },
                 "icon_style": "warn",
                 "columns": [
                   "",
@@ -11968,7 +12007,10 @@
                     "text": "choose",
                     "style": "warn",
                     "priority": "status",
-                    "icon": "blocked"
+                    "icon": {
+                      "name": "blocked",
+                      "text": "⚠"
+                    }
                   }
                 ],
                 "actions": [
@@ -12147,9 +12189,6 @@
                   },
                   {
                     "type": "chips",
-                    "requires_absent": [
-                      "actions"
-                    ],
                     "chips": [
                       {
                         "text": "Edit",
@@ -12167,6 +12206,9 @@
                           "delivery": "d:00000000000000000000000000000001"
                         }
                       }
+                    ],
+                    "requires_absent": [
+                      "actions"
                     ]
                   }
                 ],
@@ -12179,14 +12221,20 @@
                   "wrap": false,
                   "focusable": true,
                   "text": "unknown sender?: Owned local draft",
-                  "icon": "blocked",
+                  "icon": {
+                    "name": "blocked",
+                    "text": "⚠"
+                  },
                   "icon_style": "warn",
                   "badges": [
                     {
                       "text": "choose",
                       "style": "warn",
                       "priority": "status",
-                      "icon": "blocked"
+                      "icon": {
+                        "name": "blocked",
+                        "text": "⚠"
+                      }
                     }
                   ],
                   "actions": [
@@ -12365,9 +12413,6 @@
                     },
                     {
                       "type": "chips",
-                      "requires_absent": [
-                        "actions"
-                      ],
                       "chips": [
                         {
                           "text": "Edit",
@@ -12385,6 +12430,9 @@
                             "delivery": "d:00000000000000000000000000000001"
                           }
                         }
+                      ],
+                      "requires_absent": [
+                        "actions"
                       ]
                     }
                   ]

@@ -151,7 +151,7 @@ class QueueReview(queue_tests.SendQueueTests):
         self.assertFalse(any(row.get('id', '').startswith('send:') for row in panel['items']))
         summary = next(row for row in panel['items'] if row.get('display_hint') == 'status')
         self.assertEqual(summary['text'], '20 with Pi')
-        self.assertEqual(summary['icon'], 'sending')
+        self.assertEqual(summary['icon'], {'name': 'sending', 'text': '◷'})
         self.assertEqual(summary['icon_style'], 'muted')
         self.assertFalse(summary.get('children'))
         self.assertEqual(summary['command'], 'agents.send_queue')

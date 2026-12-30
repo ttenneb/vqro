@@ -219,7 +219,7 @@ class WordingTests(unittest.TestCase):
             record = queue.admit({'id': 'agent'}, 'light edit-guidance fixture', 'auto')
             queue.update(record, stage)
             rendered = queue.rows('agent', {})[0]
-            self.assertTrue(any(action.get('command') == 'agents.send_edit' for action in rendered['actions']))
+            self.assertTrue(any(action.get('command') == 'agents.send_edit' for action in rendered['menu']))
             children = queue.message_panel('agent', record['delivery'], {}, 'Pi')['items']
             visible = [row.get('text', '') for row in children]
             self.assertFalse(any('Edit opens' in row.get('text', '') for row in rendered['children']))
@@ -230,7 +230,7 @@ class WordingTests(unittest.TestCase):
                 queue.note_outcome(record, 'accepted')
                 self.assertFalse(queue.editable(record))
                 readonly = queue.rows('agent', {})[0]
-                self.assertFalse(any(action.get('command') == 'agents.send_edit' for action in readonly['actions']))
+                self.assertFalse(any(action.get('command') == 'agents.send_edit' for action in readonly['menu']))
                 self.assertNotIn('Edit opens this row', str(readonly))
                 self.assertNotIn('sending again may duplicate an earlier attempt.', str(readonly))
 
