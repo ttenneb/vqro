@@ -55,6 +55,7 @@ mod clip_buffer;
 #[cfg(test)] mod transcript_tests;
 #[cfg(test)] mod relay174_scroll_clamp_tests;
 #[cfg(test)] mod tab_strip_tests;
+#[cfg(test)] mod recovery_screen_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -4720,8 +4721,14 @@ impl App {
                 }
             }
             None => {
-                let text = format!("No layout yet.\n\nClick vqro (bottom left) or press {} for the menu:\n  n  open a shell\n  R  one tab per terminal\n  :  all commands", self.key_labels(&self.prefix()));
-                f.render_widget(Paragraph::new(text).style(pal.style(None)).block(Block::bordered().title(" vqro ").border_style(pal.border(true))), main);
+                if self.recovery_only {
+                    let menu = format!("Click vqro or press {} for the menu", self.key_labels(&self.prefix()));
+                    let text = vec![Line::from("Workspace not loaded (core busy)"), Line::styled(menu, pal.style(Some("dim")))];
+                    f.render_widget(Paragraph::new(text).style(pal.style(None)), main);
+                } else {
+                    let text = format!("No layout yet.\n\nClick vqro (bottom left) or press {} for the menu:\n  n  open a shell\n  R  one tab per terminal\n  :  all commands", self.key_labels(&self.prefix()));
+                    f.render_widget(Paragraph::new(text).style(pal.style(None)).block(Block::bordered().title(" vqro ").border_style(pal.border(true))), main);
+                }
             }
         }
         if self.zoomed.is_none(){self.normal_visible=hit.leaves.iter().filter(|(_,r,_)|r.width>0&&r.height>0).map(|(v,_,_)|v.clone()).collect();}
