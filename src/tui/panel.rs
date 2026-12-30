@@ -1427,7 +1427,7 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
     let hx=draft.x+width+1;
     if hx<editor.right(){buf.set_stringn(hx,editor.y,send,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));if editing&&editor.height>1{buf.set_stringn(hx,editor.y+1,newline,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));}}
     hits.rows.push((editor,index));hits.composers.push((draft,index,first));
-    if editing&&!c.blocked(){let (cy,cx)=layout.cursor;if cy>=first&&cy<first+editor.height as usize{let x=draft.x+(cx as u16).min(width.saturating_sub(1));let y=editor.y+(cy-first) as u16;if let Some(cell)=buf.cell_mut((x,y)){cell.modifier.insert(Modifier::REVERSED);}}}
+    if editing&&!c.read_only(){let (cy,cx)=layout.cursor;if cy>=first&&cy<first+editor.height as usize{let x=draft.x+(cx as u16).min(width.saturating_sub(1));let y=editor.y+(cy-first) as u16;if let Some(cell)=buf.cell_mut((x,y)){cell.modifier.insert(Modifier::REVERSED);}}}
 }
 
 /// One inset boundary above the card-filled draft; never a rule under controls/status.
@@ -1446,7 +1446,7 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     let fresh;
     let (c, editing) = match comp { Some(c) => c, None => { fresh = composer::Composer::new(item); (&fresh, false) } };
     let item = c.sending.as_ref().unwrap_or(item);
-    let editing = editing && !c.blocked();
+    let editing = editing && !c.read_only();
     if row.width < 2 || row.height == 0 { return; }
     // In a clipped/tiny area prefer one draft line to controls, but never draw
     // beyond the supplied rectangle. Normally: boundary + draft + controls.
@@ -2611,6 +2611,8 @@ mod tests {
         let mut c = crate::ui_model::composer::Composer::new(&item);
         c.editor = crate::ui_model::composer::Editor::new("pending draft", None, None);
         c.sending = Some(item.clone());
+        let pending=std::sync::Arc::new(());
+        c.pending_send=std::sync::Arc::downgrade(&pending);
         let changed = json!({"type":"composer","placeholder":"Different target","controls":[]});
         let pal = Palette::default();
         let row = Rect::new(0, 0, 140, 4);

@@ -214,6 +214,11 @@ impl Workspace {
 
     /// Visible `menu/*` entries for a place whose `when` holds in the context, in `order` (then id).
     pub fn menu_entries(&self, place: &str, ctx: &Value) -> Vec<Value> {
+        self.menu_controls(place, ctx).into_iter().map(|(_, value)|value).collect()
+    }
+
+    /// The same visible/sorted contributions with stable control identities retained for clients.
+    pub fn menu_controls(&self, place: &str, ctx: &Value) -> Vec<(String,Value)> {
         let mut found: Vec<(i64, &String, &Value)> = self
             .entries
             .iter()
@@ -221,7 +226,7 @@ impl Workspace {
             .map(|(k, v)| (v["order"].as_i64().unwrap_or(50), k, v))
             .collect();
         found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-        found.into_iter().map(|(_, _, v)| v.clone()).collect()
+        found.into_iter().map(|(_, key, value)| (key.clone(),value.clone())).collect()
     }
 
     /// Every keyboard binding with its id that applies in `ctx` (the focused pane's context): the client's

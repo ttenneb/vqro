@@ -25,11 +25,11 @@ async fn audit5_action_identity_a_reply_hint_never_reuses_its_action_for_the_nex
     let mut app=app(80,true);
     app.on_key(key(KeyCode::Enter,KeyEventKind::Press));
     let first=action(&app,0);
-    let command=app.next_popup_command;
+    let command=app.next_control_command;
     let ctx=app.command_submissions[0].1["context"].clone();
     let reply=Msg::CommandReply{connection:app.connection,name:"fixture.count".into(),ctx,composer:None,resize:None,
         result:Ok(json!({"client":{"popup":{"view":"choices","width":72}}}))};
-    app.on_msg(Msg::PopupCommandReply{command,reply:Box::new(reply)});
+    app.on_msg(Msg::ControlCommandReply{command,reply:Box::new(reply)});
     draw(&mut app,80);
     app.on_key(key(KeyCode::Enter,KeyEventKind::Press));
     assert_eq!(app.command_submissions.len(),2);
@@ -56,4 +56,21 @@ async fn audit5_action_identity_reconnect_never_replays_or_reuses_an_old_id() {
     app.on_key(key(KeyCode::Enter,KeyEventKind::Press));
     assert_eq!(app.command_submissions.len(),2);
     assert_ne!(action(&app,1),first);
+}
+
+#[tokio::test]
+async fn audit5_action_identity_internal_redispatch_reuses_only_its_own_scope() {
+    let mut app=app(40,false);
+    app.user_action(|app| {
+        app.run_command("fixture.first",json!({}),json!({}),None);
+        app.run_command("fixture.second",json!({}),json!({}),None);
+    });
+    assert_eq!(app.command_submissions.len(),2);
+    assert_eq!(action(&app,0),action(&app,1),"same activation survives local re-dispatch");
+    app.run_command("fixture.third",json!({}),json!({}),None);
+    assert_ne!(action(&app,1),action(&app,2),"a later activation cannot inherit the scope");
+    let pending=app.pending_controls.len();
+    app.run_command("client.none",json!({}),json!({}),None);
+    assert_eq!(app.pending_controls.len(),pending,"local controls have no invocation fence");
+    assert_eq!(app.command_submissions.len(),3);
 }

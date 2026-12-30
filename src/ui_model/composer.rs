@@ -2,7 +2,9 @@
 //! `multiline`): the editing every client implements the same way (`tests/fixtures/client/composer.json`), and the
 //! client-local state a composer row keeps (draft, cursor, control values) until Send.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Weak};
+
+pub const CONTROL_PENDING: &str = "This control is still running or unconfirmed; nothing resent";
 
 use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
@@ -331,6 +333,8 @@ pub struct Composer {
     pub label: String,
     /// Frozen row while its command awaits a reply; draft and controls are read-only.
     pub sending: Option<Value>,
+    /// Read-only view of the shared control fence, never a second owner or invocation gate.
+    pub pending_send: Weak<()>,
     /// Client-assigned fence for replies from an earlier send (never reused when a row is replaced).
     pub send_id: u64,
     /// Reply text or a failed/unknown outcome stays beside the draft until the next composer key.
@@ -373,7 +377,7 @@ impl Composer {
 
     /// Explicit previous (-1) / next (1), independent of cursor position; never submits.
     pub fn navigate_history(&mut self, direction: i32) -> Outcome {
-        if self.blocked() { return Outcome::Refused; }
+        if self.read_only() { return Outcome::Refused; }
         let current = self.history_index.unwrap_or(self.history.len());
         let next = if direction == -1 { current.checked_sub(1) }
             else if direction == 1 && current < self.history.len() { Some(current + 1) } else { None };
@@ -391,7 +395,7 @@ impl Composer {
     }
 
     pub fn insert(&mut self, text: &str) -> Outcome {
-        if self.blocked() { return Outcome::Refused; }
+        if self.read_only() { return Outcome::Refused; }
         let outcome = self.editor.insert(text);
         if outcome == Outcome::Edited { self.exit_history(); }
         outcome
@@ -401,7 +405,7 @@ impl Composer {
     pub fn key_wrapped(&mut self, key: &str, width: usize) -> Outcome { self.key_with_width(key, Some(width)) }
 
     fn key_with_width(&mut self, key: &str, width: Option<usize>) -> Outcome {
-        if self.blocked() { return if key == "Esc" { Outcome::Leave } else { Outcome::Refused }; }
+        if self.read_only() { return if key == "Esc" { Outcome::Leave } else { Outcome::Refused }; }
         if matches!(key, "Up" | "Down") {
             let (row, last) = width.map(|w| { let l = self.editor.layout(w); (l.cursor.0, l.rows.len() - 1) })
                 .unwrap_or_else(|| { let (lines, cursor) = self.editor.lines(); (cursor.0, lines.len() - 1) });
@@ -431,10 +435,9 @@ impl Composer {
         Some(format!("{}: {outcome} (its input box closed)", self.label))
     }
 
-    pub fn blocked(&self) -> bool { self.sending.as_ref().is_some_and(|row| row["clear_on_submit"] != true) }
+    pub fn read_only(&self) -> bool { self.pending_send.strong_count() > 0 }
 
     pub fn begin_send(&mut self, row: &Value) -> Result<(), &'static str> {
-        if self.blocked() { return Err("still sending…"); }
         let text = self.editor.string();
         if text.len() > self.editor.max_bytes { return Err("text exceeds the input size limit; nothing sent"); }
         if row["clear_on_submit"] == true && (self.recoveries.len() >= MAX_RECOVERIES ||
@@ -457,7 +460,7 @@ impl Composer {
     }
 
     pub fn edit_text(&mut self, text: &str) -> Result<(), &'static str> {
-        if self.blocked() { return Err("still sending…"); }
+        if self.read_only() { return Err(CONTROL_PENDING); }
         if !self.editor.text.is_empty() { return Err("input already has a newer draft; keep or clear it first"); }
         let mut editor = Editor::new("", Some(self.editor.max_bytes as u64), Some(if self.editor.submit_ctrl { "C-Enter" } else { "Enter" }));
         if editor.insert(text) == Outcome::Refused { return Err("text exceeds the input size limit"); }
@@ -467,7 +470,7 @@ impl Composer {
     }
 
     pub fn status(&self) -> Option<&str> {
-        if self.blocked() { Some("Sending…") } else { self.notice.as_deref() }
+        self.notice.as_deref().or_else(|| self.read_only().then_some("Sending…"))
     }
 
     /// The arguments Send invokes the row's command with: its `args`, the controls' values, then `text`.
@@ -582,6 +585,8 @@ mod tests {
             assert!(composer.history_index.is_none(), "{key}: an edit leaves history");
             assert_eq!(composer.history, ["alpha beta"]);
             composer.sending = Some(json!({"clear_on_submit":false}));
+            let pending=std::sync::Arc::new(());
+            composer.pending_send=std::sync::Arc::downgrade(&pending);
             let before = (composer.editor.string(), composer.editor.cursor);
             assert_eq!(composer.key(key), Outcome::Refused, "{key}");
             assert_eq!((composer.editor.string(), composer.editor.cursor), before);
@@ -664,7 +669,7 @@ mod tests {
         let mut c = Composer::new(&row);
         c.begin_send(&row).unwrap();
         assert_eq!(c.editor.string(), "");
-        assert!(!c.blocked());
+        assert!(!c.read_only());
         assert_eq!(c.status(), None);
         c.editor.insert("newer");
         assert!(c.edit_text("first").is_err());

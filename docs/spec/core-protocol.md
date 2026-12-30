@@ -2171,12 +2171,15 @@ what it renders in `hello {client, version, build?, profiles, features}`:
   one workspace.
 
 The Rust TUI treats key repeats as navigation or text editing, never as presses on rows, options or buttons.
-A popup choice has at most one invocation in flight, including a menu opened over that popup: click followed by
-Enter cannot submit the same pending choice twice. A matching definitive completion releases this client-local
-fence; timeout, connection/I/O loss or an explicitly unknown/indeterminate outcome retains it. Nothing is resent.
-Closing and explicitly reopening a popup starts a deliberate new occurrence; late replies cannot close or navigate
-that newer occurrence. Recovery remains available while a choice is pending. This is Rust client input mechanism,
-not producer-side idempotency, a delivery identity or a replay guarantee; no backend or agent-specific rule is added.
+All command controls share one client-local pending fence keyed by surface, control/row identity, command and
+arguments: popup rows, tab/status buttons, chips, title/row/cell actions and composer Send cannot submit the same
+pending invocation twice. Different controls/commands are independent; local `client.*` commands remain local.
+Only that request's matching definitive reply releases its entry; timeout, I/O loss or an explicitly unknown/
+indeterminate outcome does not. Reconnect clears lost replies and reports that nothing was resent. A composer's
+non-clearing pending Send derives its read-only draft/controls and one status line from this same fence, not a
+second send gate. Closing and explicitly reopening a popup starts a deliberate new occurrence; late replies cannot
+close or navigate that newer occurrence. Recovery remains available. This is Rust client input mechanism, not
+producer-side idempotency, native authority or a replay guarantee; no backend or agent-specific rule is added.
 
 The shared definitions are executable fixtures: `tests/fixtures/client/panels.json` (flattening, `requires`),
 `views.json` (view-kind fallbacks), `contributions.json` (menus, key and gesture precedence), `recovery.json`

@@ -39,6 +39,8 @@ mod activation_tests;
 #[cfg(test)]
 mod action_identity_tests;
 #[cfg(test)]
+mod control_fence_tests;
+#[cfg(test)]
 mod relay124_tests;
 mod compose;
 mod stack;
@@ -198,6 +200,8 @@ impl ClonePopup for Option<Overlay> {
 #[derive(Clone)]
 struct Item {
     label: String,
+    /// Client-local declaration identity, preserved through prompts/pickers, never a wire argument.
+    control: Option<String>,
     /// Optional display-only help, never part of invocation equality or arguments.
     hint: Option<String>,
     /// Trusted client-local origin, not producer metadata or part of invocation equality.
@@ -242,6 +246,7 @@ impl Item {
     fn from_entry(v: &Value) -> Item {
         Item {
             label: v["label"].as_str().unwrap_or("").to_string(),
+            control: v["id"].as_str().map(String::from),
             hint: hints::text(&v["hint"]),
             option_picker: false,
             option_anchor: None,
@@ -286,7 +291,7 @@ enum Msg {
     Done(String),
     /// Apply reply hints and composer completion together, fenced to the originating connection.
     CommandReply { connection: u64, name: String, ctx: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, result: crate::rpc::RpcResult },
-    PopupCommandReply { command: u64, reply: Box<Msg> },
+    ControlCommandReply { command: u64, reply: Box<Msg> },
     Snapshot { generation: u64, result: crate::rpc::RpcResult },
     ClearOverrides,
     /// A command's reply asked this client to show a view as a popup, optionally revealing a row.
@@ -391,8 +396,9 @@ struct App {
     focus: usize,
     overlay: Option<Overlay>,
     /// One outstanding choice per popup occurrence; never replayed on timeout or reconnect.
-    popup_command: Option<activation::PendingPopup>,
-    next_popup_command: u64,
+    pending_controls: HashMap<u64, activation::PendingControl>,
+    next_control_command: u64,
+    popup_generation: u64,
     action_depth: usize,
     action_id: Option<String>,
     picker_hints: hints::State,
@@ -881,7 +887,7 @@ impl App {
         Self {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
-            leaves: Vec::new(), focus: 0, overlay: None, popup_command: None, next_popup_command: 0, action_depth: 0, action_id: None, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
+            leaves: Vec::new(), focus: 0, overlay: None, pending_controls: HashMap::new(), next_control_command: 0, popup_generation: 0, action_depth: 0, action_id: None, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
@@ -926,6 +932,9 @@ impl App {
     }
 
     fn reconnected(&mut self, peer: Peer, snap: &Value) {
+        let lost_replies = self.pending_controls.len();
+        self.pending_controls.clear(); // Drops the sole read-only leases; no invocation is replayed.
+        self.action_id = None;
         self.peer = peer;
         self.connected = true;
         self.typed = None; // stream ids belong to a connection
@@ -938,6 +947,7 @@ impl App {
         self.early_closed.clear();
         self.message = snap["recovery_notice"].as_str().unwrap_or(if self.owner_unset {crate::principal::OWNER_NOTICE}else{"reconnected"}).into();
         self.load(snap);
+        if lost_replies > 0 { self.message.push_str("; pending control replies lost, nothing resent"); }
     }
 
     /// Open a popup a command reply asked for. A command may write the view and reply at once; the reply and the
@@ -959,7 +969,10 @@ impl App {
                 // user is in it (filter, page, selection) instead of starting over.
                 let same = matches!(&self.overlay, Some(Overlay::Popup { view: shown, .. }) if *shown == view);
                 if !same {
-                    self.popup_command = None;
+                    let Some(generation) = self.popup_generation.checked_add(1) else {
+                        self.message = "Not opened: popup identity exhausted".into(); return;
+                    };
+                    self.popup_generation = generation;
                     self.under = None;
                     self.pstate.insert("@popup".into(), panel::State::default());
                     self.panel_selections.remove("@popup");
@@ -1258,7 +1271,7 @@ impl App {
                 }
             }
             Msg::ClearOverrides => {self.clear_resize_previews();self.pending_focus=None;},
-            Msg::PopupCommandReply { command, reply } => self.popup_command_reply(command, *reply),
+            Msg::ControlCommandReply { command, reply } => self.control_command_reply(command, *reply),
             Msg::CommandReply { connection, name, ctx, composer, resize, result } => {
                 if connection != self.connection { return; }
                 let resized = resize.is_some();
@@ -1308,7 +1321,7 @@ impl App {
                             Ok(reply) => {
                                 if c.editor.string() == sent.text { c.editor.text.clear(); c.editor.cursor = 0; }
                                 c.notice = crate::ui_model::composer::reply_text(reply);
-                                if self.message == "still sending…" || self.message == format!("running {name}…") {
+                                if self.message == activation::PENDING || self.message == format!("running {name}…") {
                                     self.message = format!("{name}: {}", c.notice.as_deref().unwrap_or("done"));
                                 }
                             }
@@ -2034,11 +2047,13 @@ impl App {
                     .map(|(r, _, _)| r.width as usize);
                 let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
                 let mut send = None;
-                if !comp.blocked() { comp.notice = None; }
+                if !comp.read_only() { comp.notice = None; }
                 if name == "Tab" { st.editing = None; st.chip = if item["_tui_compact"]==true{0}else{1}; }
-                else if comp.blocked() {
+                else if comp.read_only() {
                     if name == "Esc" { st.editing = None; }
-                    else { self.message = "still sending…".into(); }
+                    else if name == if comp.editor.submit_ctrl { "C-Enter" } else { "Enter" } {
+                        send = Some(comp.submit_args(&item)); // Send admission belongs only to the shared fence.
+                    } else { self.message = activation::PENDING.into(); }
                 } else {
                     match width.map(|w| comp.key_wrapped(&name, w)).unwrap_or_else(|| comp.key(&name)) {
                         Outcome::Submit => send = Some(comp.submit_args(&item)),
@@ -2071,7 +2086,7 @@ impl App {
             if compact{st.chip=0;}
             let buttons = if compact{Vec::new()}else{crate::ui_model::composer::buttons(&item)};
             let c = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
-            if !c.blocked() { c.notice = None; }
+            if !c.read_only() { c.notice = None; }
             let mut handled = true;
             match k.code {
                 KeyCode::Left => st.chip = st.chip.saturating_sub(1),
@@ -2081,9 +2096,10 @@ impl App {
                     use crate::ui_model::composer::Button;
                     let Some(pressed) = buttons.get(st.chip - 1).cloned() else { return true };
                     let pos = self.row_position(key, st.sel);
+                    let button_index=st.chip;
                     let comp = st.composers.get_mut(&id).unwrap();
-                    if comp.blocked() {
-                        self.message = "still sending…".into();
+                    if comp.read_only() && !matches!(&pressed, Button::Send) {
+                        self.message = activation::PENDING.into();
                         self.pstate.insert(key.to_string(), save(container, st));
                         return true;
                     }
@@ -2101,6 +2117,10 @@ impl App {
                         let mut ctx = ctx;
                         ctx["panel"] = json!(key);
                         ctx["panel_view"] = json!(view);
+                        ctx["row"]=json!(id);
+                        ctx["panel_pane"]=json!(if in_detail { "detail" } else { "list" });
+                        ctx["panel_detail_owner"]=json!(composer_owner);
+                        ctx["_tui_control"]=json!(["composer.button",button_index]);
                         self.activate_item(Item::from_entry(&b), ctx, pos);
                         return true;
                     }
@@ -2152,11 +2172,10 @@ impl App {
             KeyCode::Char('m') => {
                 if let Some(r) = rows.get(st.sel) {
                     let item = r.item.clone();
-                    if transcript {
-                        ctx["row"] = json!(r.id);
-                        ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
-                        if in_detail { ctx["panel_detail_owner"] = json!(composer_owner); }
-                    }
+                    ctx["row"] = json!(r.id);
+                    ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+                    if in_detail { ctx["panel_detail_owner"] = json!(composer_owner); }
+                    ctx["_tui_control"]=json!("row.menu");
                     self.pstate.insert(key.to_string(), save(container,st));
                     self.row_menu(&item, ctx, None);
                     return true;
@@ -2170,8 +2189,15 @@ impl App {
             _ => return false,
         }
         let sel = st.sel;
+        let chip = st.chip;
         self.pstate.insert(key.to_string(), save(container,st));
         if let Some(item) = run {
+            if let Some(row)=rows.get(sel) {
+                ctx["row"]=json!(row.id);
+                ctx["panel_pane"]=json!(if in_detail { "detail" } else { "list" });
+                if in_detail { ctx["panel_detail_owner"]=json!(composer_owner); }
+                ctx["_tui_control"]=if panel::kind(&row.item)=="chips" {json!(["chip",chip])} else {json!("row")};
+            }
             if item["options"].is_array() {
                 let at = self.row_position(key, sel);
                 self.options_menu(&item, ctx, at);
@@ -2185,29 +2211,39 @@ impl App {
     /// Send a composer's draft: its command with args, control values and text; the draft is cleared only after
     /// a successful reply (on an error it stays, and the error is shown).
     fn send_composer(&mut self, key: &str, id: &str, item: &Value, args: Value, ctx: Value, detail_for: Option<String>) {
-        if key == "@popup" && self.refuse_pending_popup() { return; }
         if item["_tui_tiny"]==true {self.message=panel::PANE_TOO_SMALL.into();return;}
         let guarded=self.occurrences.contains_key(key)||self.panel_source(key)["adaptive"].is_object();
         if guarded {if !self.composer_input_allowed(key,id,detail_for.as_deref()){return;}}else if !self.stack_input_allowed(key){return;}
         let Some(command) = item["command"].as_str().map(String::from) else { self.message = "composer has no command".into(); return };
         if !self.connected { self.message = "core disconnected; nothing sent".into(); return; }
-        let Some(root) = self.pstate.get_mut(key) else { return };
-        // The caller resolved the source pane. A stale focus flag must never choose another draft here.
-        let st = if let Some(owner) = detail_for.as_deref() {
-            if root.detail_for != owner { return; }
-            let Some(detail) = root.detail.as_deref_mut() else { return }; detail
-        } else { root };
+        let Some(root) = self.pstate.get(key) else { return };
+        if let Some(owner) = detail_for.as_deref() {
+            if root.detail_for != owner || root.detail.is_none() { return; }
+        }
+        let mut ctx = ctx;
+        ctx["panel"] = json!(key);
+        ctx["panel_view"] = json!(self.panel_view_for(key));
+        ctx["panel_pane"] = json!(if detail_for.is_some() { "detail" } else { "list" });
+        ctx["panel_detail_owner"] = json!(detail_for);
+        ctx["row"] = json!(id);
+        ctx["_tui_control"] = json!("composer.send");
+        let Ok(control) = self.begin_control_command(&command, &args, &ctx) else { return };
+        let read_only = self.control_read_only(control);
+        let root = self.pstate.get_mut(key).unwrap();
+        let st = if detail_for.is_some() { root.detail.as_deref_mut().unwrap() } else { root };
         let c = st.composers.entry(id.into()).or_insert_with(|| Composer::new(item));
-        if c.blocked() { self.message = "still sending…".into(); return; }
         self.next_composer_send += 1;
         c.send_id = self.next_composer_send;
-        if let Err(message) = c.begin_send(item) { self.message = message.into(); return; }
+        if let Err(message) = c.begin_send(item) {
+            self.pending_controls.remove(&control);
+            self.message = message.into(); return;
+        }
+        c.pending_send = if item["clear_on_submit"] == true { Default::default() } else { read_only };
         let sent = ComposerSend { key: key.into(), row: id.into(), text: args["text"].as_str().unwrap_or("").into(), send_id: c.send_id, detail_for, queued: item["clear_on_submit"] == true };
-        let mut ctx = ctx;
         if let Some(context) = ctx.as_object_mut() { context.remove("send_id"); }
         if let Some(id) = crate::send_timing::new_send_id() { ctx["send_id"] = json!(id); }
         let args = with_arg(&args, "context", ctx);
-        self.invoke_then(&command, args, Some(sent));
+        self.invoke_with_control(&command, args, Some(sent), None, control);
     }
 
     /// `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local).
@@ -2251,9 +2287,12 @@ impl App {
             } else if !self.stack_input_allowed(&key) { return; }
         }
         let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
-        if comp.blocked() { self.message = "still sending…".into(); return; }
-        comp.notice = None;
-        for (k, v) in args["set"].as_object().into_iter().flatten() { comp.values.insert(k.clone(), v.clone()); }
+        let read_only=comp.read_only();
+        if read_only && args["action"] != "send" { self.message = activation::PENDING.into(); return; }
+        if !read_only {
+            comp.notice = None;
+            for (k, v) in args["set"].as_object().into_iter().flatten() { comp.values.insert(k.clone(), v.clone()); }
+        }
         let mut send = None;
         let mut recovery_menu = None;
         let mut focus_target = false;
@@ -2353,7 +2392,7 @@ impl App {
         let Some(id) = st.editing.clone() else { return false };
         match st.composers.get_mut(&id) {
             Some(c) => {
-                if c.blocked() { self.message = "still sending…".into(); }
+                if c.read_only() { self.message = activation::PENDING.into(); }
                 else {
                     c.notice = None;
                     if c.insert(text) == Outcome::Refused { self.message = "paste refused: over the composer's size limit".into(); }
@@ -2395,10 +2434,11 @@ impl App {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|o| {
+            .enumerate().map(|(index,o)| {
                 let mark = if o["value"] == current { "● " } else { "  " };
                 Item {
                     label: format!("{mark}{}", o["label"].as_str().or_else(|| o["value"].as_str()).unwrap_or("?")),
+                    control: Some(format!("option:{index}")),
                     hint: hints::text(&o["hint"]),
                     option_picker: true,
                     option_anchor: anchor.clone(),
@@ -2468,11 +2508,24 @@ impl App {
 
     fn title_action(&mut self, view: &str, action: &Value, ctx: Value, at: Option<Position>) {
         let mut ctx = ctx;
+        let originals=self.panel_value(view)["title_actions"].as_array().cloned().unwrap_or_default();
+        let index=ctx["_tui_title_index"].as_u64().map(|i|i as usize).or_else(|| {
+            // Equal declarations still identify different controls. Mouse geometry only resolves their
+            // declaration ordinal here; it is never part of the pending key.
+            let before=at.map(|at|self.hit.title_actions.iter()
+                .take_while(|(rect,key,_)|!((key==view||key=="@popup")&&rect.contains(at)))
+                .filter(|(_,key,value)|(key==view||key=="@popup")&&value==action).count()).unwrap_or(0);
+            originals.iter().enumerate().filter(|(_,value)|*value==action).nth(before).map(|(i,_)|i)
+        });
         ctx["panel"] = json!(view);
         ctx["panel_view"] = json!(view);
+        ctx["_tui_control"]=json!(["title",action["id"],index]);
         if let Some(actions) = action["_tui_title_overflow"].as_array() {
-            let items = actions.iter().map(|action| {
+            let items = actions.iter().enumerate().map(|(i,action)| {
+                let remaining=actions[i+1..].iter().filter(|value|*value==action).count();
+                let index=originals.iter().enumerate().rev().filter(|(_,value)|*value==action).nth(remaining).map(|(i,_)|i);
                 let mut item = Item::from_entry(action);
+                item.control=index.map(|i|format!("title:{i}"));
                 item.label = action["text"].as_str().unwrap_or("").to_string();
                 item.title_action = Some((view.to_string(), action.clone()));
                 item
@@ -2486,7 +2539,11 @@ impl App {
     fn row_menu(&mut self, item: &Value, ctx: Value, at: Option<Position>) {
         let table_menu = panel::table_action_menu(item);
         let item = table_menu.as_ref().unwrap_or(item);
-        let items: Vec<Item> = item["menu"].as_array().into_iter().flatten().map(Item::from_entry).filter(|i| !i.command.is_empty()).collect();
+        let items: Vec<Item> = item["menu"].as_array().into_iter().flatten().enumerate().map(|(index,value)| {
+            let mut item=Item::from_entry(value);
+            if item.control.is_none() { item.control=Some(format!("menu:{index}")); }
+            item
+        }).filter(|i| !i.command.is_empty()).collect();
         if items.is_empty() {
             return;
         }
@@ -3162,7 +3219,9 @@ impl App {
 
     /// Menu items for a place, filtered by `when` against the context, in `order`.
     fn menu_items(&self, place: &str, ctx: &Value) -> Vec<Item> {
-        self.ws.menu_entries(place, ctx).iter().map(Item::from_entry).collect()
+        self.ws.menu_controls(place, ctx).into_iter().map(|(key,value)| {
+            let mut item=Item::from_entry(&value); item.control=Some(key); item
+        }).collect()
     }
 
     /// Context for a pane: what commands invoked on it are told.
@@ -3281,8 +3340,12 @@ impl App {
 
     /// Run an item: prompt or pick first if it asks to.
     fn activate_item(&mut self, item: Item, ctx: Value, at: Option<Position>) {
-        if self.popup_context(&ctx) && self.refuse_pending_popup() { return; }
+        let mut ctx=ctx;
+        if let Some(control)=&item.control { ctx["_tui_control"]=json!([ctx["_tui_control"],control]); }
         if let Some((view, action)) = item.title_action.as_ref() {
+            if let Some(index)=item.control.as_deref().and_then(|id|id.strip_prefix("title:")).and_then(|id|id.parse::<usize>().ok()) {
+                ctx["_tui_title_index"]=json!(index);
+            }
             self.title_action(view, action, ctx, at);
             return;
         }
@@ -3514,7 +3577,8 @@ impl App {
                         let i = args["index"].as_u64().unwrap_or(0) as usize;
                         match self.panel_value(&view)["title_actions"].get(i).cloned() {
                             Some(a) => { let at = self.hit.title_actions.iter().find(|(_, v, x)| *v == view && *x == a).map(|(r, _, _)| Position { x: r.x, y: r.y + 1 });
-                                self.title_action(&view, &a, ctx.clone(), at) }
+                                let mut title_ctx=ctx.clone();title_ctx["_tui_title_index"]=json!(i);
+                                self.title_action(&view, &a, title_ctx, at) }
                             None => self.message = format!("client.panel: this panel has no title action {i}"),
                         }
                     }
@@ -3606,9 +3670,9 @@ impl App {
             other if other.starts_with("client.") => self.message = format!("{other}: not supported by this client"),
             _ => {
                 // Every invocation names this window's layout (palette, status bar and popups too).
-                let Ok(popup) = self.begin_popup_command(&ctx) else { return };
+                let Ok(control) = self.begin_control_command(name, &args, &ctx) else { return };
                 let args = with_arg(&args, "context", self.window.invocation_context(&self.ws, ctx));
-                self.invoke_with_popup(name, args, None, None, popup);
+                self.invoke_with_control(name, args, None, None, control);
             }
         }
     }
@@ -3686,7 +3750,6 @@ impl App {
 
     /// Open a menu, prompt or picker. From inside a popup, the popup waits underneath and returns.
     fn open_over(&mut self, ov: Overlay) {
-        if matches!(self.overlay, Some(Overlay::Popup {..})) && self.refuse_pending_popup() { return; }
         if self.child_capture(){self.message="Finish the current mouse gesture before opening an overlay".into();return;}
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {let under=self.take_overlay();self.under=under;}
         self.picker_hints = hints::State::default();
@@ -4292,13 +4355,12 @@ impl App {
                 return true;
             }
             let field = if cell.is_some() { "column_actions" } else { "actions" };
-            if let Some((id, terminal, a)) = panel::rows(&value, &st).get(row)
-                .and_then(|r| r.item[field].get(ai).cloned().map(|a| (r.id.clone(), panel::kind(&r.item) == "terminal", a))) {
-                if terminal {
-                    ctx["row"] = json!(id);
-                    ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
-                    if in_detail { ctx["panel_detail_owner"] = json!(detail_owner); }
-                }
+            if let Some((id, a)) = panel::rows(&value, &st).get(row)
+                .and_then(|r| r.item[field].get(ai).cloned().map(|a| (r.id.clone(), a))) {
+                ctx["row"] = json!(id);
+                ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+                if in_detail { ctx["panel_detail_owner"] = json!(detail_owner); }
+                ctx["_tui_control"]=json!([field,ai]);
                 if let Some(actions) = a.as_array() {
                     let items: Vec<Value> = actions.iter().map(|a| { let mut a = a.clone(); if a.is_object() { a["label"] = a["text"].clone(); } a }).collect();
                     self.row_menu(&json!({"menu":items}), ctx, Some(pos));
@@ -4341,7 +4403,7 @@ impl App {
                 let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
                 if let Some(row) = panel::rows(&value, st).get(i) {
                     let c = st.composers.entry(row.id.clone()).or_insert_with(|| Composer::new(&row.item));
-                    if !c.blocked() {
+                    if !c.read_only() {
                         c.editor.cursor = c.editor.layout(rect.width as usize).offset(first + (pos.y - rect.y) as usize, (pos.x - rect.x) as usize);
                     }
                     st.sel = i; st.chip = 0; st.editing = Some(row.id.clone());
@@ -4585,19 +4647,24 @@ impl App {
     }
 
     fn invoke_with_preview(&mut self, name: &str, args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>) {
-        self.invoke_with_popup(name, args, composer, resize, None);
+        let Ok(control) = self.begin_control_command(name, &args, &args["context"]) else { return };
+        self.invoke_with_control(name, args, composer, resize, control);
     }
 
-    fn invoke_with_popup(&mut self, name: &str, mut args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, popup: Option<u64>) {
+    fn invoke_with_control(&mut self, name: &str, mut args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, control: u64) {
         let Some(action_id) = self.user_action_id() else {
             // Definitively not submitted: settle only local preparation, never leave a false pending send.
             let reply = Msg::CommandReply { connection: self.connection, name: name.into(), ctx: args["context"].clone(),
                 composer, resize, result: Err(crate::rpc::RpcError::new("unavailable", "not sent: user-action identity unavailable")) };
-            if let Some(command) = popup { self.popup_command_reply(command, reply); } else { self.on_msg(reply); }
+            self.control_command_reply(control, reply);
             return;
         };
         if !args.is_object() { args = json!({}); }
         if !args["context"].is_object() { args["context"] = json!({}); }
+        if let Some(context) = args["context"].as_object_mut() {
+            context.remove("_tui_control");
+            context.remove("_tui_title_index");
+        }
         args["context"]["action_id"] = json!(action_id);
         #[cfg(test)] self.command_submissions.push((name.into(), args.clone()));
         let (peer, tx, name, connection) = (self.peer.clone(), self.tx.clone(), name.to_string(), self.connection);
@@ -4609,7 +4676,7 @@ impl App {
             let result = peer.call("command.invoke", json!({"name": name, "args": args})).await;
             if let Some(mut timing) = timing { timing.mark(crate::send_timing::Stage::Reply); timing.finish(); }
             let reply = Msg::CommandReply { connection, name, ctx, composer, resize, result };
-            let reply = match popup { Some(command) => Msg::PopupCommandReply { command, reply: Box::new(reply) }, None => reply };
+            let reply = Msg::ControlCommandReply { command: control, reply: Box::new(reply) };
             let _ = tx.send(reply);
         });
     }
@@ -6160,7 +6227,7 @@ mod tests {
                 Err(crate::rpc::RpcError::new("refused", "fixture refused\nnext: resize again"))
             } else { Ok(json!({})) });
             let reply = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
-            assert!(matches!(reply, Msg::CommandReply { .. }));
+            assert!(matches!(reply, Msg::ControlCommandReply { .. }));
             app.on_msg(reply);
             assert!(app.overrides.is_empty(), "a reply must not strand a preview, including no-op replies");
             assert_eq!(rendered_split_hit(&app).leaves[0].1.width, if outcome == "commit" {52} else {38});
@@ -7689,7 +7756,7 @@ mod tests {
             assert_eq!(method, "command.invoke");
             server.respond(id, Ok(json!({"client":{"popup":{"view":view,"reveal":"th:step:1"}}})));
             let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-            assert!(matches!(reply, Msg::CommandReply { .. })); app.on_msg(reply);
+            assert!(matches!(reply, Msg::ControlCommandReply { .. })); app.on_msg(reply);
             if late {
                 assert!(app.pending_popup.is_some());
                 app.on_event_record(&json!({"epoch":"e","seq":1,"type":"entries","data":{"changes":[{"key":format!("view/{view}"),"value":value,"version":1}]}}));
@@ -8297,6 +8364,16 @@ mod tests {
         assert_eq!(panel::toggle_command(&lazy, false), Some(("x.toggle".into(), json!({"id":"ws:big","open":false}))));
     }
 
+    /// A later deliberate fixture action follows its own observed completion, never a publication.
+    fn acknowledge_last_control(app: &mut App, name: &str) {
+        let command=app.next_control_command;
+        assert!(app.pending_controls.contains_key(&command));
+        let reply=Msg::CommandReply {connection:app.connection,name:name.into(),ctx:json!({}),
+            composer:None,resize:None,result:Ok(json!({}))};
+        app.on_msg(Msg::ControlCommandReply {command,reply:Box::new(reply)});
+        assert!(!app.pending_controls.contains_key(&command));
+    }
+
     #[tokio::test]
     async fn a_lazy_row_published_closed_resyncs_local_open_state() {
         let (mut app, _) = app();
@@ -8315,6 +8392,9 @@ mod tests {
         assert!(!rows[0].expanded, "a new closed publication must not leave an empty down-arrow");
         assert_ne!(app.pstate["p"].open.get("ws:big"), Some(&true));
         assert!(app.message.is_empty(), "publication is not a user toggle");
+        assert!(app.pending_controls.contains_key(&app.next_control_command), "publication is not a command reply");
+        acknowledge_last_control(&mut app, "x.toggle");
+        app.message.clear();
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), json!({}));
         assert_eq!(app.message, "running x.toggle…", "the opener works again");
         app.load(&json!({"epoch":"e","seq":4,"entries":{"view/p":{"value":{"kind":"panel","items":[lazy]}}}}));
@@ -8460,6 +8540,7 @@ mod tests {
         for _ in 0..2 {
             app.panel_click("p", "p", Position { x: x + 1, y: 1 }, MouseButton::Left, json!({}));
             assert_eq!(app.message, "running workspaces.open…", "the row has its own command");
+            acknowledge_last_control(&mut app, "workspaces.open");
             app.message.clear();
         }
         let rows = panel::rows(&app.panel_value("p"), &app.pstate["p"]);
@@ -9466,6 +9547,7 @@ mod tests {
             server.respond(id,Ok(json!({"outcome":"accepted"})));
             loop {
                 let Some(message)=rx.recv().await else {panic!("missing command reply")};
+                let message=match message {Msg::ControlCommandReply {reply,..}=>*reply,other=>other};
                 if let Msg::CommandReply {result,..}=message {break result;}
             }
         }).await;
@@ -9609,7 +9691,7 @@ mod tests {
         let args = app.pstate["p"].composers["c"].submit_args(&item);
         app.send_composer("p", "c", &item, args, json!({}), None);
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "");
-        assert!(!app.pstate["p"].composers["c"].blocked());
+        assert!(!app.pstate["p"].composers["c"].read_only());
         app.on_event(Event::Paste("newer".into()));
         app.composer_command(&json!({"panel":"p","action":"edit","text":"first"}), &json!({}));
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "newer");
@@ -9620,7 +9702,7 @@ mod tests {
         server.respond(id, Ok(json!({"outcome":"recorded","delivery":"d:fixture"})));
         loop {
             let message = tokio::time::timeout(WAIT, rx.recv()).await.unwrap().unwrap();
-            let reply = matches!(message, Msg::CommandReply {..});
+            let reply = matches!(message, Msg::ControlCommandReply {..});
             app.on_msg(message);
             if reply {break;}
         }
@@ -9662,7 +9744,7 @@ mod tests {
         async fn outcome(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Msg>) {
             loop {
                 let m = tokio::time::timeout(WAIT, rx.recv()).await.expect("the reply reaches the app").expect("channel open");
-                let last = matches!(m, Msg::CommandReply { .. });
+                let last = matches!(m, Msg::ControlCommandReply { .. });
                 app.on_msg(m);
                 if last { return; }
             }
@@ -9704,12 +9786,12 @@ mod tests {
         assert_eq!((&params["args"]["resource"], &params["args"]["mode"], params["args"]["text"].as_str()), (&json!("r2"), &json!("auto"), Some(text.as_str())));
         // All submission paths are fenced, including Send click and a scoped command with new control values.
         press(&mut app, KeyCode::Enter, none);
-        assert!(app.message.contains("still sending"));
+        assert_eq!(app.message, activation::PENDING);
         app.run_command("client.composer", json!({"action":"send","panel":"p","set":{"mode":"steer"}}), json!({}), None);
-        assert!(app.message.contains("still sending"));
+        assert_eq!(app.message, activation::PENDING);
         let send = app.hit.panels["p"].chips.iter().find(|(_, _, chip)| *chip == 3).unwrap().0;
         app.panel_click("p", "p", Position::new(send.x, send.y), MouseButton::Left, json!({}));
-        assert!(app.message.contains("still sending"));
+        assert_eq!(app.message, activation::PENDING);
         press(&mut app, KeyCode::Char('!'), none);
         app.on_event(Event::Paste("must not enter pending draft".into()));
         assert_eq!(app.pstate["p"].composers["c"].values["mode"], "auto");
@@ -9787,7 +9869,7 @@ mod tests {
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "keep!");
         server.respond(id, Ok(json!({"client":{"popup":{"view":"stale-popup"}}})));
         let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-        assert!(matches!(reply, Msg::CommandReply { .. }), "exercise the actual stale reply");
+        assert!(matches!(reply, Msg::ControlCommandReply { .. }), "exercise the actual stale reply");
         app.on_msg(reply);
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "keep!");
         assert!(app.pending_popup.is_none(), "old reply hints must not apply to the new connection");
@@ -9803,7 +9885,7 @@ mod tests {
 
     async fn composer_reply(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Msg>) {
         let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-        assert!(matches!(reply, Msg::CommandReply { .. }));
+        assert!(matches!(reply, Msg::ControlCommandReply { .. }));
         app.on_msg(reply);
     }
 
@@ -9829,7 +9911,7 @@ mod tests {
         assert_eq!(c.editor.string(), "typed A"); assert_eq!(c.editor.cursor, 6); assert!(c.sending.is_some());
         app.pstate.get_mut("p").unwrap().detail_focus = true;
         app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
-        assert_eq!(app.message, "still sending…");
+        assert_eq!(app.message, activation::PENDING);
         // Receive the failure while B is shown, then return through the real render path.
         { let root = app.pstate.get_mut("p").unwrap(); root.sel = 1; root.detail_focus = false; }
         draw_test_panel(&mut app);
@@ -9891,11 +9973,11 @@ mod tests {
         draw_test_panel(&mut app);
         let hit = app.hit.panels["p"].chips.iter().find(|(_, _, chip)| *chip == 1).unwrap().0;
         app.panel_click("p", "p", Position::new(hit.x, hit.y), MouseButton::Left, json!({}));
-        assert_eq!(app.message, "still sending…");
+        assert_eq!(app.message, activation::PENDING);
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
-        assert_eq!(app.message, "still sending…");
+        assert_eq!(app.message, activation::PENDING);
         app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
-        assert_eq!(app.message, "still sending…");
+        assert_eq!(app.message, activation::PENDING);
         app.composer_command(&json!({"panel":"p"}), &json!({}));
         app.panel_key("p", "p", KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE), json!({}));
         assert_eq!(app.pstate["p"].composers["root"].editor.string(), "root draft");
@@ -9915,7 +9997,7 @@ mod tests {
         assert!(st.composers.is_empty(), "the draft belongs to the detail, not the containing list");
         assert!(st.detail.as_ref().unwrap().composers["c"].sending.is_some());
         app.composer_command(&json!({"panel":"p","action":"send","set":{"target":"different"}}), &json!({}));
-        assert_eq!(app.message, "still sending…");
+        assert_eq!(app.message, activation::PENDING);
         assert_eq!(app.pstate["p"].detail.as_ref().unwrap().composers["c"].editor.string(), "detail draft");
     }
 
