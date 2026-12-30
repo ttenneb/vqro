@@ -56,6 +56,7 @@ mod clip_buffer;
 #[cfg(test)] mod relay174_scroll_clamp_tests;
 #[cfg(test)] mod tab_strip_tests;
 #[cfg(test)] mod recovery_screen_tests;
+#[cfg(test)] mod toast_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -5238,8 +5239,21 @@ impl App {
             self.toast = None;
             return;
         }
-        let w = (text.chars().count() as u16 + 4).min(area.width);
-        let rect = Rect { x: area.right().saturating_sub(w + 1), y: area.y + 1, width: w, height: 3 };
+        // Notifications own no overlay or input surface. Use this frame's visible pane body,
+        // not the window origin (which can be a pane's title row when a tab bar is present).
+        if self.overlay.is_some() || self.stack_title.is_some() { return; }
+        let Some((_, _, body)) = self.hit.leaves.get(self.focus) else { return };
+        let body = body.intersection(area);
+        let Some(w) = icons::width(text).checked_add(4) else { return };
+        if w > body.width || body.height < 3 { return; }
+        let rect = Rect { x: body.right() - w, y: body.y, width: w, height: 3 };
+        fn covers_input(hits: &panel::Hits, rect: Rect) -> bool {
+            hits.composers.iter().any(|(input, _, _)| {
+                let overlap = input.intersection(rect);
+                overlap.width > 0 && overlap.height > 0
+            }) || hits.detail.as_deref().is_some_and(|detail| covers_input(detail, rect))
+        }
+        if self.hit.panels.values().any(|hits| covers_input(hits, rect)) { return; }
         let edge = match style.as_deref() {
             Some(s @ ("error" | "warn" | "ok")) => pal.style(Some(s)),
             _ => pal.style(Some("info")),
