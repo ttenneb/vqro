@@ -86,7 +86,7 @@ class ConciseProducerContract(unittest.TestCase):
         result = self.core.handlers[detail['command']](detail['args'])
         text = str(self.core.live[result['client']['popup']['view']])
         self.assertIn('Send option:', text)
-        self.assertIn('Edit opens this row; sending again may duplicate an earlier attempt.', text)
+        self.assertIn('Edit opens this row. This attempt was not sent.', text)
         self.assertNotIn('Edit opens', str(row.get('children', [])))
         self.assertEqual(record, before)
 
@@ -386,7 +386,7 @@ class DryRestartProducerContract(unittest.TestCase):
         self.assertEqual(panel['items'][0]['text'], '✓ Restarted · same conversation')
         details = next(row for row in panel['items'] if row.get('text') == 'Details')
         self.assertFalse(details['expanded'])
-        self.assertIn('nothing re-sent', str(details['children']))
+        self.assertIn('Re-sent: nothing', str(details['children']))
         self.assertEqual(case.executed, ['r1'])
 
     def test_stale_chip_is_short_and_fix_preserves_existing_guarded_command_arguments(self):

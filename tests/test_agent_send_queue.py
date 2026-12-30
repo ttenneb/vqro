@@ -622,7 +622,8 @@ class SendQueueTests(unittest.TestCase):
             first = self.agents.compose(self.args())
         row = self.queue()[0]
         self.assertEqual(row['badges'][0]['text'], 'not sent')
-        self.assertEqual([a['text'] for a in row['actions']], ['Send again…', 'Edit', 'Dismiss'])
+        self.assertEqual([a['text'] for a in row['actions']], ['Retry…', 'Edit'])
+        self.assertTrue(any(a['command'] == 'agents.queue_dismiss' for a in row['menu']))
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
         popup = self.core.live[edited['client']['popup']['view']]
@@ -851,7 +852,7 @@ class SendQueueTests(unittest.TestCase):
         # Retry is offered only while native admission is NOT known (relay-97): a rejected send, or an unknown one
         # whose native outcome is itself indeterminate. Once admission is known, only Edit remains.
         # Retry remains first among available actions; unknown-row controls live in its opened body/menu (mock 05).
-        for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit', 'Dismiss']), ('rejected', 'rejected', ['Send again…', 'Edit', 'Dismiss']),
+        for stage, native, expected in (('unknown', 'indeterminate', ['Send again…', 'Edit', 'Dismiss']), ('rejected', 'rejected', ['Retry…', 'Edit']),
                                         ('unknown', 'accepted', [])):
             with self.subTest(stage=stage, native=native):
                 self.setUp()

@@ -1362,7 +1362,7 @@ class Restore:
                    ('agent-restore.unpause', 'agent-restore.restart_paused', 'agent-restore.close')]
         for row in primary:
             if row['command'] == 'agent-restore.restart_paused':
-                row['text'] = 'Restart…'
+                row['text'] = row['label'] = 'Restart…'
         model = model_observation(rec.get('model') or mapping(rec.get('session')).get('model'))
         saved = model.get('label') or model.get('id') or 'model unknown'
         prefix = 'Saved · ' + {'pi': 'Pi', 'codex': 'Codex', 'claude-code': 'Claude'}.get(rec.get('runtime'), label(rec.get('runtime') or 'Agent', 64))
@@ -1414,11 +1414,13 @@ class Restore:
             rid = mapping(self.ext.value(PREFIX + view)).get('resource')
             claim = self.restored_claims().get(rid) or {}
         details = {'label': 'Details', 'command': 'agent-restore.details', 'args': {'view': view}}
-        return [{'type': 'chips', 'id': 'restart-unpause', 'pin': 'bottom', 'style': 'warn',
-                 'text': 'Restored after restart',
-                 'hint': 'Available reports unpause together.' if claim.get('linked') else 'Subagents unpause separately.',
-                 'menu': [details],
-                 'chips': [{'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}]
+        legacy = {'type': 'chips', 'id': 'restart-unpause', 'pin': 'bottom', 'style': 'warn',
+                  'text': 'Restored after restart',
+                  'hint': 'Available reports unpause together.' if claim.get('linked') else 'Subagents unpause separately.',
+                  'menu': [details],
+                  'chips': [{'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}
+        return [{**legacy, 'type': 'item', 'actions': copy.deepcopy(legacy['chips']),
+                 'requires': ['actions'], 'fallback': copy.deepcopy(legacy)}]
 
     def menu(self, view, present):
         key = MENU_PREFIX + view

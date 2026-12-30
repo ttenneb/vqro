@@ -3500,13 +3500,14 @@ class Agents:
         stamp, _, _, epoch, _ = self.invocation_inventory(r)
         editor = 'agents-send-edit-' + r['id']
         held = record['stage'] == 'choosing'
-        action = 'Save' if held else 'Send again'
+        action = 'Save' if held else 'Retry' if record['stage'] == 'rejected' else 'Send again'
         submit = {'resource': r['id'], 'mode': record['mode'], 'caps_rev': caps(r).get('rev'),
                   'inventory_rev': stamp, 'inventory_epoch': epoch,
                   ('delivery' if held else 'replace_delivery'): record['delivery']}
         self.publish(editor, selected_panel({'title': 'Edit queued message · ' + CAPTIONS.get(record['stage'], 'Waiting'), 'requires': ['composer'], 'items': [
             {'text': 'Cancel', 'command': 'agents.send_edit_cancel', 'args': {}},
             {'type': 'text', 'style': 'dim', 'wrap': True, 'text': 'Save changes this locally held message; nothing is sent.' if held else
+                'This attempt was not sent. Retry replaces this queue row with the edited message.' if record['stage'] == 'rejected' else
                 'Send again replaces this queue row. The earlier attempt may still arrive.'},
             {'type': 'composer', 'id': 'edit-' + record['delivery'], 'text': 'Message', 'prefill': record['text'],
              'command': 'agents.send_edit_save' if held else 'agents.compose', 'args': submit,
@@ -4425,7 +4426,13 @@ class Agents:
         from agent_restart_text import pane_notices
         notices = pane_notices(notices)  # display-only removal of the exact pre-fix restart banner
         warnings = restarts.pane_warning(entry.get('resource')) if restarts is not None else []
-        return dict(content, items=[*content.get('items', []), *notices, *warnings]) if notices or warnings else content
+        if not notices and not warnings:
+            return content
+        items = list(content.get('items', []))
+        restored = [row for row in notices if row.get('id') == 'restart-unpause']
+        other = [row for row in notices if row.get('id') != 'restart-unpause']
+        boundary = next((index for index, row in enumerate(items) if row.get('type') == 'composer' or row.get('id') == 'gear'), len(items))
+        return dict(content, items=[*items[:boundary], *restored, *items[boundary:], *other, *warnings])
 
     def publish_panel(self, resource):
         rid = resource["id"]

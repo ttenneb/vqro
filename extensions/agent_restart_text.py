@@ -279,7 +279,7 @@ def compact_panel(job, items, *, confirmation=False):
     details = []
     if (not confirmation and single and single.get('state') == 'restarted'
             and not single.get('forced_stop')):
-        details.append({'type': 'text', 'style': 'dim', 'text': 'nothing re-sent.'})
+        details.append({'type': 'text', 'style': 'dim', 'text': 'Re-sent: nothing'})
     if unverified_account:
         launch = single.get('launch_account_name')
         original = 'the account it was started with' + (' (' + label(launch, 64) + ')' if launch else '')

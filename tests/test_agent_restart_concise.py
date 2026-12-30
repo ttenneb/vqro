@@ -248,7 +248,7 @@ class ConciseRestart(unittest.TestCase):
             'stopped': True, 'stop_requested': True, 'resumed': True, 'bound': True}]}, [])
         self.assertFalse(any(row.get('display_hint') == 'status' for row in panel['items']))
         self.assertEqual(panel['items'][0]['text'], '✓ Restarted · same conversation')
-        self.assertIn('nothing re-sent', str(panel['items'][1:]))
+        self.assertIn('Re-sent: nothing', str(panel['items'][1:]))
 
     def test_recovery_card_tolerates_missing_presentation_state_without_inventing_success(self):
         from agent_restart_text import compact_panel

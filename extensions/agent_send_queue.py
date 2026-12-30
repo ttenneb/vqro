@@ -300,6 +300,7 @@ class SendQueue:
             technical.append({'type': 'text', 'style': 'dim', 'wrap': True, 'text': mode['summary']})
             technical.extend(mode['technical'])
             guidance = ('Edit opens this locally held message.' if record['stage'] == 'choosing' else
+                        'Edit opens this row. This attempt was not sent.' if record['stage'] == 'rejected' else
                         'Edit opens this row; sending again may duplicate an earlier attempt.') if self.editable(record) else (
                         'Waiting to confirm it arrived.' if record['stage'] in ('recorded', 'dispatched') else None)
             if guidance:
@@ -321,12 +322,14 @@ class SendQueue:
     @staticmethod
     def retry_action(record):
         preview = clip(plain(record['text']).replace('\n', ' '), 120)
-        return {'text': 'Send again…', 'command': 'agents.send_retry',
+        rejected = record['stage'] == 'rejected'
+        return {'text': 'Retry…' if rejected else 'Send again…', 'command': 'agents.send_retry',
                 'args': {'resource': record['resource'], 'delivery': record['delivery']}, 'value': False,
-                'options_title': 'Send again “' + preview + '”?',
-                'options_description': 'It may already have arrived. Sending again may run it twice.',
-                'options': [{'label': "Don't send again", 'value': False},
-                            {'label': 'Send again anyway (may duplicate)', 'value': True}]}
+                'options_title': ('Retry “' if rejected else 'Send again “') + preview + '”?',
+                'options_description': ('This attempt was not sent. Retry sends this message as a new attempt.' if rejected else
+                                        'It may already have arrived. Sending again may run it twice.'),
+                'options': [{'label': "Don't retry" if rejected else "Don't send again", 'value': False},
+                            {'label': 'Retry' if rejected else 'Send again anyway (may duplicate)', 'value': True}]}
 
     @staticmethod
     def note_outcome(record, outcome):
@@ -566,6 +569,9 @@ class SendQueue:
         marked = who + ('?' if hint else '')
         text = ' '.join(part for part in (time_text, marked + ':', preview) if part)
         actions, choices = self.row_actions(record, modes)
+        inline = ([] if record['stage'] == 'unknown' else
+                  [action for action in actions if action['command'] != 'agents.queue_dismiss']
+                  if record['stage'] in ('rejected', 'cancelled') else actions)
         details = {'text': 'Details', 'command': 'agents.send_queue', 'args': {'resource': rid, 'delivery': delivery}}
         body = plain(record['text'])
         shown = clip(body, 4096)  # preserve existing queue-publication budget and exact full access in Details
@@ -575,7 +581,7 @@ class SendQueue:
                 'text': text, 'icon': status_icon(icon), 'icon_style': style,
                 'columns': [time_text, who, preview], 'column_styles': ['dim', sender_style, None],
                 'column_hints': [None, hint, None], 'badges': [{'text': word, 'style': style, 'priority': 'status', 'icon': status_icon(icon)}],
-                'actions': [] if record['stage'] == 'unknown' else actions, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
+                'actions': inline, 'menu': [{'label': action['text'], **action} for action in actions + choices + [details]],
                 'expanded': False, 'children': [{'type': 'text', 'wrap': True, 'text': shown},
                                                {'type': 'item', 'text': '', 'actions': [details],
                                                 'menu': [dict(details, label='Details')], 'requires': ['actions'],
@@ -584,7 +590,7 @@ class SendQueue:
         if choices:
             row['children'].append({'type': 'chips', 'chips': copy.deepcopy(choices)})
         if actions:
-            row['children'].append({'type': 'chips', 'chips': copy.deepcopy(actions),
+            row['children'].append({'type': 'chips', 'chips': copy.deepcopy(actions if record['stage'] == 'unknown' else inline),
                                     **({} if record['stage'] == 'unknown' else {'requires_absent': ['actions']})})
         if not hint:
             row.pop('column_hints', None)
