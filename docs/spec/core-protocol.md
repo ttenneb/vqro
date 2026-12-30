@@ -2171,6 +2171,9 @@ what it renders in `hello {client, version, build?, profiles, features}`:
   one workspace.
 
 The Rust TUI treats key repeats as navigation or text editing, never as presses on rows, options or buttons.
+Keymap binding presses, including prefix bindings and their repeat window, are deliberate actions rather than
+control-fence entries; each press gets its own action identity. Mouse/Enter activation of on-screen controls stays
+fenced, including menu choices backed by binding declarations and nested row/composer activation.
 All command controls share one client-local pending fence keyed by surface, control/row identity, command and
 arguments: popup rows, tab/status buttons, chips, title/row/cell actions and composer Send cannot submit the same
 pending invocation twice. Different controls/commands are independent; local `client.*` commands remain local.

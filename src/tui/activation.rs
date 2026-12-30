@@ -21,6 +21,16 @@ pub(super) struct PendingControl {
 }
 
 impl App {
+    /// Trusted dispatch provenance, scoped to synchronous local routing. It is never producer
+    /// metadata: nested on-screen activations reset it, and later prompt/chooser input starts fresh.
+    pub(super) fn with_keymap_dispatch<R>(&mut self, keymap: bool, action: impl FnOnce(&mut Self) -> R) -> R {
+        let previous=self.keymap_dispatch;
+        self.keymap_dispatch=keymap;
+        let result=action(self);
+        self.keymap_dispatch=previous;
+        result
+    }
+
     /// One event may locally re-dispatch several commands. Context carried by an old reply is not
     /// a new activation's identity; only this short-lived client-owned scope may reuse an ID.
     pub(super) fn user_action<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {

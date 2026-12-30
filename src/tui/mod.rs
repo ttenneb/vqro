@@ -41,6 +41,8 @@ mod action_identity_tests;
 #[cfg(test)]
 mod control_fence_tests;
 #[cfg(test)]
+mod binding_repeat_tests;
+#[cfg(test)]
 mod relay124_tests;
 mod compose;
 mod stack;
@@ -401,6 +403,7 @@ struct App {
     popup_generation: u64,
     action_depth: usize,
     action_id: Option<String>,
+    keymap_dispatch: bool,
     picker_hints: hints::State,
     picker_blocked: bool,
     /// Client-side panel state (selection, expansion, page, filter, scroll) by panel key.
@@ -887,7 +890,7 @@ impl App {
         Self {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
-            leaves: Vec::new(), focus: 0, overlay: None, pending_controls: HashMap::new(), next_control_command: 0, popup_generation: 0, action_depth: 0, action_id: None, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
+            leaves: Vec::new(), focus: 0, overlay: None, pending_controls: HashMap::new(), next_control_command: 0, popup_generation: 0, action_depth: 0, action_id: None, keymap_dispatch: false, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
@@ -2243,7 +2246,7 @@ impl App {
         if let Some(context) = ctx.as_object_mut() { context.remove("send_id"); }
         if let Some(id) = crate::send_timing::new_send_id() { ctx["send_id"] = json!(id); }
         let args = with_arg(&args, "context", ctx);
-        self.invoke_with_control(&command, args, Some(sent), None, control);
+        self.invoke_with_control(&command, args, Some(sent), None, Some(control));
     }
 
     /// `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local).
@@ -2982,10 +2985,12 @@ impl App {
         }
     }
 
-    fn run_binding(&mut self, b: &Value) {
+    fn run_binding(&mut self, b: &Value) { self.activate_binding(b, true); }
+
+    fn activate_binding(&mut self, b: &Value, keymap: bool) {
         let ctx = self.ctx_leaf(self.focus);
         let at = self.hit.leaves.get(self.focus).map(|(_, o, _)| Position { x: o.x + 1, y: o.y + 1 });
-        self.activate_item(Item::from_entry(b), ctx, at);
+        self.with_keymap_dispatch(keymap, |app| app.activate_item_inner(Item::from_entry(b), ctx, at));
     }
 
     fn overlay_len(&self) -> usize {
@@ -3048,7 +3053,7 @@ impl App {
         match self.take_overlay() {
             Some(Overlay::Prefix { sel }) => {
                 if let Some(row) = prefix.get(sel) {
-                    self.run_binding(&row.binding);
+                    self.activate_binding(&row.binding, false);
                 }
             }
             Some(Overlay::Palette { sel, query }) => {
@@ -3340,6 +3345,10 @@ impl App {
 
     /// Run an item: prompt or pick first if it asks to.
     fn activate_item(&mut self, item: Item, ctx: Value, at: Option<Position>) {
+        self.with_keymap_dispatch(false, |app| app.activate_item_inner(item, ctx, at));
+    }
+
+    fn activate_item_inner(&mut self, item: Item, ctx: Value, at: Option<Position>) {
         let mut ctx=ctx;
         if let Some(control)=&item.control { ctx["_tui_control"]=json!([ctx["_tui_control"],control]); }
         if let Some((view, action)) = item.title_action.as_ref() {
@@ -3670,7 +3679,10 @@ impl App {
             other if other.starts_with("client.") => self.message = format!("{other}: not supported by this client"),
             _ => {
                 // Every invocation names this window's layout (palette, status bar and popups too).
-                let Ok(control) = self.begin_control_command(name, &args, &ctx) else { return };
+                let control = if self.keymap_dispatch { None } else {
+                    let Ok(control) = self.begin_control_command(name, &args, &ctx) else { return };
+                    Some(control)
+                };
                 let args = with_arg(&args, "context", self.window.invocation_context(&self.ws, ctx));
                 self.invoke_with_control(name, args, None, None, control);
             }
@@ -4647,16 +4659,20 @@ impl App {
     }
 
     fn invoke_with_preview(&mut self, name: &str, args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>) {
-        let Ok(control) = self.begin_control_command(name, &args, &args["context"]) else { return };
+        let control = if self.keymap_dispatch { None } else {
+            let Ok(control) = self.begin_control_command(name, &args, &args["context"]) else { return };
+            Some(control)
+        };
         self.invoke_with_control(name, args, composer, resize, control);
     }
 
-    fn invoke_with_control(&mut self, name: &str, mut args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, control: u64) {
+    fn invoke_with_control(&mut self, name: &str, mut args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, control: Option<u64>) {
+        if !self.connected { self.message="core disconnected; nothing sent".into(); return; }
         let Some(action_id) = self.user_action_id() else {
             // Definitively not submitted: settle only local preparation, never leave a false pending send.
             let reply = Msg::CommandReply { connection: self.connection, name: name.into(), ctx: args["context"].clone(),
                 composer, resize, result: Err(crate::rpc::RpcError::new("unavailable", "not sent: user-action identity unavailable")) };
-            self.control_command_reply(control, reply);
+            if let Some(control)=control { self.control_command_reply(control, reply); } else { self.on_msg(reply); }
             return;
         };
         if !args.is_object() { args = json!({}); }
@@ -4676,7 +4692,10 @@ impl App {
             let result = peer.call("command.invoke", json!({"name": name, "args": args})).await;
             if let Some(mut timing) = timing { timing.mark(crate::send_timing::Stage::Reply); timing.finish(); }
             let reply = Msg::CommandReply { connection, name, ctx, composer, resize, result };
-            let reply = Msg::ControlCommandReply { command: control, reply: Box::new(reply) };
+            let reply = match control {
+                Some(command)=>Msg::ControlCommandReply {command,reply:Box::new(reply)},
+                None=>reply,
+            };
             let _ = tx.send(reply);
         });
     }
@@ -10262,7 +10281,7 @@ mod tests {
         assert!(app.quit);
     }
 
-    fn terminal_input_app() -> (App, mpsc::UnboundedReceiver<Msg>, Peer, crate::rpc::IncomingReceiver) {
+    pub(super) fn terminal_input_app() -> (App, mpsc::UnboundedReceiver<Msg>, Peer, crate::rpc::IncomingReceiver) {
         let (a, b) = tokio::io::duplex(65536);
         let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
         let (peer, _) = Peer::spawn(ar, aw); let (server, incoming) = Peer::spawn(br, bw);
