@@ -224,6 +224,7 @@ class WordingTests(unittest.TestCase):
             visible = [row.get('text', '') for row in children]
             self.assertFalse(any('Edit opens' in row.get('text', '') for row in rendered['children']))
             expected = ('Edit opens this locally held message.' if stage == 'choosing' else
+                        'Edit opens this row. This attempt was not sent.' if stage == 'rejected' else
                         'Edit opens this row; sending again may duplicate an earlier attempt.')
             self.assertIn(expected, visible)
             if stage == 'unknown':
@@ -367,7 +368,7 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(row['badges'][0]['text'], 'not sent')
         details = fixture.details(row)
         self.assertIn('did not confirm it was ready', str(details))
-        self.assertIn('Edit opens this row; sending again may duplicate an earlier attempt.', str(details))
+        self.assertIn('Edit opens this row. This attempt was not sent.', str(details))
         self.assertFalse(any(child.get('children') for child in details['items']))
         self.assertIn('endpoint is not evidenced idle', str(details))
         self.assertFalse(any('trigger=' in text for text, _ in fixture.core.notices))

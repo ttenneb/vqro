@@ -111,8 +111,8 @@ class ProducerStatusTests(unittest.TestCase):
             self.assertNotIn('private', row['columns'][0])
             self.assertRegex(row['columns'][0], r'^\d{2}:\d{2}$')
         self.assertEqual(rows[1]['badges'][0]['text'], 'choose')
-        self.assertIn('Send again…', [action['text'] for action in rows[-1]['actions']])
-        dismiss = next(action for action in rows[-1]['actions'] if action['text'] == 'Dismiss')
+        self.assertEqual([action['text'] for action in rows[-1]['actions']], ['Retry…', 'Edit'])
+        dismiss = next(action for action in rows[-1]['menu'] if action['text'] == 'Dismiss')
         self.assertEqual(dismiss['args']['states'], ['failed'])
         self.assertEqual(dismiss['args']['selection'], [
             {'delivery': record['delivery'], 'revision': self.agents.send_queue.revision(record)}])
@@ -159,15 +159,19 @@ class ProducerStatusTests(unittest.TestCase):
                 record = self.agents.send_queue.admit(self.resource, 'private exact message ' + stage, 'start')
                 self.agents.send_queue.update(record, stage)
                 row = self.agents.send_queue.rows('r2', self.agents.modes(self.resource))[-1]
-                action = next(action for action in row['menu'] if action.get('text') == 'Send again…')
+                action = next(action for action in row['menu'] if action.get('text') == ('Retry…' if stage == 'rejected' else 'Send again…'))
                 if stage == 'unknown':
                     self.assertEqual(row['actions'], [], 'unconfirmed controls are opened-body/menu only')
                 self.assertIn(record['text'], action['options_title'])
-                self.assertIn('may already have arrived', action['options_description'])
+                if stage == 'unknown':
+                    self.assertIn('may already have arrived', action['options_description'])
+                else:
+                    self.assertIn('not sent', action['options_description'])
+                    self.assertNotIn('may already have arrived', action['options_description'])
                 self.assertEqual(action['value'], False)
                 self.assertEqual(action['options'], [
-                    {'label': "Don't send again", 'value': False},
-                    {'label': 'Send again anyway (may duplicate)', 'value': True}])
+                    {'label': "Don't retry" if stage == 'rejected' else "Don't send again", 'value': False},
+                    {'label': 'Retry' if stage == 'rejected' else 'Send again anyway (may duplicate)', 'value': True}])
                 before = len(self.agents.send_queue.records)
                 self.agents.send_retry(dict(action['args'], value=False))
                 self.assertEqual(len(self.agents.send_queue.records), before)

@@ -101,7 +101,7 @@ class TextPanels(unittest.TestCase):
         from test_agent_send_queue import SendQueueTests
         fixture = SendQueueTests(); fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        for stage, labels in [('rejected', ('Send again…', 'Edit')), ('unknown', ('Send again…', 'Edit')),
+        for stage, labels in [('rejected', ('Retry…', 'Edit')), ('unknown', ('Send again…', 'Edit')),
                               ('choosing', ('Prompt', 'Steer (timing unknown)', 'Edit', 'Cancel'))]:
             with self.subTest(stage=stage):
                 record = fixture.agents.send_queue.admit(fixture.resource, 'text action fixture', 'auto')
@@ -122,6 +122,7 @@ class TextPanels(unittest.TestCase):
                 lines = '\n'.join(c.handle(f'expand {number}'))
                 disclosure = fixture.details(detail['item'])
                 self.assertIn('Edit opens this locally held message.' if stage == 'choosing' else
+                              'This attempt was not sent.' if stage == 'rejected' else
                               'sending again may duplicate an earlier attempt.', str(disclosure))
                 for label in labels:
                     self.assertIn(label, lines)
@@ -132,11 +133,11 @@ class TextPanels(unittest.TestCase):
                 self.assertTrue(chips)
                 number, _row = next((i, row) for i, row in chips
                                     if row['item'].get('chips', [{}])[0].get('text') == labels[0])
-                if labels[0] == 'Send again…':
-                    # The first action of an unconfirmed or failed send is Send again…: it asks first,
-                    # with "Don't send again" as the first (default) choice, and sends nothing yet.
+                if labels[0] in ('Send again…', 'Retry…'):
+                    # Both forms ask first, with the do-not-send choice as the default.
+                    # Only the unconfirmed form retains the duplicate-arrival warning.
                     prompt = c.handle(f'do {number}.1')
-                    self.assertIn("1) Don't send again", ' '.join(prompt))
+                    self.assertIn("1) Don't retry" if stage == 'rejected' else "1) Don't send again", ' '.join(prompt))
                     self.assertEqual(calls, [])
                     self.assertEqual(c.handle(f'do {number}.2'), ['activated'])
                 else:
