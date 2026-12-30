@@ -229,7 +229,8 @@ impl Connection {
     pub async fn register(&self, core: &Shared, p: Value, owner: Option<crate::ext::Owner>) -> RpcResult {
         if !self.hello.load(Ordering::Acquire) { return Err(invalid("hello must precede provider.register")); }
         if self.is_provider() { return Err(RpcError::new("conflict", "one registration per connection")); }
-        let (_admission,r)=admit_registration(core,&self.peer,p).await?;
+        let (admission,r)=admit_registration(core,&self.peer,p).await?;
+        let _admission=Arc::new(admission);
         if r.name.is_empty() || r.name.len() > 128 || r.instance.is_empty() || r.instance.len() > 256
             || !matches!(r.role.as_str(), "backend" | "runtime") || r.software.name.is_empty() || r.provider_version.is_empty()
             || !r.capabilities.values().all(Value::is_object) || r.limits.max_streams == 0 || r.limits.stream_window_bytes == 0 || !matches!(r.limits.stream_credit_min_bytes, 1 | 64) {
@@ -243,6 +244,9 @@ impl Connection {
         let (commands, inbox) = mpsc::unbounded_channel();
         let (connection,peer,provider_slot)=(self.id,self.peer.clone(),self.provider.clone());
         let weak_core=Arc::downgrade(core);
+        // The queued identity job outlives a cancelled caller. It must own these permits too,
+        // through preparation, I/O and finish; the caller keeps its share until register returns.
+        let job_admission=_admission.clone();
         crate::identity_commit::submit(core,MAX_REGISTRATION_BYTES,move|c,map,tokens| {
         // Revalidate both stop and recovery admission after a pending host-token wait.
         if c.shutdown.is_requested() { return Err(provider::rejected("unavailable","core stopping; provider registration not admitted")); }
@@ -290,6 +294,7 @@ impl Connection {
         if let Some(host)=host {result["host"]=json!(host);}
         if let Some(token)=host_context {result["host_context"]=json!(token);}
         Ok(Box::new(move|c,outcome|{
+            let _job_admission=job_admission;
             // EOF can arrive while the registration replacement is off-thread.
             // Fence it before connected publication wakes waiting effects.
             if peer.is_closed()&&c.providers.get(&r.name).is_some_and(|p|p.source==source){

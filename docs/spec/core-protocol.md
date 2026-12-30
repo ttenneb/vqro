@@ -1133,8 +1133,10 @@ queued attempts; expired/cancelled attempts lose their position and any later re
 request overtakes an existing semaphore waiter. The one-second bound leaves headroom in an older bridge's
 five-second SDK call budget but is not an end-to-end persistence guarantee.
 
-After active admission, existing host/owner/token/connection/shutdown checks and persistence receipts remain
-authoritative. The admission timeout cannot relabel partial or uncertain registration work as not admitted;
+After active admission, request and active-slot permits stay owned by both the caller and its independently
+queued identity job through preparation, persistence and finish. Cancelling the caller cannot release those
+bounds while its job continues. Existing host/owner/token/connection/shutdown checks and persistence receipts
+remain authoritative. The admission timeout cannot relabel partial or uncertain registration work as not admitted;
 `forbidden`, `conflict`, `invalid`, and durability/UNKNOWN outcomes retain their meanings. Waiting does not rotate
 or repair credentials; no input is replayed. Provider-local resource transitions use identity/reference indexes; unchanged instance registration
 and authoritative inventories do not clone/write the whole identity map.

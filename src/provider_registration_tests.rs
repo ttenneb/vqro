@@ -120,6 +120,41 @@ async fn queued_frame_fits_charged_metadata_floor() {
 }
 
 #[tokio::test]
+async fn cancelled_caller_keeps_active_and_request_permits_until_identity_job_finishes() {
+    let root=tempfile::tempdir().unwrap();
+    let(core,provider,remote,_incoming)=fixture_at(Some(root.path().into())).await;
+    crate::identity_commit::wait(provider.sync(&core,json!({"generation":provider.generation,
+        "resources":[{"ref":"pane","incarnation":"A","kind":"terminal","state":"live"}],"final":true})).unwrap()).await.unwrap();
+    remote.close();
+    core.lock().unwrap().on_adapter_event("qa2",adapter::AdapterEvent::Connected(false,Some("fixture disconnected".into())));
+    let(entered,arrived)=oneshot::channel();let entered=Arc::new(Mutex::new(Some(entered)));
+    let(release,wait)=std::sync::mpsc::channel();let wait=Arc::new(Mutex::new(wait));
+    core.lock().unwrap().set_identity_writer(Arc::new(move|path,data| {
+        if let Some(entered)=entered.lock().unwrap().take(){let _=entered.send(());}
+        wait.lock().unwrap().recv_timeout(Duration::from_secs(4)).expect("writer release missing");
+        crate::store::write_atomic(path,data)
+    }));
+    let(c,_b,_incoming2)=connection(2);let request_core=core.clone();let request=c.clone();
+    let task=tokio::spawn(async move {
+        let mut p=registration("qa2");p["instance"]=json!("replacement");
+        request.register(&request_core,p,None).await
+    });
+    tokio::time::timeout(Duration::from_secs(2),arrived).await.unwrap().unwrap();
+    task.abort();assert!(task.await.unwrap_err().is_cancelled());
+    let during={let c=core.lock().unwrap();
+        (c.registration_slots.available_permits(),c.registration_requests.available_permits())};
+    // Always finish actual I/O before the assertion, including on the expected RED source.
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2),async {
+        while core.lock().unwrap().identity_pending_commits()!=0 {tokio::task::yield_now().await;}
+    }).await.expect("identity job did not finish after writer release");
+    core.lock().unwrap().set_identity_writer(Arc::new(crate::store::write_atomic));
+    released(&core);
+    assert_eq!(during,(7,REGISTRATION_REQUESTS-1),
+        "caller cancellation released registration admission before its independent identity job finished");
+}
+
+#[tokio::test]
 async fn post_admission_partial_identity_failure_is_never_relabelled_as_queue_unavailable() {
     let root=tempfile::tempdir().unwrap();
     let(core,provider,remote,_incoming)=fixture_at(Some(root.path().into())).await;
