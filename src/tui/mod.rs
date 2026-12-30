@@ -5168,7 +5168,9 @@ impl App {
             f.render_widget(Paragraph::new(Line::from(spans)),area);
             return;
         }
-        if area.width <= 40 && self.connected && !self.ws.safe_mode && !self.owner_unset && !self.recovery_only && self.snapshot_retries==0
+        // Compact recovery chrome must not erase declared command controls and their hit targets.
+        let status_items = self.menu_items("status", &json!({}));
+        if status_items.is_empty() && area.width <= 40 && self.connected && !self.ws.safe_mode && !self.owner_unset && !self.recovery_only && self.snapshot_retries==0
             && self.ws.backend_notice.is_none() && self.ws.extensions.values().all(|e|e["status"]!="failed") && self.message.is_empty()
             && self.leaves.get(self.focus).and_then(|v|self.hit.viewports.get(v)).is_none_or(|v|v.safe) {
             spans.truncate(1);
@@ -5207,7 +5209,7 @@ impl App {
         // Contributed status-bar buttons.
         let mut x = area.x + spans.iter().map(|s| s.content.chars().count() as u16).sum::<u16>();
         let window = self.window.context(&self.ws);
-        for item in self.menu_items("status", &json!({})) {
+        for item in status_items {
             // A segment may name this window's own state, e.g. the workspace it shows; empty hides it.
             if let Some(field) = &item.label_context {
                 let value = window[field.as_str()].as_str().unwrap_or("");
