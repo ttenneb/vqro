@@ -23,7 +23,7 @@ from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
-from agent_wording import AUTO_DESCRIPTION, COMMAND_HELP, auto_words, delivery_label, delivery_words, send_words
+from agent_wording import COMMAND_HELP, auto_words, delivery_label, delivery_option, delivery_words, send_words
 from agent_view_settings import PROFILE_AXES, PROFILE_DEFAULTS, placed_settings, presentation_rows, profile_keys, shadow_axes, proven_shadow
 import agent_display
 import agent_work
@@ -2138,8 +2138,8 @@ class Agents:
         if composing:
             inventory_rev, _, _, inventory_epoch, _ = self.invocation_inventory(r)
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
-            options = [{"label": "Auto", "value": "auto"}] + [
-                {"label": mode_label(m, modes[m]), "value": m} for m in modes if m not in ("start", "admit")]
+            options = [delivery_option('auto', {})] + [
+                delivery_option(m, modes[m]) for m in modes if m not in ("start", "admit")]
             rows.append({"type": "composer", "id": self.composer_row_id(r, inventory_epoch), "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
                                                                    "inventory_rev": inventory_rev,
@@ -2149,10 +2149,7 @@ class Agents:
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
                          # Then the pane's ⚙ (the human, 17:00: no top bar; the settings button at the bottom).
                          "controls": [{"type": "select", "arg": "mode", "text": "Send option", "value": "auto", "options": options,
-                                       "options_title": "When to send",
-                                       "options_description": "\n".join([
-                                           AUTO_DESCRIPTION,
-                                           *[delivery_words(m, modes[m])['summary'] for m in modes if m not in ("start", "admit")]])},
+                                       "options_title": "When to send"},
                                       {"type": "button", **gear}],
                          "fallback": {"text": f"Message {name}…", "command": "agents.compose",
                                       "args": {"resource": rid, "mode": "auto", "caps_rev": caps(r).get("rev"),

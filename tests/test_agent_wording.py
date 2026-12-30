@@ -280,7 +280,8 @@ class ProducerTests(unittest.TestCase):
         self.assertIn('Queue if available', auto['text'])
         self.assertIn('hold locally and choose inline', str(auto['children']))
         composer = next(row for row in fixture.agents.bottom_rows(fixture.resource) if row.get('type') == 'composer')
-        self.assertNotIn('otherwise asks how to send', composer['controls'][0]['options_description'])
+        self.assertNotIn('options_description', composer['controls'][0])
+        self.assertNotIn('otherwise asks how to send', str(composer['controls'][0]))
         record = fixture.agents.send_queue.admit(fixture.resource, 'native-held private fixture', 'settle')
         fixture.agents.send_queue.update(record, 'queued')
         row = fixture.agents.send_queue.rows('r2', modes)[0]
@@ -337,11 +338,12 @@ class ProducerTests(unittest.TestCase):
             'start': {'busy': 'reject'}, 'boundary': {'point': 'after_tool_calls', 'idle': 'start'}}
         composer = next(row for row in fixture.agents.bottom_rows(fixture.resource) if row.get('type') == 'composer')
         picker = composer['controls'][0]
-        self.assertEqual(picker['options'], [{'label': 'Auto', 'value': 'auto'},
-                                           {'label': 'Steer (after tool calls)', 'value': 'boundary'}])
+        self.assertEqual(picker['options'], [{'label': 'Auto', 'value': 'auto', 'hint': 'now, or after current work'},
+                                           {'label': 'Steer', 'value': 'boundary', 'hint': 'after current tool calls'}])
         self.assertEqual(picker['options_title'], 'When to send')
-        self.assertIn('after tool calls finish', picker['options_description'])
-        self.assertNotIn('Queue:', picker['options_description'])
+        self.assertEqual(picker['options'][1]['hint'], 'after current tool calls')
+        self.assertNotIn('options_description', picker)
+        self.assertNotIn('Queue:', str(picker))
         self.assertNotIn('trigger=', str(picker))
 
     def test_real_shaped_rejection_reaches_plain_reason_and_keeps_raw_details(self):

@@ -266,6 +266,61 @@ class SenderDetailsFallbackContract(unittest.TestCase):
         self.assertNotIn('Sender details', root['text'])
 
 
+class ConciseSendOptionContract(unittest.TestCase):
+    setUp = pane.AgentPane.setUp
+    feed = pane.AgentPane.feed
+    make_v0 = pane.AgentPane.make_v0
+
+    def picker(self, modes):
+        self.make_v0(queue=[])
+        resource = self.core.resources['r2']
+        resource['data']['agent']['caps']['agent.send']['modes'] = copy.deepcopy(modes)
+        before = copy.deepcopy(resource)
+        native = [call for call in self.core.calls if call[0] == 'resource.invoke']
+        self.agents.publish_panel(resource)
+        composer = next(row for row in self.core.live['agents-r2']['items'] if row.get('type') == 'composer')
+        self.assertEqual(resource, before, 'presentation cannot rewrite native delivery declarations')
+        self.assertEqual([call for call in self.core.calls if call[0] == 'resource.invoke'], native)
+        self.assertEqual(composer['args']['resource'], 'r2')
+        self.assertEqual(composer['controls'][0]['text'], 'Send option')
+        return composer['controls'][0]
+
+    def test_real_published_picker_uses_short_labels_and_per_option_hints_without_paragraph(self):
+        picker = self.picker({'start': {}, 'boundary': {}, 'settle': {}})
+        options = {option['value']: option for option in picker['options']}
+        self.assertEqual(options, {
+            'auto': {'label': 'Auto', 'value': 'auto', 'hint': 'now, or after current work'},
+            'boundary': {'label': 'Steer', 'value': 'boundary', 'hint': 'timing not reported'},
+            'settle': {'label': 'Queue', 'value': 'settle', 'hint': 'timing not reported'},
+        })
+        self.assertNotIn('options_description', picker)
+
+    def test_known_and_future_timing_only_change_bounded_lowercase_option_hints(self):
+        for mode, point, expected in (
+                ('boundary', 'after_tool_calls', 'after current tool calls'),
+                ('settle', 'would_stop', "when it's about to stop"),
+                ('settle', 'settled', 'after current work finishes'),
+                ('boundary', 'future', 'timing not reported'),
+                ('settle', 'future', 'timing not reported')):
+            with self.subTest(mode=mode, point=point):
+                picker = self.picker({'start': {}, mode: {'point': point, 'idle': 'start'}})
+                option = next(option for option in picker['options'] if option['value'] == mode)
+                self.assertEqual(option.get('hint'), expected)
+                self.assertEqual(option['label'], {'boundary': 'Steer', 'settle': 'Queue'}[mode])
+                self.assertLessEqual(len(option['hint'].split()), 6)
+                self.assertEqual(option['hint'], option['hint'].lower())
+                self.assertNotIn('options_description', picker)
+
+    def test_declared_nondefault_idle_behavior_is_hint_only_and_never_inferred(self):
+        for idle, expected in (('reject', 'not sent if idle'), ('park', 'if idle, waits for work'),
+                               ('future', 'timing not reported')):
+            with self.subTest(idle=idle):
+                picker = self.picker({'start': {}, 'settle': {'point': 'future', 'idle': idle}})
+                option = next(option for option in picker['options'] if option['value'] == 'settle')
+                self.assertEqual(option, {'label': 'Queue', 'value': 'settle', 'hint': expected})
+                self.assertLessEqual(len(option['hint'].split()), 6)
+
+
 class ConciseStartupPopupPaging(unittest.TestCase):
     setUp = pane.AgentPane.setUp
     feed = pane.AgentPane.feed

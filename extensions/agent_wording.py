@@ -47,6 +47,29 @@ def delivery_label(mode, descriptor):
     return {'start': 'Prompt', 'admit': 'Let agent choose', 'preempt': 'Stop and send'}.get(mode, 'Timing unknown')
 
 
+def delivery_option(mode, descriptor):
+    """Concise picker copy only; exact policy stays in delivery_words/Technical details."""
+    descriptor = descriptor if isinstance(descriptor, dict) else {}
+    name = {'auto': 'Auto', 'boundary': 'Steer', 'settle': 'Queue',
+            'start': 'Prompt', 'admit': 'Let agent choose', 'preempt': 'Stop and send'}.get(mode, label(str(mode), 40))
+    hint = {'auto': 'now, or after current work', 'start': 'starts new work when ready',
+            'admit': 'agent decides when to read', 'preempt': 'stops current work first'}.get(mode, 'timing not reported')
+    if mode == 'boundary' and descriptor.get('point') == 'after_tool_calls':
+        hint = 'after current tool calls'
+    elif mode == 'settle':
+        point = descriptor.get('point')
+        hint = ("when it's about to stop" if point == 'would_stop' else
+                'after current work finishes' if point == 'settled' else 'timing not reported')
+    if mode == 'start' and descriptor.get('busy') == 'reject':
+        hint = 'only if idle now'
+    elif mode in ('boundary', 'settle'):
+        if descriptor.get('idle') == 'reject':
+            hint = 'not sent if idle'
+        elif descriptor.get('idle') == 'park':
+            hint = 'if idle, waits for work'
+    return {'label': name, 'value': mode, 'hint': hint}
+
+
 def delivery_words(mode, descriptor):
     """Explain only declared boundaries; unfamiliar declarations keep their exact diagnostics."""
     name = MODE_NAMES.get(mode, label(str(mode), 40))

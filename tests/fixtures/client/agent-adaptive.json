@@ -380,19 +380,21 @@
           "options": [
             {
               "label": "Auto",
-              "value": "auto"
+              "value": "auto",
+              "hint": "now, or after current work"
             },
             {
-              "label": "Steer (timing unknown)",
-              "value": "boundary"
+              "label": "Steer",
+              "value": "boundary",
+              "hint": "timing not reported"
             },
             {
-              "label": "Queue (timing unknown)",
-              "value": "settle"
+              "label": "Queue",
+              "value": "settle",
+              "hint": "timing not reported"
             }
           ],
-          "options_title": "When to send",
-          "options_description": "Auto: Prompt when ready, otherwise Queue if available. If neither can be used, keep it here for your choice.\nSteer: the agent has not reported when it will read this. The agent has not reported what happens when idle.\nQueue: the agent has not reported when it will read this. The agent has not reported what happens when idle."
+          "options_title": "When to send"
         }
       ],
       "fallback": {
