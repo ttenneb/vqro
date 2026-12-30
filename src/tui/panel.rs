@@ -1472,6 +1472,10 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     let w = row.width.saturating_sub(indent + 2 * pad + marker);
     let right = x0 + w;
     let frame = if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("heading")) };
+    let bar = if message && item.get("sender").is_some_and(|sender|
+        !sender.is_object() || sender["verification"].as_str() != Some("matched")) {
+        pal.style(Some("dim"))
+    } else { frame };
     let base = if message || item["format"] == "markdown" { Style::new().fg(pal.text) } else if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("muted")) };
     if selectable(item) { hits.rows.push((row, i)); }
     let body_width = row.width.saturating_sub(indent + if message { 2 } else { 0 } + 2 * pad + marker).max(1);
@@ -1483,7 +1487,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
         let y = row.y + dy as u16;
         let mut x = x0;
         if card { buf.set_style(Rect { x: row.x + indent, y, width: row.width.saturating_sub(indent), height: 1 }, Style::new().bg(pal.card)); }
-        let pre = |s: &str, x: &mut u16, buf: &mut Buffer| { buf.set_string(*x, y, s, frame); *x = x.saturating_add(icons::width(s)); };
+        let pre = |s: &str, x: &mut u16, buf: &mut Buffer| { buf.set_string(*x, y, s, bar); *x = x.saturating_add(icons::width(s)); };
         match part {
             "pad" => continue,
             "title" => {
@@ -2687,6 +2691,64 @@ mod tests {
             }
         }}}
     }
+
+    fn relay172_f1_sender_bar_matrix(width: u16) {
+        let cases = [
+            ("missing", None, false),
+            ("matched", Some(json!({"verification":"matched"})), false),
+            ("matched-extra", Some(json!({"verification":"matched","style":"dim","future":[null]})), false),
+            ("unknown", Some(json!({"verification":"unknown"})), true),
+            ("claimed", Some(json!({"verification":"claimed"})), true),
+            ("unknown-extra", Some(json!({"verification":"unknown","future":true})), true),
+            ("future-value", Some(json!({"verification":"future"})), true),
+            ("wrong-case", Some(json!({"verification":"MATCHED"})), true),
+            ("empty-value", Some(json!({"verification":""})), true),
+            ("missing-verification", Some(json!({})), true),
+            ("null-verification", Some(json!({"verification":null})), true),
+            ("numeric-verification", Some(json!({"verification":1})), true),
+            ("boolean-verification", Some(json!({"verification":true})), true),
+            ("array-verification", Some(json!({"verification":["matched"]})), true),
+            ("object-verification", Some(json!({"verification":{"value":"matched"}})), true),
+            ("null-sender", Some(Value::Null), true),
+            ("string-sender", Some(json!("matched")), true),
+            ("array-sender", Some(json!([{"verification":"matched"}])), true),
+            ("numeric-sender", Some(json!(1)), true),
+            ("boolean-sender", Some(json!(true)), true),
+        ];
+        let pal = Palette::default();
+        for (name, sender, dim) in cases { for card in [false, true] { for frame in [false, true] { for open in [false, true] {
+            let mut item = json!({"id":"m","type":"message","title":"Sender","body":"body line\nsecond line\nthird line",
+                "style":"other_agent","look":if card {"card"} else {"plain"},"frame":frame,"fold":1});
+            if let Some(sender) = &sender { item["sender"] = sender.clone(); }
+            let value = Arc::new(json!({"list_footer":false,"items":[item]}));
+            let mut state = State::default();
+            state.open.insert("m".into(), open);
+            let area = Rect::new(0, 0, width, 12);
+            let mut buf = Buffer::empty(area);
+            let hits = render(&mut buf, area, &value, &mut state, false, &pal, &Icons::default(), None);
+            let x = u16::from(card); let y = u16::from(card);
+            assert_eq!(buf[(x + 2, y)].symbol(), "S");
+            assert_eq!(buf[(x + 2, y)].fg, pal.style(Some("other_agent")).fg.unwrap(), "title ink stays declared: {name}, width={width}");
+            assert_eq!(buf[(x + 2, y + 1)].symbol(), "b");
+            assert_eq!(buf[(x + 2, y + 1)].fg, pal.text, "body ink is not dimmed: {name}, width={width}");
+            assert!(!buf[(x + 2, y + 1)].modifier.contains(Modifier::DIM));
+            let footer = hits.expanders.first().expect("fold target remains available").0;
+            assert_eq!(buf[(footer.x, footer.y)].fg, pal.style(Some("control")).fg.unwrap(), "fold label is not the bar");
+            let bars: Vec<_> = (0..area.height).filter(|at| buf[(x, *at)].symbol() == "┃").collect();
+            assert_eq!(bars.len(), if open { 5 } else { 3 }, "title/side/fold bars all remain");
+            let expected = pal.style(Some(if dim { "dim" } else { "other_agent" })).fg.unwrap();
+            for at in bars {
+                assert_eq!(buf[(x, at)].fg, expected, "bar-only verification ink: {name}, width={width}, card={card}, frame={frame}, open={open}, y={at}");
+                if card { assert_eq!(buf[(x, at)].bg, pal.card); }
+            }
+        }}}}
+    }
+
+    #[test]
+    fn relay172_f1_sender_bars_at_80() { relay172_f1_sender_bar_matrix(80); }
+
+    #[test]
+    fn relay172_f1_sender_bars_at_40() { relay172_f1_sender_bar_matrix(40); }
 
     #[test]
     fn text_parents_reserve_marker_width_for_height_paint_and_copy() {

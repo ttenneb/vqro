@@ -2483,7 +2483,10 @@ New row types, components and view kinds are progressive enhancements: every cli
   from the row's indent, leaving the indent columns on the pane background; OpenTUI still fills the whole row.
   The Rust TUI renders all message variants with only the left `┃ ` margin on header/body/fold lines, in the
   existing row style: no horizontal strokes, corners or closing row. Card fill/padding remains; `frame` does not
-  restore box strokes. OpenTUI's paused renderer is unchanged.
+  restore box strokes. In the Rust TUI, optional display-only `sender.verification` of `"matched"` or absent `sender`
+  keeps that bar style, while `"claimed"`, `"unknown"` and every other explicit/malformed sender value use palette
+  `dim` for the bar only (title/body styles unchanged, extra sender keys ignored; never authority).
+  OpenTUI's paused renderer is unchanged.
   Shared model:
   `message_look(item, features)`; conformance: `panels.json` (`looks`).
 - **`fold: N`** (feature `fold`) on a text row (wrapped or markdown) or a message: the client shows the first N
