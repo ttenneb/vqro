@@ -62,7 +62,7 @@ class TranscriptAttribution(unittest.TestCase):
         self.assertNotIn('You', caption)
         self.assertIn('unknown sender?', caption)
 
-    def test_originless_caption_is_quiet_time_only_with_explanation_in_details(self):
+    def test_originless_caption_is_unknown_sender_with_bounded_copy_details(self):
         self.prepare()
         value = self.message('unattributed native text')
         value.pop('origin')
@@ -70,7 +70,8 @@ class TranscriptAttribution(unittest.TestCase):
         self.assertEqual(self.header(rows), 'unknown sender? · ' + pane.agent_transcript.when(value['at_ms']))
         row = next(row for row in rows if row.get('id') == 'm:m1')
         self.assertEqual(row['sender']['verification'], 'unknown')
-        self.assertEqual(self.details(rows), {}, 'no raw origin or inferred basis is invented')
+        self.assertEqual(self.details(rows), {'sender_status': 'Sender not recorded'},
+                         'only the recording-absence fact; no raw origin or inferred basis is invented')
 
     def test_time_only_publication_matches_shared_render_fixture(self):
         import json

@@ -18,10 +18,11 @@ for text in ("earlier question", "earlier answer", "[tool call: Read]", "live be
     assert text in rendered, (text, rows)
 assert "Claude transcript history (extra)" not in rendered, rows
 user = next(row for row in rows if row.get('id') == 'm:transcript-history:past-user')
-assert user['text'] == '' and user['style'] == 'you', user
-sender = next(row for row in rows if row.get('id') == 'sender:transcript-history:past-user')
-assert sender['expanded'] is False, sender
-assert any(row.get('text', '').startswith('Sender not recorded') for row in sender['children']), sender
+assert user['text'] == 'unknown sender?' and user['style'] == 'plain', user
+sender = [action for action in user.get('menu', []) if action.get('label') == 'Copy details']
+assert len(sender) == 1 and sender[0]['command'] == 'client.copy', sender
+assert not any(row.get('text', '').startswith('Sender not recorded') for row in rows), rows
+assert json.loads(sender[0]['args']['text']) == {'sender_status': 'Sender not recorded'}, sender
 assert not any(row.get('id') == agent_transcript.HISTORY_GAP['id'] for row in rows), rows
 history = [value for (kind, _), (_, value) in entities.items() if kind == "message" and value.get("historical")]
 assert len(history) == 2

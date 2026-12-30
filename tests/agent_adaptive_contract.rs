@@ -15,37 +15,36 @@ fn ordinary_agent_adaptive_publication_is_an_admitted_panel() {
 }
 
 #[test]
-fn restored_unattributed_native_user_has_a_quiet_caption_in_the_rust_model() {
+fn restored_unattributed_native_user_has_unknown_sender_and_menu_provenance_in_the_rust_model() {
     let value: Value = serde_json::from_str(include_str!("fixtures/client/agent-adaptive.json")).unwrap();
     let mut enhanced = panel::BASE_FEATURES.to_vec();
     enhanced.extend(["message", "card", "fold"]);
     for features in [panel::BASE_FEATURES, enhanced.as_slice()] {
         let rows = panel::rows_for(&value, &Default::default(), features);
         let message = rows.iter().find(|row| row.id == "m:question").unwrap();
-        assert_eq!(message.item["text"], "");
-        assert_eq!(message.item["style"], "you", "native user styling is not sender identity");
-        let details = rows.iter().find(|row| row.id == "sender:question").unwrap();
-        assert_eq!(details.item["text"], "Sender details");
-        assert_eq!(details.item["expanded"], false);
+        assert_eq!(message.item["text"], "unknown sender?");
+        assert_eq!(message.item["style"], "plain", "an unknown sender is not a matched human");
+        let details: Vec<&Value> = message.item["menu"].as_array().expect("message provenance menu").iter()
+            .filter(|action| action["label"] == "Copy details").collect();
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0]["command"], "client.copy");
         assert!(!rows.iter().any(|row| row.item["text"].as_str().unwrap_or("").starts_with("Sender not recorded")));
-        let mut opened = panel::State::default();
-        opened.open.insert("sender:question".into(), true);
-        let opened_rows = panel::rows_for(&value, &opened, features);
-        assert!(opened_rows.iter().any(|row| row.item["text"].as_str().unwrap_or("").starts_with("Sender not recorded")));
+        let copied: Value = serde_json::from_str(details[0]["args"]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(copied, json!({"sender_status": "Sender not recorded"}));
         assert!(!rows.iter().any(|row| row.id == "conversation-gap"));
     }
     assert!(!value.to_string().contains("retained history"));
 }
 
 #[test]
-fn reported_time_without_a_sender_has_no_separator_in_either_panel_profile() {
+fn reported_time_with_unknown_sender_has_the_decided_caption_in_either_panel_profile() {
     let value: Value = serde_json::from_str(include_str!("fixtures/client/agent-quiet-time.json")).unwrap();
     let mut enhanced = panel::BASE_FEATURES.to_vec();
     enhanced.extend(["message", "card", "fold"]);
     for features in [panel::BASE_FEATURES, enhanced.as_slice()] {
         let rows = panel::rows_for(&value, &Default::default(), features);
         let message = rows.iter().find(|row| row.id == "m:m1").unwrap();
-        assert_eq!(message.item["text"], "18:38");
+        assert_eq!(message.item["text"], "unknown sender? · 18:38");
         assert!(!rows.iter().any(|row| row.item["text"].as_str().unwrap_or("").starts_with("Sender not recorded")));
     }
 }
