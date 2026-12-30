@@ -2117,6 +2117,20 @@ reconcile later with their full set (`exclusive=True`). Other runtimes should fo
   position over a link in a terminal (a right-click menu, `mouse.link`) adds `link` `{kind: "url"|"path", text,
   line?, column?}` and `link_kind` (for `when: {"link_kind": "url"}`).
   `tab_title` is the current/innermost tab's title, or null when none exists. Use `layout_version` as `expect`.
+- Optional generic `args.context.action_id` is an opaque client-minted user-action identifier (nonempty string,
+  at most256 UTF-8 bytes), not authority or an RPC request id. Implementing clients reuse it for duplicate
+  events/retries of the SAME action, never re-mint it on timeout; a distinct chooser selection is a new action.
+  An opting-in producer reserves on `(core-authenticated caller, authoritative current epoch, command name,
+  action_id)` before effects; identity is never taken from caller/epoch fields supplied in the body. Correlation
+  is bounded and epoch-scoped; absent/unknown metadata retains today's behavior, and other owners may ignore it.
+  The first caller gets the ordinary factual reply. Persisted completions and duplicates are redacted historical
+  projections only (outcome, known created IDs, bounded error kind); duplicates add a summary notice, never
+  original message/configuration text or replayed popup/focus. Partial/readyFalse and popup-after-spawn results NEVER
+  settle. Retention A+: pending/unknown/partial records are never age/count evicted within their epoch; only
+  settled records expire after10 minutes or oldest-settled count pressure at256 current-epoch actions. If all
+  slots are unresolved, new actions refuse before effects. Settled expiry/eviction or epoch change ends
+  correlation, not native authority: no indefinite exactly-once claim or automatic retry. The field stays inside
+  the existing args context; no outer RPC field or automatic SDK nested propagation is implied.
 - Client-side commands (mechanism, never sent to the core): `client.menu {where}`, `client.prefix`, `client.palette`,
   `client.zoom` (toggle: the focused pane fills this window; per window, not workspace state; moving focus leaves it).
   Rust and OpenTUI label the zoomed pane's title control Unzoom, with Esc back when room permits. Esc leaves zoom
