@@ -1,12 +1,12 @@
 //! Generic UI actions against an inert peer, not an agent/backend integration.
 use super::*;
 
-fn draw(app: &mut App, width: u16) -> Buffer {
+pub(super) fn draw(app: &mut App, width: u16) -> Buffer {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     terminal.backend().buffer().clone()
 }
-fn position(buffer: &Buffer, text: &str) -> Position {
+pub(super) fn position(buffer: &Buffer, text: &str) -> Position {
     for y in 0..buffer.area.height {
         let line = (0..buffer.area.width).map(|x| buffer[(x,y)].symbol()).collect::<String>();
         if let Some(at) = line.find(text) {
@@ -15,15 +15,15 @@ fn position(buffer: &Buffer, text: &str) -> Position {
     }
     panic!("{text} must be visibly drawn");
 }
-fn click(app: &mut App, at: Position) {
+pub(super) fn click(app: &mut App, at: Position) {
     for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
         app.on_mouse(MouseEvent { kind, column: at.x, row: at.y, modifiers: KeyModifiers::NONE });
     }
 }
-fn key(code: KeyCode, kind: KeyEventKind) -> KeyEvent {
+pub(super) fn key(code: KeyCode, kind: KeyEventKind) -> KeyEvent {
     KeyEvent { kind, ..KeyEvent::new(code, KeyModifiers::NONE) }
 }
-fn app(width: u16, popup: bool) -> App {
+pub(super) fn app(width: u16, popup: bool) -> App {
     let (mut app, _) = super::tests::app();
     app.load(&json!({"epoch":"activation","seq":1,"entries":{
         "workspace/active":{"value":{"layout":"main"}},

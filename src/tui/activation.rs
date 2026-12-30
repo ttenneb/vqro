@@ -11,6 +11,29 @@ pub(super) struct PendingPopup {
 }
 
 impl App {
+    /// One event may locally re-dispatch several commands. Context carried by an old reply is not
+    /// a new activation's identity; only this short-lived client-owned scope may reuse an ID.
+    pub(super) fn user_action<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.action_depth == 0;
+        if outer { self.action_id = None; }
+        self.action_depth += 1;
+        let result = action(self);
+        self.action_depth -= 1;
+        if outer { self.action_id = None; }
+        result
+    }
+
+    pub(super) fn user_action_id(&mut self) -> Option<String> {
+        if self.action_depth > 0 {
+            if let Some(id) = &self.action_id { return Some(id.clone()); }
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        let id = format!("ui:{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        if self.action_depth > 0 { self.action_id = Some(id.clone()); }
+        Some(id)
+    }
+
     /// Repeat still edits text and navigates lists/terminals, but never presses a UI control.
     pub(super) fn repeated_activation(&self, key: &KeyEvent) -> bool {
         if key.kind == KeyEventKind::Press || self.filtering.is_some() {

@@ -37,6 +37,8 @@ mod activation;
 #[cfg(test)]
 mod activation_tests;
 #[cfg(test)]
+mod action_identity_tests;
+#[cfg(test)]
 mod relay124_tests;
 mod compose;
 mod stack;
@@ -391,6 +393,8 @@ struct App {
     /// One outstanding choice per popup occurrence; never replayed on timeout or reconnect.
     popup_command: Option<activation::PendingPopup>,
     next_popup_command: u64,
+    action_depth: usize,
+    action_id: Option<String>,
     picker_hints: hints::State,
     picker_blocked: bool,
     /// Client-side panel state (selection, expansion, page, filter, scroll) by panel key.
@@ -877,7 +881,7 @@ impl App {
         Self {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
-            leaves: Vec::new(), focus: 0, overlay: None, popup_command: None, next_popup_command: 0, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
+            leaves: Vec::new(), focus: 0, overlay: None, popup_command: None, next_popup_command: 0, action_depth: 0, action_id: None, picker_hints: hints::State::default(), picker_blocked: false, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
@@ -912,6 +916,7 @@ impl App {
         self.input_queues.clear();
         self.view_streams.lock().unwrap().clear();
         self.connection += 1;
+        self.action_id = None;
         self.generation += 1;
         self.resyncing = false;
         self.buffered.clear();
@@ -1562,6 +1567,10 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) {
+        self.user_action(|app| app.on_key_event(k));
+    }
+
+    fn on_key_event(&mut self, k: KeyEvent) {
         if self.repeated_activation(&k) { return; }
         let pending = self.pending_popup_reveal.is_some();
         self.drop_popup_reveal(true);
@@ -3362,6 +3371,10 @@ impl App {
 
     /// `client.*` commands are mechanism handled here; everything else goes to the core with context.
     fn run_command(&mut self, name: &str, args: Value, ctx: Value, at: Option<Position>) {
+        self.user_action(|app| app.run_command_inner(name, args, ctx, at));
+    }
+
+    fn run_command_inner(&mut self, name: &str, args: Value, ctx: Value, at: Option<Position>) {
         let mut ctx=ctx;
         if name=="client.panel"&&ctx["panel"].is_null() {
             if let Some(key)=self.leaves.get(self.focus).cloned().filter(|key|self.view_kind(key)=="panel") {
@@ -3711,6 +3724,10 @@ impl App {
     // ---- mouse ---    // ---- mouse -------------------------------------------------------------------------------
 
     fn on_mouse(&mut self, m: MouseEvent) -> bool {
+        self.user_action(|app| app.on_mouse_event(m))
+    }
+
+    fn on_mouse_event(&mut self, m: MouseEvent) -> bool {
         let pending = self.pending_popup_reveal.is_some()
             && matches!(m.kind, MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
             && matches!(self.overlay, Some(Overlay::Popup { .. }));
@@ -4571,7 +4588,17 @@ impl App {
         self.invoke_with_popup(name, args, composer, resize, None);
     }
 
-    fn invoke_with_popup(&mut self, name: &str, args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, popup: Option<u64>) {
+    fn invoke_with_popup(&mut self, name: &str, mut args: Value, composer: Option<ComposerSend>, resize: Option<ResizePreview>, popup: Option<u64>) {
+        let Some(action_id) = self.user_action_id() else {
+            // Definitively not submitted: settle only local preparation, never leave a false pending send.
+            let reply = Msg::CommandReply { connection: self.connection, name: name.into(), ctx: args["context"].clone(),
+                composer, resize, result: Err(crate::rpc::RpcError::new("unavailable", "not sent: user-action identity unavailable")) };
+            if let Some(command) = popup { self.popup_command_reply(command, reply); } else { self.on_msg(reply); }
+            return;
+        };
+        if !args.is_object() { args = json!({}); }
+        if !args["context"].is_object() { args["context"] = json!({}); }
+        args["context"]["action_id"] = json!(action_id);
         #[cfg(test)] self.command_submissions.push((name.into(), args.clone()));
         let (peer, tx, name, connection) = (self.peer.clone(), self.tx.clone(), name.to_string(), self.connection);
         self.message = format!("running {name}…");
