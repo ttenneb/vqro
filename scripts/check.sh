@@ -754,7 +754,7 @@ failed = [s["name"] for s in steps if s["result"] not in ("PASS", "UNSCOPED", "s
 is_invalid = bool(invalid or gate_suspend.get("invalid"))
 r = {"kind": "vqro.nightly-check-receipt" if mode == "nightly" else "vqro.check-receipt",
      "version": 1, "mode": mode, "commit": commit, "finished_unix": int(time.time()),
-     "result": "invalid" if is_invalid else "fail" if failed else "pass", "failed": failed, "invalid": invalid,
+     "result": "fail" if failed else "invalid" if is_invalid else "pass", "failed": failed, "invalid": invalid,
      "suspend": gate_suspend, "skipped": skipped, "steps": steps, "leftover_pids": left.split(), "leftover_scope": scope, "logs": logs}
 # This identifies what the caller graded, not which revision produced a binary.
 # No new build/cache framework: names, hashes and mtimes make the attestation auditable.
@@ -802,7 +802,7 @@ if len(sys.argv) > 12 and sys.argv[12] == "suspend-required":
                         "reason": "suspend observation failed: " + str(error)}
     (Path(logs) / "gate-clock.json").write_text(json.dumps(gate_suspend, indent=2) + "\n")
     is_invalid = bool(invalid or gate_suspend.get("invalid"))
-    r.update(result="invalid" if is_invalid else "fail" if failed else "pass", suspend=gate_suspend)
+    r.update(result="fail" if failed else "invalid" if is_invalid else "pass", suspend=gate_suspend)
 if is_invalid:
     observations = [gate_suspend, *(s["suspend"] for s in steps if s["result"] == "INVALID")]
     # Positive event evidence wins the summary; clock/counter uncertainty remains in facts.
@@ -820,7 +820,7 @@ with immutable.open("x") as archive:
 immutable.chmod(immutable.stat().st_mode & 0o555)
 if latest != immutable: latest.write_text(payload)
 passed = len(steps) - len(failed) - len(skipped) - len(invalid)
-verdict = "INVALID" if is_invalid else "FAIL" if failed else "PASS"
+verdict = "FAIL" if failed else "INVALID" if is_invalid else "PASS"
 reason = ""
 if is_invalid:
     reason = "; " + r["invalid_reason"]
@@ -829,5 +829,5 @@ if is_invalid:
     if primary.get("status") == "uncertain" and primary.get("uncertainty_seconds") is not None:
         reason += f'; uncertainty={primary["uncertainty_seconds"]:.6f} s'
 print(f"{verdict}: {passed}/{len(steps)}, {len(skipped)} skipped{reason}; receipt {receipt}; immutable {immutable}")
-sys.exit(79 if is_invalid else 1 if failed else 0)
+sys.exit(1 if failed else 79 if is_invalid else 0)
 PY

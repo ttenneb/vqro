@@ -1248,6 +1248,54 @@ update(False)
         self.assertEqual(receipt["skipped"], ["step-1"])
         self.assertIn("FAIL: 1/3, 1 skipped", result.stdout)
 
+    def test_verdict_fail_outranks_unrelated_invalid_and_preserves_evidence(self):
+        for resample in (False, True):
+            with self.subTest(receipt_end_sample=resample):
+                provenance = ()
+                if resample:
+                    checkout = self.root/'verdict-checkout'
+                    (checkout/'scripts').mkdir(parents=True)
+                    end = clock_fixture({'status': 'available', 'boottime_seconds': 107.,
+                                         'monotonic_seconds': 90., 'success': 1})
+                    (checkout/'scripts/suspend_clock.py').write_text(
+                        'import runpy\nclock=runpy.run_path(' + repr(str(ROOT/'scripts/suspend_clock.py')) + ')\n'
+                        'compare=clock["compare"]\ndef sample(system): return ' + repr(end) + '\n')
+                    (self.root/'gate-clock-start.json').write_text(json.dumps(clock_fixture()))
+                    provenance = (checkout, self.root/'target', 'fixture', 'suspend-required', 'Linux')
+                result = self.receipt(['PASS', 'FAIL', 'INVALID'], stamp=f'verdict-{resample}',
+                                      provenance=provenance)
+                receipt = json.loads(self.latest.read_text())
+                self.assertEqual(receipt['failed'], ['step-1'])
+                self.assertEqual(receipt['invalid'], ['step-2'])
+                self.assertEqual(receipt['skipped'], [])
+                self.assertEqual([step['result'] for step in receipt['steps']], ['PASS', 'FAIL', 'INVALID'])
+                self.assertIn('invalid_reason', receipt)
+                if resample:
+                    self.assertTrue(receipt['suspend']['invalid'])
+                    self.assertTrue(receipt['suspend']['event_recorded'])
+                    self.assertEqual(receipt['suspend']['gap_seconds'], 7.)
+                self.assertEqual(receipt['result'], 'fail')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('FAIL: 1/3, 0 skipped', result.stdout)
+
+    def test_verdict_invalid_only_remains_invalid(self):
+        result = self.receipt(['PASS', 'INVALID'])
+        receipt = json.loads(self.latest.read_text())
+        self.assertEqual(receipt['result'], 'invalid')
+        self.assertEqual(receipt['failed'], [])
+        self.assertEqual(receipt['invalid'], ['step-1'])
+        self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+        self.assertIn('INVALID: 1/2, 0 skipped', result.stdout)
+
+    def test_verdict_pass_only_remains_pass(self):
+        result = self.receipt(['PASS'])
+        receipt = json.loads(self.latest.read_text())
+        self.assertEqual(receipt['result'], 'pass')
+        self.assertEqual(receipt['failed'], [])
+        self.assertEqual(receipt['invalid'], [])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS: 1/1, 0 skipped', result.stdout)
+
     def test_latest_updates_but_each_archive_is_preserved_and_exclusive(self):
         self.assertEqual(self.receipt(["PASS"]).returncode, 0)
         first = self.root / "check-receipt-fixture-20261120-000000-1.json"
